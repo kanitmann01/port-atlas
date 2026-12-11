@@ -65,37 +65,37 @@ describe('importProvenance', () => {
   // AST pass stamps `_origin: "ast"` on every record it reads from code, and
   // edges carry a documented confidence of EXTRACTED, INFERRED or AMBIGUOUS.
   const cases: Array<
-    [name: string, record: Record<string, unknown>, recordType: 'node' | 'edge', expected: string]
+    [name: string, expected: string, record: Record<string, unknown>, recordType: 'node' | 'edge']
   > = [
-    ['a node the AST pass produced', { _origin: 'ast', label: 'login()' }, 'node', 'parsed'],
-    ['a node with no origin', { label: 'some idea' }, 'node', 'proposed'],
-    ['a node a model wrote', { _origin: 'llm', label: 'summary' }, 'node', 'proposed'],
+    ['a node the AST pass produced', 'parsed', { _origin: 'ast', label: 'login()' }, 'node'],
+    ['a node with no origin', 'proposed', { label: 'some idea' }, 'node'],
+    ['a node a model wrote', 'proposed', { _origin: 'llm', label: 'summary' }, 'node'],
     [
       'a rationale the AST pass read from a docstring',
+      'parsed',
       { _origin: 'ast', file_type: 'rationale' },
       'node',
-      'parsed',
     ],
-    ['a concept a model extracted', { file_type: 'concept' }, 'node', 'proposed'],
+    ['a concept a model extracted', 'proposed', { file_type: 'concept' }, 'node'],
     [
       'an extracted edge from the AST pass',
+      'parsed',
       { _origin: 'ast', confidence: 'EXTRACTED' },
       'edge',
-      'parsed',
     ],
-    ['an inferred edge', { _origin: 'ast', confidence: 'INFERRED' }, 'edge', 'proposed'],
-    ['an ambiguous edge', { _origin: 'ast', confidence: 'AMBIGUOUS' }, 'edge', 'proposed'],
+    ['an inferred edge', 'proposed', { _origin: 'ast', confidence: 'INFERRED' }, 'edge'],
+    ['an ambiguous edge', 'proposed', { _origin: 'ast', confidence: 'AMBIGUOUS' }, 'edge'],
     [
       'an inferred edge in lower case',
+      'proposed',
       { _origin: 'ast', confidence: 'inferred' },
       'edge',
-      'proposed',
     ],
-    ['an edge from the AST pass with no confidence', { _origin: 'ast' }, 'edge', 'parsed'],
-    ['an extracted edge with no origin', { confidence: 'EXTRACTED' }, 'edge', 'proposed'],
-    ['an edge with no attributes at all', {}, 'edge', 'proposed'],
+    ['an edge from the AST pass with no confidence', 'parsed', { _origin: 'ast' }, 'edge'],
+    ['an extracted edge with no origin', 'proposed', { confidence: 'EXTRACTED' }, 'edge'],
+    ['an edge with no attributes at all', 'proposed', {}, 'edge'],
   ]
-  it.each(cases)('reads %s as %s', (_name, record, recordType, expected) => {
+  it.each(cases)('%s reads as %s', (_name, expected, record, recordType) => {
     expect(importProvenance(record, recordType)).toBe(expected)
   })
 })
@@ -479,14 +479,15 @@ describe('mapRawGraph for an import', () => {
     ])
   })
 
-  it('records nodes the file itself tags with another repository', () => {
-    const mapped = mapImport({
-      nodes: [
-        { id: 'nexuus-bot::x', repo: 'nexuus-bot', label: 'x' },
-        { id: 'plain', label: 'plain' },
-      ],
-    })
-    expect(mapped.foreignTags).toEqual([{ id: 'nexuus-bot::x', tag: 'nexuus-bot' }])
+  it('records every node the file itself tags with another repository', () => {
+    const foreign = Array.from({ length: 12 }, (_, index) => ({
+      id: `nexuus-bot::n${index}`,
+      repo: 'nexuus-bot',
+      label: `n${index}`,
+    }))
+    const mapped = mapImport({ nodes: [...foreign, { id: 'plain', label: 'plain' }] })
+    expect(mapped.foreignTags).toHaveLength(12)
+    expect(mapped.foreignTags[0]).toEqual({ id: 'nexuus-bot::n0', tag: 'nexuus-bot' })
   })
 
   it('keeps the parsed record when two raw records collide', () => {
