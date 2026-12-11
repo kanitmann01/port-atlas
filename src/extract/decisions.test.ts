@@ -760,7 +760,7 @@ describe('extractDecisions', () => {
       exceptionTableNodes: 5,
       docNodes: 2,
       documentedInEdges: 8,
-      provenanceEdges: 5,
+      provenanceEdges: 4,
       commitEdges: 0,
       exceptionEdges: 6,
       missingCitations: 1,
@@ -943,6 +943,17 @@ describe('extractDecisions', () => {
     ).toEqual([])
     expect(result.issues.filter((issue) => issue.path === 'src/main/plugins/odd-backticks.ts'))
       .toEqual([])
+  })
+
+  it('counts summary edges from the deduplicated output', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    // render-twice cites render.py twice, so it contributes one edge, not two.
+    expect(result.summary.provenanceEdges).toBe(4)
   })
 
   it('expands a merge commit against its first parent only', () => {

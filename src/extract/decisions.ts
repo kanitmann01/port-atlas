@@ -99,7 +99,9 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
     summary.docNodes += 1
     summary.decisionsLogNodes = logNodes.length
     summary.documentedInEdges += logNodes.length
-    const commits = commitEdges(logNodes, input.repoDir, targetTree.files, issues, summary)
+    const commits = dedupeById(
+      commitEdges(logNodes, input.repoDir, targetTree.files, issues, summary),
+    )
     edges.push(...commits)
     summary.commitEdges = commits.length
   }
@@ -115,7 +117,9 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
     summary.docNodes += 1
     summary.exceptionTableNodes = exceptionNodes.length
     summary.documentedInEdges += exceptionNodes.length
-    const exempted = exceptionCodeEdges(entries, sourceTree, targetTree, issues, summary)
+    const exempted = dedupeById(
+      exceptionCodeEdges(entries, sourceTree, targetTree, issues, summary),
+    )
     edges.push(...exempted)
     summary.exceptionEdges = exempted.length
   }
@@ -128,6 +132,17 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
   const uniqueEdges = dedupeById(edges)
   uniqueNodes.sort(byId)
   uniqueEdges.sort(byId)
+  // Counts describe what is emitted: the deduplicated arrays, never the
+  // intermediate pushes (a repeated citation is one edge).
+  summary.decisionsLogNodes = uniqueNodes.filter(
+    (node) => node.kind === 'Decision' && node.props.source === 'decisions_log',
+  ).length
+  summary.exceptionTableNodes = uniqueNodes.filter(
+    (node) => node.kind === 'Decision' && node.props.source === 'exception_table',
+  ).length
+  summary.docNodes = uniqueNodes.filter((node) => node.kind === 'Doc').length
+  summary.documentedInEdges = uniqueEdges.filter((edge) => edge.relation === 'documented_in').length
+  summary.provenanceEdges = uniqueEdges.filter((edge) => edge.relation === 'references').length
   summary.issues = issues.length
   return { nodes: uniqueNodes, edges: uniqueEdges, issues, summary }
 }
