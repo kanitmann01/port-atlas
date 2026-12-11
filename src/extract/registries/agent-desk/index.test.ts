@@ -220,42 +220,6 @@ describe('the agent-desk registry adapter', () => {
       ['agent-desk:Route/GET:/', 'renders', 'agent-desk:Screen/root'],
       ['agent-desk:Route/GET:/', 'triggers', 'agent-desk:Action/_send_index'],
       ['agent-desk:Route/POST:/api/inbox/snooze', 'triggers', 'agent-desk:Action/_inbox_snooze'],
-      ['agent-desk:Screen/assistant', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
-      [
-        'agent-desk:Screen/assistant',
-        'contains',
-        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
-      ],
-      [
-        'agent-desk:Screen/assistant',
-        'contains',
-        'agent-desk:File/frontend/src/inbox/InboxApp.tsx',
-      ],
-      ['agent-desk:Screen/inbox', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
-      [
-        'agent-desk:Screen/inbox',
-        'contains',
-        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
-      ],
-      ['agent-desk:Screen/inbox', 'contains', 'agent-desk:File/frontend/src/inbox/InboxApp.tsx'],
-      ['agent-desk:Screen/marketplace', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
-      [
-        'agent-desk:Screen/marketplace',
-        'contains',
-        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
-      ],
-      [
-        'agent-desk:Screen/marketplace',
-        'contains',
-        'agent-desk:File/frontend/src/inbox/InboxApp.tsx',
-      ],
-      ['agent-desk:Screen/root', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
-      [
-        'agent-desk:Screen/root',
-        'contains',
-        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
-      ],
-      ['agent-desk:Screen/root', 'contains', 'agent-desk:File/frontend/src/inbox/InboxApp.tsx'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/assistant'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/inbox'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/marketplace'],
@@ -271,10 +235,35 @@ describe('the agent-desk registry adapter', () => {
       modules: 1,
       loopSteps: 2,
       nodes: 22,
-      edges: 33,
-      issues: 0,
+      edges: 21,
+      issues: 4,
     })
-    expect(result.issues).toEqual([])
+    // The fixture shell renders components it neither imports nor declares,
+    // so each of those screens gets no file edge and one issue.
+    expect(result.issues).toEqual([
+      {
+        path: 'frontend/src/App.tsx',
+        line: 11,
+        message: 'Screen /inbox: InboxApp is neither imported nor declared in frontend/src/App.tsx',
+      },
+      {
+        path: 'frontend/src/App.tsx',
+        line: 12,
+        message:
+          'Screen /assistant: AssistantApp is neither imported nor declared in frontend/src/App.tsx',
+      },
+      {
+        path: 'frontend/src/App.tsx',
+        line: 13,
+        message: 'Screen /: DashboardApp is neither imported nor declared in frontend/src/App.tsx',
+      },
+      {
+        path: 'frontend/src/App.tsx',
+        line: 13,
+        message:
+          'Screen /marketplace: MarketplaceApp is neither imported nor declared in frontend/src/App.tsx',
+      },
+    ])
   })
   it('loads into the graph store, which rejects a dangling edge', async () => {
     const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
@@ -290,17 +279,12 @@ describe('the agent-desk registry adapter', () => {
       store.setCurrentBuild(build.id)
       // The registry edges name File nodes the substrate produces; this unit
       // test loads them itself because no substrate runs here.
-      const files = [
-        'frontend/src/App.tsx',
-        'frontend/src/assistant/AssistantApp.tsx',
-        'frontend/src/inbox/InboxApp.tsx',
-        'src/app/settings.py',
-      ].map((path) => substrateFile(path))
+      const files = ['src/app/settings.py'].map((path) => substrateFile(path))
       store.writeGraph(build.id, [...result.nodes, ...files], result.edges)
 
       expect(store.stats().nodes.byKind).toEqual({
         Action: 5,
-        File: 4,
+        File: 1,
         LoopStep: 2,
         Module: 1,
         Preference: 1,

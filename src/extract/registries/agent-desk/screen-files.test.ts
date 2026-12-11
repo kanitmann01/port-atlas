@@ -1,6 +1,9 @@
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { run } from './index.ts'
+import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
+
+afterEach(cleanupDirs)
 
 /** A slice of agent-desk's frontend cut from the pinned export, with headers. */
 const FIXTURE = fileURLToPath(
@@ -80,6 +83,78 @@ describe('the files that make up a screen', () => {
       provenance: 'parsed',
       evidence: ['agent-desk:frontend/src/App.tsx:23'],
     })
+  })
+
+  it('falls back to App.tsx only when the rendered component is declared there', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'frontend/src/App.tsx',
+      [
+        'function isDeskPath(pathname: string): boolean {',
+        "  return pathname === '/desk'",
+        '}',
+        '',
+        'function DeskApp() {',
+        '  return null',
+        '}',
+        '',
+        'export default function App() {',
+        '  if (isDeskPath(pathname)) return <DeskApp />',
+        '  return null',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      exportDir,
+      'src/nexuusbot/server/static/navigation.json',
+      '[{"href": "/", "label": "Dashboard"}, {"href": "/desk", "label": "Desk"}]',
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(screenFiles(result.edges)).toEqual({ desk: ['frontend/src/App.tsx'] })
+    expect(result.issues).toEqual([])
+  })
+
+  it('reports a rendered component that is neither imported nor declared', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'frontend/src/App.tsx',
+      [
+        'function isGhostPath(pathname: string): boolean {',
+        "  return pathname === '/ghost'",
+        '}',
+        '',
+        'function DashboardApp() {',
+        '  return null',
+        '}',
+        '',
+        'export default function App() {',
+        '  if (isGhostPath(pathname)) return <GhostApp />',
+        '  return <DashboardApp />',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    writeFile(
+      exportDir,
+      'src/nexuusbot/server/static/navigation.json',
+      '[{"href": "/", "label": "Dashboard"}, {"href": "/ghost", "label": "Ghost"}]',
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(screenFiles(result.edges)).toEqual({ root: ['frontend/src/App.tsx'] })
+    expect(result.issues).toEqual([
+      {
+        path: 'frontend/src/App.tsx',
+        line: 10,
+        message: 'Screen /ghost: GhostApp is neither imported nor declared in frontend/src/App.tsx',
+      },
+    ])
   })
 
   it('counts a screen whose entry file is missing as an issue and links nothing', async () => {

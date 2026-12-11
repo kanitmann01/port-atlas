@@ -26,3 +26,8 @@ export default function App() {
   if (isCalendarPath(pathname)) return <CalendarApp />;
   return isMarketplacePath(pathname) ? <MarketplaceApp /> : <DashboardApp />;
 }
+
+/** The dashboard: the default surface, declared here like the real shell. */
+function DashboardApp() {
+  return null;
+}
