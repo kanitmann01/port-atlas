@@ -1,9 +1,9 @@
 import { Button } from '../kit/Button.tsx'
-import { Chip } from '../kit/Chip.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import type { DestinationMeta } from './destinations.tsx'
 import type { FilterChip } from './screen-props.ts'
+import { TopBarFilters } from './TopBarFilters.tsx'
 
 export interface ViewTab {
   id: string
@@ -44,17 +44,7 @@ export function TopBar({
           ))}
         </div>
       )}
-      {chips.length === 0 ? null : (
-        <ul aria-label="Active filters" className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {chips.map((chip) => (
-            <li key={chip.key}>
-              <Chip onRemove={chip.onRemove} removeLabel={`Remove filter ${chip.label}`}>
-                {chip.label}
-              </Chip>
-            </li>
-          ))}
-        </ul>
-      )}
+      <TopBarFilters chips={chips} />
       <div className="grow" />
       <span className="whitespace-nowrap text-body-sm text-muted">{syncLabel}</span>
       <Button variant="quiet" onClick={onOpenPalette} aria-haspopup="dialog">
