@@ -2,6 +2,7 @@ import { basename } from 'node:path'
 import { z } from 'zod'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import type { Edge, Node } from '../../shared/contracts.ts'
+import { nodeRepoSchema } from '../../shared/contracts.ts'
 import type { Json, JsonObject } from '../../shared/json.ts'
 import { jsonSchema } from '../../shared/json.ts'
 import type { Provenance } from '../../shared/vocab.ts'
@@ -135,7 +136,13 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
 
   for (const entry of raw.nodes) {
     const tag = tagOf(entry)
-    if (tag === null || !options.repos.includes(tag)) {
+    const parsedRepo = tag === null ? null : nodeRepoSchema.safeParse(tag)
+    if (
+      tag === null ||
+      parsedRepo === null ||
+      !parsedRepo.success ||
+      !options.repos.includes(tag)
+    ) {
       skippedNodes += 1
       continue
     }
@@ -151,7 +158,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     takenIds.add(id)
     const node: Node = {
       id,
-      repo: tag as Node['repo'],
+      repo: parsedRepo.data,
       kind,
       label,
       props: propsOf(entry, ['id', 'label']),

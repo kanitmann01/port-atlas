@@ -68,40 +68,40 @@ describe('mapRawGraph', () => {
       {
         nodes: [
           {
-            id: 'r::src_app_py',
-            repo: 'r',
+            id: 'shared::src_app_py',
+            repo: 'shared',
             label: 'app.py',
             source_file: 'src/app.py',
             source_location: 'L1',
           },
           {
-            id: 'r::src_app_hello',
-            repo: 'r',
+            id: 'shared::src_app_hello',
+            repo: 'shared',
             label: 'hello()',
             source_file: 'src/app.py',
             source_location: 'L12',
             _callable: true,
           },
-          { id: 'r::json', repo: 'r', label: 'json' },
+          { id: 'shared::json', repo: 'shared', label: 'json' },
         ],
       },
-      ['r'],
+      ['shared'],
     )
     expect(mapped.nodes).toEqual([
       expect.objectContaining({
-        id: 'r:File/src_app_py',
+        id: 'shared:File/src_app_py',
         kind: 'File',
         file: 'src/app.py',
         line: 1,
       }),
       expect.objectContaining({
-        id: 'r:Module/json',
+        id: 'shared:Module/json',
         kind: 'Module',
         label: 'json',
-        props: { repo: 'r' },
+        props: { repo: 'shared' },
       }),
       expect.objectContaining({
-        id: 'r:Symbol/src_app_hello',
+        id: 'shared:Symbol/src_app_hello',
         kind: 'Symbol',
         file: 'src/app.py',
         line: 12,
@@ -113,13 +113,21 @@ describe('mapRawGraph', () => {
     const mapped = map(
       {
         nodes: [
-          { id: 'tag::my symbol', repo: 'tag', label: 'my symbol' },
+          { id: 'shared::my symbol', repo: 'shared', label: 'my symbol' },
           { id: 'other::thing', repo: 'other', label: 'thing' },
         ],
       },
-      ['tag'],
+      ['shared'],
     )
-    expect(mapped.nodes.map((node) => node.id)).toEqual(['tag:Module/my_symbol'])
+    expect(mapped.nodes.map((node) => node.id)).toEqual(['shared:Module/my_symbol'])
+    expect(mapped.skippedNodes).toBe(1)
+  })
+
+  it('skips a tag the shared repository grammar does not allow', () => {
+    const mapped = map({ nodes: [{ id: 'weird tag::x', repo: 'weird tag', label: 'x' }] }, [
+      'weird tag',
+    ])
+    expect(mapped.nodes).toEqual([])
     expect(mapped.skippedNodes).toBe(1)
   })
 
@@ -127,11 +135,11 @@ describe('mapRawGraph', () => {
     const mapped = map(
       {
         nodes: [
-          { id: 'r::a b', repo: 'r', label: 'first' },
-          { id: 'r::a_b', repo: 'r', label: 'second' },
+          { id: 'shared::a b', repo: 'shared', label: 'first' },
+          { id: 'shared::a_b', repo: 'shared', label: 'second' },
         ],
       },
-      ['r'],
+      ['shared'],
     )
     expect(mapped.nodes.map((node) => node.label)).toEqual(['first'])
     expect(mapped.skippedNodes).toBe(1)
@@ -141,18 +149,18 @@ describe('mapRawGraph', () => {
     const mapped = map(
       {
         nodes: [
-          { id: 'r::a', repo: 'r', label: 'a', _callable: true },
-          { id: 'r::b', repo: 'r', label: 'b', _callable: true },
+          { id: 'shared::a', repo: 'shared', label: 'a', _callable: true },
+          { id: 'shared::b', repo: 'shared', label: 'b', _callable: true },
         ],
         edges: [
-          { source: 'r::a', target: 'r::b', relation: 'calls' },
-          { source: 'r::a', target: 'r::b', relation: 'calls' },
-          { source: 'r::a', target: 'r::missing', relation: 'calls' },
+          { source: 'shared::a', target: 'shared::b', relation: 'calls' },
+          { source: 'shared::a', target: 'shared::b', relation: 'calls' },
+          { source: 'shared::a', target: 'shared::missing', relation: 'calls' },
         ],
       },
-      ['r'],
+      ['shared'],
     )
-    expect(mapped.edges.map((edge) => edge.id)).toEqual(['r:Symbol/a|calls|r:Symbol/b'])
+    expect(mapped.edges.map((edge) => edge.id)).toEqual(['shared:Symbol/a|calls|shared:Symbol/b'])
     expect(mapped.droppedEdges).toBe(1)
   })
 
@@ -160,20 +168,20 @@ describe('mapRawGraph', () => {
     const mapped = map(
       {
         nodes: [
-          { id: 'r::a', repo: 'r', label: 'a', _callable: true },
-          { id: 'r::b', repo: 'r', label: 'b', _callable: true },
+          { id: 'shared::a', repo: 'shared', label: 'a', _callable: true },
+          { id: 'shared::b', repo: 'shared', label: 'b', _callable: true },
         ],
         edges: [
           {
-            source: 'r::a',
-            target: 'r::b',
+            source: 'shared::a',
+            target: 'shared::b',
             relation: 'Calls',
             confidence: 'INFERRED',
             source_file: 'a.py',
           },
         ],
       },
-      ['r'],
+      ['shared'],
     )
     expect(mapped.edges[0]).toMatchObject({
       relation: 'calls',
@@ -183,6 +191,13 @@ describe('mapRawGraph', () => {
     })
   })
 
+  /**
+   * The fixture was sampled by copying four files out of the two real
+   * repositories (read-only), running graphify extract --code-only on each
+   * copy and merging the two graphs: agent-desk's
+   * src/nexuusbot/calendar/{core,ics}.py and nexuus-bot's
+   * src/shared/{canonical-json,loopback}.ts.
+   */
   it('maps a golden merged graph sampled from both real repositories', () => {
     const fixture = join(import.meta.dirname, '__fixtures__', 'golden-merged.json')
     const mapped = mapRawGraph(parseRawGraph(JSON.parse(readFileSync(fixture, 'utf8')), fixture), {
