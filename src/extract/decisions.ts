@@ -14,6 +14,12 @@ export interface DecisionsInput {
   sourceExportDir?: string
   /** Live target repository, read only through git plumbing for commit ids. */
   repoDir?: string
+  /**
+   * Live source repository, read only through git plumbing. A cited commit is
+   * resolved against the target first, then here; used with the source export,
+   * which names the files the commit may have touched.
+   */
+  sourceRepoDir?: string
 }
 
 /** One input the parser could not use, with the file (and line) it came from. */
@@ -102,7 +108,7 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
     summary.decisionsLogNodes = logNodes.length
     summary.documentedInEdges += logNodes.length
     const commits = dedupeById(
-      commitEdges(logNodes, input.repoDir, targetTree.files, issues, summary),
+      commitEdges(logNodes, commitRepos(input, targetTree, sourceTree), issues, summary),
     )
     edges.push(...commits)
     summary.commitEdges = commits.length
@@ -205,6 +211,39 @@ function gitOutput(repoDir: string, args: readonly string[]): string | null {
   }
 }
 
+interface CommitRepo {
+  dir: string
+  repo: 'nexuus-bot' | 'agent-desk'
+  files: readonly string[]
+}
+
+/** The live repositories a cited commit may belong to, target first. */
+function commitRepos(
+  input: DecisionsInput,
+  targetTree: ExportTree,
+  sourceTree: ExportTree | null,
+): CommitRepo[] {
+  const repos: CommitRepo[] = []
+  if (input.repoDir !== undefined) {
+    repos.push({ dir: input.repoDir, repo: 'nexuus-bot', files: targetTree.files })
+  }
+  if (input.sourceRepoDir !== undefined && sourceTree !== null) {
+    repos.push({ dir: input.sourceRepoDir, repo: 'agent-desk', files: sourceTree.files })
+  }
+  return repos
+}
+
+function resolveCommit(
+  ref: string,
+  repos: readonly CommitRepo[],
+): { sha: string; repo: CommitRepo } | null {
+  for (const repo of repos) {
+    const resolved = gitOutput(repo.dir, ['rev-parse', '--verify', `${ref}^{commit}`])
+    if (resolved !== null) return { sha: resolved.trim(), repo }
+  }
+  return null
+}
+
 /**
  * `decided_by` from each file a decision's cited commits touched to that
  * decision. Commit ids are resolved and expanded through git plumbing; a file
@@ -212,29 +251,33 @@ function gitOutput(repoDir: string, args: readonly string[]): string | null {
  */
 function commitEdges(
   decisions: readonly Node[],
-  repoDir: string | undefined,
-  exportFiles: readonly string[],
+  repos: readonly CommitRepo[],
   issues: DecisionsIssue[],
   summary: DecisionsSummary,
 ): Edge[] {
-  if (repoDir === undefined) return []
-  const known = new Set(exportFiles)
-  const perFile = new Map<string, { decision: Node; commits: string[] }>()
+  if (repos.length === 0) return []
+  const perFile = new Map<string, { decision: Node; repo: string; commits: string[] }>()
   for (const decision of decisions) {
     const refs = decision.props.commits
     if (!Array.isArray(refs)) continue
     for (const ref of refs) {
       if (typeof ref !== 'string') continue
-      const resolved = gitOutput(repoDir, ['rev-parse', '--verify', `${ref}^{commit}`])
+      const resolved = resolveCommit(ref, repos)
       if (resolved === null) {
+        issues.push({
+          path: DECISIONS_DOC,
+          line: decision.line ?? 1,
+          message: `Unresolved commit id: ${ref}`,
+        })
         summary.unresolvedCommits += 1
         continue
       }
-      const sha = resolved.trim()
+      const sha = resolved.sha
+      const known = new Set(resolved.repo.files)
       summary.resolvedCommits += 1
       // A merge shows the change it brought in, against its first parent
       // only: `-m --first-parent` would return the union of both parents.
-      const listing = gitOutput(repoDir, [
+      const listing = gitOutput(resolved.repo.dir, [
         'diff-tree',
         '--no-commit-id',
         '--name-only',
@@ -257,16 +300,17 @@ function commitEdges(
         }
         const key = `${path}\u0000${decision.id}`
         const entry = perFile.get(key)
-        if (entry === undefined) perFile.set(key, { decision, commits: [sha] })
-        else if (!entry.commits.includes(sha)) entry.commits.push(sha)
+        if (entry === undefined) {
+          perFile.set(key, { decision, repo: resolved.repo.repo, commits: [sha] })
+        } else if (!entry.commits.includes(sha)) entry.commits.push(sha)
       }
     }
   }
-  return [...perFile.entries()].map(([key, { decision, commits }]) => {
+  return [...perFile.entries()].map(([key, { decision, repo, commits }]) => {
     const file = key.split('\u0000')[0] ?? ''
     return {
-      id: `decided_by|nexuus-bot:File/${file}|${decision.id}`,
-      source: `nexuus-bot:File/${file}`,
+      id: `decided_by|${repo}:File/${file}|${decision.id}`,
+      source: `${repo}:File/${file}`,
       target: decision.id,
       relation: 'decided_by',
       props: { citation: `${DECISIONS_DOC}:${decision.line ?? 1}`, commits },

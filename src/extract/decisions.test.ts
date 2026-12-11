@@ -863,24 +863,67 @@ describe('extractDecisions', () => {
     expect(result.nodes.some((node) => node.id === 'shared:Decision/D1')).toBe(true)
   })
 
-  it('counts a commit id git cannot resolve without recording an issue', () => {
+  it('records a commit id that neither repository can resolve as an issue', () => {
     const { repoDir } = commitRepo('src/main/plugins/render.ts')
     const exportDir = copyGoldenExport()
-    writeFileSync(
-      join(exportDir, 'docs/engagement/decisions.md'),
-      [
-        '| # | Date | Decision | Why |',
-        '|---|---|---|---|',
-        '| D9 | 2026-12-08 | Fixed in deadbee. | why |',
-        '',
-      ].join('\n'),
-    )
+    writeDecisionsLog(exportDir, ['| D9 | 2026-12-08 | Fixed in deadbee. | why |'])
 
     const result = extractDecisions({ exportDir, repoDir, commit: PIN })
 
     expect(result.summary.unresolvedCommits).toBe(1)
-    expect(result.issues.filter((issue) => issue.message.includes('deadbee'))).toEqual([])
+    expect(result.issues).toContainEqual({
+      path: 'docs/engagement/decisions.md',
+      line: 3,
+      message: 'Unresolved commit id: deadbee',
+    })
     expect(result.edges.some((edge) => edge.relation === 'decided_by')).toBe(false)
+  })
+
+  it('resolves a cited commit in the source repository when the target lacks it', () => {
+    const target = commitRepo('src/main/plugins/render.ts')
+    const source = commitRepo('frontend/src/face/sheet.tsx')
+    const exportDir = copyGoldenExport()
+    writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${source.sha}. | why |`])
+
+    const result = extractDecisions({
+      exportDir,
+      repoDir: target.repoDir,
+      sourceRepoDir: source.repoDir,
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(result.edges).toContainEqual({
+      id: 'decided_by|agent-desk:File/frontend/src/face/sheet.tsx|shared:Decision/D9',
+      source: 'agent-desk:File/frontend/src/face/sheet.tsx',
+      target: 'shared:Decision/D9',
+      relation: 'decided_by',
+      props: { citation: 'docs/engagement/decisions.md:3', commits: [source.sha] },
+      provenance: 'parsed',
+    })
+    expect(result.summary.resolvedCommits).toBe(1)
+  })
+
+  it('prefers the target repository when a commit is in both', () => {
+    const target = commitRepo('src/main/plugins/render.ts')
+    const sourceDir = tempDir()
+    git(sourceDir, 'clone', '-q', target.repoDir, '.')
+    const exportDir = copyGoldenExport()
+    writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${target.sha}. | why |`])
+
+    const result = extractDecisions({
+      exportDir,
+      repoDir: target.repoDir,
+      sourceRepoDir: sourceDir,
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges
+        .filter((edge) => edge.target === 'shared:Decision/D9')
+        .map((edge) => edge.source),
+    ).toEqual(['nexuus-bot:File/src/main/plugins/render.ts'])
   })
 
   it('parses a decisions row whose cells contain escaped pipes', () => {
