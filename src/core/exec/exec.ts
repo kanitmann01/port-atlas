@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 /** Thrown when a tool is not on the PATH; callers turn it into a fixable error. */
 export class ExecutableNotFoundError extends Error {
@@ -78,6 +79,8 @@ export function resolveExecutable(name: string, options: ResolveOptions = {}): s
 export interface RunOptions {
   cwd?: string | undefined
   env?: NodeJS.ProcessEnv | undefined
+  /** Abort when stdout and stderr together exceed this many characters. */
+  maxOutputBytes?: number | undefined
 }
 
 export interface RunResult {
@@ -92,10 +95,17 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
  * Quote one argument for cmd.exe. Windows `.cmd` and `.bat` stubs can only run
  * through the command interpreter; plain executables are spawned directly.
  */
+/**
+ * Quote one argument for a cmd.exe command line, following qntm.org/cmd:
+ * backslashes before a quote and at the end of the value are doubled for the
+ * target's own parser, then the value is quoted. Inside the quotes cmd.exe
+ * treats &, ^, |, <, > and parentheses literally. `%NAME%` is expanded even
+ * inside quotes and cannot be escaped on a command line; that is a cmd.exe
+ * limit no quoting can avoid.
+ */
 function quoteForCmd(value: string): string {
-  if (value === '') return '""'
-  if (!/[\s"&|<>^()]/.test(value)) return value
-  return `"${value.replace(/"/g, '""')}"`
+  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
+  return `"${escaped}"`
 }
 
 /**
@@ -116,8 +126,10 @@ export function runCommand(
 
   const isCmdShim = platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
   const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
+  // /s /c strips the first and last quote of the line, so the whole line is
+  // wrapped once more around the individually quoted executable and arguments.
   const commandArgs = isCmdShim
-    ? ['/d', '/s', '/c', [executable, ...args].map(quoteForCmd).join(' ')]
+    ? ['/d', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
     : [...args]
 
   return new Promise((resolve, reject) => {
@@ -127,25 +139,55 @@ export function runCommand(
       windowsVerbatimArguments: isCmdShim,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES
     let stdout = ''
     let stderr = ''
-    let overflow = false
+    let settled = false
+    /** Stop the child once, then answer with the error. */
+    const fail = (error: Error): void => {
+      if (settled) return
+      settled = true
+      child.kill()
+      reject(error)
+    }
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
+      if (settled) return
       stdout += chunk
-      if (stdout.length > MAX_OUTPUT_BYTES) overflow = true
+      if (stdout.length + stderr.length > limit) {
+        fail(
+          new AtlasError({
+            code: ATLAS_CODES.outputLimit,
+            message: `The output of ${name} exceeded ${limit} characters`,
+            why: 'The tool kept printing, so it was stopped',
+            fix: 'Run the tool by hand to see what it is printing',
+          }),
+        )
+      }
     })
     child.stderr.on('data', (chunk: string) => {
+      if (settled) return
       stderr += chunk
-      if (stderr.length > MAX_OUTPUT_BYTES) overflow = true
-    })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      if (overflow) {
-        reject(new Error(`Output of ${name} exceeded ${MAX_OUTPUT_BYTES} bytes`))
-        return
+      if (stdout.length + stderr.length > limit) {
+        fail(
+          new AtlasError({
+            code: ATLAS_CODES.outputLimit,
+            message: `The output of ${name} exceeded ${limit} characters`,
+            why: 'The tool kept printing, so it was stopped',
+            fix: 'Run the tool by hand to see what it is printing',
+          }),
+        )
       }
+    })
+    child.on('error', (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
       resolve({ code: code ?? 1, stdout, stderr })
     })
   })

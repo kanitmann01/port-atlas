@@ -1,7 +1,8 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from './exec.ts'
 
 let dir: string
@@ -82,5 +83,73 @@ describe('runCommand', () => {
 
     const failing = await runCommand(process.execPath, ['-e', 'process.exit(3)'])
     expect(failing.code).toBe(3)
+  })
+
+  it('runs a plain executable from a path with spaces', async () => {
+    const spaced = join(dir, 'plain dir with spaces')
+    mkdirSync(spaced)
+    if (process.platform === 'win32') {
+      // Hardlink node itself so the executable path really contains a space;
+      // when the link is not permitted, node's own path is used instead (it
+      // lives under "Program Files" on most Windows installs).
+      let executable = join(spaced, 'node-copy.exe')
+      try {
+        linkSync(process.execPath, executable)
+      } catch {
+        executable = process.execPath
+      }
+      const result = await runCommand(executable, ['-e', 'console.log("spaced")'])
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('spaced')
+    } else {
+      const tool = join(spaced, 'plain-tool')
+      writeFileSync(tool, '#!/bin/sh\necho spaced\n')
+      chmodSync(tool, 0o755)
+      const result = await runCommand(tool, [])
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('spaced')
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')(
+    'quotes a .cmd shim in a path with spaces and keeps its arguments intact',
+    async () => {
+      const spaced = join(dir, 'stub dir with spaces')
+      mkdirSync(spaced)
+      writeFileSync(join(spaced, 'echo-args.cmd'), '@node "%~dp0echo-args.js" %*\r\n')
+      writeFileSync(
+        join(spaced, 'echo-args.js'),
+        'console.log(JSON.stringify(process.argv.slice(2)))',
+      )
+      const args = ['plain', 'with space', 'a&b', 'a^b', 'has "quote"', 'C:\\dir with space\\']
+      const result = await runCommand('echo-args', args, {
+        env: { ...process.env, PATH: `${spaced}${delimiter}${process.env.PATH ?? ''}` },
+      })
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout)).toEqual(args)
+    },
+  )
+
+  it('kills a tool that exceeds the output cap and names it', async () => {
+    const stubDir = join(dir, 'loud-bin')
+    mkdirSync(stubDir)
+    if (process.platform === 'win32') {
+      writeFileSync(join(stubDir, 'loud.cmd'), '@node "%~dp0loud.js"\r\n')
+      writeFileSync(join(stubDir, 'loud.js'), 'console.log("x".repeat(50000))')
+    } else {
+      const tool = join(stubDir, 'loud')
+      writeFileSync(tool, '#!/usr/bin/env node\nconsole.log("x".repeat(50000))\n')
+      chmodSync(tool, 0o755)
+    }
+    const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+    let caught: unknown
+    try {
+      await runCommand('loud', [], { env, maxOutputBytes: 1024 })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    expect((caught as AtlasError).code).toBe(ATLAS_CODES.outputLimit)
+    expect((caught as AtlasError).message).toContain('loud')
   })
 })

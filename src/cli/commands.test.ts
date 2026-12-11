@@ -200,6 +200,23 @@ describe('atlas init', { timeout: 30_000 }, () => {
 })
 
 describe('atlas build', { timeout: 30_000 }, () => {
+  it('builds through a stub whose directory contains spaces', async () => {
+    const s = seam({ spacedPaths: true })
+    await init(s)
+    const payload = await build(s)
+    expect(payload.nodes).toBeGreaterThan(0)
+    const extract = stubCalls(s).find((call) => call.argv[0] === 'extract')
+    expect(extract?.argv).toEqual([
+      'extract',
+      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', head(s.source)),
+      '--code-only',
+      '--no-cluster',
+      '--no-gitignore',
+      '--out',
+      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'),
+    ])
+  })
+
   it('pins HEAD, extracts the exports with the adapter flags, merges and loads the graph', async () => {
     const s = seam()
     await init(s)

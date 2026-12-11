@@ -30,6 +30,8 @@ const GIT_IDENTITY = {
 export interface SeamOptions {
   substrate?: 'graphify' | 'graphify-ts'
   withStub?: boolean
+  /** Put the workspace and the stub directory under paths containing spaces. */
+  spacedPaths?: boolean
 }
 
 export interface Seam {
@@ -187,10 +189,10 @@ function writeStub(stubDir: string, name: 'graphify' | 'graphify-ts'): void {
  */
 export function createSeam(options: SeamOptions = {}): Seam {
   const root = mkdtempSync(join(tmpdir(), 'port-atlas-seam-'))
-  const workspace = join(root, 'workspace')
+  const workspace = join(root, options.spacedPaths ? 'work space' : 'workspace')
   const source = join(root, 'agent-desk')
   const target = join(root, 'nexuus-bot')
-  const stubDir = join(root, 'bin')
+  const stubDir = join(root, options.spacedPaths ? 'bin dir with spaces' : 'bin')
   const callsFile = join(root, 'calls.jsonl')
   mkdirSync(workspace, { recursive: true })
   mkdirSync(stubDir, { recursive: true })
