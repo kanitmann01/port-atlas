@@ -21,6 +21,8 @@ interface Warning {
 }
 
 interface BuildJson {
+  nodes: number
+  edges: number
   warnings: Warning[]
 }
 
@@ -29,6 +31,12 @@ interface StatusJson {
     name: string
     byExtractor: Record<string, { nodes: number; edges: number }>
   }>
+  shared: {
+    nodes: number
+    edges: number
+    byExtractor: Record<string, { nodes: number; edges: number }>
+  }
+  totals: { nodes: number; edges: number }
 }
 
 const seams: Seam[] = []
@@ -83,15 +91,24 @@ describe('the registered decisions extractor', { timeout: 60_000 }, () => {
     const s = seam()
     populate(s)
     await init(s)
-    await build(s)
+    const built = await build(s)
 
     const status = await runInProcess(s, ['status', '--json'])
     expect(status.code, status.stderr).toBe(0)
     const report = parseJson<StatusJson>(status)
     const target = report.repositories.find((repository) => repository.name === 'nexuus-bot')
-    // The two Doc nodes are the only ones in a configured repository; the
-    // Decisions live under shared, which status does not list.
     expect(target?.byExtractor.decisions).toEqual({ nodes: 2, edges: 0 })
+    // 4 log decisions and 5 exception decisions, each with its documented_in edge.
+    expect(report.shared).toEqual({
+      nodes: 9,
+      edges: 9,
+      byExtractor: { decisions: { nodes: 9, edges: 9 } },
+    })
+    // No node vanishes from the total: it is the build's own node count.
+    expect(report.totals).toEqual({ nodes: built.nodes, edges: built.edges })
+
+    const text = await runInProcess(s, ['status'])
+    expect(text.stdout).toMatch(/^shared\s+shared\s+nodes 9/m)
 
     const store = openSeamStore(s)
     try {

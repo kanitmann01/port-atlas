@@ -86,6 +86,12 @@ export interface RepositoryStatus {
   edges: number
 }
 
+export interface SharedStatus {
+  nodes: number
+  edges: number
+  byExtractor: Record<string, { nodes: number; edges: number }>
+}
+
 export interface StatusReport {
   workspace: string
   build: { id: string; builtAt: string; substrate: string; substrateVersion?: string } | null
@@ -93,6 +99,8 @@ export interface StatusReport {
   /** Every node in the current build, whatever repository value it carries. */
   nodes: number
   repositories: RepositoryStatus[]
+  shared: SharedStatus
+  totals: { nodes: number; edges: number }
   job: Job | null
 }
 

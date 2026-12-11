@@ -29,6 +29,13 @@ export interface RepositoryStatus {
   byExtractor: Record<string, RepoCounts>
 }
 
+/** The shared repository value: evidence about both sides of the port. */
+export interface SharedStatus {
+  nodes: number
+  edges: number
+  byExtractor: Record<string, RepoCounts>
+}
+
 export interface StatusReport {
   workspace: string
   build: {
@@ -41,6 +48,24 @@ export interface StatusReport {
   /** Every node in the current build, whatever repository value it carries. */
   nodes: number
   repositories: RepositoryStatus[]
+  shared: SharedStatus
+  /** The whole graph, counted once so every reader counts the same. */
+  totals: { nodes: number; edges: number }
+}
+
+/**
+ * Sum every repository group, shared included, so no node vanishes from a
+ * total. The single place a graph total is counted, for the CLI and the
+ * console's build sentence alike.
+ */
+export function graphTotals(counts: Record<string, RepoCounts>): { nodes: number; edges: number } {
+  let nodes = 0
+  let edges = 0
+  for (const group of Object.values(counts)) {
+    nodes += group.nodes
+    edges += group.edges
+  }
+  return { nodes, edges }
 }
 
 /** The build facts the console and the CLI show, or null when nothing was built. */
@@ -95,12 +120,21 @@ export async function statusReport(
       })
     }
     const buildSummary = statusBuild(build)
+    const sharedCounts = counts.shared ?? { nodes: 0, edges: 0 }
+    const totals = graphTotals(counts)
     return {
       workspace: workspace.root,
       build: buildSummary,
       stale: build === null || repositories.some((repository) => repository.stale),
-      nodes: store !== null && build !== null ? store.stats().nodes.total : 0,
+      // The graph's node total has one source: the shared counting function.
+      nodes: totals.nodes,
       repositories,
+      shared: {
+        nodes: sharedCounts.nodes,
+        edges: sharedCounts.edges,
+        byExtractor: extractorCounts.shared ?? {},
+      },
+      totals,
     }
   } finally {
     store?.close()

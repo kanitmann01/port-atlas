@@ -131,7 +131,11 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
 }
 
-/** One sentence on the current build, from the status facts. */
+/**
+ * One sentence on the current build, from the status facts. The node total is
+ * the server's (it counts every repository group, shared evidence included),
+ * so this sentence and `atlas status` never disagree.
+ */
 export function buildSentence(status: StatusReport): string {
   if (status.build === null) return ''
   const pins = status.repositories
@@ -139,7 +143,9 @@ export function buildSentence(status: StatusReport): string {
     .map((repository) => `${repository.name} at ${repository.pinnedCommit?.slice(0, 7)}`)
   const nodes = status.nodes
   if (pins.length === 0) return `The graph was built at ${status.build.builtAt}.`
-  return `The graph is built from ${pins.join(' and ')} (${exactCount(nodes)} nodes).`
+  const shared = status.shared.nodes
+  const sharedWords = shared === 0 ? '' : `, ${exactCount(shared)} of them shared evidence`
+  return `The graph is built from ${pins.join(' and ')} (${exactCount(nodes)} nodes${sharedWords}).`
 }
 
 /**

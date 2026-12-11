@@ -305,10 +305,16 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         )
       }
     }
-    const totalNodes = report.repositories.reduce((sum, repository) => sum + repository.nodes, 0)
-    const totalEdges = report.repositories.reduce((sum, repository) => sum + repository.edges, 0)
     lines.push(
-      `graph      ${totalNodes} nodes, ${totalEdges} edges, ${report.stale ? 'stale' : 'fresh'}`,
+      `${cell('shared', 7)} ${cell('shared', 14)} nodes ${cell(String(report.shared.nodes), 6)} edges ${report.shared.edges}`,
+    )
+    for (const [extractor, counts] of Object.entries(report.shared.byExtractor)) {
+      lines.push(
+        `  ${cell(extractor, 24)} nodes ${cell(String(counts.nodes), 6)} edges ${counts.edges}`,
+      )
+    }
+    lines.push(
+      `graph      ${report.totals.nodes} nodes, ${report.totals.edges} edges, ${report.stale ? 'stale' : 'fresh'}`,
     )
     lines.push(syncText(sync))
     io.stdout(lines.join('\n'))
