@@ -504,7 +504,8 @@ function listTree(root: string): ExportTree {
 }
 
 const PORTED_FROM = /ported from/i
-const BACKTICKED = /`([^`]+)`/g
+// One line only: an odd backtick count must not pair across lines.
+const BACKTICKED = /`([^`\n]+)`/g
 
 interface Comment {
   text: string
@@ -587,6 +588,7 @@ function provenanceCitations(exportDir: string): Citation[] {
       if (!PORTED_FROM.test(comment.text)) continue
       for (const token of comment.text.matchAll(BACKTICKED)) {
         const value = token[1] ?? ''
+        if (/\s/.test(value)) continue
         if (!value.includes('/') && !/\.pyi?$/i.test(value)) continue
         citations.push({
           file,

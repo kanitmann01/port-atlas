@@ -929,6 +929,22 @@ describe('extractDecisions', () => {
     expect(result.summary.unresolvedExceptionItems).toBe(1)
   })
 
+  it('does not pair backticks across lines or accept tokens with whitespace', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter(
+        (edge) => edge.source === 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
+      ),
+    ).toEqual([])
+    expect(result.issues.filter((issue) => issue.path === 'src/main/plugins/odd-backticks.ts'))
+      .toEqual([])
+  })
+
   it('expands a merge commit against its first parent only', () => {
     const repoDir = tempDir()
     git(repoDir, 'init', '-q', '-b', 'main')
