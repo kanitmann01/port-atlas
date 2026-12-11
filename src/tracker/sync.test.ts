@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { type Workspace, workspaceFrom } from '../core/workspace/config.ts'
@@ -124,6 +125,16 @@ function manyRecords(count: number, start: number, updatedBase: string): GithubI
 
 function openStore(workspace: Workspace): TrackerStore {
   return new TrackerStore(join(workspace.cacheDir, 'graph.db'))
+}
+
+/** Damage the stored watermark behind the store's back, as a bad write would. */
+function tamperWatermark(workspace: Workspace, watermark: string): void {
+  const db = new Database(join(workspace.cacheDir, 'graph.db'))
+  try {
+    db.prepare('UPDATE sync_state SET watermark = ?').run(watermark)
+  } finally {
+    db.close()
+  }
 }
 
 function summaryOf(overrides: Partial<SyncSummary> = {}): Partial<SyncSummary> {
@@ -294,6 +305,42 @@ describe('syncTickets', () => {
     expect(endpoint(must(fake.requests[0]))).not.toContain('since=')
     expect(summary.full).toBe(true)
     expect(summary.fetched).toBe(6)
+    expect(summary.watermark).toBe(WATERMARK)
+  })
+
+  it('treats an unparsable watermark as absent and warns once', async () => {
+    const workspace = makeWorkspace()
+    await syncTickets({
+      workspace,
+      client: fakeClient([{ json: RAW_PAGE }]).client,
+      now: () => NOW,
+    })
+    tamperWatermark(workspace, 'yesterday')
+    const fake = fakeClient([{ json: RAW_PAGE }])
+    const summary = await syncTickets({ workspace, client: fake.client, now: () => NOW })
+    expect(endpoint(must(fake.requests[0]))).not.toContain('since=')
+    expect(summary.warnings).toHaveLength(1)
+    expect(must(summary.warnings[0])).toContain('yesterday')
+    expect(summary.watermark).toBe(WATERMARK)
+  })
+
+  it('--full never reads an unparsable watermark', async () => {
+    const workspace = makeWorkspace()
+    await syncTickets({
+      workspace,
+      client: fakeClient([{ json: RAW_PAGE }]).client,
+      now: () => NOW,
+    })
+    tamperWatermark(workspace, 'yesterday')
+    const fake = fakeClient([{ json: RAW_PAGE }])
+    const summary = await syncTickets({
+      workspace,
+      client: fake.client,
+      full: true,
+      now: () => NOW,
+    })
+    expect(summary.warnings).toEqual([])
+    expect(endpoint(must(fake.requests[0]))).not.toContain('since=')
     expect(summary.watermark).toBe(WATERMARK)
   })
 

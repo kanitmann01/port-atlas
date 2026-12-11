@@ -38,6 +38,8 @@ export interface SyncSummary {
   watermark: string | null
   /** A conditional request answered 304, so nothing was read. */
   shortCircuited: boolean
+  /** Problems that did not stop the sync, such as a damaged stored watermark. */
+  warnings: string[]
   durationMs: number
 }
 
@@ -116,9 +118,10 @@ function laterOf(current: string | null, candidate: string): string {
  * a failure leaves it where it was and the next sync reads the gap again.
  */
 function cacheFailure(error: unknown, store: TrackerStore, repository: string): AtlasError {
-  const state = store.syncState(repository)
+  // The raw watermark, never parsed: a damaged value must not mask the real error.
+  const watermark = store.storedWatermark(repository)
   const kept = store.ticketCounts(repository).total
-  const preserved = `the ticket cache keeps ${kept} ticket${kept === 1 ? '' : 's'}; the watermark stays at ${state?.watermark ?? 'none'}, so the next sync reads the gap again`
+  const preserved = `the ticket cache keeps ${kept} ticket${kept === 1 ? '' : 's'}; the watermark stays at ${watermark ?? 'none'}, so the next sync reads the gap again`
   const base =
     error instanceof AtlasError
       ? error
@@ -219,13 +222,23 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
   const store = openTrackerStore(workspace)
 
   try {
-    const previous = store.syncState(repository)
+    const warnings: string[] = []
+    // --full never reads the stored watermark, valid or not.
+    const previous = full ? null : store.syncState(repository)
+    if (!full && previous !== null && previous.watermark === null) {
+      const raw = store.storedWatermark(repository)
+      if (raw !== null) {
+        warnings.push(
+          `the stored sync watermark ${JSON.stringify(raw)} is not a timestamp, so this sync read from the beginning`,
+        )
+      }
+    }
     const run = await readPages({
       client,
       owner: target.github.owner,
       name: target.github.name,
-      since: full ? undefined : (previous?.watermark ?? undefined),
-      etag: full ? undefined : (previous?.etag ?? undefined),
+      since: previous?.watermark ?? undefined,
+      etag: previous?.etag ?? undefined,
       store,
       repository,
       fetchedAt: at,
@@ -240,6 +253,7 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
       linked: store.linkedCount(repository),
       watermark: run.watermark,
       shortCircuited: run.shortCircuited,
+      warnings,
       durationMs: Date.now() - started,
     }
   } catch (error) {

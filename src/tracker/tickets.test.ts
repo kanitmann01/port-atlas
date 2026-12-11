@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ticketFactsSchema } from '../shared/contracts.ts'
 import { githubIssuesPageSchema, mapGithubIssue } from './gh.ts'
@@ -84,15 +87,17 @@ describe('ticketFactsOf', () => {
 
 describe('TrackerStore', () => {
   const stores: TrackerStore[] = []
+  const roots: string[] = []
 
-  function store(): TrackerStore {
-    const created = new TrackerStore(':memory:')
+  function store(path = ':memory:'): TrackerStore {
+    const created = new TrackerStore(path)
     stores.push(created)
     return created
   }
 
   afterEach(() => {
     while (stores.length > 0) stores.pop()?.close()
+    while (roots.length > 0) rmSync(must(roots.pop()), { recursive: true, force: true })
   })
 
   const page = githubIssuesPageSchema
@@ -174,5 +179,31 @@ describe('TrackerStore', () => {
       etag: null,
     })
     expect(s.syncState('acme/other')).toBeNull()
+  })
+
+  it('reads an unparsable watermark as absent and keeps the raw text', () => {
+    const root = mkdtempSync(join(tmpdir(), 'port-atlas-watermark-'))
+    roots.push(root)
+    const path = join(root, 'graph.db')
+    const s = store(path)
+    s.saveSyncState({
+      repository: REPO,
+      watermark: '2026-12-10T23:24:41Z',
+      lastSyncAt: '2026-12-11T08:00:00Z',
+      etag: null,
+    })
+    const raw = new Database(path)
+    try {
+      raw.prepare("UPDATE sync_state SET watermark = 'yesterday', last_sync_at = 'soon'").run()
+    } finally {
+      raw.close()
+    }
+    expect(s.syncState(REPO)).toEqual({
+      repository: REPO,
+      watermark: null,
+      lastSyncAt: null,
+      etag: null,
+    })
+    expect(s.storedWatermark(REPO)).toBe('yesterday')
   })
 })

@@ -114,6 +114,13 @@ interface TicketRow {
   fetched_at: string
 }
 
+const ISO_DATE = z.iso.datetime({ offset: true })
+
+/** A stored timestamp, or null when it is missing or unreadable. */
+function isoOrNull(value: string | null): string | null {
+  return value !== null && ISO_DATE.safeParse(value).success ? value : null
+}
+
 function rowToRecord(row: TicketRow): TicketRecord {
   return ticketRecordSchema.parse({
     number: row.number,
@@ -155,6 +162,11 @@ export class TrackerStore {
     this.db.close()
   }
 
+  /**
+   * The stored sync state, read leniently: a value that is not a timestamp
+   * counts as absent instead of throwing, so a damaged row never fails a
+   * command and the next sync simply re-reads from the beginning.
+   */
   syncState(repository: string): SyncState | null {
     const row = this.db
       .prepare(
@@ -169,12 +181,20 @@ export class TrackerStore {
         }
       | undefined
     if (row === undefined) return null
-    return syncStateSchema.parse({
+    return {
       repository: row.repository,
-      watermark: row.watermark,
-      lastSyncAt: row.last_sync_at,
+      watermark: isoOrNull(row.watermark),
+      lastSyncAt: isoOrNull(row.last_sync_at),
       etag: row.etag,
-    })
+    }
+  }
+
+  /** The stored watermark exactly as written, valid or not, for warnings and preserved notes. */
+  storedWatermark(repository: string): string | null {
+    const row = this.db
+      .prepare('SELECT watermark FROM sync_state WHERE repository = ?')
+      .get(repository) as { watermark: string | null } | undefined
+    return row?.watermark ?? null
   }
 
   saveSyncState(state: SyncState): void {

@@ -304,6 +304,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       `took       ${summary.durationMs} ms`,
     ]
     io.stdout(lines.join('\n'))
+    for (const warning of summary.warnings) io.stderr(`warning    ${warning}`)
   }
   return EXIT_OK
 }
