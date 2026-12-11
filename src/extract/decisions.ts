@@ -58,6 +58,7 @@ interface DecisionsSummary extends Record<string, number> {
   resolvedCommits: number
   unresolvedCommits: number
   missingCommitFiles: number
+  failedCommitListings: number
   unresolvedExceptionItems: number
   invalidFileIds: number
   issues: number
@@ -79,6 +80,7 @@ function emptySummary(): DecisionsSummary {
     resolvedCommits: 0,
     unresolvedCommits: 0,
     missingCommitFiles: 0,
+    failedCommitListings: 0,
     unresolvedExceptionItems: 0,
     invalidFileIds: 0,
     issues: 0,
@@ -292,7 +294,15 @@ function commitEdges(
         '-z',
         sha,
       ])
-      if (listing === null) continue
+      if (listing === null) {
+        issues.push({
+          path: DECISIONS_DOC,
+          line: decision.line ?? 1,
+          message: `Could not list the files of commit ${sha}`,
+        })
+        summary.failedCommitListings += 1
+        continue
+      }
       for (const path of listing.split('\0').filter(Boolean)) {
         if (!known.has(path)) {
           issues.push({

@@ -1177,6 +1177,26 @@ describe('extractDecisions', () => {
     ])
   })
 
+  it('records a diff-tree failure after a resolved commit as an issue', () => {
+    const { repoDir, sha } = commitRepo('src/main/plugins/render.ts')
+    // Remove the commit's tree object: the commit still resolves, listing fails.
+    const tree = git(repoDir, 'cat-file', '-p', sha)
+      .split('\n')[0]
+      ?.split(' ')[1] ?? ''
+    rmSync(join(repoDir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)))
+    const exportDir = copyGoldenExport()
+    writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${sha}. | why |`])
+
+    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+
+    expect(result.issues).toContainEqual({
+      path: 'docs/engagement/decisions.md',
+      line: 3,
+      message: `Could not list the files of commit ${sha}`,
+    })
+    expect(result.summary.failedCommitListings).toBe(1)
+  })
+
   it('expands a merge commit against its first parent only', () => {
     const repoDir = tempDir()
     git(repoDir, 'init', '-q', '-b', 'main')
