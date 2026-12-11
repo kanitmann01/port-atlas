@@ -330,10 +330,10 @@ describe('runCommand', () => {
       writeFileSync(join(stubDir, 'sleepy.cmd'), '@node "%~dp0sleeper.js"\r\n')
       const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
 
-      await expect(runCommand('sleepy', [], { env, timeoutMs: 700 })).rejects.toMatchObject({
-        code: ATLAS_CODES.toolTimeout,
-      })
-
+      // Start the run, wait until the grandchild has really started (it writes
+      // its pid first), and only then judge the timeout: a loaded machine must
+      // not fail because the child was slow to start.
+      const running = runCommand('sleepy', [], { env, timeoutMs: 5000 })
       const pid = await waitFor(() => {
         try {
           const value = Number(readFileSync(pidFile, 'utf8'))
@@ -343,6 +343,8 @@ describe('runCommand', () => {
         }
       })
       leftoverPid = pid
+
+      await expect(running).rejects.toMatchObject({ code: ATLAS_CODES.toolTimeout })
       await waitFor(() => {
         try {
           process.kill(pid, 0)
