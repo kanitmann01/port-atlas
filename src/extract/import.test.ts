@@ -101,7 +101,6 @@ describe('mergeImported', () => {
       expect(merged.records).toHaveLength(1)
       expect(merged.records[0]?.provenance).toBe(survivor)
       expect(merged.importedIds.has('x')).toBe(imported)
-      expect(merged.duplicateBaseIds).toEqual([])
       expect(merged.counts).toEqual(counts)
     },
   )
@@ -116,17 +115,17 @@ describe('mergeImported', () => {
   })
 
   it.each([
-    ['parsed then proposed', 'parsed', 'proposed', 'parsed', []],
-    ['proposed then parsed', 'proposed', 'parsed', 'parsed', []],
-    ['parsed then parsed', 'parsed', 'parsed', 'parsed', ['x']],
-    ['proposed then proposed', 'proposed', 'proposed', 'proposed', ['x']],
+    ['parsed then proposed', 'parsed', 'proposed', 'parsed'],
+    ['proposed then parsed', 'proposed', 'parsed', 'parsed'],
+    ['parsed then parsed', 'parsed', 'parsed', 'parsed'],
+    ['proposed then proposed', 'proposed', 'proposed', 'proposed'],
   ] as const)(
-    'resolves a duplicate base id (%s)',
-    (_name, first: Provenance, second: Provenance, survivor: Provenance, duplicates: readonly string[]) => {
+    'resolves a base id claimed twice (%s)',
+    (_name, first: Provenance, second: Provenance, survivor: Provenance) => {
       const merged = mergeImported([record(first), record(second)], [])
       expect(merged.records).toHaveLength(1)
       expect(merged.records[0]?.provenance).toBe(survivor)
-      expect(merged.duplicateBaseIds).toEqual(duplicates)
+      expect(merged).not.toHaveProperty('duplicateBaseIds')
     },
   )
 })

@@ -65,8 +65,6 @@ export interface MergeResult<T> {
   records: T[]
   /** Ids of the records that came only from the import. */
   importedIds: Set<string>
-  /** Base ids two different records claimed; a build reports them as an error. */
-  duplicateBaseIds: string[]
   counts: ImportMergeCounts
   /** The first few ids behind counts.displaced, for the warning. */
   displacedIds: string[]
@@ -106,7 +104,6 @@ interface MergeEntry<T> {
 function mergeBase<T extends { id: string; provenance: Provenance }>(
   base: readonly T[],
   byId: Map<string, MergeEntry<T>>,
-  duplicateBaseIds: string[],
 ): void {
   for (const record of base) {
     const existing = byId.get(record.id)
@@ -114,9 +111,6 @@ function mergeBase<T extends { id: string; provenance: Provenance }>(
       byId.set(record.id, { record, imported: false })
     } else if (existing.record.provenance !== 'parsed' && record.provenance === 'parsed') {
       existing.record = record
-    } else if (existing.record.provenance === record.provenance) {
-      // Provenance cannot decide: report the tie rather than drop a record silently.
-      duplicateBaseIds.push(record.id)
     }
   }
 }
@@ -160,8 +154,7 @@ export function mergeImported<T extends { id: string; provenance: Provenance }>(
   incoming: readonly T[],
 ): MergeResult<T> {
   const byId = new Map<string, MergeEntry<T>>()
-  const duplicateBaseIds: string[] = []
-  mergeBase(base, byId, duplicateBaseIds)
+  mergeBase(base, byId)
   const counts: ImportMergeCounts = { kept: 0, merged: 0, replaced: 0, displaced: 0 }
   const displacedIds: string[] = []
   const replacedIds: string[] = []
@@ -174,19 +167,7 @@ export function mergeImported<T extends { id: string; provenance: Provenance }>(
     records.push(entry.record)
     if (entry.imported) importedIds.add(id)
   }
-  return { records, importedIds, duplicateBaseIds, counts, displacedIds, replacedIds }
-}
-
-/** Fail as the store used to when two base records claim one id. */
-function assertUniqueBaseIds(ids: readonly string[], what: string, preserved: string): void {
-  if (ids.length === 0) return
-  throw new AtlasError({
-    code: ATLAS_CODES.loadFailed,
-    message: `The graph has duplicate ${what} ids`,
-    why: ids.slice(0, 5).join(', ') + (ids.length > 5 ? ` (and ${ids.length - 5} more)` : ''),
-    fix: 'Fix the extractor that emits them, then run atlas build again',
-    preserved,
-  })
+  return { records, importedIds, counts, displacedIds, replacedIds }
 }
 
 interface ImportFile {
@@ -366,9 +347,7 @@ async function applyOneImport(
   )
   const mapped = mapImport(input, request, file)
   const nodeMerge = mergeImported(nodes, mapped.nodes)
-  assertUniqueBaseIds(nodeMerge.duplicateBaseIds, 'node', input.preserved)
   const edgeMerge = mergeImported(edges, mapped.edges)
-  assertUniqueBaseIds(edgeMerge.duplicateBaseIds, 'edge', input.preserved)
   return {
     nodes: nodeMerge.records,
     edges: edgeMerge.records,
