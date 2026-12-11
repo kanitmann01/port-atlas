@@ -278,8 +278,11 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   try {
     store = openWorkspaceStore(workspace)
     const preserved = preservedBuildText(store.currentBuild())
+    // Reading, mapping and merging an import is a counted step of its own; a
+    // build without one keeps the six steps and their numbers.
+    const progressTotal = BUILD_PROGRESS_TOTAL + (importRequests.length > 0 ? 1 : 0)
     const report = (phase: string, done: number): void => {
-      options.onProgress?.({ phase, done, total: BUILD_PROGRESS_TOTAL })
+      options.onProgress?.({ phase, done, total: progressTotal })
     }
     if (importRequests.length > 0 && adapter.name !== 'graphify') {
       throw new AtlasError({
@@ -473,6 +476,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
 
     // The import adds to the code-only extraction; a parsed fact that both
     // sides produce stays one code-only record.
+    if (importRequests.length > 0) report('Importing the graph', BUILD_PROGRESS_TOTAL - 1)
     const importOutcome = await applyImports({
       requests: importRequests,
       workspace,
@@ -483,6 +487,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       baseNodes: [...mapped.nodes, ...extractorNodes],
       baseEdges: [...mapped.edges, ...keptEdges],
     })
+    if (importRequests.length > 0) report('Importing the graph', BUILD_PROGRESS_TOTAL)
     const mergedNodes = importOutcome.nodes
     const mergedEdges = importOutcome.edges
     const importedNodeIds = importOutcome.importedNodeIds
@@ -526,7 +531,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
     try {
-      report('Loading the graph', BUILD_PROGRESS_TOTAL - 1)
+      report('Loading the graph', progressTotal - 1)
       // Substrate, extractor and import output load together, through the
       // same contract and endpoint integrity checks.
       store.writeGraph(build.id, mergedNodes, mergedEdges, {
@@ -534,7 +539,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         importedEdgeIds,
       })
       store.setCurrentBuild(build.id)
-      report('Loading the graph', BUILD_PROGRESS_TOTAL)
+      report('Loading the graph', progressTotal)
     } catch (error) {
       store.deleteBuild(build.id)
       // Only a dangling edge the import wrote gets the import's code; a base

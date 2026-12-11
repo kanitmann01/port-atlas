@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { CACHE_DIR, CONFIG_FILE, REGISTRY_DIR } from '../core/workspace/config.ts'
+import { CACHE_DIR, CONFIG_FILE, loadWorkspace, REGISTRY_DIR } from '../core/workspace/config.ts'
+import { buildGraph } from '../extract/build.ts'
 import {
   createSeam,
   git,
@@ -932,6 +933,23 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     expect(afterText.stdout).not.toContain('imported')
   })
 
+  it('counts the import as a progress step', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const workspace = loadWorkspace(s.workspace)
+    const events: Array<{ phase: string; done: number; total: number }> = []
+    await buildGraph({
+      workspace,
+      imports: [{ repository: 'agent-desk', path: relative, commit: head(s.source) }],
+      onProgress: (event) => events.push(event),
+      env: s.env,
+    })
+    expect(events.every((event) => event.total === 7)).toBe(true)
+    expect(events).toContainEqual({ phase: 'Importing the graph', done: 6, total: 7 })
+    expect(events.at(-1)).toEqual({ phase: 'Loading the graph', done: 7, total: 7 })
+  })
+
   it('keeps the code-only record when both sides produce it', async () => {
     const s = seam()
     await init(s)
@@ -1160,7 +1178,11 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     writeFileSync(
       join(s.root, 'foreign.json'),
       JSON.stringify({
-        nodes: [{ id: 'nexuus-bot::x', repo: 'nexuus-bot', label: 'x' }],
+        nodes: Array.from({ length: 12 }, (_, index) => ({
+          id: `nexuus-bot::n${index}`,
+          repo: 'nexuus-bot',
+          label: `n${index}`,
+        })),
         links: [],
       }),
     )
@@ -1179,7 +1201,8 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     expect(payload.error.code).toBe('ATLAS_IMPORT_INVALID')
     expect(payload.error.message).toContain('agent-desk')
     expect(payload.error.message).toContain('nexuus-bot')
-    expect(payload.error.why).toContain('nexuus-bot::x')
+    expect(payload.error.why).toContain('nexuus-bot::n0')
+    expect(payload.error.why).toContain('and 9 more')
     expect(payload.error.preserved).toContain('nothing: there was no previous build')
   })
 
