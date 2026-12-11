@@ -4,7 +4,13 @@ import { describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { nodeSchema } from '../../shared/contracts.ts'
 import { parseNodeId } from '../../shared/ids.ts'
-import { mapRawGraph, parseRawGraph, type RawGraph, sanitizeRelation } from './map.ts'
+import {
+  importProvenance,
+  mapRawGraph,
+  parseRawGraph,
+  type RawGraph,
+  sanitizeRelation,
+} from './map.ts'
 
 const REPOS = ['agent-desk', 'nexuus-bot']
 
@@ -45,6 +51,43 @@ describe('sanitizeRelation', () => {
     ['--', 'references'],
   ])('turns %s into %s', (input, expected) => {
     expect(sanitizeRelation(input)).toBe(expected)
+  })
+})
+
+describe('importProvenance', () => {
+  // The rule from the graphify docs and the real graphify-out/graph.json: the
+  // AST pass stamps `_origin: "ast"` on every record it reads from code, and
+  // edges carry a documented confidence of EXTRACTED, INFERRED or AMBIGUOUS.
+  it.each([
+    ['a node the AST pass produced', { _origin: 'ast', label: 'login()' }, 'node', 'parsed'],
+    ['a node with no origin', { label: 'some idea' }, 'node', 'proposed'],
+    ['a node a model wrote', { _origin: 'llm', label: 'summary' }, 'node', 'proposed'],
+    [
+      'a rationale the AST pass read from a docstring',
+      { _origin: 'ast', file_type: 'rationale' },
+      'node',
+      'parsed',
+    ],
+    ['a concept a model extracted', { file_type: 'concept' }, 'node', 'proposed'],
+    [
+      'an extracted edge from the AST pass',
+      { _origin: 'ast', confidence: 'EXTRACTED' },
+      'edge',
+      'parsed',
+    ],
+    ['an inferred edge', { _origin: 'ast', confidence: 'INFERRED' }, 'edge', 'proposed'],
+    ['an ambiguous edge', { _origin: 'ast', confidence: 'AMBIGUOUS' }, 'edge', 'proposed'],
+    [
+      'an inferred edge in lower case',
+      { _origin: 'ast', confidence: 'inferred' },
+      'edge',
+      'proposed',
+    ],
+    ['an edge from the AST pass with no confidence', { _origin: 'ast' }, 'edge', 'parsed'],
+    ['an extracted edge with no origin', { confidence: 'EXTRACTED' }, 'edge', 'proposed'],
+    ['an edge with no attributes at all', {}, 'edge', 'proposed'],
+  ])('reads %s as %s', (_name, record, recordType, expected) => {
+    expect(importProvenance(record, recordType)).toBe(expected)
   })
 })
 
