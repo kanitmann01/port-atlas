@@ -162,16 +162,15 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
       process.platform === 'win32'
         ? ['PROMPT', 'HOMEDRIVE', 'HOMEPATH', 'USERDOMAIN', 'LOGONSERVER', 'USERNAME']
         : ['PWD']
-    const allowed = new Set(
-      [
-        ...SWARM_ENV_ALLOWLIST,
-        'OPENCODE_CONFIG_CONTENT',
-        'OPENCODE_CONFIG_PROJECT_DISABLE',
-        ...shellInjected,
-      ].map((name) => name.toLowerCase()),
+    const runnerPassed = new Set(
+      [...SWARM_ENV_ALLOWLIST, 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_PROJECT_DISABLE'].map(
+        (name) => name.toLowerCase(),
+      ),
     )
     const inherited = Object.keys(call?.env ?? {}).filter(
-      (name) => !allowed.has(name.toLowerCase()),
+      (name) =>
+        !runnerPassed.has(name.toLowerCase()) &&
+        !shellInjected.some((injected) => injected.toLowerCase() === name.toLowerCase()),
     )
     expect(inherited).toEqual([])
     // The two variables only the parent had are gone, so nothing leaked through.
@@ -180,7 +179,7 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     // Only the environment the runner passed is checked for paths: the shim's
     // shell may set PWD (POSIX) to the run folder, which sits under the workspace.
     const passed = Object.fromEntries(
-      Object.entries(call?.env ?? {}).filter(([name]) => allowed.has(name.toLowerCase())),
+      Object.entries(call?.env ?? {}).filter(([name]) => runnerPassed.has(name.toLowerCase())),
     )
     const seen = JSON.stringify({ argv: call?.argv, env: passed })
     for (const path of [workspace, source, target]) expect(seen).not.toContain(path)
