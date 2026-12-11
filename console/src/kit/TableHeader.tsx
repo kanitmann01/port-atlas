@@ -3,6 +3,8 @@ export interface TableColumn {
   label: string
   /** The first column usually grows; the rest keep the fixed row width. */
   grow?: boolean
+  /** For a fixed column: its width classes. Defaults to the row width, w-24. */
+  width?: string
 }
 
 /**
@@ -17,7 +19,10 @@ export function TableHeader({ columns }: { columns: readonly TableColumn[] }) {
       className="flex items-center gap-3 border-b border-rule px-[var(--cell-x)] pb-1 text-caption tracking-wide text-muted uppercase"
     >
       {columns.map((column) => (
-        <span key={column.key} className={column.grow === true ? 'min-w-0 flex-1' : 'w-24'}>
+        <span
+          key={column.key}
+          className={column.grow === true ? 'min-w-0 flex-1' : (column.width ?? 'w-24')}
+        >
           {column.label}
         </span>
       ))}

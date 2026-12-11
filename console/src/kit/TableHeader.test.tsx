@@ -34,6 +34,15 @@ describe('TableHeader', () => {
     expect(cells[2]?.className).toContain('w-24')
   })
 
+  it('default: a fixed column can name its own width', () => {
+    const { container } = render(
+      <TableHeader columns={[{ key: 'caret', label: '', width: 'w-3 flex-none' }]} />,
+    )
+    const cell = container.firstElementChild?.children[0]
+    expect(cell?.className).toContain('w-3')
+    expect(cell?.className).toContain('flex-none')
+  })
+
   it('density: cell padding comes from var(--cell-x), which every tier sets', () => {
     const { container } = render(<TableHeader columns={COLUMNS} />)
     expect(container.firstElementChild?.className).toContain('px-[var(--cell-x)]')
