@@ -125,7 +125,7 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
       '--include',
       '-H',
       'If-None-Match: etag-1',
-      `repos/${REPO}/issues?state=all&per_page=100&since=2026-12-10T23:24:41Z`,
+      `repos/${REPO}/issues?state=all&per_page=100&since=2026-12-10T23:19:41.000Z`,
     ])
   })
 

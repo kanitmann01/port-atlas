@@ -123,6 +123,44 @@ function manyRecords(count: number, start: number, updatedBase: string): GithubI
   })
 }
 
+/** One record with a chosen number, update time and title. */
+function recordWith(number: number, updatedAt: string, title: string): GithubIssue {
+  return {
+    ...must(RAW_PAGE[0]),
+    number,
+    title,
+    state: 'open',
+    state_reason: null,
+    closed_at: null,
+    pull_request: null,
+    updated_at: updatedAt,
+  }
+}
+
+/** A client double that filters like GitHub: records updated at or after `since`. */
+function sinceFilteringClient(records: GithubIssue[]): FakeClient {
+  const requests: GhRequest[] = []
+  let inFlight = 0
+  let maxInFlight = 0
+  const client: GhClient = {
+    async request(request) {
+      requests.push(request)
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        const since = /[?&]since=([^&]+)/.exec(endpoint(request))?.[1]
+        const selected =
+          since === undefined ? records : records.filter((record) => record.updated_at >= since)
+        return { status: 200, etag: null, body: JSON.stringify(selected) }
+      } finally {
+        inFlight -= 1
+      }
+    },
+  }
+  return { client, requests, maxInFlight: () => maxInFlight }
+}
+
 function openStore(workspace: Workspace): TrackerStore {
   return new TrackerStore(join(workspace.cacheDir, 'graph.db'))
 }
@@ -196,7 +234,7 @@ describe('syncTickets', () => {
     const later = new Date('2026-12-11T09:00:00.000Z')
     const summary = await syncTickets({ workspace, client: second.client, now: () => later })
     expect(endpoint(must(second.requests[0]))).toBe(
-      `repos/kanitmann01/nexuus-bot/issues?state=all&per_page=100&since=${WATERMARK}`,
+      `repos/kanitmann01/nexuus-bot/issues?state=all&per_page=100&since=2026-12-10T23:19:41.000Z`,
     )
     expect(summary.fetched).toBe(1)
     expect(summary.watermark).toBe(WATERMARK)
@@ -306,6 +344,36 @@ describe('syncTickets', () => {
     expect(summary.full).toBe(true)
     expect(summary.fetched).toBe(6)
     expect(summary.watermark).toBe(WATERMARK)
+  })
+
+  it('re-reads five minutes before the watermark so a mid-sync update is not lost', async () => {
+    const workspace = makeWorkspace()
+    await syncTickets({
+      workspace,
+      client: fakeClient([
+        {
+          json: [
+            recordWith(901, '2026-12-10T23:20:00Z', 'before'),
+            recordWith(902, '2026-12-10T23:24:00Z', 'newest'),
+          ],
+        },
+      ]).client,
+      now: () => NOW,
+    })
+    // #901 was updated at 23:21 while the sync was reading, below #902's
+    // updated_at, so a strict watermark would never ask for it again.
+    const fake = sinceFilteringClient([
+      recordWith(901, '2026-12-10T23:21:00Z', 'after the sync'),
+      recordWith(902, '2026-12-10T23:24:00Z', 'newest'),
+    ])
+    await syncTickets({ workspace, client: fake.client, now: () => NOW })
+    expect(endpoint(must(fake.requests[0]))).toContain('since=2026-12-10T23:19:00.000Z')
+    const store = openStore(workspace)
+    try {
+      expect(store.getTicket(REPO, 901)?.title).toBe('after the sync')
+    } finally {
+      store.close()
+    }
   })
 
   it('retries once without the ETag when the tool refuses the argument', async () => {

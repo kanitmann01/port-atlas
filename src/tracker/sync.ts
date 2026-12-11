@@ -116,6 +116,19 @@ function laterOf(current: string | null, candidate: string): string {
 }
 
 /**
+ * How far before the watermark a sync re-reads. A record updated while a
+ * sync is reading can end up below another record's updated_at and never be
+ * fetched again under a strict watermark; the overlap costs a few records per
+ * sync (upserts are idempotent) and closes that gap.
+ */
+export const SYNC_OVERLAP_MS = 5 * 60 * 1000
+
+/** The `since` sent for a watermark: five minutes earlier, so nothing slips between syncs. */
+export function overlapSince(watermark: string): string {
+  return new Date(Date.parse(watermark) - SYNC_OVERLAP_MS).toISOString()
+}
+
+/**
  * Add what the cache still holds to a failure, so every sync error says what
  * was preserved. The watermark only moves at the end of a successful sync, so
  * a failure leaves it where it was and the next sync reads the gap again.
@@ -169,8 +182,10 @@ interface ReadPagesOptions {
  * Read the issues endpoint page after page, strictly one request at a time.
  * Each page is validated before it is stored, so a bad page stores nothing and
  * a failed page keeps the pages already stored and the watermark they imply.
+ * `since` is sent as the watermark minus a short overlap (see overlapSince).
  */
 async function readPages(options: ReadPagesOptions): Promise<PageRun> {
+  const since = options.since === undefined ? undefined : overlapSince(options.since)
   let page = 1
   let requests = 0
   let fetched = 0
@@ -184,7 +199,7 @@ async function readPages(options: ReadPagesOptions): Promise<PageRun> {
       owner: options.owner,
       name: options.name,
       page,
-      ...(options.since === undefined ? {} : { since: options.since }),
+      ...(since === undefined ? {} : { since }),
       ...(page === 1 && options.etag !== undefined ? { etag: options.etag } : {}),
       headers: page === 1,
     }
