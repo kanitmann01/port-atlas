@@ -1,10 +1,10 @@
 import type { ApiError } from '../api/client.ts'
 import type { NodeDetail } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
-import { Icon } from '../kit/Icon.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
-import { NodeFacts } from './NodeFacts.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
+import { NodeFacts } from './NodeFacts.tsx'
 
 /** What the peek is showing: a node id, and its detail or its error. */
 export interface PeekState {

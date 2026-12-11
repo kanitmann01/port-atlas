@@ -1,10 +1,10 @@
 import type { ApiError } from '../api/client.ts'
 import type { NodeDetail } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
-import { Icon } from '../kit/Icon.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
-import { NodeFacts } from '../shell/NodeFacts.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
+import { NodeFacts } from '../shell/NodeFacts.tsx'
 
 /** The node as the page's focus: the peek promoted to a full page. */
 export function NodePage({

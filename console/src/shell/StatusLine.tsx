@@ -1,8 +1,8 @@
 import type { Job } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
+import { Select } from '../kit/Select.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import { PendingDot } from './controls/PendingDot.tsx'
-import { Select } from '../kit/Select.tsx'
 import { DENSITIES, type Density } from './density.ts'
 
 /** A job shows in the tray only after this long, so quick builds stay quiet. */

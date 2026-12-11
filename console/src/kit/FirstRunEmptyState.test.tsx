@@ -65,9 +65,7 @@ describe('FirstRunEmptyState', () => {
     )
     const sentence = screen.getByText(/built from agent-desk/)
     const description = screen.getByText(/overview numbers/)
-    expect(sentence.compareDocumentPosition(description)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    )
+    expect(sentence.compareDocumentPosition(description)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 
   it('default: renders no action at all when the state has none to offer', () => {
