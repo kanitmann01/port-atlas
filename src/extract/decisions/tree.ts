@@ -32,12 +32,15 @@ export function listTree(root: string): ExportTree {
 }
 
 /**
- * Paths are compared with forward slashes, and case-insensitively on Windows,
- * where the file system is. Elsewhere case is significant, as it is on disk.
+ * Paths are compared with forward slashes, and case-insensitively on Windows
+ * and macOS, where the file system is by default. Elsewhere case is
+ * significant, as it is on disk.
  */
 export function canonical(path: string): string {
   const slashed = path.replace(/\\/g, '/')
-  return process.platform === 'win32' ? slashed.toLowerCase() : slashed
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? slashed.toLowerCase()
+    : slashed
 }
 
 export type Resolution =
