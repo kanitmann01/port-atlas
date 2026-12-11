@@ -10,8 +10,6 @@ export const ISSUES_PER_PAGE = 100
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 /** An ISO 8601 UTC timestamp, the only shape a watermark may be sent as. */
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
-/** What may ride in an argv: no double quote, no percent sign, no control character. */
-const SAFE_ARGUMENT = /^[A-Za-z0-9._~+/=:-]+$/
 
 export interface IssuesRequest {
   owner: string
@@ -20,16 +18,20 @@ export interface IssuesRequest {
   page?: number | undefined
   /** Only records updated at or after this time (GitHub's `since` is inclusive). */
   since?: string | undefined
-  /** The first page's ETag, sent as If-None-Match when it can be passed safely. */
+  /** The first page's ETag, sent as If-None-Match. */
   etag?: string | undefined
   /** Ask gh to print the response headers too (the first page, for its ETag). */
   headers?: boolean | undefined
+  /** Include the If-None-Match header; false retries a request the tool refused. */
+  conditional?: boolean | undefined
 }
 
 /** One read of the issues endpoint, as argv for `gh` plus what it asked for. */
 export interface GhRequest {
   args: string[]
   headers: boolean
+  /** The argv carries an If-None-Match header. */
+  conditional: boolean
 }
 
 function requestError(
@@ -75,13 +77,12 @@ export function buildIssuesRequest(request: IssuesRequest): GhRequest {
     parameters.push(`since=${request.since}`)
   }
 
+  const conditional = request.etag !== undefined && request.conditional !== false
   const args = ['api']
   if (request.headers === true) args.push('--include')
-  if (request.etag !== undefined && SAFE_ARGUMENT.test(request.etag)) {
-    args.push('-H', `If-None-Match: ${request.etag}`)
-  }
+  if (conditional) args.push('-H', `If-None-Match: ${request.etag}`)
   args.push(`repos/${owner}/${name}/issues?${parameters.join('&')}`)
-  return { args, headers: request.headers === true }
+  return { args, headers: request.headers === true, conditional }
 }
 
 /**

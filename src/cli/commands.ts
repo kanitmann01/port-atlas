@@ -297,7 +297,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     const lines = [
       `repository ${summary.repository.owner}/${summary.repository.name}${summary.full ? ' (full sync)' : ''}`,
       `requests   ${summary.requests}`,
-      `fetched    ${summary.fetched} records${summary.shortCircuited ? ' (nothing changed: the conditional request answered 304)' : ''}`,
+      `fetched    ${summary.fetched} records${summary.shortCircuited ? ' (nothing changed: the conditional request answered 304)' : ''}${summary.conditionalSkipped ? ' (the ETag was refused by the tool, so the page was read without it)' : ''}`,
       `tickets    open ${tickets.open}, closed ${tickets.closed}, merged ${tickets.merged} (${tickets.total} total)`,
       `linked     ${summary.linked} tickets linked to an item`,
       `watermark  ${summary.watermark ?? 'none'}`,

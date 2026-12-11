@@ -6,6 +6,7 @@ import {
   buildIssuesRequest,
   createGhClient,
   type GhClient,
+  type GhResponse,
   type GithubIssue,
   githubIssuesPageSchema,
   ISSUES_PER_PAGE,
@@ -38,6 +39,8 @@ export interface SyncSummary {
   watermark: string | null
   /** A conditional request answered 304, so nothing was read. */
   shortCircuited: boolean
+  /** The ETag was refused by the tool, so the page was read without it. */
+  conditionalSkipped: boolean
   /** Problems that did not stop the sync, such as a damaged stored watermark. */
   warnings: string[]
   durationMs: number
@@ -147,6 +150,8 @@ interface PageRun {
   watermark: string | null
   etag: string | null
   shortCircuited: boolean
+  /** The conditional header was refused by the tool and the page was read without it. */
+  conditionalSkipped: boolean
 }
 
 interface ReadPagesOptions {
@@ -172,18 +177,36 @@ async function readPages(options: ReadPagesOptions): Promise<PageRun> {
   let watermark: string | null = options.since ?? null
   let etag: string | null = options.etag ?? null
   let shortCircuited = false
+  let conditionalSkipped = false
 
   while (true) {
-    const request = buildIssuesRequest({
+    const base = {
       owner: options.owner,
       name: options.name,
       page,
       ...(options.since === undefined ? {} : { since: options.since }),
       ...(page === 1 && options.etag !== undefined ? { etag: options.etag } : {}),
       headers: page === 1,
-    })
+    }
+    let request = buildIssuesRequest(base)
+    let response: GhResponse
+    try {
+      response = await options.client.request(request)
+    } catch (error) {
+      if (
+        !request.conditional ||
+        !(error instanceof AtlasError) ||
+        error.code !== ATLAS_CODES.toolArgument
+      ) {
+        throw error
+      }
+      // A .cmd tool cannot carry the quoted ETag. The conditional request is
+      // an optimisation, so the page is read once more without the header.
+      conditionalSkipped = true
+      request = buildIssuesRequest({ ...base, conditional: false })
+      response = await options.client.request(request)
+    }
     requests += 1
-    const response = await options.client.request(request)
     if (response.status === 304) {
       shortCircuited = true
       break
@@ -201,7 +224,7 @@ async function readPages(options: ReadPagesOptions): Promise<PageRun> {
     if (records.length < ISSUES_PER_PAGE) break
     page += 1
   }
-  return { requests, fetched, watermark, etag, shortCircuited }
+  return { requests, fetched, watermark, etag, shortCircuited, conditionalSkipped }
 }
 
 /**
@@ -253,6 +276,7 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
       linked: store.linkedCount(repository),
       watermark: run.watermark,
       shortCircuited: run.shortCircuited,
+      conditionalSkipped: run.conditionalSkipped,
       warnings,
       durationMs: Date.now() - started,
     }

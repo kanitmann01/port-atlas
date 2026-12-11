@@ -46,6 +46,7 @@ describe('buildIssuesRequest', () => {
     expect(request).toEqual({
       args: ['api', 'repos/kanitmann01/nexuus-bot/issues?state=all&per_page=100'],
       headers: false,
+      conditional: false,
     })
     expectReadOnly(request)
   })
@@ -67,20 +68,32 @@ describe('buildIssuesRequest', () => {
         'repos/kanitmann01/nexuus-bot/issues?state=all&per_page=100&page=2&since=2026-12-10T23:24:41Z',
       ],
       headers: true,
+      conditional: true,
     })
     expectReadOnly(request)
   })
 
-  it('leaves out a conditional header that the process helper cannot carry', () => {
-    // Real GitHub ETags are weak and quoted (W/"..."). A double quote or a
-    // percent sign cannot be passed to a .cmd tool, and the conditional
-    // request is optional, so it is skipped rather than risking the sync.
-    for (const etag of ['W/"abc123"', 'a%20b', 'a\nb', '']) {
-      const request = buildIssuesRequest({ ...BASE, etag, headers: true })
-      expect(request.args).not.toContain('-H')
-      expect(request.args.some((arg) => arg.startsWith('If-None-Match'))).toBe(false)
-      expectReadOnly(request)
-    }
+  it('passes a weak quoted ETag through as If-None-Match', () => {
+    // Real GitHub ETags look like W/"...". The process helper takes any
+    // character for a real executable, and refuses it only for a .cmd tool,
+    // which the caller handles by retrying without the header.
+    const request = buildIssuesRequest({ ...BASE, etag: 'W/"abc123"', headers: true })
+    expect(request.args).toContain('-H')
+    expect(request.args).toContain('If-None-Match: W/"abc123"')
+    expect(request.conditional).toBe(true)
+    expectReadOnly(request)
+  })
+
+  it('can leave out the conditional header on request', () => {
+    const request = buildIssuesRequest({
+      ...BASE,
+      etag: 'abc123',
+      headers: true,
+      conditional: false,
+    })
+    expect(request.args).not.toContain('-H')
+    expect(request.conditional).toBe(false)
+    expectReadOnly(request)
   })
 
   it.each([

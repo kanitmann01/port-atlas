@@ -129,6 +129,33 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
     ])
   })
 
+  // A .cmd shim cannot carry a double quote; a real gh.exe can. The retry is
+  // only observable where the stub is a cmd shim.
+  it.runIf(process.platform === 'win32')(
+    'retries without a quoted ETag the cmd stub refuses',
+    () => {
+      const s = seam()
+      expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+      const env = {
+        ...s.env,
+        ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),
+        ATLAS_GH_ETAG: 'W/"etag-1"',
+      }
+      expect(runAsProcess(s, ['sync', '--json'], env).code).toBe(0)
+
+      const second = runAsProcess(s, ['sync', '--json'], env)
+      expect(second.code, second.stderr).toBe(0)
+      expect(parseJson<SyncSummary>(second)).toMatchObject({
+        requests: 1,
+        fetched: 6,
+        conditionalSkipped: true,
+      })
+      const calls = stubCalls(s)
+      expect(calls).toHaveLength(2)
+      expect(calls[1]?.argv.some((arg) => arg.startsWith('If-None-Match'))).toBe(false)
+    },
+  )
+
   it('short-circuits an unchanged sync when the conditional request answers 304', () => {
     const s = seam()
     expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)

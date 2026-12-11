@@ -308,6 +308,50 @@ describe('syncTickets', () => {
     expect(summary.watermark).toBe(WATERMARK)
   })
 
+  it('retries once without the ETag when the tool refuses the argument', async () => {
+    const workspace = makeWorkspace()
+    await syncTickets({
+      workspace,
+      client: fakeClient([{ json: RAW_PAGE, etag: 'W/"etag-1"' }]).client,
+      now: () => NOW,
+    })
+    const fake = fakeClient([
+      {
+        error: new AtlasError({
+          code: ATLAS_CODES.toolArgument,
+          message: 'The tool gh could not be run',
+          why: 'The value contains a double quote',
+        }),
+      },
+      { json: RAW_PAGE, etag: 'W/"etag-1"' },
+    ])
+    const summary = await syncTickets({ workspace, client: fake.client, now: () => NOW })
+    expect(fake.requests).toHaveLength(2)
+    expect(must(fake.requests[0]).conditional).toBe(true)
+    expect(must(fake.requests[0]).args).toContain('If-None-Match: W/"etag-1"')
+    expect(must(fake.requests[1]).conditional).toBe(false)
+    expect(must(fake.requests[1]).args).not.toContain('-H')
+    expect(summary.conditionalSkipped).toBe(true)
+    expect(summary.tickets.total).toBe(6)
+  })
+
+  it('does not retry a refusal when the request had no conditional header', async () => {
+    const workspace = makeWorkspace()
+    const fake = fakeClient([
+      {
+        error: new AtlasError({
+          code: ATLAS_CODES.toolArgument,
+          message: 'The tool gh could not be run',
+          why: 'The value contains a double quote',
+        }),
+      },
+    ])
+    await expect(
+      syncTickets({ workspace, client: fake.client, now: () => NOW }),
+    ).rejects.toMatchObject({ code: ATLAS_CODES.toolArgument })
+    expect(fake.requests).toHaveLength(1)
+  })
+
   it('treats an unparsable watermark as absent and warns once', async () => {
     const workspace = makeWorkspace()
     await syncTickets({
