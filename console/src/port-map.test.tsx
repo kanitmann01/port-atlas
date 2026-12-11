@@ -205,6 +205,34 @@ describe('the Port map list', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Port map' })).toBeVisible()
   })
 
+  it('says what each empty screen holds once built, with no disabled action and no schedule', async () => {
+    renderConsole(fixture)
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    const expected: Record<string, { text: string; buttons: number }> = {
+      o: { text: 'The overview shows how far the port has come and what needs you.', buttons: 1 },
+      i: { text: 'The item registry is empty.', buttons: 0 },
+      b: { text: 'Cards appear when port items exist, grouped by their status.', buttons: 0 },
+      f: {
+        text: 'Flows show how a feature is used, step by step across both repositories.',
+        buttons: 1,
+      },
+      c: { text: 'The checklist holds the requirements agents tick with evidence.', buttons: 0 },
+      t: {
+        text: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
+        buttons: 0,
+      },
+      r: { text: 'Proposed mappings appear here for you to accept, edit or reject.', buttons: 1 },
+    }
+    for (const [chord, { text, buttons }] of Object.entries(expected)) {
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: chord })
+      const main = screen.getByRole('main')
+      await waitFor(() => expect(main, chord).toHaveTextContent(text))
+      expect(within(main).queryAllByRole('button'), chord).toHaveLength(buttons)
+      expect(main.textContent ?? '', chord).not.toMatch(/not built|arrives|coming soon|\bsoon\b/i)
+    }
+  })
+
   it('shows an unknown kind in the filters and the peek without console changes', async () => {
     const list = await openMap()
     await screen.findByLabelText('Kind')

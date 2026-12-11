@@ -1,4 +1,3 @@
-import { useId } from 'react'
 import type { Job, StatusReport } from '../api/types.ts'
 import { Button } from '../shell/controls/Button.tsx'
 import { exactCount } from '../shell/counts.ts'
@@ -8,11 +7,9 @@ import { StatePanel } from '../shell/StatePanel.tsx'
 
 export interface EmptyAction {
   label: string
-  kind: 'build' | 'unavailable' | 'navigate'
+  kind: 'build' | 'navigate'
   /** For navigate: where the one action goes. */
   to?: DestinationId
-  /** Why an unavailable action cannot run yet, said plainly. */
-  reason?: string
 }
 
 export interface EmptyConfig {
@@ -23,8 +20,9 @@ export interface EmptyConfig {
 
 /**
  * First-run states, shown only when no graph build exists: what goes there,
- * and exactly one primary action. The three capabilities that do not exist
- * yet render disabled with a reason, never as a dead button.
+ * and exactly one primary action where a real one exists. A screen with
+ * nothing to start today says what will live there instead, in one sentence
+ * and with no dead button.
  */
 export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   overview: {
@@ -34,21 +32,11 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   items: {
     title: 'No port items yet',
-    body: 'Items appear after feature mining, or when you add one by hand.',
-    action: {
-      label: 'Mine features',
-      kind: 'unavailable',
-      reason: 'Feature mining needs the swarm runner, which is not built yet.',
-    },
+    body: 'Items are the features of the port, each with its status and owner. They appear after feature mining, or when you add one by hand.',
   },
   board: {
     title: 'No cards yet',
-    body: 'Cards appear when port items exist, grouped by their status.',
-    action: {
-      label: 'Mine features',
-      kind: 'unavailable',
-      reason: 'Feature mining needs the swarm runner, which is not built yet.',
-    },
+    body: 'Cards show port items grouped by status, so you can see what is moving and what is stuck.',
   },
   map: {
     title: 'No graph yet',
@@ -57,26 +45,16 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   flows: {
     title: 'No flows recorded',
-    body: 'Flows appear when steps link to port items.',
+    body: 'Flows show how a feature is used, step by step across both repositories.',
     action: { label: 'Build the graph', kind: 'build' },
   },
   checklist: {
     title: 'No checklist yet',
     body: 'The checklist holds the requirements agents tick with evidence.',
-    action: {
-      label: 'Add an entry',
-      kind: 'unavailable',
-      reason: 'The checklist store is not built yet.',
-    },
   },
   tickets: {
     title: 'No tickets synced',
-    body: 'Sync GitHub to bring in the issues and pull requests of the target repository.',
-    action: {
-      label: 'Sync GitHub',
-      kind: 'unavailable',
-      reason: 'GitHub sync is not built yet.',
-    },
+    body: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
   },
   review: {
     title: 'Nothing to review',
@@ -98,26 +76,16 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
 export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   overview: {
     title: 'The graph is built',
-    body: 'The overview numbers arrive with the tracker.',
+    body: 'The overview shows how far the port has come and what needs you.',
     action: { label: 'Open the Port map', kind: 'navigate', to: 'map' },
   },
   items: {
     title: 'No port items yet',
-    body: 'The item registry is empty.',
-    action: {
-      label: 'Mine features',
-      kind: 'unavailable',
-      reason: 'Feature mining needs the swarm runner, which is not built yet.',
-    },
+    body: 'The item registry is empty. Items appear after feature mining, or when you add one by hand.',
   },
   board: {
     title: 'No cards yet',
-    body: 'Cards appear when port items exist.',
-    action: {
-      label: 'Mine features',
-      kind: 'unavailable',
-      reason: 'Feature mining needs the swarm runner, which is not built yet.',
-    },
+    body: 'Cards appear when port items exist, grouped by their status.',
   },
   map: {
     title: 'The graph is empty',
@@ -126,30 +94,20 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   flows: {
     title: 'No flows recorded',
-    body: 'Flows arrive with cross-mapping, which is not built yet.',
+    body: 'Flows show how a feature is used, step by step across both repositories.',
     action: { label: 'Open the Port map', kind: 'navigate', to: 'map' },
   },
   checklist: {
     title: 'No checklist entries yet',
     body: 'The checklist holds the requirements agents tick with evidence.',
-    action: {
-      label: 'Add an entry',
-      kind: 'unavailable',
-      reason: 'The checklist store is not built yet.',
-    },
   },
   tickets: {
     title: 'No tickets synced',
-    body: 'Sync brings in the issues and pull requests of the target repository.',
-    action: {
-      label: 'Sync GitHub',
-      kind: 'unavailable',
-      reason: 'GitHub sync is not built yet.',
-    },
+    body: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
   },
   review: {
     title: 'Nothing to review',
-    body: 'Proposed mappings arrive with the swarm, which is not built yet.',
+    body: 'Proposed mappings appear here for you to accept, edit or reject.',
     action: { label: 'Open the Port map', kind: 'navigate', to: 'map' },
   },
   runs: {
@@ -187,7 +145,6 @@ export function FirstRunScreen({
   startBuild(): void
   onNavigate(destination: DestinationId): void
 }) {
-  const reasonId = useId()
   const built = status !== null && status.build !== null
   const config = built ? BUILT_EMPTY[screen] : FIRST_RUN[screen]
   const action = config.action
@@ -210,22 +167,11 @@ export function FirstRunScreen({
         {action.label}
       </Button>
     )
-  } else if (action !== undefined) {
-    primary = (
-      <Button variant="primary" disabled aria-describedby={reasonId}>
-        {action.label}
-      </Button>
-    )
   }
   return (
     <StatePanel title={config.title} actions={primary}>
       {sentence === '' ? null : <p className="max-w-[52ch] text-body-sm text-text-2">{sentence}</p>}
       <p className="max-w-[52ch] text-body-sm text-muted">{config.body}</p>
-      {action?.kind === 'unavailable' ? (
-        <p id={reasonId} className="max-w-[52ch] text-body-sm text-muted">
-          {action.reason}
-        </p>
-      ) : null}
       {job === null || built ? null : (
         <div className="mt-2 grid justify-items-center">
           <JobProgress job={job} onRetry={startBuild} />

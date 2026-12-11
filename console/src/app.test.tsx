@@ -51,35 +51,32 @@ describe('the console shell', () => {
     }
   })
 
-  it('shows one primary action in each first-run state, disabled with a reason when unbuilt', async () => {
+  it('offers one real action where one exists, and a sentence, never a disabled button, where none does', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
-    const cases: Array<{ chord: string; action: string; enabled: boolean }> = [
-      { chord: 'o', action: 'Build the graph', enabled: true },
-      { chord: 'i', action: 'Mine features', enabled: false },
-      { chord: 'b', action: 'Mine features', enabled: false },
-      { chord: 'm', action: 'Build the graph', enabled: true },
-      { chord: 'f', action: 'Build the graph', enabled: true },
-      { chord: 'c', action: 'Add an entry', enabled: false },
-      { chord: 't', action: 'Sync GitHub', enabled: false },
-      { chord: 'r', action: 'Build the graph', enabled: true },
-      { chord: 'n', action: 'Build the graph', enabled: true },
+    const cases: Array<{ chord: string; action: string | null }> = [
+      { chord: 'o', action: 'Build the graph' },
+      { chord: 'i', action: null },
+      { chord: 'b', action: null },
+      { chord: 'm', action: 'Build the graph' },
+      { chord: 'f', action: 'Build the graph' },
+      { chord: 'c', action: null },
+      { chord: 't', action: null },
+      { chord: 'r', action: 'Build the graph' },
+      { chord: 'n', action: 'Build the graph' },
     ]
-    for (const { chord, action, enabled } of cases) {
+    for (const { chord, action } of cases) {
       pressChord(chord)
       const main = screen.getByRole('main')
-      const buttons = await within(main).findAllByRole('button')
-      expect(buttons, chord).toHaveLength(1)
-      expect(buttons[0], chord).toHaveAccessibleName(action)
-      if (enabled) expect(buttons[0], chord).toBeEnabled()
-      else {
-        expect(buttons[0], chord).toBeDisabled()
-        const describedBy = buttons[0]?.getAttribute('aria-describedby')
-        expect(describedBy, chord).toBeTruthy()
-        expect(document.getElementById(describedBy ?? '')?.textContent, chord).toMatch(
-          /not built yet/,
-        )
+      await waitFor(() => {
+        const buttons = within(main).queryAllByRole('button')
+        expect(buttons, chord).toHaveLength(action === null ? 0 : 1)
+      })
+      if (action !== null) {
+        expect(within(main).getByRole('button'), chord).toHaveAccessibleName(action)
+        expect(within(main).getByRole('button'), chord).toBeEnabled()
       }
+      expect(main.textContent ?? '', chord).not.toMatch(/not built|arrives|coming soon|\bsoon\b/i)
     }
   })
 
