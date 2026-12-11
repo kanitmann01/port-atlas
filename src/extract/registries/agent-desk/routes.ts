@@ -87,18 +87,19 @@ export function triggerEdges(nodes: readonly Node[]): Edge[] {
   return edges
 }
 
-/** A prefix route contains every route of its method under its path. */
+/** A prefix route contains every route of its method below its path segment. */
 export function containsEdges(nodes: readonly Node[]): Edge[] {
   const routes = nodes.filter((node) => node.kind === 'Route')
   const edges: Edge[] = []
   for (const outer of routes) {
     if (outer.props.prefix !== true) continue
     const prefix = String(outer.props.path)
+    const base = prefix.endsWith('/') ? prefix : `${prefix}/`
     for (const inner of routes) {
       if (inner.id === outer.id) continue
       if (inner.props.method !== outer.props.method) continue
-      if (String(inner.props.path) === prefix) continue
-      if (!String(inner.props.path).startsWith(prefix)) continue
+      const path = String(inner.props.path)
+      if (path === prefix || !path.startsWith(base)) continue
       edges.push({
         id: `${outer.id}|contains|${inner.id}`,
         source: outer.id,

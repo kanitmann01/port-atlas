@@ -200,6 +200,30 @@ describe('the route table', () => {
     ])
   })
 
+  it('contains only routes below a path segment boundary', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/server/routes.py',
+      [
+        'GET_ROUTES = (',
+        '    Route("GET", "/api/plugins", "_plugins", prefix=True),',
+        '    Route("GET", "/api/pluginsX", "_plugins_x"),',
+        '    Route("GET", "/api/plugins/list", "_plugins_list"),',
+        ')',
+        '',
+      ].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(
+      result.edges.filter((e) => e.relation === 'contains').map((e) => [e.source, e.target]),
+    ).toEqual([
+      ['agent-desk:Route/GET:/api/plugins:prefix', 'agent-desk:Route/GET:/api/plugins/list'],
+    ])
+  })
+
   it('keeps two dispatch rows that share a method and a path', async () => {
     const exportDir = tempExport()
     writeFile(
