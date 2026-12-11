@@ -1,10 +1,10 @@
 import { basename } from 'node:path'
 import { z } from 'zod'
 import type { Edge, Node } from '../../shared/contracts.ts'
-import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { Json, JsonObject } from '../../shared/json.ts'
 import { jsonSchema } from '../../shared/json.ts'
 import type { Provenance } from '../../shared/vocab.ts'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 const rawNodeSchema = z.looseObject({ id: z.string().min(1) })
 const rawEdgeSchema = z.looseObject({ source: z.string().min(1), target: z.string().min(1) })
@@ -53,7 +53,7 @@ export interface MappedGraph {
   edges: Edge[]
   /** Edges left out because one endpoint was not a mapped node. */
   droppedEdges: number
-  /** Nodes left out because no configured repository matched their tag. */
+  /** Nodes left out because no repository matched their tag or their id was taken. */
   skippedNodes: number
 }
 
@@ -130,6 +130,7 @@ function provenanceOf(confidence: unknown): Provenance {
 export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   const nodes: Node[] = []
   const byRawId = new Map<string, Node>()
+  const takenIds = new Set<string>()
   let skippedNodes = 0
 
   for (const entry of raw.nodes) {
@@ -141,8 +142,15 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     const local = sanitizeLocal(localIdOf(entry), entry.id)
     const kind = kindOf(entry)
     const label = typeof entry.label === 'string' && entry.label !== '' ? entry.label : local
+    const id = `${tag}:${kind}/${local}`
+    // Two raw nodes can clean up to one id; the first wins and the rest are counted.
+    if (takenIds.has(id)) {
+      skippedNodes += 1
+      continue
+    }
+    takenIds.add(id)
     const node: Node = {
-      id: `${tag}:${kind}/${local}`,
+      id,
       repo: tag as Node['repo'],
       kind,
       label,

@@ -7,8 +7,7 @@ import { ExecutableNotFoundError } from '../exec/exec.ts'
 import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from '../git/git.ts'
 import type { BuildRecord, RepoCounts } from '../graph/store.ts'
 import { GraphStore } from '../graph/store.ts'
-import { SubstrateError } from '../substrate/adapter.ts'
-import { createSubstrateAdapter } from '../substrate/adapter.ts'
+import { createSubstrateAdapter, SubstrateError } from '../substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from '../substrate/map.ts'
 import {
   DB_FILE,
@@ -66,7 +65,9 @@ export function pinnedCommit(metadata: BuildMetadata, repositoryName: string): s
 export function preservedBuildText(build: BuildRecord | null): string {
   if (build === null) return 'nothing: there was no previous build'
   const pins = Object.entries(build.metadata.repos)
-    .flatMap(([name, entry]) => (entry === undefined ? [] : [`${name}@${entry.commit.slice(0, 7)}`]))
+    .flatMap(([name, entry]) =>
+      entry === undefined ? [] : [`${name}@${entry.commit.slice(0, 7)}`],
+    )
     .join(', ')
   const detail = pins === '' ? '' : ` (${pins})`
   return `the previous build ${build.id.slice(0, 8)}${detail} is still current`
@@ -178,7 +179,10 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         throw new AtlasError({
           code: ATLAS_CODES.exportFailed,
           message: `Exporting ${pin.repository.name} at ${pin.commit.slice(0, 7)} failed`,
-          why: error instanceof GitError || error instanceof ExportError ? error.message : String(error),
+          why:
+            error instanceof GitError || error instanceof ExportError
+              ? error.message
+              : String(error),
           fix: 'Check that git can read the repository, then run atlas build again',
           preserved,
         })
@@ -198,7 +202,19 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       throw substrateFailure(adapter.name, error, preserved)
     }
 
-    const raw = parseRawGraph(JSON.parse(readFileSync(mergedFile, 'utf8')), mergedFile)
+    let mergedJson: unknown
+    try {
+      mergedJson = JSON.parse(readFileSync(mergedFile, 'utf8'))
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.graphInvalid,
+        message: 'The merged graph is not valid JSON',
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Delete the cache folder and run atlas build again',
+        preserved,
+      })
+    }
+    const raw = parseRawGraph(mergedJson, mergedFile)
     const mapped = mapRawGraph(raw, {
       repos: workspace.config.repositories.map((repository) => repository.name),
       extractor: adapter.name,
