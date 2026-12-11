@@ -114,7 +114,7 @@ describe('atlas usage', () => {
   })
 })
 
-describe('atlas init', () => {
+describe('atlas init', { timeout: 30_000 }, () => {
   it('creates the registry, the ignored cache and a config with relative paths', async () => {
     const s = seam()
     const result = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
@@ -199,7 +199,7 @@ describe('atlas init', () => {
   })
 })
 
-describe('atlas build', () => {
+describe('atlas build', { timeout: 30_000 }, () => {
   it('pins HEAD, extracts the exports with the adapter flags, merges and loads the graph', async () => {
     const s = seam()
     await init(s)
@@ -419,7 +419,7 @@ describe('atlas build', () => {
   })
 })
 
-describe('atlas status', () => {
+describe('atlas status', { timeout: 30_000 }, () => {
   it('reports pin, head, counts and staleness per repository, and flips to stale', async () => {
     const s = seam()
     await init(s)

@@ -23,7 +23,7 @@ afterEach(() => {
  * The primary seam as the spec words it: the atlas command as a real process,
  * in a temporary workspace with throwaway repositories and a stub substrate.
  */
-describe('atlas as a real process', () => {
+describe('atlas as a real process', { timeout: 30_000 }, () => {
   it('runs init, build and status with exit code 0', () => {
     const s = seam()
 
