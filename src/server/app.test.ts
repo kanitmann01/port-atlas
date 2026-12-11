@@ -105,6 +105,22 @@ describe('the session handshake', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
+  it('rejects a foreign Origin on an API call that carries the session cookie', async () => {
+    const server = boot()
+    const exchange = await server.app.request(`${ORIGIN}/api/session`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: server.session.token }),
+    })
+    const cookie = (exchange.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    const response = await server.app.request(`${ORIGIN}/api/status`, {
+      headers: { origin: 'http://evil.example', cookie },
+    })
+    expect(response.status).toBe(403)
+    const body = (await response.json()) as { error: { code: string } }
+    expect(body.error.code).toBe('CONSOLE_ORIGIN_REJECTED')
+  })
+
   it('rejects a state-changing request with no Origin', async () => {
     const server = boot()
     const response = await server.app.request(`${ORIGIN}/api/session`, {
