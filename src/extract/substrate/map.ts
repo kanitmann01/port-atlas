@@ -24,8 +24,8 @@ export type RawEdge = z.infer<typeof rawEdgeSchema>
 export interface RawGraph {
   nodes: RawNode[]
   edges: RawEdge[]
-  /** How many n-ary hyperedges the file held (they are not mapped to edges). */
-  hyperedges: number
+  /** The n-ary hyperedges the file held; they are not mapped to edges. */
+  hyperedges: Array<{ id: string }>
 }
 
 /** Validate the substrate tool's graph JSON and normalise edges and links. */
@@ -42,10 +42,17 @@ export function parseRawGraph(value: unknown, source: string): RawGraph {
       preserved: 'nothing was changed: the graph was only read',
     })
   }
+  const hyperedges = (parsed.data.hyperedges ?? []).map((entry, index) => {
+    const id =
+      typeof entry === 'object' && entry !== null && 'id' in entry
+        ? (entry as { id: unknown }).id
+        : undefined
+    return { id: typeof id === 'string' && id !== '' ? id : `hyperedge-${index + 1}` }
+  })
   return {
     nodes: parsed.data.nodes,
     edges: [...(parsed.data.edges ?? []), ...(parsed.data.links ?? [])],
-    hyperedges: parsed.data.hyperedges?.length ?? 0,
+    hyperedges,
   }
 }
 
@@ -72,6 +79,8 @@ export interface MappedGraph {
   skippedNodes: number
   /** Edges left out because the same id was already mapped. */
   skippedEdges: number
+  /** The first few node or edge ids a same-id record displaced or repeated. */
+  skippedIds: string[]
   /** File nodes with no usable source path, which kept the tool's key. */
   fileNodesWithoutPath: number
 }
@@ -214,6 +223,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   let skippedNodes = 0
   let fileNodesWithoutPath = 0
 
+  const skippedIds: string[] = []
   for (const entry of raw.nodes) {
     const tag = importMode ? options.importRepo : tagOf(entry)
     const parsedRepo = tag === null || tag === undefined ? null : nodeRepoSchema.safeParse(tag)
@@ -248,6 +258,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     const existingIndex = indexById.get(node.id)
     if (existingIndex !== undefined) {
       skippedNodes += 1
+      if (skippedIds.length < MAX_REPORTED_DROPPED) skippedIds.push(node.id)
       const existing = nodes[existingIndex]
       if (existing !== undefined && existing.provenance !== 'parsed' && provenance === 'parsed') {
         nodes[existingIndex] = node
@@ -305,6 +316,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     const existingIndex = indexByEdgeId.get(edge.id)
     if (existingIndex !== undefined) {
       skippedEdges += 1
+      if (skippedIds.length < MAX_REPORTED_DROPPED) skippedIds.push(edge.id)
       const existing = edges[existingIndex]
       if (
         existing !== undefined &&
@@ -328,6 +340,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     dropped,
     skippedNodes,
     skippedEdges,
+    skippedIds,
     fileNodesWithoutPath,
   }
 }
