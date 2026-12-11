@@ -391,38 +391,27 @@ export class GraphStore {
   }
 
   /**
-   * Node and edge counts per repository in the current build. An edge counts
-   * for the repository of its source node, so a cross-repo edge is attributed
-   * once, to where it starts.
+   * Node and edge counts per repository in the current build, summed from
+   * countsByExtractor. An edge counts for the repository of its source node,
+   * so a cross-repo edge is attributed once, to where it starts.
    */
   countsByRepo(): Record<string, RepoCounts> {
-    const buildId = this.requireCurrentBuildId()
     const counts: Record<string, RepoCounts> = {}
-    const entry = (repo: string): RepoCounts => {
-      const existing = counts[repo]
-      if (existing !== undefined) return existing
-      const created: RepoCounts = { nodes: 0, edges: 0 }
-      counts[repo] = created
-      return created
+    for (const [repo, byExtractor] of Object.entries(this.countsByExtractor())) {
+      const total: RepoCounts = { nodes: 0, edges: 0 }
+      for (const repoCounts of Object.values(byExtractor)) {
+        total.nodes += repoCounts.nodes
+        total.edges += repoCounts.edges
+      }
+      counts[repo] = total
     }
-    const nodeRows = this.db
-      .prepare('SELECT repo, COUNT(*) AS n FROM nodes WHERE build_id = ? GROUP BY repo')
-      .all(buildId) as Array<{ repo: string; n: number }>
-    for (const row of nodeRows) entry(row.repo).nodes = row.n
-    const edgeRows = this.db
-      .prepare(
-        `SELECT n.repo AS repo, COUNT(*) AS n
-         FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
-         WHERE e.build_id = ? GROUP BY n.repo`,
-      )
-      .all(buildId) as Array<{ repo: string; n: number }>
-    for (const row of edgeRows) entry(row.repo).edges = row.n
     return counts
   }
 
   /**
-   * Node and edge counts per repository and extractor in the current build.
-   * An edge belongs to the extractor of its source node, like countsByRepo.
+   * Node and edge counts per repository and extractor in the current build,
+   * ordered by repository then extractor so the JSON key order is stable. An
+   * edge belongs to the extractor of its source node.
    */
   countsByExtractor(): Record<string, Record<string, RepoCounts>> {
     const buildId = this.requireCurrentBuildId()
@@ -442,7 +431,8 @@ export class GraphStore {
     }
     const nodeRows = this.db
       .prepare(
-        'SELECT repo, extractor, COUNT(*) AS n FROM nodes WHERE build_id = ? GROUP BY repo, extractor',
+        `SELECT repo, extractor, COUNT(*) AS n FROM nodes WHERE build_id = ?
+         GROUP BY repo, extractor ORDER BY repo, extractor`,
       )
       .all(buildId) as Array<{ repo: string; extractor: string; n: number }>
     for (const row of nodeRows) entry(row.repo, row.extractor).nodes = row.n
@@ -450,7 +440,7 @@ export class GraphStore {
       .prepare(
         `SELECT n.repo AS repo, n.extractor AS extractor, COUNT(*) AS n
          FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
-         WHERE e.build_id = ? GROUP BY n.repo, n.extractor`,
+         WHERE e.build_id = ? GROUP BY n.repo, n.extractor ORDER BY n.repo, n.extractor`,
       )
       .all(buildId) as Array<{ repo: string; extractor: string; n: number }>
     for (const row of edgeRows) entry(row.repo, row.extractor).edges = row.n

@@ -363,6 +363,11 @@ describe('GraphStore builds', () => {
         },
         'nexuus-bot': { test: { nodes: 1, edges: 0 } },
       })
+      // The query orders by repository then extractor, so the JSON key order is stable.
+      expect(Object.keys(store.countsByExtractor()['agent-desk'] ?? {})).toEqual([
+        'registry',
+        'substrate',
+      ])
     } finally {
       store.close()
     }
