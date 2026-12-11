@@ -52,7 +52,11 @@ export const workspaceConfigSchema = z
     }
     const names = new Set(config.repositories.map((repository) => repository.name))
     if (names.size !== config.repositories.length) {
-      ctx.addIssue({ code: 'custom', message: 'Repository names must be unique', path: ['repositories'] })
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Repository names must be unique',
+        path: ['repositories'],
+      })
     }
   })
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>

@@ -9,7 +9,7 @@ import {
   REGISTRY_DIR,
 } from '../core/workspace/config.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
-import { cell, type CliIo, errorPayload, errorText, shortCommit } from './render.ts'
+import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
 
 export const EXIT_OK = 0
@@ -84,7 +84,9 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertFlags(parsed, ['source', 'target', 'owner', 'substrate', 'runner'])
   const substrate = stringFlag(parsed, 'substrate')
   if (substrate !== undefined && substrate !== 'graphify' && substrate !== 'graphify-ts') {
-    throw new UsageError(`Unknown substrate adapter: ${substrate} (expected graphify or graphify-ts)`)
+    throw new UsageError(
+      `Unknown substrate adapter: ${substrate} (expected graphify or graphify-ts)`,
+    )
   }
   const { workspace, created } = await initWorkspace({
     root: io.cwd,

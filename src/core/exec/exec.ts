@@ -117,12 +117,7 @@ export function runCommand(
   const isCmdShim = platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
   const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
   const commandArgs = isCmdShim
-    ? [
-        '/d',
-        '/s',
-        '/c',
-        [executable, ...args].map(quoteForCmd).join(' '),
-      ]
+    ? ['/d', '/s', '/c', [executable, ...args].map(quoteForCmd).join(' ')]
     : [...args]
 
   return new Promise((resolve, reject) => {

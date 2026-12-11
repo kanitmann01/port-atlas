@@ -72,7 +72,8 @@ export function parseArgs(argv: readonly string[], options: ParseOptions = {}): 
 export function assertFlags(parsed: ParsedArgs, allowed: readonly string[]): void {
   for (const name of parsed.flags.keys()) {
     if (name === 'json' || name === 'help') continue
-    if (!allowed.includes(name)) throw new UsageError(`Unknown flag for ${parsed.command}: --${name}`)
+    if (!allowed.includes(name))
+      throw new UsageError(`Unknown flag for ${parsed.command}: --${name}`)
   }
   if (parsed.positionals.length > 0) {
     throw new UsageError(`Unexpected argument: ${parsed.positionals[0]}`)

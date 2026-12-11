@@ -138,7 +138,8 @@ export class GraphStore {
     const current = this.db
       .prepare('SELECT 1 AS ok FROM app_state WHERE key = ? AND value = ?')
       .get(CURRENT_BUILD_KEY, buildId)
-    if (current !== undefined) throw new GraphStoreError(`Cannot delete the current build: ${buildId}`)
+    if (current !== undefined)
+      throw new GraphStoreError(`Cannot delete the current build: ${buildId}`)
     const result = this.db.prepare('DELETE FROM builds WHERE id = ?').run(buildId)
     if (result.changes === 0) throw new GraphStoreError(`Unknown build: ${buildId}`)
   }

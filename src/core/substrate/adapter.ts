@@ -58,7 +58,9 @@ export class SubstrateError extends Error {
 /** Pull a version number out of whatever a tool prints for `--version`. */
 export function parseToolVersion(output: string): string {
   const match = output.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/)
-  return match?.[0] ?? (output.trim() === '' ? 'unknown' : output.trim().split('\n')[0] ?? 'unknown')
+  return (
+    match?.[0] ?? (output.trim() === '' ? 'unknown' : (output.trim().split('\n')[0] ?? 'unknown'))
+  )
 }
 
 export function createSubstrateAdapter(
