@@ -287,7 +287,35 @@ describe('target registry adapter', () => {
         extractor: 'target-registry',
       },
     ])
-    expect(output.edges).toEqual([])
+    expect(output.edges).toEqual([
+      {
+        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/daily_cap',
+        source: 'nexuus-bot:File/src/shared/settings.ts',
+        target: 'nexuus-bot:Setting/daily_cap',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['src/shared/settings.ts:32'],
+      },
+      {
+        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/mail_enabled',
+        source: 'nexuus-bot:File/src/shared/settings.ts',
+        target: 'nexuus-bot:Setting/mail_enabled',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['src/shared/settings.ts:30'],
+      },
+      {
+        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/semantic_memory',
+        source: 'nexuus-bot:File/src/shared/settings.ts',
+        target: 'nexuus-bot:Setting/semantic_memory',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['src/shared/settings.ts:31'],
+      },
+    ])
     expect(output.issues).toEqual([])
     expect(output.summary).toEqual({
       IpcChannel: 0,
@@ -296,7 +324,7 @@ describe('target registry adapter', () => {
       Screen: 0,
       Action: 0,
       nodes: 3,
-      edges: 0,
+      edges: 3,
       issues: 0,
     })
   })
@@ -659,15 +687,19 @@ describe('target registry adapter', () => {
     for (const edge of output.edges) expect(() => edgeSchema.parse(edge)).not.toThrow()
   })
 
-  it.each(GOLDEN_FIXTURES)('emits only edges whose endpoints it emitted from %s', async (name) => {
-    const output = await run({ exportDir: fixture(name), commit: COMMIT })
+  it.each(GOLDEN_FIXTURES)(
+    'emits only edges whose endpoints it emitted or a substrate File from %s',
+    async (name) => {
+      const output = await run({ exportDir: fixture(name), commit: COMMIT })
 
-    const ids = new Set(output.nodes.map((node) => node.id))
-    for (const edge of output.edges) {
-      expect(ids.has(edge.source)).toBe(true)
-      expect(ids.has(edge.target)).toBe(true)
-    }
-  })
+      const ids = new Set(output.nodes.map((node) => node.id))
+      const known = (id: string): boolean => ids.has(id) || id.startsWith('nexuus-bot:File/')
+      for (const edge of output.edges) {
+        expect(known(edge.source)).toBe(true)
+        expect(known(edge.target)).toBe(true)
+      }
+    },
+  )
 
   it('records an issue for a rendered element with no component file', async () => {
     const output = await run({ exportDir: fixture('missing-component'), commit: COMMIT })

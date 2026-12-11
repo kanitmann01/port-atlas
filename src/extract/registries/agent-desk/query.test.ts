@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { GraphStore } from '../../../core/graph/store.ts'
 import { run } from './index.ts'
+import { substrateFile } from './test-utils.ts'
 
 /** A small export sampled from agent-desk's registries, read-only. */
 const FIXTURE = fileURLToPath(
@@ -24,10 +25,18 @@ describe('the map query layer', () => {
     try {
       const build = store.createBuild(META)
       store.setCurrentBuild(build.id)
-      store.writeGraph(build.id, result.nodes, result.edges)
+      // The registry edges name File nodes the substrate produces; this unit
+      // test loads them itself because no substrate runs here.
+      const files = [
+        'frontend/src/App.tsx',
+        'frontend/src/assistant/AssistantApp.tsx',
+        'frontend/src/inbox/InboxApp.tsx',
+        'src/app/settings.py',
+      ].map((path) => substrateFile(path))
+      store.writeGraph(build.id, [...result.nodes, ...files], result.edges)
 
       // Every node is agent-desk's, and each kind is listed with its hand count.
-      expect(store.listNodes({ repo: 'agent-desk' }).total).toBe(22)
+      expect(store.listNodes({ repo: 'agent-desk' }).total).toBe(26)
       const kinds = [
         ['Route', 5],
         ['Screen', 4],
@@ -36,6 +45,7 @@ describe('the map query layer', () => {
         ['Preference', 1],
         ['Module', 1],
         ['LoopStep', 2],
+        ['File', 4],
       ] as const
       for (const [kind, total] of kinds) {
         expect(store.listNodes({ repo: 'agent-desk', kind }).total).toBe(total)

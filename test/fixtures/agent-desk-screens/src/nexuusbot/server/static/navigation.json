@@ -1,0 +1,8 @@
+[
+  {"href": "/", "label": "Dashboard"},
+  {"href": "/agents", "label": "Agents"},
+  {"href": "/inbox", "label": "Inbox"},
+  {"href": "/marketplace", "label": "Plugins"},
+  {"href": "/settings", "label": "Settings"},
+  {"href": "/calendar", "label": "Calendar"}
+]

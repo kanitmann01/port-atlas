@@ -40,7 +40,7 @@ function lineOfNode(node: TsNode): number | undefined {
 }
 
 /** Parse one TypeScript or TSX file with the Babel parser. */
-function parseTs(file: string, text: string): unknown {
+export function parseTs(file: string, text: string): unknown {
   return parse(text, {
     sourceType: 'module',
     plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
@@ -219,17 +219,30 @@ function stringConstants(ast: unknown): Map<string, string> {
   return constants
 }
 
+/** One routing branch resolved to the screen it selects and the component it renders. */
+export interface ShellRoute {
+  /** The App.tsx the branch was read from. */
+  file: string
+  line?: number
+  /** The JSX component the branch renders. */
+  component: string
+  /** The screen href the branch's predicate covers, normalized. */
+  href: string
+}
+
 /**
  * The shell's routing branches as navigation: the root Screen navigates to the
  * Screen each branch selects. A branch whose screen is not in the manifest
- * creates one, so a path predicate always becomes a Screen.
+ * creates one, so a path predicate always becomes a Screen. The resolved
+ * branches are returned too, so a later step can follow each screen's
+ * component to the module that implements it.
  */
 export function shellFacts(
   screens: readonly Node[],
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
-): { nodes: Node[]; edges: Edge[] } {
+): { nodes: Node[]; edges: Edge[]; routes: ShellRoute[] } {
   const appFiles = files.filter((file) => file === 'App.tsx' || file.endsWith('/App.tsx'))
   const found: Array<{ file: string; branch: ShellBranch }> = []
   for (const file of appFiles) {
@@ -250,7 +263,7 @@ export function shellFacts(
     if (body === null) continue
     for (const branch of shellBranches(body)) found.push({ file, branch })
   }
-  if (found.length === 0) return { nodes: [], edges: [] }
+  if (found.length === 0) return { nodes: [], edges: [], routes: [] }
 
   const names = new Set(
     found.flatMap(({ branch }) => (branch.predicate === null ? [] : [branch.predicate])),
@@ -263,10 +276,11 @@ export function shellFacts(
     if (!byHref.has(href)) byHref.set(href, screen)
   }
   const root = byHref.get('/')
-  if (root === undefined) return { nodes: [], edges: [] }
+  if (root === undefined) return { nodes: [], edges: [], routes: [] }
 
   const created = new Map<string, Node>()
   const edges = new Map<string, Edge>()
+  const routes: ShellRoute[] = []
   for (const { file, branch } of found) {
     const path = branch.predicate === null ? '/' : paths.get(branch.predicate)
     if (path === undefined) continue
@@ -287,6 +301,12 @@ export function shellFacts(
       byHref.set(href, destination)
       created.set(destination.id, destination)
     }
+    routes.push({
+      file,
+      ...(branch.line === undefined ? {} : { line: branch.line }),
+      component: branch.component,
+      href,
+    })
     const edge: Edge = {
       id: `${root.id}|navigates_to|${destination.id}`,
       source: root.id,
@@ -298,5 +318,5 @@ export function shellFacts(
     }
     if (!edges.has(edge.id)) edges.set(edge.id, edge)
   }
-  return { nodes: [...created.values()], edges: [...edges.values()].sort(byId) }
+  return { nodes: [...created.values()], edges: [...edges.values()].sort(byId), routes }
 }

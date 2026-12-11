@@ -5,7 +5,7 @@ import { DanglingEdgesError } from '../../../core/graph/errors.ts'
 import { GraphStore } from '../../../core/graph/store.ts'
 import { type Edge, edgeSchema, nodeSchema } from '../../../shared/contracts.ts'
 import { KIND, NAME, REPO, run } from './index.ts'
-import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
+import { cleanupDirs, substrateFile, tempExport, writeFile } from './test-utils.ts'
 
 /** A small export sampled from agent-desk's registries, read-only. */
 const FIXTURE = fileURLToPath(
@@ -191,6 +191,11 @@ describe('the agent-desk registry adapter', () => {
     ])
 
     expect(result.edges.map((e) => [e.source, e.relation, e.target])).toEqual([
+      ['agent-desk:File/src/app/settings.py', 'contains', 'agent-desk:Preference/daily_cap'],
+      ['agent-desk:File/src/app/settings.py', 'contains', 'agent-desk:Setting/embeddings_model'],
+      ['agent-desk:File/src/app/settings.py', 'contains', 'agent-desk:Setting/mail_enabled'],
+      ['agent-desk:File/src/app/settings.py', 'contains', 'agent-desk:Setting/mail_folder'],
+      ['agent-desk:File/src/app/settings.py', 'contains', 'agent-desk:Setting/memory_capture'],
       ['agent-desk:LoopStep/deskcheck', 'step_of', 'agent-desk:Module/agent-loop'],
       ['agent-desk:LoopStep/update', 'step_of', 'agent-desk:Module/agent-loop'],
       ['agent-desk:Module/agent-loop', 'contains', 'agent-desk:LoopStep/deskcheck'],
@@ -215,6 +220,42 @@ describe('the agent-desk registry adapter', () => {
       ['agent-desk:Route/GET:/', 'renders', 'agent-desk:Screen/root'],
       ['agent-desk:Route/GET:/', 'triggers', 'agent-desk:Action/_send_index'],
       ['agent-desk:Route/POST:/api/inbox/snooze', 'triggers', 'agent-desk:Action/_inbox_snooze'],
+      ['agent-desk:Screen/assistant', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
+      [
+        'agent-desk:Screen/assistant',
+        'contains',
+        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
+      ],
+      [
+        'agent-desk:Screen/assistant',
+        'contains',
+        'agent-desk:File/frontend/src/inbox/InboxApp.tsx',
+      ],
+      ['agent-desk:Screen/inbox', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
+      [
+        'agent-desk:Screen/inbox',
+        'contains',
+        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
+      ],
+      ['agent-desk:Screen/inbox', 'contains', 'agent-desk:File/frontend/src/inbox/InboxApp.tsx'],
+      ['agent-desk:Screen/marketplace', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
+      [
+        'agent-desk:Screen/marketplace',
+        'contains',
+        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
+      ],
+      [
+        'agent-desk:Screen/marketplace',
+        'contains',
+        'agent-desk:File/frontend/src/inbox/InboxApp.tsx',
+      ],
+      ['agent-desk:Screen/root', 'contains', 'agent-desk:File/frontend/src/App.tsx'],
+      [
+        'agent-desk:Screen/root',
+        'contains',
+        'agent-desk:File/frontend/src/assistant/AssistantApp.tsx',
+      ],
+      ['agent-desk:Screen/root', 'contains', 'agent-desk:File/frontend/src/inbox/InboxApp.tsx'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/assistant'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/inbox'],
       ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/marketplace'],
@@ -230,7 +271,7 @@ describe('the agent-desk registry adapter', () => {
       modules: 1,
       loopSteps: 2,
       nodes: 22,
-      edges: 16,
+      edges: 33,
       issues: 0,
     })
     expect(result.issues).toEqual([])
@@ -247,10 +288,19 @@ describe('the agent-desk registry adapter', () => {
         },
       })
       store.setCurrentBuild(build.id)
-      store.writeGraph(build.id, result.nodes, result.edges)
+      // The registry edges name File nodes the substrate produces; this unit
+      // test loads them itself because no substrate runs here.
+      const files = [
+        'frontend/src/App.tsx',
+        'frontend/src/assistant/AssistantApp.tsx',
+        'frontend/src/inbox/InboxApp.tsx',
+        'src/app/settings.py',
+      ].map((path) => substrateFile(path))
+      store.writeGraph(build.id, [...result.nodes, ...files], result.edges)
 
       expect(store.stats().nodes.byKind).toEqual({
         Action: 5,
+        File: 4,
         LoopStep: 2,
         Module: 1,
         Preference: 1,

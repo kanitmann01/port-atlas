@@ -1,4 +1,5 @@
 import { type Edge, edgeSchema, type Node, nodeSchema } from '../../shared/contracts.ts'
+import { fileNodeId } from '../../shared/ids.ts'
 import { TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { Relation } from '../../shared/vocab.ts'
 import type { Extractor } from '../extractor.ts'
@@ -268,6 +269,14 @@ function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[])
         extractor: EXTRACTOR,
       },
       issues,
+    )
+    addEdge(
+      graph,
+      issues,
+      fileNodeId(repo, setting.file),
+      'contains',
+      id,
+      citation(setting.file, setting.line),
     )
   }
 }

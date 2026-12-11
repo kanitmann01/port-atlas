@@ -5,7 +5,8 @@ import { loopFacts } from './loop-steps.ts'
 import { screenNodes } from './navigation.ts'
 import { readPythonFacts } from './python.ts'
 import { actionNodes, containsEdges, rendersEdges, routeNodes, triggerEdges } from './routes.ts'
-import { registryNodes } from './settings.ts'
+import { screenFileEdges } from './screen-files.ts'
+import { registryFileEdges, registryNodes } from './settings.ts'
 import { byId, sortIssues } from './support.ts'
 import type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
 import { KIND, NAME, REPO } from './types.ts'
@@ -44,6 +45,8 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
     ...containsEdges(nodes),
     ...loop.edges,
     ...shell.edges,
+    ...screenFileEdges(nodes, shell.routes, exportDir, files, issues),
+    ...registryFileEdges(nodes),
   ].sort(byId)
   issues.sort(sortIssues)
 

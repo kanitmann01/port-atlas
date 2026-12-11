@@ -133,4 +133,44 @@ describe('the settings registries', () => {
     ])
     expect(result.summary.preferences).toBe(2)
   })
+
+  it('contains each setting and preference in the file it was read from', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/nexuusbot/settings.py',
+      [
+        'TOGGLES = {',
+        '    "mail_enabled": False,',
+        '}',
+        'CHOICES = {',
+        '    "daily_cap": [3, 1, 0],',
+        '}',
+        '',
+      ].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(result.edges).toEqual([
+      {
+        id: 'agent-desk:File/src/nexuusbot/settings.py|contains|agent-desk:Preference/daily_cap',
+        source: 'agent-desk:File/src/nexuusbot/settings.py',
+        target: 'agent-desk:Preference/daily_cap',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/nexuusbot/settings.py:5'],
+      },
+      {
+        id: 'agent-desk:File/src/nexuusbot/settings.py|contains|agent-desk:Setting/mail_enabled',
+        source: 'agent-desk:File/src/nexuusbot/settings.py',
+        target: 'agent-desk:Setting/mail_enabled',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/nexuusbot/settings.py:2'],
+      },
+    ])
+  })
 })

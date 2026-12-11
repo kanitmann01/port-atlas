@@ -1,6 +1,7 @@
-import type { Node } from '../../../shared/contracts.ts'
+import type { Edge, Node } from '../../../shared/contracts.ts'
+import { fileNodeId } from '../../../shared/ids.ts'
 import type { JsonObject } from '../../../shared/json.ts'
-import { keyOf, labelOf } from './support.ts'
+import { byId, citation, keyOf, labelOf } from './support.ts'
 import { type AstEntry, type AstFile, NAME, REPO } from './types.ts'
 
 /** One registry family: where it is read, the node it makes and its value key. */
@@ -50,4 +51,27 @@ export function registryNodes(astFiles: readonly AstFile[]): Node[] {
     }
   }
   return [...nodes.values()]
+}
+
+/**
+ * Every Setting and Preference is contained by the File its definition was
+ * read from. A definition names no screen, so no Screen edge is emitted.
+ */
+export function registryFileEdges(nodes: readonly Node[]): Edge[] {
+  const edges: Edge[] = []
+  for (const node of nodes) {
+    if (node.kind !== 'Setting' && node.kind !== 'Preference') continue
+    if (node.file === undefined) continue
+    const file = fileNodeId(REPO, node.file)
+    edges.push({
+      id: `${file}|contains|${node.id}`,
+      source: file,
+      target: node.id,
+      relation: 'contains',
+      props: {},
+      provenance: 'parsed',
+      evidence: citation(node),
+    })
+  }
+  return edges.sort(byId)
 }

@@ -56,6 +56,16 @@ export const nodeIdSchema = z
   .string()
   .refine(isNodeId, 'Node ids look like nexuus-bot:IpcChannel/ask:start, shared:Doc/adr-1 or F-012')
 
+/**
+ * A File node's id (D4): the repository, the File kind and the path relative
+ * to the export root, with runs of whitespace as underscores because the id
+ * grammar allows none. The substrate maps File nodes the same way, so an
+ * extractor can name a file's node without seeing the substrate's graph.
+ */
+export function fileNodeId(repo: NodeIdSource, path: string): string {
+  return `${repo}:File/${path.replace(/\s+/g, '_')}`
+}
+
 /** Node ids that may appear on graph nodes: everything except item ids. */
 export const graphNodeIdSchema = z.string().refine((id) => {
   const parsed = parseNodeId(id)
