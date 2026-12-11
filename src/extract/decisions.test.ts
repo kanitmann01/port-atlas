@@ -528,6 +528,44 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
         extractor: 'decisions',
       },
+      {
+        id: 'shared:Decision/EX-4',
+        repo: 'shared',
+        kind: 'Decision',
+        label: 'EX-4',
+        file: 'docs/engagement/face-port-exceptions.md',
+        line: 8,
+        props: {
+          source: 'exception_table',
+          row: 4,
+          item: 'Button and busy hooks',
+          where: '`components/{Button,useBusy}.ts`',
+          decision: 'replaced in C',
+          reason: 'no shared busy primitive',
+          pinnedCommit: PIN,
+        },
+        provenance: 'parsed',
+        extractor: 'decisions',
+      },
+      {
+        id: 'shared:Decision/EX-5',
+        repo: 'shared',
+        kind: 'Decision',
+        label: 'EX-5',
+        file: 'docs/engagement/face-port-exceptions.md',
+        line: 9,
+        props: {
+          source: 'exception_table',
+          row: 5,
+          item: 'Window icon',
+          where: 'BrowserWindow',
+          decision: 'done in slice A',
+          reason: 'the bundle icon is used',
+          pinnedCommit: PIN,
+        },
+        provenance: 'parsed',
+        extractor: 'decisions',
+      },
     ]
 
     expect(result.nodes).toEqual(expected)
@@ -541,6 +579,25 @@ describe('extractDecisions', () => {
     })
 
     const expected: Edge[] = [
+      {
+        id: 'decided_by|agent-desk:File/frontend/src/components/Button.ts|shared:Decision/EX-4',
+        source: 'agent-desk:File/frontend/src/components/Button.ts',
+        target: 'shared:Decision/EX-4',
+        relation: 'decided_by',
+        props: { citation: 'docs/engagement/face-port-exceptions.md:8', token: 'components/Button.ts' },
+        provenance: 'parsed',
+      },
+      {
+        id: 'decided_by|agent-desk:File/frontend/src/components/useBusy.ts|shared:Decision/EX-4',
+        source: 'agent-desk:File/frontend/src/components/useBusy.ts',
+        target: 'shared:Decision/EX-4',
+        relation: 'decided_by',
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:8',
+          token: 'components/useBusy.ts',
+        },
+        provenance: 'parsed',
+      },
       {
         id: 'decided_by|agent-desk:File/frontend/src/face/sheet.css|shared:Decision/EX-1',
         source: 'agent-desk:File/frontend/src/face/sheet.css',
@@ -628,6 +685,22 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'documented_in|shared:Decision/EX-4|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        source: 'shared:Decision/EX-4',
+        target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        relation: 'documented_in',
+        props: { citation: 'docs/engagement/face-port-exceptions.md:8' },
+        provenance: 'parsed',
+      },
+      {
+        id: 'documented_in|shared:Decision/EX-5|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        source: 'shared:Decision/EX-5',
+        target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        relation: 'documented_in',
+        props: { citation: 'docs/engagement/face-port-exceptions.md:9' },
+        provenance: 'parsed',
+      },
+      {
         id: 'references|nexuus-bot:File/src/main/plugins/render-twice.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
         source: 'nexuus-bot:File/src/main/plugins/render-twice.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
@@ -667,6 +740,11 @@ describe('extractDecisions', () => {
     expect(result.edges).toEqual(expected)
     expect(result.issues).toEqual([
       {
+        path: 'docs/engagement/face-port-exceptions.md',
+        line: 9,
+        message: 'Exception location BrowserWindow is not in either export',
+      },
+      {
         path: 'src/main/mail/mail-core.ts',
         line: 1,
         message: 'Citation target not found in the source export: nexuusbot/mail/gone.py',
@@ -679,12 +757,12 @@ describe('extractDecisions', () => {
     ])
     expect(result.summary).toEqual({
       decisionsLogNodes: 3,
-      exceptionTableNodes: 3,
+      exceptionTableNodes: 5,
       docNodes: 2,
-      documentedInEdges: 6,
+      documentedInEdges: 8,
       provenanceEdges: 5,
       commitEdges: 0,
-      exceptionEdges: 4,
+      exceptionEdges: 6,
       missingCitations: 1,
       ambiguousCitations: 1,
       uncheckedCitations: 0,
@@ -707,7 +785,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
-      line: 8,
+      line: 10,
       message: 'Exception row has 2 cells; expected 4',
     })
     expect(result.nodes.some((node) => node.id === 'shared:Decision/EX-1')).toBe(true)
@@ -819,6 +897,36 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
     ])
+  })
+
+  it('expands brace alternatives in an exception location', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter((edge) => edge.target === 'shared:Decision/EX-4').map((edge) => edge.id),
+    ).toEqual([
+      'decided_by|agent-desk:File/frontend/src/components/Button.ts|shared:Decision/EX-4',
+      'decided_by|agent-desk:File/frontend/src/components/useBusy.ts|shared:Decision/EX-4',
+    ])
+  })
+
+  it('records an exception location that resolves to nothing as an issue', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(result.issues).toContainEqual({
+      path: 'docs/engagement/face-port-exceptions.md',
+      line: 9,
+      message: 'Exception location BrowserWindow is not in either export',
+    })
+    expect(result.summary.unresolvedExceptionItems).toBe(1)
   })
 
   it('expands a merge commit against its first parent only', () => {

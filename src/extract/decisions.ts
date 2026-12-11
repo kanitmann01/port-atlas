@@ -350,8 +350,37 @@ function normalizeLocation(token: string): string {
     .replace(/\/+$/, '')
 }
 
-function isPathLike(token: string): boolean {
-  return token.includes('/') || /\.[A-Za-z0-9]+$/.test(token)
+/** Split a location cell on whitespace and commas, keeping `{a,b}` together. */
+function splitLocations(where: string): string[] {
+  const parts: string[] = []
+  let buffer = ''
+  let depth = 0
+  for (const char of where) {
+    if (char === '{') depth += 1
+    else if (char === '}') depth = Math.max(0, depth - 1)
+    if (depth === 0 && (char === ',' || /\s/.test(char))) {
+      if (buffer !== '') parts.push(buffer)
+      buffer = ''
+      continue
+    }
+    buffer += char
+  }
+  if (buffer !== '') parts.push(buffer)
+  return parts
+}
+
+/** A path (`a/b.ts`, `settings.py`) or a bare symbol (`BrowserWindow`), not prose. */
+function isLocationCandidate(token: string): boolean {
+  return token.includes('/') || /\.[A-Za-z0-9]+$/.test(token) || /^[A-Z][A-Za-z0-9]*$/.test(token)
+}
+
+/** `components/{Button,useBusy}.ts` names both files. */
+function expandBraces(token: string): string[] {
+  const match = /\{([^{}]*)\}/.exec(token)
+  if (match === null) return [token]
+  const head = token.slice(0, match.index)
+  const tail = token.slice(match.index + match[0].length)
+  return (match[1] ?? '').split(',').flatMap((part) => expandBraces(`${head}${part}${tail}`))
 }
 
 function resolveInRoots(token: string, roots: readonly ExportTree[]): Resolution {
@@ -377,41 +406,40 @@ function exceptionCodeEdges(
 ): Edge[] {
   const edges: Edge[] = []
   for (const { node, row } of entries) {
-    const where = String(node.props.where ?? '')
-    const parts = where.split(/[\s,]+/).filter(Boolean)
+    const parts = splitLocations(String(node.props.where ?? ''))
     for (let index = 0; index < parts.length; index += 1) {
-      const raw = parts[index] ?? ''
-      const token = normalizeLocation(raw)
-      if (!isPathLike(token) || /[{}]/.test(token)) continue
-      const previous = parts[index - 1]
-      const roots = rootsFor(previous, sourceTree, targetTree)
-      const resolution = resolveInRoots(token, roots)
-      if (resolution.kind !== 'resolved') {
-        const detail =
-          resolution.kind === 'ambiguous'
-            ? `is ambiguous (${resolution.count} matches)`
-            : 'is not in either export'
-        issues.push({
-          path: EXCEPTIONS_DOC,
-          line: row.line,
-          message: `Exception location ${token} ${detail}`,
-        })
-        summary.unresolvedExceptionItems += 1
-        continue
-      }
-      for (const file of narrowToItem(resolution.files, String(node.props.item ?? ''))) {
-        const repo =
-          roots.find((root) => root.files.includes(file)) === sourceTree
-            ? 'agent-desk'
-            : 'nexuus-bot'
-        edges.push({
-          id: `decided_by|${repo}:File/${file}|${node.id}`,
-          source: `${repo}:File/${file}`,
-          target: node.id,
-          relation: 'decided_by',
-          props: { citation: `${EXCEPTIONS_DOC}:${row.line}`, token },
-          provenance: 'parsed',
-        })
+      const token = normalizeLocation(parts[index] ?? '')
+      if (!isLocationCandidate(token)) continue
+      const roots = rootsFor(parts[index - 1], sourceTree, targetTree)
+      for (const candidate of expandBraces(token)) {
+        const resolution = resolveInRoots(candidate, roots)
+        if (resolution.kind !== 'resolved') {
+          const detail =
+            resolution.kind === 'ambiguous'
+              ? `is ambiguous (${resolution.count} matches)`
+              : `is not in ${roots.length > 1 ? 'either export' : 'the export'}`
+          issues.push({
+            path: EXCEPTIONS_DOC,
+            line: row.line,
+            message: `Exception location ${candidate} ${detail}`,
+          })
+          summary.unresolvedExceptionItems += 1
+          continue
+        }
+        for (const file of narrowToItem(resolution.files, String(node.props.item ?? ''))) {
+          const repo =
+            roots.find((root) => root.files.includes(file)) === sourceTree
+              ? 'agent-desk'
+              : 'nexuus-bot'
+          edges.push({
+            id: `decided_by|${repo}:File/${file}|${node.id}`,
+            source: `${repo}:File/${file}`,
+            target: node.id,
+            relation: 'decided_by',
+            props: { citation: `${EXCEPTIONS_DOC}:${row.line}`, token: candidate },
+            provenance: 'parsed',
+          })
+        }
       }
     }
   }
