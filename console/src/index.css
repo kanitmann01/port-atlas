@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+/*
+  Port Atlas console tokens. One master: docs/design-language.md plus this
+  file. Token names and the Unkey values match nexuus-bot's renderer so the
+  eye moves between the product and the tracker.
+*/
+:root {
+  color-scheme: dark;
+
+  --canvas: #060609;
+  --surface: #0c0c0f;
+  --surface-2: #101014;
+  --surface-3: #16161a;
+  --rule: #26272a;
+  --rule-strong: #3a3b3f;
+  --text: #fbfbfb;
+  --text-2: #c8c8cc;
+  --muted: #8e8e93;
+  --accent: #e1f56a;
+  --accent-text: #e1f56a;
+  --accent-tint: rgb(225 245 106 / 0.1);
+  --on-accent: #060609;
+  --focus: #e1f56a;
+  --live: #e1f56a;
+  --bad: #e5484d;
+  --scrim: rgb(0 0 0 / 0.72);
+
+  --r-card: 8px;
+  --r-field: 10px;
+  --r-panel: 14px;
+  --r-modal: 18px;
+  --r-control: 6px;
+  --r-inner: 4px;
+  --r-pill: 6px;
+  --dur: 120ms;
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace;
+
+  --type-caption: 11px;
+  --type-meta: 12px;
+  --type-body-sm: 13px;
+  --type-body: 15px;
+  --type-title: 18px;
+  --type-heading: 20px;
+  --type-display: 32px;
+
+  --row-h: 40px;
+  --cell-x: 12px;
+}
+
+/* Density is a view setting, not a component decision: each tier only moves
+   the row height and the horizontal cell padding. Default is the :root value. */
+[data-density="compact"] {
+  --row-h: 32px;
+  --cell-x: 8px;
+}
+
+[data-density="comfortable"] {
+  --row-h: 48px;
+  --cell-x: 16px;
+}
+
+/*
+  Map the tokens into Tailwind's theme so utilities speak the same names.
+  `inline` keeps the utility pointing at the token instead of copying its
+  value. `--font-mono` is not mapped here: it already is Tailwind's own theme
+  variable name, and the :root declaration above overrides it in place.
+*/
+@theme inline {
+  --font-sans: var(--font-ui);
+
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-tint: var(--accent-tint);
+  --color-on-accent: var(--on-accent);
+  --color-focus: var(--focus);
+  --color-live: var(--live);
+  --color-bad: var(--bad);
+  --color-scrim: var(--scrim);
+
+  --radius-card: var(--r-card);
+  --radius-field: var(--r-field);
+  --radius-panel: var(--r-panel);
+  --radius-modal: var(--r-modal);
+  --radius-control: var(--r-control);
+  --radius-inner: var(--r-inner);
+  --radius-pill: var(--r-pill);
+
+  --text-caption: var(--type-caption);
+  --text-meta: var(--type-meta);
+  --text-body-sm: var(--type-body-sm);
+  --text-body: var(--type-body);
+  --text-title: var(--type-title);
+  --text-heading: var(--type-heading);
+  --text-display: var(--type-display);
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must win over any animation or transition declared elsewhere. */
+    transition: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must win over any animation or transition declared elsewhere. */
+    animation: none !important;
+  }
+}
