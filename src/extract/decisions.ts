@@ -51,7 +51,7 @@ interface DecisionsSummary extends Record<string, number> {
   provenanceEdges: number
   commitEdges: number
   exceptionEdges: number
-  missingCitations: number
+  unresolvedCitations: number
   ambiguousCitations: number
   uncheckedCitations: number
   proseOnlyComments: number
@@ -73,7 +73,7 @@ function emptySummary(): DecisionsSummary {
     provenanceEdges: 0,
     commitEdges: 0,
     exceptionEdges: 0,
-    missingCitations: 0,
+    unresolvedCitations: 0,
     ambiguousCitations: 0,
     uncheckedCitations: 0,
     proseOnlyComments: 0,
@@ -832,7 +832,7 @@ function provenanceEdges(
         line: citation.line,
         message: `Citation target not found in the source export: ${citation.token}`,
       })
-      summary.missingCitations += 1
+      summary.unresolvedCitations += 1
       continue
     }
     if (resolution.kind === 'ambiguous') {

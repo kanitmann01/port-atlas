@@ -217,7 +217,7 @@ describe('extractDecisions', () => {
     expect(
       result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/mail/mail-core.ts'),
     ).toEqual([])
-    expect(result.summary.missingCitations).toBe(1)
+    expect(result.summary.unresolvedCitations).toBe(1)
   })
 
   it('records an ambiguous citation as an issue instead of guessing a target', () => {
@@ -815,7 +815,7 @@ describe('extractDecisions', () => {
       provenanceEdges: 7,
       commitEdges: 0,
       exceptionEdges: 6,
-      missingCitations: 1,
+      unresolvedCitations: 1,
       ambiguousCitations: 1,
       uncheckedCitations: 0,
       resolvedCommits: 0,
