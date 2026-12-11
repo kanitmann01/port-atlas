@@ -30,6 +30,7 @@ export class AtlasError extends Error {
 /** Codes the CLI can print; kept together so tests can name them. */
 export const ATLAS_CODES = {
   usage: 'ATLAS_USAGE',
+  portInUse: 'ATLAS_PORT_IN_USE',
   workspaceMissing: 'ATLAS_WORKSPACE_NOT_INITIALISED',
   configInvalid: 'ATLAS_CONFIG_INVALID',
   repoMissing: 'ATLAS_REPO_MISSING',

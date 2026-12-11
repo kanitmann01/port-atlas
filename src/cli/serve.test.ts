@@ -277,7 +277,7 @@ describe('atlas serve as a process', () => {
     })
     const code = await new Promise<number | null>((resolveCode) => child.on('exit', resolveCode))
     expect(code).toBe(1)
-    expect(stderr).toContain('CONSOLE_PORT_IN_USE')
+    expect(stderr).toContain('ATLAS_PORT_IN_USE')
     expect(stderr).toContain(`Port ${server.port} is already in use`)
     expect(stderr).toMatch(/why:/)
     expect(stderr).toMatch(/fix:/)

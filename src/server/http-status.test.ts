@@ -17,6 +17,7 @@ const TABLE: Array<[string, number]> = [
   [SERVER_CODES.jobNotFound, 404],
   [SERVER_CODES.nodeNotFound, 404],
   [SERVER_CODES.consoleMissing, 503],
+  [SERVER_CODES.internal, 500],
   [ATLAS_CODES.usage, 400],
   [ATLAS_CODES.commitUnknown, 400],
   [ATLAS_CODES.workspaceMissing, 500],

@@ -351,7 +351,7 @@ async function startConsole(options: StartServerOptions): Promise<RunningServer>
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
     throw new AtlasError({
-      code: SERVER_CODES.portInUse,
+      code: ATLAS_CODES.portInUse,
       message: `Port ${options.port} is already in use`,
       why: 'Another process is listening on that port',
       fix: 'Run atlas serve --port <another port>, or stop the process using it',

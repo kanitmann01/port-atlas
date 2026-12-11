@@ -11,5 +11,4 @@ export const SERVER_CODES = {
   nodeNotFound: 'CONSOLE_NODE_NOT_FOUND',
   badRequest: 'CONSOLE_BAD_REQUEST',
   internal: 'CONSOLE_INTERNAL',
-  portInUse: 'CONSOLE_PORT_IN_USE',
 } as const
