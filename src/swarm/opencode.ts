@@ -166,8 +166,18 @@ export class OpenCodeRunner implements Runner {
   }
 
   private resolveCli(): string | null {
+    const path = this.baseEnv.PATH
+    if (process.platform === 'win32') {
+      // npm installs an extensionless shell shim beside the .cmd and .ps1 ones,
+      // and Windows can only spawn a file with an executable extension: prefer
+      // those before the generic resolution below.
+      for (const ext of ['.exe', '.cmd', '.bat', '.com']) {
+        const found = resolveExecutable(`${OPENCODE_EXECUTABLE}${ext}`, { path, pathext: '' })
+        if (found !== null) return found
+      }
+    }
     return resolveExecutable(OPENCODE_EXECUTABLE, {
-      path: this.baseEnv.PATH,
+      path,
       pathext: this.baseEnv.PATHEXT,
     })
   }
