@@ -116,6 +116,26 @@ describe('the console shell', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('moves focus into the help overlay, keeps it there and returns it on close', async () => {
+    renderConsole(fixture)
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    const trigger = screen.getByRole('button', { name: /Keys/ })
+    trigger.focus()
+    fireEvent.keyDown(window, { key: '?' })
+    const dialog = screen.getByRole('dialog', { name: 'Keyboard' })
+    const close = within(dialog).getByRole('button', { name: 'Close keyboard help' })
+    await waitFor(() => expect(document.activeElement).toBe(close))
+
+    fireEvent.keyDown(close, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(close)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('switches the three density tiers and remembers one per view', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })

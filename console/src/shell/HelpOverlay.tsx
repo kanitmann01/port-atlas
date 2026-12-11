@@ -1,4 +1,4 @@
-import { Fragment, useId } from 'react'
+import { Fragment, useEffect, useId, useRef } from 'react'
 import { Button } from './controls/Button.tsx'
 import { Icon } from './controls/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
@@ -17,13 +17,54 @@ export const KEY_HELP: ReadonlyArray<readonly [string, string]> = [
   ['Escape', 'Close a panel, menu or dialog'],
 ]
 
-/** The key help, as a modal dialog closed by its button or Escape. */
+const FOCUSABLE =
+  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])' as const
+
+/** Keep Tab inside the dialog: wrap from the last target to the first and back. */
+function trapTab(event: KeyboardEvent, dialog: HTMLElement): void {
+  const targets = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (element) => !element.hasAttribute('disabled'),
+  )
+  const first = targets[0]
+  const last = targets[targets.length - 1]
+  if (first === undefined || last === undefined) return
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !dialog.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+/**
+ * The key help, as a modal dialog closed by its button or Escape. Opening it
+ * moves focus inside, Tab stays there, and closing returns focus to whatever
+ * had it before.
+ */
 export function HelpOverlay({ open, onClose }: { open: boolean; onClose(): void }) {
   const headingId = useId()
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!open) return
+    const dialog = dialogRef.current
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialog?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Tab' && dialog !== null) trapTab(event, dialog)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      previous?.focus()
+    }
+  }, [open])
   if (!open) return null
   return (
     <div className="fixed inset-0 z-20 grid items-start justify-items-center bg-scrim px-4 pt-[12vh]">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={headingId}
