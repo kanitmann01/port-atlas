@@ -194,7 +194,7 @@ describe('the console shell', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('moves focus into the help overlay, keeps it there and returns it on close', async () => {
+  it('wraps Tab inside the help overlay and returns focus to the Keys button on Escape', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     const trigger = screen.getByRole('button', { name: /Keys/ })
@@ -202,16 +202,25 @@ describe('the console shell', () => {
     fireEvent.keyDown(window, { key: '?' })
     const dialog = screen.getByRole('dialog', { name: 'Keyboard' })
     const close = within(dialog).getByRole('button', { name: 'Close keyboard help' })
-    await waitFor(() => expect(document.activeElement).toBe(close))
+    await waitFor(() => expect(close).toHaveFocus())
 
-    fireEvent.keyDown(close, { key: 'Tab' })
-    expect(document.activeElement).toBe(close)
+    // The real overlay has one target, so the wrap cannot show; two more do.
+    const second = document.createElement('button')
+    second.textContent = 'Second target'
+    dialog.appendChild(second)
+    const third = document.createElement('button')
+    third.textContent = 'Third target'
+    dialog.appendChild(third)
+
+    third.focus()
+    fireEvent.keyDown(third, { key: 'Tab' })
+    expect(close).toHaveFocus()
     fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
-    expect(document.activeElement).toBe(close)
+    expect(third).toHaveFocus()
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.activeElement).toBe(trigger)
+    expect(trigger).toHaveFocus()
   })
 
   it('switches the three density tiers and remembers one per view', async () => {
