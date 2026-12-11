@@ -202,7 +202,7 @@ function provenanceOf(confidence: unknown): Provenance {
  * record cannot be shown to be a code fact, it is proposed.
  *
  * `_origin` is graphify's internal marker for its AST pass, not part of its
- * published extraction spec (docs/decisions.md, D3); the fallback is
+ * published extraction spec (docs/decisions.md, D5); the fallback is
  * deliberately conservative, so an unpublished change to the marker can only
  * move records from parsed to proposed, never the other way.
  */
@@ -249,7 +249,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     }
     if (importMode) {
       const ownTag = tagOf(entry)
-      if (ownTag !== null && ownTag !== tag && foreignTags.length < MAX_REPORTED_DROPPED) {
+      if (ownTag !== null && ownTag !== tag) {
         foreignTags.push({ id: entry.id, tag: ownTag })
       }
     }
