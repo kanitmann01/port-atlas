@@ -155,19 +155,19 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     expect(call?.cwd).toBe(cwd)
     expect(readdirSync(cwd)).toEqual([])
 
+    // The stub is a shim, and a shim's shell adds variables of its own to the
+    // child's environment: cmd.exe on Windows, /bin/sh on POSIX (which sets
+    // PWD). They are the shell's, never the runner's, so they are excluded.
+    const shellInjected =
+      process.platform === 'win32'
+        ? ['PROMPT', 'HOMEDRIVE', 'HOMEPATH', 'USERDOMAIN', 'LOGONSERVER', 'USERNAME']
+        : ['PWD']
     const allowed = new Set(
       [
         ...SWARM_ENV_ALLOWLIST,
         'OPENCODE_CONFIG_CONTENT',
         'OPENCODE_CONFIG_PROJECT_DISABLE',
-        // On Windows the stub is a .cmd shim, and cmd.exe adds these to the
-        // child's environment itself; the runner never passes them.
-        'PROMPT',
-        'HOMEDRIVE',
-        'HOMEPATH',
-        'USERDOMAIN',
-        'LOGONSERVER',
-        'USERNAME',
+        ...shellInjected,
       ].map((name) => name.toLowerCase()),
     )
     const inherited = Object.keys(call?.env ?? {}).filter(
@@ -177,7 +177,12 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     // The two variables only the parent had are gone, so nothing leaked through.
     expect(call?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
     expect(call?.env.SOURCE_REPO).toBeUndefined()
-    const seen = JSON.stringify({ argv: call?.argv, env: call?.env })
+    // Only the environment the runner passed is checked for paths: the shim's
+    // shell may set PWD (POSIX) to the run folder, which sits under the workspace.
+    const passed = Object.fromEntries(
+      Object.entries(call?.env ?? {}).filter(([name]) => allowed.has(name.toLowerCase())),
+    )
+    const seen = JSON.stringify({ argv: call?.argv, env: passed })
     for (const path of [workspace, source, target]) expect(seen).not.toContain(path)
     expect(seen).not.toContain('shh')
 
