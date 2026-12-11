@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { KNOWN_NODE_KINDS } from '../shared/vocab.ts'
 import type { PlannedSlice } from './planning.ts'
 
 /** A type the swarm proposes for the ontology: a kind with its definition. */
@@ -21,14 +22,85 @@ export const ontologyRelationSchema = z.strictObject({
   to: z.array(z.string().min(1)).optional(),
   evidence: z.array(z.string().min(1)).optional(),
 })
+export type OntologyTerm = z.infer<typeof ontologyTermSchema>
+export type OntologyRelation = z.infer<typeof ontologyRelationSchema>
 
 /** What one ontology slice must answer: one JSON object, nothing else. */
-export const ontologyAnswerSchema = z.strictObject({
-  types: z.array(ontologyTermSchema),
-  relations: z.array(ontologyRelationSchema),
-  rationale: z.string().optional(),
-})
+export const ontologyAnswerSchema = z
+  .strictObject({
+    types: z.array(ontologyTermSchema),
+    relations: z.array(ontologyRelationSchema),
+    rationale: z.string().optional(),
+  })
+  .superRefine((answer, ctx) => {
+    if (answer.types.length === 0 && answer.relations.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An answer proposes at least one type or relation',
+        path: [],
+      })
+    }
+    // A relation end must be a type this answer defines or a floor kind.
+    const known = new Set(
+      [...KNOWN_NODE_KINDS, ...answer.types.map((term) => term.name)].map((name) =>
+        name.toLowerCase(),
+      ),
+    )
+    answer.relations.forEach((relation, index) => {
+      for (const field of ['from', 'to'] as const) {
+        for (const end of relation[field] ?? []) {
+          if (!known.has(end.toLowerCase())) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `Names ${end}, which is not a type of this answer or the floor vocabulary`,
+              path: ['relations', index, field],
+            })
+          }
+        }
+      }
+    })
+  })
 export type OntologyAnswer = z.infer<typeof ontologyAnswerSchema>
+
+/** One name dropped by the merge, and the first spelling that was kept. */
+export const mergeNoteSchema = z.strictObject({
+  kind: z.enum(['type', 'relation']),
+  kept: z.string().min(1),
+  dropped: z.string().min(1),
+})
+export type MergeNote = z.infer<typeof mergeNoteSchema>
+
+export interface MergedOntology {
+  types: OntologyTerm[]
+  relations: OntologyRelation[]
+  mergeNotes: MergeNote[]
+}
+
+/**
+ * Merge slice answers into one ontology: type and relation names are
+ * deduplicated case-insensitively, the first spelling wins, and every dropped
+ * name is recorded so the proposal can say what the merge did.
+ */
+export function mergeOntologyAnswers(answers: readonly OntologyAnswer[]): MergedOntology {
+  const types = new Map<string, OntologyTerm>()
+  const relations = new Map<string, OntologyRelation>()
+  const mergeNotes: MergeNote[] = []
+  for (const answer of answers) {
+    for (const term of answer.types) {
+      const key = term.name.toLowerCase()
+      const kept = types.get(key)
+      if (kept === undefined) types.set(key, term)
+      else mergeNotes.push({ kind: 'type', kept: kept.name, dropped: term.name })
+    }
+    for (const relation of answer.relations) {
+      const key = relation.name.toLowerCase()
+      const kept = relations.get(key)
+      if (kept === undefined) relations.set(key, relation)
+      else mergeNotes.push({ kind: 'relation', kept: kept.name, dropped: relation.name })
+    }
+  }
+  return { types: [...types.values()], relations: [...relations.values()], mergeNotes }
+}
 
 /**
  * The proposal record written to the cache for one validated answer. It is the
@@ -45,6 +117,8 @@ export const ontologyProposalSchema = z.strictObject({
   types: z.array(ontologyTermSchema),
   relations: z.array(ontologyRelationSchema),
   rationale: z.string(),
+  /** What the merge dropped, when names collided case-insensitively. */
+  merged: z.array(mergeNoteSchema),
   /** Slice key, node ids and export-relative paths: never a repository path. */
   sourceEvidence: z.array(z.string().min(1)),
   quotedExcerpts: z.array(z.string()),
@@ -66,15 +140,17 @@ export interface BuildProposalInput {
 
 /** Assemble the pending proposal for one validated slice answer. */
 export function buildOntologyProposal(input: BuildProposalInput): OntologyProposal {
+  const merged = mergeOntologyAnswers([input.answer])
   return {
     schemaVersion: 1,
     id: input.id,
     kind: 'ontology',
     runId: input.runId,
     slice: input.slice.key,
-    types: input.answer.types,
-    relations: input.answer.relations,
+    types: merged.types,
+    relations: merged.relations,
     rationale: input.answer.rationale ?? '',
+    merged: merged.mergeNotes,
     sourceEvidence: [
       input.slice.key,
       ...input.slice.nodeIds,

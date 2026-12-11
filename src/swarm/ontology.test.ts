@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { buildOntologyProposal, ontologyAnswerSchema, ontologyProposalSchema } from './ontology.ts'
+import {
+  buildOntologyProposal,
+  mergeOntologyAnswers,
+  ontologyAnswerSchema,
+  ontologyProposalSchema,
+} from './ontology.ts'
 
 describe('the ontology task', () => {
   it('accepts an answer of types and relations and rejects one that does not match', () => {
@@ -25,6 +30,48 @@ describe('the ontology task', () => {
     expect(ontologyAnswerSchema.safeParse({ types: [], relations: [], extra: true }).success).toBe(
       false,
     )
+  })
+
+  it('rejects an empty answer and a relation end no type backs', () => {
+    const empty = ontologyAnswerSchema.safeParse({ types: [], relations: [] })
+    expect(empty.success).toBe(false)
+    if (!empty.success) expect(empty.error.issues[0]?.message).toContain('at least one')
+
+    const unknownEnd = ontologyAnswerSchema.safeParse({
+      types: [{ name: 'Screen', definition: 'A surface' }],
+      relations: [{ name: 'renders', definition: 'Draws', from: ['Screen'], to: ['Nope'] }],
+    })
+    expect(unknownEnd.success).toBe(false)
+
+    // The floor vocabulary counts too, and matching is case-insensitive.
+    const floorEnd = ontologyAnswerSchema.safeParse({
+      types: [],
+      relations: [{ name: 'contains', definition: 'Holds', from: ['module'], to: ['Screen'] }],
+    })
+    expect(floorEnd.success).toBe(true)
+  })
+
+  it('merges answers case-insensitively, keeping the first spelling and recording the merge', () => {
+    const merged = mergeOntologyAnswers([
+      {
+        types: [
+          { name: 'Screen', definition: 'first' },
+          { name: 'screen', definition: 'second' },
+        ],
+        relations: [
+          { name: 'renders', definition: 'first' },
+          { name: 'Renders', definition: 'second' },
+        ],
+      },
+      { types: [{ name: 'Panel', definition: 'a panel' }], relations: [] },
+    ])
+    expect(merged.types.map((term) => term.name)).toEqual(['Screen', 'Panel'])
+    expect(merged.types[0]?.definition).toBe('first')
+    expect(merged.relations.map((relation) => relation.name)).toEqual(['renders'])
+    expect(merged.mergeNotes).toEqual([
+      { kind: 'type', kept: 'Screen', dropped: 'screen' },
+      { kind: 'relation', kept: 'renders', dropped: 'Renders' },
+    ])
   })
 
   it('turns a validated answer into a pending proposal with provenance', () => {

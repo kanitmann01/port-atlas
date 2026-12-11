@@ -14,6 +14,7 @@ const PROPOSAL = ontologyProposalSchema.parse({
   types: [{ name: 'Screen', definition: 'A product surface' }],
   relations: [],
   rationale: '',
+  merged: [],
   sourceEvidence: ['ontology:agent-desk:Area/(root)'],
   quotedExcerpts: [],
   decision: 'pending',
