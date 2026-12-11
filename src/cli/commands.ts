@@ -210,52 +210,67 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return EXIT_OK
 }
 
-/** One import warning in the --json payload: what happened, how many, and a few ids. */
-interface ImportWarningJson {
+/** One notice about an import, decided once and rendered as text and as JSON. */
+interface ImportNotice {
+  /** The JSON form. */
   what: string
   count: number
   ids: string[]
+  /** The text form, printed after `warning    `. */
+  text: string
 }
 
 /**
- * The import's warnings in one shape. They are kept apart from the extractor
- * warnings in `warnings`, whose shape is unchanged from before imports existed.
+ * Every import notice of a build, in one order. The conditions live here only;
+ * the text output prints `text` and the JSON payload keeps `what`, `count` and
+ * `ids`, so the two renderers cannot drift apart. Import notices stay apart
+ * from the extractor warnings in `warnings`, whose shape is unchanged.
  */
-function importWarnings(summary: BuildSummary): ImportWarningJson[] {
-  const warnings: ImportWarningJson[] = []
+function importNotices(summary: BuildSummary): ImportNotice[] {
+  const notices: ImportNotice[] = []
   for (const imported of summary.imports) {
+    const repo = imported.repository
     if (imported.hyperedges > 0) {
-      warnings.push({
-        what: `import ${imported.repository}: hyperedges have no binary edge form`,
+      notices.push({
+        what: `import ${repo}: hyperedges have no binary edge form`,
         count: imported.hyperedges,
         ids: imported.hyperedgeIds,
+        text: `import ${repo}: ${imported.hyperedges} hyperedge${imported.hyperedges === 1 ? '' : 's'} skipped (n-ary records have no binary edge form)`,
       })
     }
-    if (imported.skippedNodes + imported.skippedEdges > 0) {
-      warnings.push({
-        what: `import ${imported.repository}: records skipped because the same id mapped twice`,
-        count: imported.skippedNodes + imported.skippedEdges,
+    const skipped = imported.skippedNodes + imported.skippedEdges
+    if (skipped > 0) {
+      notices.push({
+        what: `import ${repo}: records skipped because the same id mapped twice`,
+        count: skipped,
         ids: imported.skippedIds,
+        text: `import ${repo}: ${imported.skippedNodes} node(s) and ${imported.skippedEdges} edge(s) skipped (the same id mapped twice)`,
       })
     }
     const displaced = imported.merge.nodes.displaced + imported.merge.edges.displaced
     if (displaced > 0) {
-      warnings.push({
-        what: `import ${imported.repository}: records already in the build kept their code-only record`,
+      const nodes = imported.merge.nodes
+      const edges = imported.merge.edges
+      notices.push({
+        what: `import ${repo}: records already in the build kept their code-only record`,
         count: displaced,
         ids: imported.displacedIds,
+        text:
+          `import ${repo}: kept ${nodes.kept}/${edges.kept} nodes/edges, merged ${nodes.merged}/${edges.merged} ` +
+          `(base kept ${nodes.displaced}/${edges.displaced}, import replaced ${nodes.replaced}/${edges.replaced})`,
       })
     }
     const replaced = imported.merge.nodes.replaced + imported.merge.edges.replaced
     if (replaced > 0) {
-      warnings.push({
-        what: `import ${imported.repository}: parsed import records replaced a base proposal`,
+      notices.push({
+        what: `import ${repo}: parsed import records replaced a base proposal`,
         count: replaced,
         ids: imported.replacedIds,
+        text: `import ${repo}: ${replaced} parsed import record(s) replaced a proposal`,
       })
     }
   }
-  return warnings
+  return notices
 }
 
 async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
@@ -270,7 +285,11 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     env: io.env,
   })
   if (parsed.json) {
-    const importWarningEntries = importWarnings(summary)
+    const importWarningEntries = importNotices(summary).map(({ what, count, ids }) => ({
+      what,
+      count,
+      ids,
+    }))
     io.stdout(
       JSON.stringify(
         {
@@ -333,29 +352,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       const where = warning.line === undefined ? warning.path : `${warning.path}:${warning.line}`
       io.stderr(`warning    ${warning.extractor} ${where}: ${warning.message}`)
     }
-    for (const imported of summary.imports) {
-      if (imported.hyperedges > 0) {
-        const plural = imported.hyperedges === 1 ? '' : 's'
-        io.stderr(
-          `warning    import ${imported.repository}: ${imported.hyperedges} hyperedge${plural} skipped (n-ary records have no binary edge form)`,
-        )
-      }
-      if (imported.skippedNodes > 0 || imported.skippedEdges > 0) {
-        io.stderr(
-          `warning    import ${imported.repository}: ${imported.skippedNodes} node(s) and ${imported.skippedEdges} edge(s) skipped (the same id mapped twice)`,
-        )
-      }
-      const displaced = imported.merge.nodes.displaced + imported.merge.edges.displaced
-      const replaced = imported.merge.nodes.replaced + imported.merge.edges.replaced
-      if (displaced > 0 || replaced > 0) {
-        io.stderr(
-          `warning    import ${imported.repository}: kept ${imported.merge.nodes.kept}/${imported.merge.edges.kept} nodes/edges, ` +
-            `merged ${imported.merge.nodes.merged}/${imported.merge.edges.merged} ` +
-            `(base kept ${imported.merge.nodes.displaced}/${imported.merge.edges.displaced}, ` +
-            `import replaced ${imported.merge.nodes.replaced}/${imported.merge.edges.replaced})`,
-        )
-      }
-    }
+    for (const notice of importNotices(summary)) io.stderr(`warning    ${notice.text}`)
   }
   return EXIT_OK
 }
