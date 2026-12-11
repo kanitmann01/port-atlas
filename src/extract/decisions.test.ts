@@ -28,15 +28,11 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' })
 }
 
-/** A throwaway repository with one commit touching the given file. */
-function commitRepo(file: string): { repoDir: string; sha: string } {
-  const repoDir = tempDir()
-  git(repoDir, 'init', '-q')
-  mkdirSync(join(repoDir, ...file.split('/').slice(0, -1)), { recursive: true })
-  writeFileSync(join(repoDir, ...file.split('/')), 'export {}\n')
-  git(repoDir, 'add', '.')
+/** Stage everything and commit it with a throwaway identity; returns the sha. */
+function commitAll(cwd: string, message: string): string {
+  git(cwd, 'add', '.')
   git(
-    repoDir,
+    cwd,
     '-c',
     'user.name=Fixture',
     '-c',
@@ -45,9 +41,26 @@ function commitRepo(file: string): { repoDir: string; sha: string } {
     'commit.gpgsign=false',
     'commit',
     '-qm',
-    'fixture commit',
+    message,
   )
-  return { repoDir, sha: git(repoDir, 'rev-parse', 'HEAD').trim() }
+  return git(cwd, 'rev-parse', 'HEAD').trim()
+}
+
+/** A throwaway repository with one commit touching the given file. */
+function commitRepo(file: string): { repoDir: string; sha: string } {
+  const repoDir = tempDir()
+  git(repoDir, 'init', '-q')
+  mkdirSync(join(repoDir, ...file.split('/').slice(0, -1)), { recursive: true })
+  writeFileSync(join(repoDir, ...file.split('/')), 'export {}\n')
+  return { repoDir, sha: commitAll(repoDir, 'fixture commit') }
+}
+
+/** Replace the decisions log in an export with the given table rows. */
+function writeDecisionsLog(exportDir: string, rows: readonly string[]): void {
+  writeFileSync(
+    join(exportDir, 'docs/engagement/decisions.md'),
+    ['| # | Date | Decision | Why |', '|---|---|---|---|', ...rows, ''].join('\n'),
+  )
 }
 
 const d1: Node = {
@@ -749,6 +762,46 @@ describe('extractDecisions', () => {
       provenance: 'parsed',
       extractor: 'decisions',
     })
+  })
+
+  it('expands a merge commit against its first parent only', () => {
+    const repoDir = tempDir()
+    git(repoDir, 'init', '-q', '-b', 'main')
+    mkdirSync(join(repoDir, 'src'), { recursive: true })
+    writeFileSync(join(repoDir, 'src/base.ts'), 'base\n')
+    commitAll(repoDir, 'base')
+    git(repoDir, 'checkout', '-q', '-b', 'side')
+    writeFileSync(join(repoDir, 'src/side.ts'), 'side\n')
+    commitAll(repoDir, 'side')
+    git(repoDir, 'checkout', '-q', 'main')
+    writeFileSync(join(repoDir, 'src/main.ts'), 'main\n')
+    commitAll(repoDir, 'main')
+    git(
+      repoDir,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.com',
+      'merge',
+      '-q',
+      '--no-ff',
+      '-m',
+      'merge side',
+      'side',
+    )
+    const merge = git(repoDir, 'rev-parse', 'HEAD').trim()
+
+    const exportDir = copyGoldenExport()
+    mkdirSync(join(exportDir, 'src'), { recursive: true })
+    writeFileSync(join(exportDir, 'src/side.ts'), 'side\n')
+    writeFileSync(join(exportDir, 'src/main.ts'), 'main\n')
+    writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Merged in ${merge}. | why |`])
+
+    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+
+    expect(
+      result.edges.filter((edge) => edge.relation === 'decided_by').map((edge) => edge.source),
+    ).toEqual(['nexuus-bot:File/src/side.ts'])
   })
 
   it('records a decision id that cannot form a node id as an issue', () => {

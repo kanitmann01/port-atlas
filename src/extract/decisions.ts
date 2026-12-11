@@ -215,16 +215,15 @@ function commitEdges(
       }
       const sha = resolved.trim()
       summary.resolvedCommits += 1
-      // `-m --first-parent` makes a merge show the change it brought in
-      // instead of the empty diff diff-tree prints for merges by default.
+      // A merge shows the change it brought in, against its first parent
+      // only: `-m --first-parent` would return the union of both parents.
       const listing = gitOutput(repoDir, [
         'diff-tree',
         '--no-commit-id',
         '--name-only',
         '-r',
         '--root',
-        '-m',
-        '--first-parent',
+        '--diff-merges=first-parent',
         '-z',
         sha,
       ])
