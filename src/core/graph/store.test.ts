@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BuildMetadata, Edge, Node } from '../../shared/contracts.ts'
 import { parseNodeId } from '../../shared/ids.ts'
@@ -297,16 +298,38 @@ describe('GraphStore queries', () => {
 
 describe('GraphStore builds', () => {
   it('lists builds oldest first and deletes a non-current build with its graph', () => {
-    const store = new GraphStore(':memory:')
+    // A file database, so a second connection can see what deleteBuild removed.
+    const path = tempDbPath()
+    const store = new GraphStore(path)
     try {
       const first = store.createBuild(META)
       const second = store.createBuild({ ...META, substrate: 'graphify' })
       store.setCurrentBuild(second.id)
-      store.writeGraph(first.id, [makeNode('nexuus-bot:Module/old', { kind: 'Module' })], [])
+      const a = makeNode('nexuus-bot:Module/a', { kind: 'Module' })
+      const b = makeNode('nexuus-bot:Route/b', { kind: 'Route' })
+      store.writeGraph(first.id, [a, b], [makeEdge(a.id, b.id, { id: 'old-edge' })])
 
       expect(store.listBuilds().map((build) => build.id)).toEqual([first.id, second.id])
       expect(() => store.deleteBuild(second.id)).toThrow(GraphStoreError)
-      store.deleteBuild(first.id)
+
+      // The store's queries only see the current build, so the cascade is read
+      // from the database itself.
+      const db = new Database(path)
+      try {
+        const rows = (table: string): number =>
+          (
+            db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE build_id = ?`).get(first.id) as {
+              n: number
+            }
+          ).n
+        expect(rows('nodes')).toBe(2)
+        expect(rows('edges')).toBe(1)
+        store.deleteBuild(first.id)
+        expect(rows('nodes')).toBe(0)
+        expect(rows('edges')).toBe(0)
+      } finally {
+        db.close()
+      }
       expect(store.listBuilds().map((build) => build.id)).toEqual([second.id])
       expect(() => store.deleteBuild(first.id)).toThrow(GraphStoreError)
     } finally {
@@ -320,8 +343,8 @@ describe('GraphStore builds', () => {
       store.writeGraph(
         currentBuildId(store),
         [
-          makeNode('agent-desk:Module/a', { kind: 'Module' }),
-          makeNode('agent-desk:Symbol/b', { kind: 'Symbol' }),
+          makeNode('agent-desk:Module/a', { kind: 'Module', extractor: 'substrate' }),
+          makeNode('agent-desk:Symbol/b', { kind: 'Symbol', extractor: 'registry' }),
           makeNode('nexuus-bot:Route/c', { kind: 'Route' }),
         ],
         [
@@ -332,6 +355,13 @@ describe('GraphStore builds', () => {
       expect(store.countsByRepo()).toEqual({
         'agent-desk': { nodes: 2, edges: 2 },
         'nexuus-bot': { nodes: 1, edges: 0 },
+      })
+      expect(store.countsByExtractor()).toEqual({
+        'agent-desk': {
+          substrate: { nodes: 1, edges: 1 },
+          registry: { nodes: 1, edges: 1 },
+        },
+        'nexuus-bot': { test: { nodes: 1, edges: 0 } },
       })
     } finally {
       store.close()

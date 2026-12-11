@@ -420,6 +420,43 @@ export class GraphStore {
     return counts
   }
 
+  /**
+   * Node and edge counts per repository and extractor in the current build.
+   * An edge belongs to the extractor of its source node, like countsByRepo.
+   */
+  countsByExtractor(): Record<string, Record<string, RepoCounts>> {
+    const buildId = this.requireCurrentBuildId()
+    const counts: Record<string, Record<string, RepoCounts>> = {}
+    const entry = (repo: string, extractor: string): RepoCounts => {
+      let byExtractor = counts[repo]
+      if (byExtractor === undefined) {
+        byExtractor = {}
+        counts[repo] = byExtractor
+      }
+      let repoCounts = byExtractor[extractor]
+      if (repoCounts === undefined) {
+        repoCounts = { nodes: 0, edges: 0 }
+        byExtractor[extractor] = repoCounts
+      }
+      return repoCounts
+    }
+    const nodeRows = this.db
+      .prepare(
+        'SELECT repo, extractor, COUNT(*) AS n FROM nodes WHERE build_id = ? GROUP BY repo, extractor',
+      )
+      .all(buildId) as Array<{ repo: string; extractor: string; n: number }>
+    for (const row of nodeRows) entry(row.repo, row.extractor).nodes = row.n
+    const edgeRows = this.db
+      .prepare(
+        `SELECT n.repo AS repo, n.extractor AS extractor, COUNT(*) AS n
+         FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
+         WHERE e.build_id = ? GROUP BY n.repo, n.extractor`,
+      )
+      .all(buildId) as Array<{ repo: string; extractor: string; n: number }>
+    for (const row of edgeRows) entry(row.repo, row.extractor).edges = row.n
+    return counts
+  }
+
   private requireCurrentBuildId(): string {
     const row = this.db
       .prepare('SELECT value FROM app_state WHERE key = ?')

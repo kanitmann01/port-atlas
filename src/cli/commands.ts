@@ -224,6 +224,11 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           `nodes ${cell(String(repository.nodes), 6)} edges ${cell(String(repository.edges), 6)} ` +
           `${repository.stale ? 'stale' : 'fresh'}`,
       )
+      for (const [extractor, counts] of Object.entries(repository.byExtractor)) {
+        lines.push(
+          `  ${cell(extractor, 24)} nodes ${cell(String(counts.nodes), 6)} edges ${counts.edges}`,
+        )
+      }
     }
     const totalNodes = report.repositories.reduce((sum, repository) => sum + repository.nodes, 0)
     const totalEdges = report.repositories.reduce((sum, repository) => sum + repository.edges, 0)

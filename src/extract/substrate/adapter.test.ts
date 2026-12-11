@@ -116,12 +116,20 @@ describe('graphify-ts adapter', () => {
     const outPath = join(s.root, 'merged.json')
     expect(await adapter.merge({ graphs, outPath })).toBe(outPath)
     const merged = JSON.parse(readFileSync(outPath, 'utf8')) as {
-      nodes: Array<{ id: string; repo: string; local_id: string }>
+      nodes: Array<{ id: string }>
+      links: Array<{ source: string; target: string; relation: string }>
     }
-    const repos = new Set(merged.nodes.map((node) => node.repo))
-    expect(repos).toEqual(new Set(['agent-desk', 'nexuus-bot']))
-    for (const node of merged.nodes) {
-      expect(node.id).toBe(`${node.repo}::${node.local_id}`)
-    }
+    // Known ids from the stub fixture: the same file in both repositories
+    // stays two nodes, tagged by repository.
+    expect(merged.nodes.map((node) => node.id)).toEqual([
+      'agent-desk::src_app_py',
+      'agent-desk::src_app_py_symbol',
+      'nexuus-bot::src_app_py',
+      'nexuus-bot::src_app_py_symbol',
+    ])
+    expect(merged.links.map((link) => [link.source, link.relation, link.target])).toEqual([
+      ['agent-desk::src_app_py', 'contains', 'agent-desk::src_app_py_symbol'],
+      ['nexuus-bot::src_app_py', 'contains', 'nexuus-bot::src_app_py_symbol'],
+    ])
   })
 })

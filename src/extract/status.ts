@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import type { RepoCounts } from '../core/graph/store.ts'
 import {
   DB_FILE,
   type RepositoryRole,
@@ -24,6 +25,8 @@ export interface RepositoryStatus {
   stale: boolean
   nodes: number
   edges: number
+  /** Node and edge counts by extractor name for this repository. */
+  byExtractor: Record<string, RepoCounts>
 }
 
 export interface StatusReport {
@@ -52,6 +55,7 @@ export async function statusReport(
   try {
     const build = store?.currentBuild() ?? null
     const counts = store !== null && build !== null ? store.countsByRepo() : {}
+    const extractorCounts = store !== null && build !== null ? store.countsByExtractor() : {}
     const repositories: RepositoryStatus[] = []
     for (const repository of workspace.config.repositories) {
       const path = repositoryPath(workspace, repository)
@@ -72,6 +76,7 @@ export async function statusReport(
         stale: pinned === null || head === null || pinned !== head,
         nodes: repoCounts.nodes,
         edges: repoCounts.edges,
+        byExtractor: extractorCounts[repository.name] ?? {},
       })
     }
     const buildSummary =

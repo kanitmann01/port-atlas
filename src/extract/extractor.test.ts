@@ -136,17 +136,27 @@ describe('extractor pipeline', () => {
       // The extractor edge points at a node the substrate produced: one
       // combined load, one integrity check.
       expect(store.getEdgesOf('agent-desk:Screen/probe', 'out')).toHaveLength(1)
-      expect(store.countsByRepo()).toEqual(summary.byRepo)
     } finally {
       store.close()
     }
 
+    // Known values from the stub fixture: two files give four nodes and three
+    // edges per repository, plus one node and one edge per probe extractor.
+    expect(summary.byRepo).toEqual({
+      'agent-desk': { nodes: 5, edges: 4 },
+      'nexuus-bot': { nodes: 5, edges: 3 },
+    })
     const report = await statusReport(workspace, { env: s.env })
     expect(report.stale).toBe(false)
-    expect(report.repositories.map((repository) => repository.nodes)).toEqual([
-      summary.byRepo['agent-desk']?.nodes,
-      summary.byRepo['nexuus-bot']?.nodes,
-    ])
+    expect(report.repositories.map((repository) => repository.nodes)).toEqual([5, 5])
+    expect(report.repositories[0]?.byExtractor).toEqual({
+      graphify: { nodes: 4, edges: 3 },
+      'probe-registry': { nodes: 1, edges: 1 },
+    })
+    expect(report.repositories[1]?.byExtractor).toEqual({
+      graphify: { nodes: 4, edges: 3 },
+      'probe-document': { nodes: 1, edges: 0 },
+    })
   })
 
   it('treats issues as warnings, never as failures', async () => {
