@@ -10,10 +10,13 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { run } from './agent-desk.ts'
+import { run } from './index.ts'
+import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
 const dirs: string[] = []
 let originalPath: string | undefined
+
+afterEach(cleanupDirs)
 
 afterEach(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
@@ -131,5 +134,27 @@ describe('the Python interpreter boundary', () => {
     expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
     expect(result.issues[0]?.message).toMatch(/^The AST script wrote invalid JSON: /)
     expect(result.nodes).toEqual([])
+  })
+  it('reports a missing Python interpreter instead of throwing', async () => {
+    const exportDir = tempExport()
+    writeFile(exportDir, 'src/app/settings.py', 'TOGGLES = {}\n')
+    const originalPath = process.env.PATH
+    const emptyDir = tempExport()
+    process.env.PATH = emptyDir
+    try {
+      const result = await run({ exportDir, commit: 'abc1234' })
+
+      expect(result.issues).toEqual([
+        {
+          path: 'python3',
+          message:
+            'No Python interpreter found on PATH (tried python3 and python); install Python 3 to parse the Python registries',
+        },
+      ])
+      expect(result.nodes).toEqual([])
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+    }
   })
 })

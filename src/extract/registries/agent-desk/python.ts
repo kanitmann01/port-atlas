@@ -1,18 +1,18 @@
 import { spawn } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { errorMessage } from './support.ts'
+import type { AstOutput, PythonFacts } from './types.ts'
+
+/** The AST script next to this module, run by the Python interpreter. */
+const SCRIPT_PATH = fileURLToPath(new URL('./agent-desk-ast.py', import.meta.url))
 
 /** What a finished process left behind; a non-zero code is returned, not thrown. */
 export interface ProcessResult {
   code: number
   stdout: string
   stderr: string
-}
-
-export interface ResolveOptions {
-  path?: string | undefined
-  pathext?: string | undefined
-  platform?: NodeJS.Platform | undefined
 }
 
 function isFile(candidate: string): boolean {
@@ -39,13 +39,13 @@ function isExecutable(candidate: string): boolean {
  * `.cmd` stub and a real `.exe` are both found; on POSIX the file must carry
  * the execute bit.
  */
-export function resolveExecutable(name: string, options: ResolveOptions = {}): string | null {
-  const platform = options.platform ?? process.platform
-  const pathValue = options.path ?? process.env.PATH ?? ''
+export function resolveExecutable(name: string): string | null {
+  const platform = process.platform
+  const pathValue = process.env.PATH ?? ''
   const dirs = pathValue.split(platform === 'win32' ? ';' : ':').filter((dir) => dir !== '')
 
   if (platform === 'win32') {
-    const pathext = options.pathext ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD'
+    const pathext = process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD'
     const extensions = pathext
       .split(';')
       .map((ext) => ext.trim())
@@ -67,9 +67,9 @@ export function resolveExecutable(name: string, options: ResolveOptions = {}): s
 }
 
 /** The Python interpreter to run the AST script with: python3, then python. */
-export function findPython(options: ResolveOptions = {}): string | null {
+export function findPython(): string | null {
   for (const name of ['python3', 'python']) {
-    const found = resolveExecutable(name, options)
+    const found = resolveExecutable(name)
     if (found !== null) return found
   }
   return null
@@ -128,4 +128,62 @@ export function runProcess(
       resolve({ code: code ?? 1, stdout, stderr })
     })
   })
+}
+
+/** Run the AST script over the export; no Python file means no interpreter needed. */
+export async function readPythonFacts(
+  exportDir: string,
+  files: readonly string[],
+): Promise<PythonFacts> {
+  const empty: PythonFacts = { astFiles: [], handlers: [], issues: [] }
+  if (!files.some((file) => file.endsWith('.py'))) return empty
+  const interpreter = findPython()
+  if (interpreter === null) {
+    return {
+      ...empty,
+      issues: [
+        {
+          path: 'python3',
+          message:
+            'No Python interpreter found on PATH (tried python3 and python); install Python 3 to parse the Python registries',
+        },
+      ],
+    }
+  }
+  const result = await runProcess(interpreter, [SCRIPT_PATH, exportDir])
+  if (result.code !== 0) {
+    const detail = result.stderr.trim()
+    return {
+      ...empty,
+      issues: [
+        {
+          path: 'agent-desk-ast.py',
+          message: `The AST script failed with exit code ${result.code}${detail === '' ? '' : `: ${detail}`}`,
+        },
+      ],
+    }
+  }
+  let output: AstOutput
+  try {
+    output = JSON.parse(result.stdout) as AstOutput
+  } catch (error) {
+    return {
+      ...empty,
+      issues: [
+        {
+          path: 'agent-desk-ast.py',
+          message: `The AST script wrote invalid JSON: ${errorMessage(error)}`,
+        },
+      ],
+    }
+  }
+  const astFiles = output.files ?? []
+  const issues = astFiles
+    .filter((file) => file.error !== undefined)
+    .map((file) => ({
+      path: file.path,
+      ...(file.line === undefined ? {} : { line: file.line }),
+      message: `Could not parse the Python file: ${file.error}`,
+    }))
+  return { astFiles, handlers: output.handlers ?? [], issues }
 }
