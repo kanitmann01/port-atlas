@@ -1,0 +1,174 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import {
+  CACHE_DIR,
+  CONFIG_FILE,
+  initWorkspace,
+  loadWorkspace,
+  REGISTRY_DIR,
+  relativeToWorkspace,
+  repositoryByRole,
+  repositoryPath,
+  workspaceConfigSchema,
+} from './config.ts'
+
+let dir: string
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'port-atlas-ws-'))
+})
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+function makeRepo(name: string): string {
+  const path = join(dir, name)
+  mkdirSync(path, { recursive: true })
+  return path
+}
+
+describe('workspaceConfigSchema', () => {
+  const repository = (role: string, name: string) => ({
+    name,
+    path: `../${name}`,
+    role,
+    github: { owner: 'acme', name },
+  })
+  const valid = {
+    schemaVersion: 1,
+    repositories: [repository('source', 'agent-desk'), repository('target', 'nexuus-bot')],
+    adapters: { substrate: 'graphify' },
+    runner: 'hermes',
+  }
+
+  it('accepts one source and one target', () => {
+    expect(workspaceConfigSchema.parse(valid).repositories).toHaveLength(2)
+  })
+
+  it.each([
+    ['no repositories', { ...valid, repositories: [] }],
+    [
+      'two sources',
+      { ...valid, repositories: [repository('source', 'a'), repository('source', 'b')] },
+    ],
+    [
+      'duplicate names',
+      { ...valid, repositories: [repository('source', 'x'), repository('target', 'x')] },
+    ],
+    ['an unknown substrate', { ...valid, adapters: { substrate: 'other' } }],
+    ['an empty runner', { ...valid, runner: '' }],
+    ['a wrong schema version', { ...valid, schemaVersion: 2 }],
+  ])('rejects %s', (_name, value) => {
+    expect(workspaceConfigSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('workspace paths', () => {
+  it('stores relative paths with forward slashes and resolves them back', () => {
+    const stored = relativeToWorkspace(dir, join(dir, 'nested', 'repo'))
+    expect(stored).toBe('nested/repo')
+    expect(relativeToWorkspace(dir, dir)).toBe('.')
+  })
+
+  it('resolves a configured repository against the workspace root', async () => {
+    const source = makeRepo('agent-desk')
+    const target = makeRepo('nexuus-bot')
+    const { workspace } = await initWorkspace({
+      root: dir,
+      source,
+      target,
+      owner: 'acme',
+    })
+    const sourceConfig = repositoryByRole(workspace.config, 'source')
+    expect(repositoryPath(workspace, sourceConfig)).toBe(source)
+  })
+
+  it('throws a coded error when a role is missing', async () => {
+    const { workspace } = await initWorkspace({
+      root: dir,
+      source: makeRepo('agent-desk'),
+      target: makeRepo('nexuus-bot'),
+      owner: 'acme',
+    })
+    const broken = {
+      ...workspace.config,
+      repositories: workspace.config.repositories.filter((repo) => repo.role === 'source'),
+    }
+    expect(() => repositoryByRole(broken, 'target')).toThrow(AtlasError)
+  })
+})
+
+describe('initWorkspace and loadWorkspace', () => {
+  it('creates the folders and config once, and keeps them on a second run', async () => {
+    const source = makeRepo('agent-desk')
+    const target = makeRepo('nexuus-bot')
+    const first = await initWorkspace({ root: dir, source, target, owner: 'acme' })
+    expect(first.created).toBe(true)
+    expect(existsSync(join(dir, REGISTRY_DIR))).toBe(true)
+    expect(existsSync(join(dir, CACHE_DIR, '.gitignore'))).toBe(true)
+    const before = readFileSync(join(dir, CONFIG_FILE), 'utf8')
+    expect(JSON.parse(before)).toMatchObject({ adapters: { substrate: 'graphify' } })
+
+    const second = await initWorkspace({
+      root: dir,
+      source: 'elsewhere',
+      target: 'elsewhere',
+      owner: 'other',
+      substrate: 'graphify-ts',
+    })
+    expect(second.created).toBe(false)
+    expect(readFileSync(join(dir, CONFIG_FILE), 'utf8')).toBe(before)
+    expect(loadWorkspace(dir).config).toEqual(first.workspace.config)
+  })
+
+  it('lets --owner override the owner read from the remote', async () => {
+    const source = makeRepo('agent-desk')
+    const target = makeRepo('nexuus-bot')
+    const { execFileSync } = await import('node:child_process')
+    for (const path of [source, target]) {
+      execFileSync('git', ['init', '-q'], { cwd: path })
+      execFileSync(
+        'git',
+        ['remote', 'add', 'origin', `https://github.com/remote/${path.split(/[\\/]/).at(-1)}.git`],
+        {
+          cwd: path,
+        },
+      )
+    }
+    const { workspace } = await initWorkspace({ root: dir, source, target, owner: 'acme' })
+    expect(workspace.config.repositories.map((repo) => repo.github.owner)).toEqual(['acme', 'acme'])
+  })
+
+  it('reports a missing workspace with a code and a fix', () => {
+    let caught: unknown
+    try {
+      loadWorkspace(dir)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    expect((caught as AtlasError).code).toBe(ATLAS_CODES.workspaceMissing)
+    expect((caught as AtlasError).fix).toContain('atlas init')
+  })
+
+  it('reports invalid JSON and invalid content separately', () => {
+    writeFileSync(join(dir, CONFIG_FILE), '{nope')
+    expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ schemaVersion: 1 }))
+    expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
+  })
+})
+
+function catchAtlasError(fn: () => unknown): AtlasError {
+  try {
+    fn()
+  } catch (error) {
+    if (error instanceof AtlasError) return error
+    throw error
+  }
+  throw new Error('expected an AtlasError')
+}

@@ -1,0 +1,475 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { CACHE_DIR, CONFIG_FILE, REGISTRY_DIR } from '../core/workspace/config.ts'
+import {
+  createSeam,
+  git,
+  openSeamStore,
+  parseJson,
+  runInProcess,
+  type Seam,
+  type SeamOptions,
+  stubCalls,
+  withoutSubstrate,
+} from './seam.test-utils.ts'
+
+const seams: Seam[] = []
+
+function seam(options: SeamOptions = {}): Seam {
+  const created = createSeam(options)
+  seams.push(created)
+  return created
+}
+
+afterEach(() => {
+  while (seams.length > 0) seams.pop()?.cleanup()
+})
+
+interface BuildJson {
+  buildId: string
+  substrate: string
+  substrateVersion?: string
+  repositories: Array<{ name: string; role: string; commit: string; outcome: string }>
+  nodes: number
+  edges: number
+  byRepo: Record<string, { nodes: number; edges: number }>
+  replacedBuilds: number
+}
+
+interface StatusJson {
+  build: { id: string; substrate: string; substrateVersion?: string } | null
+  stale: boolean
+  repositories: Array<{
+    name: string
+    role: string
+    pinnedCommit: string | null
+    head: string | null
+    stale: boolean
+    nodes: number
+    edges: number
+  }>
+}
+
+async function init(s: Seam, extra: string[] = []): Promise<void> {
+  const result = await runInProcess(s, ['init', '--owner', 'acme', ...extra])
+  expect(result.code).toBe(0)
+}
+
+async function build(s: Seam, extra: string[] = []): Promise<BuildJson> {
+  const result = await runInProcess(s, ['build', '--json', ...extra])
+  expect(result.code, result.stderr).toBe(0)
+  return parseJson<BuildJson>(result)
+}
+
+function head(path: string): string {
+  return git(path, 'rev-parse', 'HEAD')
+}
+
+function commit(path: string, file: string, content: string): string {
+  writeFileSync(join(path, file), content)
+  git(path, 'add', '-A')
+  git(path, 'commit', '-q', '-m', 'change')
+  return head(path)
+}
+
+describe('atlas usage', () => {
+  it('prints usage and exits non-zero without arguments', async () => {
+    const s = seam()
+    const result = await runInProcess(s, [])
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('Usage:')
+    expect(result.stdout).toBe('')
+  })
+
+  it('prints usage and exits zero with --help', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['--help'])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('init')
+    expect(result.stdout).toContain('--source-commit')
+  })
+
+  it.each([
+    ['an unknown command', ['nope']],
+    ['an unknown flag', ['status', '--frobnicate']],
+    ['an unknown substrate', ['init', '--substrate', 'graphify-py']],
+    ['a flag without its value', ['init', '--source']],
+    ['a stray argument', ['status', 'extra']],
+  ])('rejects %s with exit code 2', async (_name, args) => {
+    const s = seam()
+    const result = await runInProcess(s, args)
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('ATLAS_USAGE')
+    expect(result.stderr).toContain('atlas --help')
+  })
+
+  it('prints a usage error as JSON with --json', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['nope', '--json'])
+    expect(result.code).toBe(2)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; message: string } }
+    expect(payload.error.code).toBe('ATLAS_USAGE')
+    expect(payload.error.message).toContain('nope')
+  })
+})
+
+describe('atlas init', () => {
+  it('creates the registry, the ignored cache and a config with relative paths', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
+    expect(result.code).toBe(0)
+    const payload = parseJson<{
+      created: boolean
+      config: string
+      registry: string
+      cache: string
+      repositories: Array<{ name: string; path: string; role: string; github: unknown }>
+      adapters: { substrate: string }
+      runner: string
+    }>(result)
+
+    expect(payload).toMatchObject({
+      created: true,
+      config: CONFIG_FILE,
+      registry: REGISTRY_DIR,
+      cache: CACHE_DIR,
+      adapters: { substrate: 'graphify' },
+      runner: 'hermes',
+    })
+    expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(true)
+    expect(existsSync(join(s.workspace, REGISTRY_DIR))).toBe(true)
+    expect(existsSync(join(s.workspace, CACHE_DIR, '.gitignore'))).toBe(true)
+    expect(readFileSync(join(s.workspace, CACHE_DIR, '.gitignore'), 'utf8')).toContain('*')
+    expect(payload.repositories).toEqual([
+      {
+        name: 'agent-desk',
+        path: '../agent-desk',
+        role: 'source',
+        github: { owner: 'acme', name: 'agent-desk' },
+      },
+      {
+        name: 'nexuus-bot',
+        path: '../nexuus-bot',
+        role: 'target',
+        github: { owner: 'acme', name: 'nexuus-bot' },
+      },
+    ])
+  })
+
+  it('keeps the existing configuration when run again', async () => {
+    const s = seam()
+    await init(s, ['--substrate', 'graphify-ts'])
+    const before = readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')
+    const result = await runInProcess(s, ['init', '--owner', 'other', '--json'])
+    expect(result.code).toBe(0)
+    expect(parseJson<{ created: boolean }>(result).created).toBe(false)
+    expect(readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')).toBe(before)
+  })
+
+  it('reads the GitHub owner and name from the origin remote', async () => {
+    const s = seam()
+    git(s.source, 'remote', 'add', 'origin', 'https://github.com/kanitmann01/agent-desk.git')
+    git(s.target, 'remote', 'add', 'origin', 'git@github.com:kanitmann01/nexuus-bot.git')
+    const result = await runInProcess(s, ['init', '--json'])
+    expect(result.code).toBe(0)
+    const payload = parseJson<{ repositories: Array<{ github: unknown }> }>(result)
+    expect(payload.repositories.map((repository) => repository.github)).toEqual([
+      { owner: 'kanitmann01', name: 'agent-desk' },
+      { owner: 'kanitmann01', name: 'nexuus-bot' },
+    ])
+  })
+
+  it('names a missing repository and what to do', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['init', '--source', 'missing-repo', '--owner', 'acme'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('error ATLAS_REPO_MISSING')
+    expect(result.stderr).toContain('missing-repo')
+    expect(result.stderr).toContain('fix:')
+  })
+
+  it('asks for --owner when a repository has no GitHub remote', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['init', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
+    expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
+    expect(payload.error.fix).toContain('--owner')
+  })
+})
+
+describe('atlas build', () => {
+  it('pins HEAD, extracts the exports with the adapter flags, merges and loads the graph', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, ['build', '--json'])
+    expect(result.code, result.stderr).toBe(0)
+    const payload = parseJson<BuildJson>(result)
+    const sourceHead = head(s.source)
+    const targetHead = head(s.target)
+
+    expect(payload.repositories).toEqual([
+      { name: 'agent-desk', role: 'source', commit: sourceHead, outcome: 'built' },
+      { name: 'nexuus-bot', role: 'target', commit: targetHead, outcome: 'built' },
+    ])
+    expect(payload.substrate).toBe('graphify')
+    expect(payload.substrateVersion).toBe('9.9.9')
+    expect(payload.nodes).toBeGreaterThan(0)
+    expect(payload.edges).toBeGreaterThan(0)
+    expect(payload.byRepo['agent-desk']?.nodes).toBeGreaterThan(0)
+    expect(payload.byRepo['nexuus-bot']?.nodes).toBeGreaterThan(0)
+    expect(payload.replacedBuilds).toBe(0)
+
+    const calls = stubCalls(s)
+    const extractCalls = calls.filter((call) => call.argv[0] === 'extract')
+    expect(extractCalls).toHaveLength(2)
+    expect(extractCalls[0]?.argv).toEqual([
+      'extract',
+      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', sourceHead),
+      '--code-only',
+      '--no-cluster',
+      '--no-gitignore',
+      '--out',
+      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'),
+    ])
+    expect(extractCalls[1]?.argv[1]).toBe(
+      join(s.workspace, CACHE_DIR, 'exports', 'nexuus-bot', targetHead),
+    )
+    const mergeCall = calls.find((call) => call.argv[0] === 'merge-graphs')
+    expect(mergeCall?.argv).toEqual([
+      'merge-graphs',
+      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk', 'graphify-out', 'graph.json'),
+      join(s.workspace, CACHE_DIR, 'extract', 'nexuus-bot', 'graphify-out', 'graph.json'),
+      '--out',
+      join(s.workspace, CACHE_DIR, 'merged.json'),
+    ])
+
+    const store = openSeamStore(s)
+    try {
+      const current = store.currentBuild()
+      expect(current?.metadata.substrate).toBe('graphify')
+      expect(current?.metadata.substrateVersion).toBe('9.9.9')
+      expect(current?.metadata.repos['agent-desk']).toMatchObject({
+        commit: sourceHead,
+        outcome: 'built',
+      })
+      expect(current?.metadata.repos['nexuus-bot']).toMatchObject({
+        commit: targetHead,
+        outcome: 'built',
+      })
+      expect(store.stats().nodes.total).toBe(payload.nodes)
+      expect(store.stats().edges.total).toBe(payload.edges)
+      expect(store.listNodes().nodes.every((node) => node.extractor === 'graphify')).toBe(true)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('exports the pinned tree, not uncommitted working-tree changes', async () => {
+    const s = seam()
+    await init(s)
+    const sourceHead = head(s.source)
+    const committed = 'def hello(name):\n    return "hi " + name\n'
+    writeFileSync(join(s.source, 'src/app.py'), 'def hello(name):\n    return "edited "\n')
+    writeFileSync(join(s.source, 'src/untracked.py'), 'def extra():\n    return 1\n')
+    await build(s)
+
+    const exportDir = join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', sourceHead)
+    expect(readFileSync(join(exportDir, 'src/app.py'), 'utf8').replace(/\r\n/g, '\n')).toBe(
+      committed,
+    )
+    expect(existsSync(join(exportDir, 'src/untracked.py'))).toBe(false)
+  })
+
+  it('pins a given commit instead of HEAD', async () => {
+    const s = seam()
+    await init(s)
+    const first = head(s.source)
+    const second = commit(s.source, 'src/app.py', 'def hello():\n    return "second"\n')
+    expect(second).not.toBe(first)
+
+    const payload = await build(s, ['--source-commit', first])
+    expect(payload.repositories[0]).toMatchObject({ name: 'agent-desk', commit: first })
+    expect(payload.repositories[1]).toMatchObject({ name: 'nexuus-bot', commit: head(s.target) })
+
+    const exported = readFileSync(
+      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', first, 'src/app.py'),
+      'utf8',
+    )
+    expect(exported).toContain('hi ')
+  })
+
+  it('gives identical counts for the same pin and replaces the earlier build', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    const second = await build(s)
+
+    expect(second.nodes).toBe(first.nodes)
+    expect(second.edges).toBe(first.edges)
+    expect(second.replacedBuilds).toBe(1)
+    expect(second.buildId).not.toBe(first.buildId)
+
+    const store = openSeamStore(s)
+    try {
+      const builds = store.listBuilds()
+      expect(builds).toHaveLength(1)
+      expect(builds[0]?.id).toBe(second.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('keeps the previous build current when a repository path is missing', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    renameSync(s.source, `${s.source}-gone`)
+
+    const result = await runInProcess(s, ['build', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_REPO_MISSING')
+    expect(payload.error.message).toContain('agent-desk')
+    expect(payload.error.preserved).toContain('is still current')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+      expect(store.listBuilds()).toHaveLength(1)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('fails on an unknown commit and keeps the previous build current', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    const result = await runInProcess(s, ['build', '--source-commit', 'deadbeef'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('error ATLAS_COMMIT_UNKNOWN')
+    expect(result.stderr).toContain('deadbeef')
+    expect(result.stderr).toContain('preserved: the previous build')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('names the substrate tool and how to install or switch it when it is absent', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    const result = await runInProcess(s, ['build', '--json'], withoutSubstrate(s))
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_SUBSTRATE_MISSING')
+    expect(payload.error.message).toContain('graphify')
+    expect(payload.error.fix).toContain('uv tool install graphifyy')
+    expect(payload.error.fix).toContain('graphify-ts')
+    expect(payload.error.preserved).toContain('is still current')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('builds through the graphify-ts adapter when the workspace selects it', async () => {
+    const s = seam({ substrate: 'graphify-ts' })
+    await init(s, ['--substrate', 'graphify-ts'])
+    const payload = await build(s)
+    expect(payload.substrate).toBe('graphify-ts')
+    expect(payload.nodes).toBeGreaterThan(0)
+
+    const calls = stubCalls(s)
+    const generate = calls.find((call) => call.argv[0] === 'generate')
+    expect(generate?.argv).toEqual([
+      'generate',
+      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', head(s.source)),
+    ])
+    expect(generate?.cwd).toBe(join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'))
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.metadata.substrate).toBe('graphify-ts')
+      expect(store.listNodes().nodes.every((node) => node.extractor === 'graphify-ts')).toBe(true)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('fails before writing when no workspace was initialised', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['build'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('error ATLAS_WORKSPACE_NOT_INITIALISED')
+    expect(result.stderr).toContain('atlas init')
+  })
+})
+
+describe('atlas status', () => {
+  it('reports pin, head, counts and staleness per repository, and flips to stale', async () => {
+    const s = seam()
+    await init(s)
+    const built = await build(s)
+
+    const fresh = await runInProcess(s, ['status', '--json'])
+    expect(fresh.code).toBe(0)
+    const freshReport = parseJson<StatusJson>(fresh)
+    expect(freshReport.stale).toBe(false)
+    expect(freshReport.build?.id).toBe(built.buildId)
+    expect(freshReport.repositories[0]).toMatchObject({
+      name: 'agent-desk',
+      role: 'source',
+      pinnedCommit: head(s.source),
+      head: head(s.source),
+      stale: false,
+      nodes: built.byRepo['agent-desk']?.nodes,
+      edges: built.byRepo['agent-desk']?.edges,
+    })
+
+    commit(
+      s.target,
+      'src/route.ts',
+      `export function route(path: string): string {\n  return \`r \${path}\`\n}\n`,
+    )
+    const stale = await runInProcess(s, ['status'])
+    expect(stale.code).toBe(0)
+    expect(stale.stdout).toContain('nexuus-bot')
+    expect(stale.stdout).toContain('stale')
+    expect(stale.stdout).toContain(head(s.target).slice(0, 7))
+    expect(stale.stdout).toContain(head(s.source).slice(0, 7))
+
+    const staleJson = parseJson<StatusJson>(await runInProcess(s, ['status', '--json']))
+    expect(staleJson.stale).toBe(true)
+    expect(staleJson.repositories[0]?.stale).toBe(false)
+    expect(staleJson.repositories[1]?.stale).toBe(true)
+    expect(staleJson.repositories[1]?.head).toBe(head(s.target))
+  })
+
+  it('reports an empty workspace state before the first build', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, ['status', '--json'])
+    expect(result.code).toBe(0)
+    const report = parseJson<StatusJson>(result)
+    expect(report.build).toBeNull()
+    expect(report.stale).toBe(true)
+    expect(report.repositories.map((repository) => repository.pinnedCommit)).toEqual([null, null])
+    expect(report.repositories.map((repository) => repository.nodes)).toEqual([0, 0])
+    const text = await runInProcess(s, ['status'])
+    expect(text.stdout).toContain('none (run atlas build)')
+  })
+})
