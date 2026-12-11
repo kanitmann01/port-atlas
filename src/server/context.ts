@@ -1,4 +1,4 @@
-import type { JobBuildHandler, JobRunner } from '../core/jobs/runner.ts'
+import type { JobRunner } from '../core/jobs/runner.ts'
 import type { Workspace } from '../core/workspace/config.ts'
 import type { SessionStore } from './session.ts'
 
@@ -45,5 +45,3 @@ export interface ResourceContext {
   /** The port bound right now; 0 before the server listens. */
   port: () => number
 }
-
-export type { JobBuildHandler }
