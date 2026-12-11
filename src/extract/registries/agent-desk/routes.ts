@@ -1,6 +1,6 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
-import { byId, citation, normalizePath } from './support.ts'
+import { byId, citation, idKey, keyOf, labelOf, normalizePath } from './support.ts'
 import { type AstFile, type AstRoute, NAME, REPO } from './types.ts'
 
 /**
@@ -20,7 +20,7 @@ export function routeNodes(astFiles: readonly AstFile[]): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const row of file.routes ?? []) {
-      const id = `${REPO}:Route/${routeKey(row)}`
+      const id = `${REPO}:Route/${idKey(routeKey(row))}`
       if (nodes.has(id)) continue
       const props: JsonObject = { method: row.method, path: row.path, handler: row.handler }
       if (row.prefix === true) props.prefix = true
@@ -50,10 +50,10 @@ export function actionNodes(nodes: readonly Node[]): Node[] {
     const handler = String(route.props.handler)
     if (actions.has(handler)) continue
     actions.set(handler, {
-      id: `${REPO}:Action/${handler}`,
+      id: `${REPO}:Action/${keyOf(handler, 'unknown')}`,
       repo: REPO,
       kind: 'Action',
-      label: handler,
+      label: labelOf(handler, 'unknown'),
       ...(route.file === undefined ? {} : { file: route.file }),
       ...(route.line === undefined ? {} : { line: route.line }),
       props: {},

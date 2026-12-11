@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DanglingEdgesError } from '../../../core/graph/errors.ts'
 import { GraphStore } from '../../../core/graph/store.ts'
-import type { Edge } from '../../../shared/contracts.ts'
+import { type Edge, edgeSchema, nodeSchema } from '../../../shared/contracts.ts'
 import { run } from './index.ts'
 import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
@@ -66,6 +66,45 @@ describe('the agent-desk registry adapter', () => {
     ])
     expect(result.nodes.map((n) => n.id)).toEqual(['agent-desk:Setting/mail_enabled'])
     expect(result.summary.issues).toBe(4)
+  })
+
+  it('emits records the shared contracts accept', async () => {
+    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+
+    expect(
+      result.nodes.filter((node) => !nodeSchema.safeParse(node).success).map((node) => node.id),
+    ).toEqual([])
+    expect(
+      result.edges.filter((edge) => !edgeSchema.safeParse(edge).success).map((edge) => edge.id),
+    ).toEqual([])
+  })
+
+  it('sanitises ids and labels the contracts reject and deduplicates screens', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/settings.py',
+      ['TOGGLES = {', '    "my key": True,', '}', ''].join('\n'),
+    )
+    writeFile(
+      exportDir,
+      'src/app/server/static/navigation.json',
+      [
+        '[',
+        '  {"href": "/inbox", "label": ""},',
+        '  {"href": "/inbox/", "label": "Inbox with slash"}',
+        ']',
+        '',
+      ].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(result.nodes.map((n) => [n.id, n.label])).toEqual([
+      ['agent-desk:Screen/inbox', '/inbox'],
+      ['agent-desk:Setting/my-key', 'my key'],
+    ])
+    expect(result.nodes.filter((node) => !nodeSchema.safeParse(node).success)).toEqual([])
   })
 
   it('reads only the export, never a live repository beside it', async () => {

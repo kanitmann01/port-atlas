@@ -1,5 +1,6 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
+import { keyOf, labelOf } from './support.ts'
 import { type AstFile, type AstStep, NAME, REPO } from './types.ts'
 
 /** The registered loop steps as LoopStep nodes, each a step of the agent loop Flow. */
@@ -30,7 +31,7 @@ export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges:
   const nodes: Node[] = [flow]
   const edges: Edge[] = []
   for (const [name, { file, step }] of entries) {
-    const id = `${REPO}:LoopStep/${name}`
+    const id = `${REPO}:LoopStep/${keyOf(name, 'unnamed')}`
     const props: JsonObject = { name }
     if (step.order !== undefined) props.order = step.order
     else if (step.orderExpr !== undefined) props.orderExpression = step.orderExpr
@@ -38,7 +39,7 @@ export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges:
       id,
       repo: REPO,
       kind: 'LoopStep',
-      label: name,
+      label: labelOf(name, 'unnamed'),
       file: file.path,
       line: step.line,
       props,

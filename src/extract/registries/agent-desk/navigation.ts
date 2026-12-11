@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Node } from '../../../shared/contracts.ts'
-import { byId, errorMessage, idKey } from './support.ts'
+import { byId, errorMessage, idKey, labelOf } from './support.ts'
 import { NAME, REPO, type RegistryIssue } from './types.ts'
 
 interface NavigationEntry {
@@ -28,7 +28,7 @@ export function screenNodes(
   files: readonly string[],
   issues: RegistryIssue[],
 ): Node[] {
-  const nodes: Node[] = []
+  const nodes = new Map<string, Node>()
   for (const file of files) {
     if (file !== 'navigation.json' && !file.endsWith('/navigation.json')) continue
     const text = readFileSync(join(exportDir, file), 'utf8')
@@ -58,11 +58,13 @@ export function screenNodes(
         continue
       }
       const line = lineOf(text, `"href": "${entry.href}"`)
-      nodes.push({
-        id: `${REPO}:Screen/${screenKey(entry.href)}`,
+      const id = `${REPO}:Screen/${screenKey(entry.href)}`
+      if (nodes.has(id)) continue
+      nodes.set(id, {
+        id,
         repo: REPO,
         kind: 'Screen',
-        label: entry.label,
+        label: labelOf(entry.label, entry.href),
         file,
         ...(line === undefined ? {} : { line }),
         props: { href: entry.href, label: entry.label },
@@ -71,5 +73,5 @@ export function screenNodes(
       })
     }
   }
-  return nodes.sort(byId)
+  return [...nodes.values()].sort(byId)
 }

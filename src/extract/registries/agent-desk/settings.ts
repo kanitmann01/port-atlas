@@ -1,5 +1,6 @@
 import type { Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
+import { keyOf, labelOf } from './support.ts'
 import { type AstFile, NAME, REPO } from './types.ts'
 
 /** The settings families and the setting type each one is. */
@@ -14,7 +15,7 @@ export function settingNodes(astFiles: readonly AstFile[]): Node[] {
   for (const file of astFiles) {
     for (const [family, type] of SETTING_FAMILIES) {
       for (const entry of file[family] ?? []) {
-        const id = `${REPO}:Setting/${entry.key}`
+        const id = `${REPO}:Setting/${keyOf(entry.key, 'unnamed')}`
         if (nodes.has(id)) continue
         const props: JsonObject = { key: entry.key, type }
         if (entry.value !== undefined) props.default = entry.value
@@ -23,7 +24,7 @@ export function settingNodes(astFiles: readonly AstFile[]): Node[] {
           id,
           repo: REPO,
           kind: 'Setting',
-          label: entry.key,
+          label: labelOf(entry.key, 'unnamed'),
           file: file.path,
           line: entry.line,
           props,
@@ -41,7 +42,7 @@ export function preferenceNodes(astFiles: readonly AstFile[]): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const entry of file.choices ?? []) {
-      const id = `${REPO}:Preference/${entry.key}`
+      const id = `${REPO}:Preference/${keyOf(entry.key, 'unnamed')}`
       if (nodes.has(id)) continue
       const props: JsonObject = { key: entry.key }
       if (entry.value !== undefined) props.options = entry.value
@@ -50,7 +51,7 @@ export function preferenceNodes(astFiles: readonly AstFile[]): Node[] {
         id,
         repo: REPO,
         kind: 'Preference',
-        label: entry.key,
+        label: labelOf(entry.key, 'unnamed'),
         file: file.path,
         line: entry.line,
         props,

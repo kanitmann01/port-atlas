@@ -41,6 +41,12 @@ export function idKey(value: string): string {
   return value.trim().replace(/\s+/g, '-')
 }
 
+/** A non-empty id key: whitespace runs become `-`, an empty value falls back. */
+export function keyOf(value: string, fallback: string): string {
+  const key = idKey(value)
+  return key === '' ? fallback : key
+}
+
 /** A label the node contract accepts: an empty source string falls back. */
 export function labelOf(value: string, fallback: string): string {
   const trimmed = value.trim()
