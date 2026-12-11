@@ -1,32 +1,21 @@
 import { z } from 'zod'
-import type { Edge, Node } from '../../../shared/contracts.ts'
 import { jsonSchema } from '../../../shared/json.ts'
+import { SOURCE_REPOSITORY } from '../../../shared/repos.ts'
+import type { ExtractorInput, ExtractorIssue, ExtractorResult } from '../../extractor.ts'
 
 /** The extractor identity every node carries. */
 export const NAME = 'agent-desk-registry'
-export const REPO = 'agent-desk'
+export const REPO = SOURCE_REPOSITORY
 export const KIND = 'registry'
 
 /** The pin and export a registry adapter reads; the build owns the pin. */
-export interface RegistryAdapterInput {
-  exportDir: string
-  commit: string
-}
+export type RegistryAdapterInput = ExtractorInput
 
 /** A file the adapter could not read or parse, with where it stopped. */
-export interface RegistryIssue {
-  path: string
-  line?: number
-  message: string
-}
+export type RegistryIssue = ExtractorIssue
 
 /** What one registry adapter produced for the build to load. */
-export interface RegistryAdapterResult {
-  nodes: Node[]
-  edges: Edge[]
-  issues: RegistryIssue[]
-  summary: Record<string, number>
-}
+export type RegistryAdapterResult = ExtractorResult
 
 /** One Route(...) row as the AST script reports it. */
 const astRouteSchema = z.object({

@@ -17,14 +17,15 @@ import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
 import type { Extractor, ExtractorIssue, ExtractorKind, ExtractorResult } from './extractor.ts'
 import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from './git.ts'
+import { agentDeskRegistry } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
 
 /**
  * The single ordered registration point for registry and document extractors.
- * Tickets #7, #8 and #9 append their extractors here; it is empty in #3.
+ * Tickets #8 and #9 append their extractors here.
  */
-export const REGISTERED_EXTRACTORS: readonly Extractor[] = []
+export const REGISTERED_EXTRACTORS: readonly Extractor[] = [agentDeskRegistry]
 
 export interface BuildOptions {
   workspace: Workspace

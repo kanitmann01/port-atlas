@@ -1,4 +1,5 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
+import type { Extractor } from '../../extractor.ts'
 import { shellFacts } from './app-shell.ts'
 import { loopFacts } from './loop-steps.ts'
 import { screenNodes } from './navigation.ts'
@@ -7,6 +8,7 @@ import { actionNodes, containsEdges, rendersEdges, routeNodes, triggerEdges } fr
 import { registryNodes } from './settings.ts'
 import { byId, sortIssues } from './support.ts'
 import type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
+import { KIND, NAME, REPO } from './types.ts'
 import { walkFiles } from './walk.ts'
 
 export type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
@@ -60,4 +62,12 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
   }
 
   return { nodes, edges, issues, summary }
+}
+
+/** The extractor the build registers: this adapter reads agent-desk's export. */
+export const agentDeskRegistry: Extractor = {
+  name: NAME,
+  repo: REPO,
+  kind: KIND,
+  run,
 }
