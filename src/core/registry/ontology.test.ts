@@ -86,7 +86,7 @@ describe('the approved ontology file', () => {
     ).toBe(false)
   })
 
-  it('is written by exactly one function that no other module reaches', () => {
+  it('guards registry/ontology.json: one writer, reached only from Review, by any name', () => {
     const root = join(process.cwd(), 'src')
     const files = sourceFiles(root).filter(
       (file) =>
@@ -100,7 +100,18 @@ describe('the approved ontology file', () => {
 
     // Only the owner module names the file; a rebuild cannot reach it.
     expect(named(/ONTOLOGY_FILE|ontology\.json/)).toEqual(['core/registry/ontology.ts'])
-    // Only Review calls the writer; nothing else can overwrite the approval.
-    expect(named(/writeOntology/)).toEqual(['core/registry/ontology.ts', 'core/review/decide.ts'])
+    // Every export of the ontology module, by use rather than by the writer's
+    // name: a second writer needs one of these, so it cannot slip past.
+    expect(named(/\bontologySchema\b/)).toEqual(['core/registry/ontology.ts'])
+    expect(named(/\bontologyPath\b/)).toEqual(['core/registry/ontology.ts'])
+    expect(named(/\breadOntology\b/)).toEqual([
+      'core/registry/ontology.ts',
+      'core/review/decide.ts',
+    ])
+    expect(named(/\bwriteOntology\b/)).toEqual([
+      'core/registry/ontology.ts',
+      'core/review/decide.ts',
+    ])
+    expect(named(/\bOntology\b/)).toEqual(['core/registry/ontology.ts', 'core/review/decide.ts'])
   })
 })
