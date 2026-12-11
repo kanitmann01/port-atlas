@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import type { NodeDetail } from '../api/types.ts'
-import { Chip } from './controls/Chip.tsx'
+import { Chip } from '../kit/Chip.tsx'
 import { shortCommit } from './JobProgress.tsx'
 
 /**
