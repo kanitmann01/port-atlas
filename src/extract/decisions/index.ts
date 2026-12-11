@@ -1,10 +1,11 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
-import { SOURCE_REPOSITORY } from '../../shared/repos.ts'
-import type { ExtractorInput, ExtractorIssue, ExtractorResult } from '../extractor.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
+import type { Extractor, ExtractorInput, ExtractorIssue, ExtractorResult } from '../extractor.ts'
 import { provenanceEdges } from './citations.ts'
 import { commitEdges } from './commits.ts'
 import {
   DECISIONS_DOC,
+  DECISIONS_EXTRACTOR,
   docNode,
   documentedInEdges,
   EXCEPTIONS_DOC,
@@ -16,6 +17,17 @@ import type { DecisionsSummary } from './summary.ts'
 import { emptySummary } from './summary.ts'
 import type { ExportTree } from './tree.ts'
 import { listTree } from './tree.ts'
+
+/**
+ * The decisions parser as the build registers it. It reads the target
+ * repository's export; its Decision and Doc nodes live under shared.
+ */
+export const decisionsExtractor: Extractor = {
+  name: DECISIONS_EXTRACTOR,
+  repo: TARGET_REPOSITORY,
+  kind: 'document',
+  run: (input: ExtractorInput) => extractDecisions(input),
+}
 
 interface Run {
   input: ExtractorInput

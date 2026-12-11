@@ -16,6 +16,7 @@ import {
 import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
 import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
+import { decisionsExtractor } from './decisions/index.ts'
 import type {
   Extractor,
   ExtractorIssue,
@@ -40,7 +41,11 @@ import { targetRegistry } from './target-registry/index.ts'
  * The single ordered registration point for registry and document extractors.
  * Tickets #8 and #9 append their extractors here.
  */
-export const REGISTERED_EXTRACTORS: readonly Extractor[] = [agentDeskRegistry, targetRegistry]
+export const REGISTERED_EXTRACTORS: readonly Extractor[] = [
+  agentDeskRegistry,
+  targetRegistry,
+  decisionsExtractor,
+]
 
 export interface BuildOptions {
   workspace: Workspace
@@ -84,6 +89,12 @@ export interface ExtractorRunSummary {
 /** One issue from an extractor, with the extractor that reported it. */
 export interface ExtractorWarning extends ExtractorIssue {
   extractor: string
+}
+
+/** An edge an extractor emitted, kept with its extractor for the dangling rule. */
+interface ExtractorEdge {
+  extractor: string
+  edge: Edge
 }
 
 export interface BuildSummary {
@@ -368,7 +379,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
 
     const extractorRuns: ExtractorRunSummary[] = []
     const extractorNodes: Node[] = []
-    const extractorEdges: Edge[] = []
+    const extractorEdges: ExtractorEdge[] = []
     for (const extractor of options.extractors ?? REGISTERED_EXTRACTORS) {
       const pin = pins.find((candidate) => candidate.repository.name === extractor.repo)
       if (pin === undefined) {
@@ -398,13 +409,36 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         })
       }
       extractorNodes.push(...result.nodes)
-      extractorEdges.push(...result.edges)
+      for (const edge of result.edges) extractorEdges.push({ extractor: extractor.name, edge })
       for (const issue of result.issues) warnings.push({ extractor: extractor.name, ...issue })
       extractorRuns.push({
         name: extractor.name,
         repo: extractor.repo,
         kind: extractor.kind,
         summary: result.summary,
+      })
+    }
+
+    // An extractor edge whose endpoint is not a node of the combined graph is
+    // dropped, counted per extractor and warned about: an extractor may cite a
+    // file the substrate never produced, and that is a warning, not a failure.
+    const combinedNodeIds = new Set([...mapped.nodes, ...extractorNodes].map((node) => node.id))
+    const dropped = new Map<string, { ids: string[]; firstSource: string }>()
+    const keptEdges: Edge[] = []
+    for (const { extractor, edge } of extractorEdges) {
+      if (combinedNodeIds.has(edge.source) && combinedNodeIds.has(edge.target)) {
+        keptEdges.push(edge)
+        continue
+      }
+      const entry = dropped.get(extractor) ?? { ids: [], firstSource: edge.source }
+      entry.ids.push(edge.id)
+      dropped.set(extractor, entry)
+    }
+    for (const [extractor, { ids, firstSource }] of dropped) {
+      warnings.push({
+        extractor,
+        path: firstSource,
+        message: `Dropped ${ids.length} edge${ids.length === 1 ? '' : 's'} whose endpoints are not nodes of this build (first: ${ids.slice(0, 3).join(', ')})`,
       })
     }
 
@@ -449,7 +483,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       store.writeGraph(
         build.id,
         [...mapped.nodes, ...extractorNodes],
-        [...mapped.edges, ...extractorEdges],
+        [...mapped.edges, ...keptEdges],
       )
       store.setCurrentBuild(build.id)
       report('Loading the graph', BUILD_PROGRESS_TOTAL)

@@ -80,7 +80,10 @@ function sanitize(value) {
 }
 
 function graphFor(exportDir) {
-  const files = walk(exportDir, exportDir)
+  // ATLAS_STUB_SKIP omits matching paths, to test what a build does when an
+  // extractor edge points at a node the substrate never produced.
+  const skip = (process.env.ATLAS_STUB_SKIP || '').split(',').map((part) => part.trim()).filter(Boolean)
+  const files = walk(exportDir, exportDir).filter((file) => !skip.some((part) => file.includes(part)))
   const nodes = []
   const edges = []
   for (const file of files) {

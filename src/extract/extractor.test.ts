@@ -207,10 +207,9 @@ describe('extractor pipeline', () => {
     }
   })
 
-  it('rejects an extractor edge with a missing endpoint like the substrate graph', async () => {
+  it('drops an extractor edge with a missing endpoint and warns', async () => {
     const s = seam()
     const workspace = await workspaceOf(s)
-    const previous = await buildGraph({ workspace, env: s.env })
     const dangling = probeExtractor({
       name: 'dangling',
       run: () => ({
@@ -228,17 +227,17 @@ describe('extractor pipeline', () => {
       }),
     })
 
-    const error = await catchAtlasError(
-      buildGraph({ workspace, extractors: [dangling], env: s.env }),
-    )
-    expect(error.code).toBe(ATLAS_CODES.loadFailed)
-    expect(error.why).toContain('reference nodes outside the build')
-    expect(error.preserved).toContain('still current')
+    const summary = await buildGraph({ workspace, extractors: [dangling], env: s.env })
 
+    expect(summary.warnings).toContainEqual({
+      extractor: 'dangling',
+      path: 'agent-desk:Screen/x',
+      message:
+        'Dropped 1 edge whose endpoints are not nodes of this build (first: agent-desk:Screen/x|renders|agent-desk:Screen/missing)',
+    })
     const store = openSeamStore(s)
     try {
-      expect(store.currentBuild()?.id).toBe(previous.buildId)
-      expect(store.listBuilds()).toHaveLength(1)
+      expect(store.getNodes(['agent-desk:Screen/x', 'agent-desk:Screen/missing'])).toEqual([])
     } finally {
       store.close()
     }
