@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { RepositoryName } from '../../shared/repos.ts'
+import { REPOSITORY_NAMES, type RepositoryName } from '../../shared/repos.ts'
 import type { FlowDocument } from './common.ts'
 
 /** A fixture cut from a real document, with the header that records its origin. */
@@ -19,21 +19,48 @@ const FIXTURES = join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures',
  * document lines.
  */
 export function loadFixture(relative: string): Fixture {
-  const raw = readFileSync(join(FIXTURES, relative), 'utf8')
+  return fixtureFromText(readFileSync(join(FIXTURES, relative), 'utf8'), relative)
+}
+
+/**
+ * One fixture from its raw text. Every header field is required and checked:
+ * a fixture with a missing or malformed header throws rather than guessing a
+ * repository or a line, because a wrong header would make a test assert on
+ * invented evidence.
+ */
+export function fixtureFromText(raw: string, name: string): Fixture {
   const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(raw)
-  if (header === null) throw new Error(`Fixture ${relative} has no header`)
+  if (header === null) throw new Error(`Fixture ${name} has no header`)
   const meta = new Map<string, string>()
   for (const line of (header[1] ?? '').split(/\r?\n/)) {
     const at = line.indexOf(':')
     if (at > 0) meta.set(line.slice(0, at).trim(), line.slice(at + 1).trim())
   }
-  const lines = meta.get('lines') ?? '1'
+  const repository = meta.get('repository')
+  if (repository === undefined) fail(name, 'repository is missing')
+  if (!(REPOSITORY_NAMES as readonly string[]).includes(repository)) {
+    fail(name, `repository ${repository} is not a port repository`)
+  }
+  const path = meta.get('path')
+  if (path === undefined || path === '') fail(name, 'path is missing')
+  const commit = meta.get('commit')
+  if (commit === undefined || !/^[0-9a-f]{7,40}$/.test(commit)) {
+    fail(name, `commit ${commit ?? '(missing)'} is not a commit id`)
+  }
+  const lines = meta.get('lines')
+  if (lines === undefined || !/^\d+(?:-\d+)?$/.test(lines)) {
+    fail(name, `lines ${lines ?? '(missing)'} is not a line range`)
+  }
   return {
-    repository: (meta.get('repository') ?? 'agent-desk') as RepositoryName,
-    path: meta.get('path') ?? relative,
-    commit: meta.get('commit') ?? '',
+    repository: repository as RepositoryName,
+    path,
+    commit,
     lines,
     text: raw.slice(header[0].length),
-    firstLine: Number.parseInt(lines, 10) || 1,
+    firstLine: Number.parseInt(lines, 10),
   }
+}
+
+function fail(name: string, problem: string): never {
+  throw new Error(`Fixture ${name} has a malformed header: ${problem}`)
 }
