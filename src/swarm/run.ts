@@ -26,6 +26,14 @@ export const DEFAULT_CONCURRENCY = 2
 /** The most a run accepts, so a typo cannot spawn a hundred agents. */
 export const MAX_CONCURRENCY = 8
 
+/**
+ * How many CLIs a run starts at once: the caller's cap, never above
+ * MAX_CONCURRENCY, never more than there are slices, and at least one.
+ */
+export function workerCount(concurrency: number, slices: number): number {
+  return Math.max(1, Math.min(concurrency, MAX_CONCURRENCY, slices || 1))
+}
+
 export interface SliceResult {
   key: string
   state: SliceState
@@ -361,7 +369,7 @@ export function startRun(input: StartRunInput): RunHandle {
         }
       }
     }
-    const workers = Math.max(1, Math.min(input.concurrency, slices.length || 1))
+    const workers = workerCount(input.concurrency, slices.length)
     await Promise.all(Array.from({ length: workers }, () => worker()))
 
     ended = true

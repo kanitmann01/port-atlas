@@ -6,7 +6,7 @@ import { EventLog } from '../core/events/log.ts'
 import { SliceCache } from './cache.ts'
 import { OpenCodeRunner } from './opencode.ts'
 import type { PlannedSlice } from './planning.ts'
-import { type RunProgress, startRun } from './run.ts'
+import { MAX_CONCURRENCY, type RunProgress, startRun, workerCount } from './run.ts'
 import { createRunnerStub } from './stub.test-utils.ts'
 
 const SLICE: PlannedSlice = {
@@ -37,6 +37,14 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
 `
 
 describe('a swarm run', () => {
+  it('clamps the workers to the concurrency cap whatever the caller passes', () => {
+    expect(workerCount(2, 10)).toBe(2)
+    expect(workerCount(100, 50)).toBe(MAX_CONCURRENCY)
+    expect(workerCount(4, 2)).toBe(2)
+    expect(workerCount(0, 5)).toBe(1)
+    expect(workerCount(2, 0)).toBe(1)
+  })
+
   it('retries a slice whose answer fails the schema exactly once, then records the proposal', async () => {
     const dir = workspaceDir()
     const cacheDir = join(dir, '.atlas')
