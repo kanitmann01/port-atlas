@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OverlayFrame } from './OverlayFrame.tsx'
 
@@ -43,5 +44,57 @@ describe('OverlayFrame', () => {
       </OverlayFrame>,
     )
     expect(container.firstElementChild?.className).toContain('bg-scrim')
+  })
+
+  it('focus: opening moves focus to the first control inside the dialog', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'First' }))
+  })
+
+  it('focus: Tab wraps from the last control to the first, Shift+Tab back to the last', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    const first = screen.getByRole('button', { name: 'First' })
+    const last = screen.getByRole('button', { name: 'Last' })
+    last.focus()
+    fireEvent.keyDown(last, { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+  })
+
+  it('focus: closing restores focus to the control that opened it', () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open the keys
+          </button>
+          <OverlayFrame open={open} label="Keyboard">
+            <button type="button" onClick={() => setOpen(false)}>
+              Close the keys
+            </button>
+          </OverlayFrame>
+        </>
+      )
+    }
+    render(<Harness />)
+    const trigger = screen.getByRole('button', { name: 'Open the keys' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    const close = screen.getByRole('button', { name: 'Close the keys' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.click(close)
+    expect(document.activeElement).toBe(trigger)
   })
 })
