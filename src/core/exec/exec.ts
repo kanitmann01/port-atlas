@@ -79,7 +79,7 @@ export function resolveExecutable(name: string, options: ResolveOptions = {}): s
 export interface RunOptions {
   cwd?: string | undefined
   env?: NodeJS.ProcessEnv | undefined
-  /** Abort when stdout and stderr together exceed this many characters. */
+  /** Abort when stdout and stderr together exceed this many UTF-8 bytes. */
   maxOutputBytes?: number | undefined
 }
 
@@ -142,6 +142,9 @@ export function runCommand(
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES
     let stdout = ''
     let stderr = ''
+    // UTF-8 bytes, not UTF-16 code units: setEncoding('utf8') keeps characters
+    // whole across chunks, and Buffer.byteLength counts what a pipe carries.
+    let outputBytes = 0
     let settled = false
     /**
      * Stop the whole tool once, then answer with the error. On Windows
@@ -170,21 +173,24 @@ export function runCommand(
     const outputLimit = (): AtlasError =>
       new AtlasError({
         code: ATLAS_CODES.outputLimit,
-        message: `The output of ${name} exceeded ${limit} characters`,
+        message: `The output of ${name} exceeded ${limit} bytes`,
         why: 'The tool kept printing, so it was stopped',
         fix: 'Run the tool by hand to see what it is printing',
+        preserved: 'nothing was written: the output was discarded when the tool was stopped',
       })
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
       if (settled) return
       stdout += chunk
-      if (stdout.length + stderr.length > limit) fail(outputLimit())
+      outputBytes += Buffer.byteLength(chunk)
+      if (outputBytes > limit) fail(outputLimit())
     })
     child.stderr.on('data', (chunk: string) => {
       if (settled) return
       stderr += chunk
-      if (stdout.length + stderr.length > limit) fail(outputLimit())
+      outputBytes += Buffer.byteLength(chunk)
+      if (outputBytes > limit) fail(outputLimit())
     })
     child.on('error', (error) => {
       if (settled) return

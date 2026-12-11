@@ -171,6 +171,22 @@ describe('runCommand', () => {
     expect((caught as AtlasError).message).toContain('loud')
   })
 
+  it('counts output in UTF-8 bytes, not UTF-16 characters', async () => {
+    // 20 "é" are 20 characters but 40 UTF-8 bytes, so a 25 byte cap must trip.
+    let caught: unknown
+    try {
+      await runCommand(process.execPath, ['-e', 'process.stdout.write("é".repeat(20))'], {
+        maxOutputBytes: 25,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    expect((caught as AtlasError).code).toBe(ATLAS_CODES.outputLimit)
+    expect((caught as AtlasError).message).toContain('bytes')
+    expect((caught as AtlasError).preserved).toContain('nothing was written')
+  })
+
   it('stops an endless printer and rejects', async () => {
     await expect(
       runCommand(process.execPath, ['-e', 'setInterval(() => console.log("x".repeat(200)), 5)'], {
