@@ -112,7 +112,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   runs: {
     title: 'No runs listed yet',
-    body: 'The Runs screen arrives with the swarm area. The build job is recorded in the database.',
+    body: 'Runs appear here once a swarm run has been made; each shows what started it and its result.',
   },
 }
 

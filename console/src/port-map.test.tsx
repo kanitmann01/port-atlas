@@ -233,6 +233,18 @@ describe('the Port map list', () => {
     }
   })
 
+  it('Runs, once built, says when runs appear and offers no action it cannot do', async () => {
+    renderConsole(fixture)
+    await screen.findByRole('heading', { level: 1, name: 'Overview' })
+    fireEvent.keyDown(window, { key: 'g' })
+    fireEvent.keyDown(window, { key: 'n' })
+    const main = screen.getByRole('main')
+    await waitFor(() =>
+      expect(main).toHaveTextContent('Runs appear here once a swarm run has been made'),
+    )
+    expect(within(main).queryAllByRole('button')).toHaveLength(0)
+  })
+
   it('shows an unknown kind in the filters and the peek without console changes', async () => {
     const list = await openMap()
     await screen.findByLabelText('Kind')
