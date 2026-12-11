@@ -720,21 +720,33 @@ type Resolution =
  * (comments cite package-relative paths such as `nexuusbot/plugins/render.py`).
  * Several suffix matches are ambiguous and never guessed between.
  */
+/**
+ * Paths are compared with forward slashes, and case-insensitively on Windows,
+ * where the file system is. Elsewhere case is significant, as it is on disk.
+ */
+function canonical(path: string): string {
+  const slashed = path.replace(/\\/g, '/')
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed
+}
+
 function resolveCitation(token: string, source: ExportTree): Resolution {
+  const wanted = canonical(token)
   if (token.endsWith('*')) {
-    const prefix = token.slice(0, -1)
-    const matches = source.files.filter(
-      (file) => file.startsWith(prefix) || file.includes(`/${prefix}`),
-    )
+    const prefix = wanted.slice(0, -1)
+    const matches = source.files.filter((file) => {
+      const path = canonical(file)
+      return path.startsWith(prefix) || path.includes(`/${prefix}`)
+    })
     return matches.length > 0 ? { kind: 'resolved', files: matches } : { kind: 'missing' }
   }
-  if (source.files.includes(token)) return { kind: 'resolved', files: [token] }
-  const exactDir = source.dirs.find((dir) => dir === token)
+  const exactFile = source.files.find((file) => canonical(file) === wanted)
+  if (exactFile !== undefined) return { kind: 'resolved', files: [exactFile] }
+  const exactDir = source.dirs.find((dir) => canonical(dir) === wanted)
   if (exactDir !== undefined) return { kind: 'resolved', files: filesUnder(source, exactDir) }
-  const fileMatches = source.files.filter((file) => file.endsWith(`/${token}`))
+  const fileMatches = source.files.filter((file) => canonical(file).endsWith(`/${wanted}`))
   if (fileMatches.length === 1) return { kind: 'resolved', files: fileMatches }
   if (fileMatches.length > 1) return { kind: 'ambiguous', count: fileMatches.length }
-  const dirMatches = source.dirs.filter((dir) => dir.endsWith(`/${token}`))
+  const dirMatches = source.dirs.filter((dir) => canonical(dir).endsWith(`/${wanted}`))
   if (dirMatches.length === 1) {
     return { kind: 'resolved', files: filesUnder(source, dirMatches[0] ?? '') }
   }

@@ -701,6 +701,17 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'references|nexuus-bot:File/src/main/plugins/backslash.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+        source: 'nexuus-bot:File/src/main/plugins/backslash.ts',
+        target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+        relation: 'references',
+        props: {
+          citation: 'src/main/plugins/backslash.ts:1',
+          token: 'nexuusbot\\plugins\\render.py',
+        },
+        provenance: 'parsed',
+      },
+      {
         id: 'references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
         source: 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
@@ -797,7 +808,7 @@ describe('extractDecisions', () => {
       exceptionTableNodes: 5,
       docNodes: 2,
       documentedInEdges: 8,
-      provenanceEdges: 6,
+      provenanceEdges: 7,
       commitEdges: 0,
       exceptionEdges: 6,
       missingCitations: 1,
@@ -1043,7 +1054,7 @@ describe('extractDecisions', () => {
     })
 
     // render-twice cites render.py twice, so it contributes one edge, not two.
-    expect(result.summary.provenanceEdges).toBe(6)
+    expect(result.summary.provenanceEdges).toBe(7)
   })
 
   it('does not treat "exported from" as a port provenance comment', () => {
@@ -1114,6 +1125,27 @@ describe('extractDecisions', () => {
     expect(
       result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/bad name.ts'),
     ).toEqual([])
+  })
+
+  it('matches a citation written with backslashes', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/backslash.ts'),
+    ).toEqual([
+      {
+        id: 'references|nexuus-bot:File/src/main/plugins/backslash.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+        source: 'nexuus-bot:File/src/main/plugins/backslash.ts',
+        target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+        relation: 'references',
+        props: { citation: 'src/main/plugins/backslash.ts:1', token: 'nexuusbot\\plugins\\render.py' },
+        provenance: 'parsed',
+      },
+    ])
   })
 
   it('expands a merge commit against its first parent only', () => {
