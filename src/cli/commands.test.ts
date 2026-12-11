@@ -111,9 +111,12 @@ describe('atlas usage', () => {
     const s = seam()
     const result = await runInProcess(s, ['nope', '--json'])
     expect(result.code).toBe(2)
-    const payload = JSON.parse(result.stderr) as { error: { code: string; message: string } }
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; preserved: string }
+    }
     expect(payload.error.code).toBe('ATLAS_USAGE')
     expect(payload.error.message).toContain('nope')
+    expect(payload.error.preserved).toContain('nothing was changed')
   })
 })
 
@@ -190,6 +193,7 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain('error ATLAS_REPO_MISSING')
     expect(result.stderr).toContain('missing-repo')
     expect(result.stderr).toContain('fix:')
+    expect(result.stderr).toContain('preserved: nothing was changed')
   })
 
   it('records the fixed names whatever the repository folders are called', async () => {
@@ -245,18 +249,24 @@ describe('atlas init', { timeout: 30_000 }, () => {
     const s = seam()
     const result = await runInProcess(s, ['init', '--json'], { ...s.env, PATH: s.stubDir })
     expect(result.code).toBe(1)
-    const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; fix: string; preserved: string }
+    }
     expect(payload.error.code).toBe('ATLAS_GIT_MISSING')
     expect(payload.error.fix).toContain('Install git')
+    expect(payload.error.preserved).toContain('nothing was changed')
   })
 
   it('asks for --owner when a repository has no GitHub remote', async () => {
     const s = seam()
     const result = await runInProcess(s, ['init', '--json'])
     expect(result.code).toBe(1)
-    const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; fix: string; preserved: string }
+    }
     expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
     expect(payload.error.fix).toContain('--owner')
+    expect(payload.error.preserved).toContain('nothing was changed')
   })
 })
 
@@ -550,6 +560,7 @@ describe('atlas build', { timeout: 30_000 }, () => {
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('error ATLAS_WORKSPACE_NOT_INITIALISED')
     expect(result.stderr).toContain('atlas init')
+    expect(result.stderr).toContain('preserved: nothing was changed')
   })
 })
 

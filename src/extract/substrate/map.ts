@@ -35,6 +35,7 @@ export function parseRawGraph(value: unknown, source: string): RawGraph {
         .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
         .join('; '),
       fix: 'Delete the cache folder and run atlas build again',
+      preserved: 'nothing was changed: the graph was only read',
     })
   }
   return {

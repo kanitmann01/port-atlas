@@ -14,6 +14,11 @@ export const CACHE_DIR = '.atlas'
 /** The SQLite graph database inside the cache. */
 export const DB_FILE = 'graph.db'
 
+/** `preserved` line for errors raised while only reading a workspace. */
+const READ_ONLY_PRESERVED = 'nothing was changed: the workspace was only read'
+/** `preserved` line for errors raised before a workspace writes anything. */
+const INIT_PRESERVED = 'nothing was changed: no workspace files were written'
+
 export const repositoryRoleSchema = z.enum(['source', 'target'])
 export type RepositoryRole = z.infer<typeof repositoryRoleSchema>
 
@@ -104,6 +109,7 @@ export function loadWorkspace(root: string): Workspace {
       message: 'No Port Atlas workspace here',
       why: `${CONFIG_FILE} was not found in ${absoluteRoot}`,
       fix: 'Run atlas init in the workspace directory first',
+      preserved: READ_ONLY_PRESERVED,
     })
   }
   let raw: unknown
@@ -115,6 +121,7 @@ export function loadWorkspace(root: string): Workspace {
       message: `${CONFIG_FILE} is not valid JSON`,
       why: error instanceof Error ? error.message : String(error),
       fix: 'Fix the file, or delete it and run atlas init again',
+      preserved: READ_ONLY_PRESERVED,
     })
   }
   const parsed = workspaceConfigSchema.safeParse(raw)
@@ -124,6 +131,7 @@ export function loadWorkspace(root: string): Workspace {
       message: `${CONFIG_FILE} is not a valid workspace config`,
       why: issuesText(parsed.error),
       fix: 'Fix the file, or delete it and run atlas init again',
+      preserved: READ_ONLY_PRESERVED,
     })
   }
   return workspaceFrom(absoluteRoot, parsed.data)
@@ -149,6 +157,7 @@ export function repositoryByRole(config: WorkspaceConfig, role: RepositoryRole):
       code: ATLAS_CODES.configInvalid,
       message: `No ${role} repository is configured`,
       fix: 'Run atlas init again with both repository paths',
+      preserved: READ_ONLY_PRESERVED,
     })
   }
   return found
@@ -205,6 +214,7 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
       message: 'The workspace configuration is not valid',
       why: issuesText(parsed.error),
       fix: 'Check the repository paths, then run atlas init again',
+      preserved: INIT_PRESERVED,
     })
   }
   ensureWorkspaceFolders(root)
@@ -237,6 +247,7 @@ async function repositoryEntry(
       message: `The ${role} repository does not exist: ${givenPath}`,
       why: `${repositoryAbs} was not found`,
       fix: `Pass an existing path, for example atlas init --${role} <path>`,
+      preserved: INIT_PRESERVED,
     })
   }
   const origin = options.readOrigin === undefined ? null : await options.readOrigin(repositoryAbs)
@@ -248,6 +259,7 @@ async function repositoryEntry(
       message: `Cannot determine the GitHub owner of ${fixedName}`,
       why: `${repositoryAbs} has no GitHub origin remote and --owner was not given`,
       fix: 'Pass --owner <github-owner>',
+      preserved: INIT_PRESERVED,
     })
   }
   const github = { owner, name: origin?.name ?? fixedName }

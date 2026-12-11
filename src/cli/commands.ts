@@ -79,6 +79,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           code: ATLAS_CODES.usage,
           message: error.message,
           fix: 'Run atlas --help for usage',
+          preserved: 'nothing was changed: the command did not run',
         }),
         io,
         jsonRequested(argv),
@@ -118,6 +119,7 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
             message: 'git is not installed or not on PATH',
             why: "init reads each repository's origin remote with git",
             fix: 'Install git from https://git-scm.com and make sure it is on PATH',
+            preserved: 'nothing was changed: no workspace files were written',
           })
         }
         throw error
