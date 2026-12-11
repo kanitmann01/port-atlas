@@ -35,7 +35,21 @@ export interface BuildOptions {
   /** Extractors to run after the substrate; defaults to the registered list. */
   extractors?: readonly Extractor[] | undefined
   env?: NodeJS.ProcessEnv | undefined
+  /** Optional progress reporter; the default reports nothing. */
+  onProgress?: BuildProgressReporter | undefined
 }
+
+/** One step of build progress: a named phase against a real total. */
+export interface BuildProgress {
+  phase: string
+  done: number
+  total: number
+}
+
+export type BuildProgressReporter = (progress: BuildProgress) => void
+
+/** The build's counted steps: two pins, two extracts, one merge, one load. */
+export const BUILD_PROGRESS_TOTAL = 6
 
 export interface RepositoryBuildSummary {
   name: string
@@ -220,10 +234,15 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   try {
     store = openWorkspaceStore(workspace)
     const preserved = preservedBuildText(store.currentBuild())
+    const report = (phase: string, done: number): void => {
+      options.onProgress?.({ phase, done, total: BUILD_PROGRESS_TOTAL })
+    }
     const pins: Pin[] = []
+    report('Pinning repositories', 0)
     for (const repository of [source, target]) {
       const requested = repository.role === 'source' ? options.sourceCommit : options.targetCommit
       pins.push(await pinRepository(workspace, repository, requested, preserved, options.env))
+      report('Pinning repositories', pins.length)
     }
 
     let version: string
@@ -243,6 +262,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     }
 
     const graphs: string[] = []
+    let extracted = 2
     for (const pin of pins) {
       const exportDir = exportDirOf(workspace, pin.repository.name, pin.commit)
       const outDir = extractionDirOf(workspace, pin.repository.name)
@@ -260,13 +280,17 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
           preserved,
         })
       }
+      report(`Extracting ${pin.repository.name}`, extracted)
       try {
         graphs.push(await adapter.extract({ exportDir, outDir }))
       } catch (error) {
         throw substrateFailure(adapter.name, error, preserved)
       }
+      extracted += 1
+      report(`Extracting ${pin.repository.name}`, extracted)
     }
 
+    report('Merging the two graphs', extracted)
     const mergedPath = join(graphDirOf(workspace), 'merged.json')
     let mergedFile: string
     try {
@@ -274,6 +298,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     } catch (error) {
       throw substrateFailure(adapter.name, error, preserved)
     }
+    report('Merging the two graphs', extracted + 1)
 
     let mergedJson: unknown
     try {
@@ -387,6 +412,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
     try {
+      report('Loading the graph', BUILD_PROGRESS_TOTAL - 1)
       // Substrate and extractor output load together, through the same
       // contract and endpoint integrity checks.
       store.writeGraph(
@@ -395,6 +421,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         [...mapped.edges, ...extractorEdges],
       )
       store.setCurrentBuild(build.id)
+      report('Loading the graph', BUILD_PROGRESS_TOTAL)
     } catch (error) {
       store.deleteBuild(build.id)
       throw new AtlasError({
