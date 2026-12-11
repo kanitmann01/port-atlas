@@ -27,6 +27,12 @@ init options:
 build options:
   --source-commit <rev>  Pin the source repository at this commit (default HEAD)
   --target-commit <rev>  Pin the target repository at this commit (default HEAD)
+  --import <repository>=<path>
+                         Import an existing graph file for a repository,
+                         beside the pinned extraction (repeatable)
+  --import-commit <repository>=<commit>
+                         The commit the import was made at (required with
+                         every --import)
 
 sync options:
   --full  Ignore the watermark and read every issue and pull request again

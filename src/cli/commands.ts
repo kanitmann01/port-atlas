@@ -13,8 +13,15 @@ import {
   loadWorkspace,
   REGISTRY_DIR,
   repositoryByRole,
+  type Workspace,
 } from '../core/workspace/config.ts'
-import { buildGraph, exportDirOf, openWorkspaceStore, pinnedCommit } from '../extract/build.ts'
+import {
+  buildGraph,
+  exportDirOf,
+  type ImportRequest,
+  openWorkspaceStore,
+  pinnedCommit,
+} from '../extract/build.ts'
 import { originRepository } from '../extract/git.ts'
 import { statusReport } from '../extract/status.ts'
 import { SERVER_CODES } from '../server/codes.ts'
@@ -59,7 +66,12 @@ const VALUE_FLAGS = [
   'target-commit',
   'port',
   'concurrency',
+  'import',
+  'import-commit',
 ] as const
+
+/** Flags that may repeat, once per repository. */
+const REPEATABLE_FLAGS = ['import', 'import-commit'] as const
 
 /** The tasks `atlas run` knows; only the ontology is implemented in this build. */
 const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
@@ -78,7 +90,10 @@ function printError(error: AtlasError, io: CliIo, json: boolean): void {
  */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   try {
-    const parsed = parseArgs(argv, { valueFlags: VALUE_FLAGS })
+    const parsed = parseArgs(argv, {
+      valueFlags: VALUE_FLAGS,
+      repeatableFlags: REPEATABLE_FLAGS,
+    })
     if (parsed.help) {
       io.stdout(usageText())
       return EXIT_OK
@@ -195,12 +210,14 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertFlags(parsed, ['source-commit', 'target-commit'])
+  assertFlags(parsed, ['source-commit', 'target-commit', 'import', 'import-commit'])
   const workspace = loadWorkspace(io.cwd)
+  const imports = importRequests(parsed, workspace)
   const summary = await buildGraph({
     workspace,
     sourceCommit: stringFlag(parsed, 'source-commit'),
     targetCommit: stringFlag(parsed, 'target-commit'),
+    imports,
     env: io.env,
   })
   if (parsed.json) {
@@ -217,6 +234,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           byRepo: summary.byRepo,
           replacedBuilds: summary.replacedBuilds,
           extractors: summary.extractors,
+          ...(summary.imports.length === 0 ? {} : { imports: summary.imports }),
           warnings: summary.warnings,
           durationMs: summary.durationMs,
         },
@@ -234,6 +252,13 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     for (const repository of summary.repositories) {
       lines.push(
         `pinned     ${cell(repository.role, 7)} ${cell(repository.name, 14)} ${shortCommit(repository.commit)}`,
+      )
+    }
+    for (const imported of summary.imports) {
+      lines.push(
+        `import     ${cell(imported.repository, 14)} ${imported.path}  at ${shortCommit(imported.commit)}  ` +
+          `${imported.nodes} nodes, ${imported.edges} edges ` +
+          `(${imported.proposedNodes}/${imported.proposedEdges} proposed)`,
       )
     }
     lines.push(
@@ -257,6 +282,13 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       const where = warning.line === undefined ? warning.path : `${warning.path}:${warning.line}`
       io.stderr(`warning    ${warning.extractor} ${where}: ${warning.message}`)
     }
+    for (const imported of summary.imports) {
+      if (imported.hyperedges === 0) continue
+      const plural = imported.hyperedges === 1 ? '' : 's'
+      io.stderr(
+        `warning    import ${imported.repository}: ${imported.hyperedges} hyperedge${plural} skipped (n-ary records have no binary edge form)`,
+      )
+    }
   }
   return EXIT_OK
 }
@@ -271,6 +303,69 @@ function syncText(sync: SyncStatus | null): string {
     `${tickets.total} tickets (open ${tickets.open}, closed ${tickets.closed}, ` +
     `merged ${tickets.merged}), ${sync.linked} linked`
   )
+}
+
+/** Split `<repository>=<value>`; both halves must be non-empty. */
+function repositoryFlag(flag: string, value: string): { repository: string; value: string } {
+  const equals = value.indexOf('=')
+  const repository = equals === -1 ? '' : value.slice(0, equals)
+  const rest = equals === -1 ? '' : value.slice(equals + 1)
+  if (repository === '' || rest === '') {
+    throw new UsageError(`Flag --${flag} needs <repository>=<value>, got "${value}"`)
+  }
+  return { repository, value: rest }
+}
+
+/**
+ * Collect --import and --import-commit: at most one of each per repository,
+ * every import with its commit, every named repository configured here.
+ * Checked before anything is built.
+ */
+function importRequests(parsed: ParsedArgs, workspace: Workspace): ImportRequest[] {
+  const paths = parsed.repeated.get('import') ?? []
+  const commits = parsed.repeated.get('import-commit') ?? []
+  if (paths.length === 0 && commits.length === 0) return []
+  const configured: string[] = workspace.config.repositories.map((repository) => repository.name)
+  const byRepository = new Map<string, { path?: string; commit?: string }>()
+  const entry = (repository: string): { path?: string; commit?: string } => {
+    if (!configured.includes(repository)) {
+      throw new UsageError(
+        `Repository ${repository} is not configured in this workspace (configured: ${configured.join(', ')})`,
+      )
+    }
+    const existing = byRepository.get(repository)
+    if (existing !== undefined) return existing
+    const created: { path?: string; commit?: string } = {}
+    byRepository.set(repository, created)
+    return created
+  }
+  for (const value of paths) {
+    const { repository, value: path } = repositoryFlag('import', value)
+    const target = entry(repository)
+    if (target.path !== undefined) throw new UsageError(`--import appears twice for ${repository}`)
+    target.path = path
+  }
+  for (const value of commits) {
+    const { repository, value: commit } = repositoryFlag('import-commit', value)
+    const target = entry(repository)
+    if (target.commit !== undefined) {
+      throw new UsageError(`--import-commit appears twice for ${repository}`)
+    }
+    target.commit = commit
+  }
+  const requests: ImportRequest[] = []
+  for (const [repository, target] of byRepository) {
+    if (target.path === undefined) {
+      throw new UsageError(`--import-commit for ${repository} has no --import`)
+    }
+    if (target.commit === undefined) {
+      throw new UsageError(
+        `--import for ${repository} needs --import-commit ${repository}=<commit>`,
+      )
+    }
+    requests.push({ repository, path: target.path, commit: target.commit })
+  }
+  return requests.sort((a, b) => a.repository.localeCompare(b.repository))
 }
 
 async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {

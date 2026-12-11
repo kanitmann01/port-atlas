@@ -72,4 +72,7 @@ export const ATLAS_CODES = {
   duplicateInvalid: 'ATLAS_DUPLICATE_INVALID',
   ontologyInvalid: 'ATLAS_ONTOLOGY_INVALID',
   ontologyApproved: 'ATLAS_ONTOLOGY_APPROVED',
+  importInvalid: 'ATLAS_IMPORT_INVALID',
+  importDangling: 'ATLAS_IMPORT_DANGLING',
+  importUnsupported: 'ATLAS_IMPORT_UNSUPPORTED',
 } as const

@@ -1,0 +1,93 @@
+{
+  "directed": false,
+  "multigraph": false,
+  "graph": { "schema_version": 1 },
+  "nodes": [
+    {
+      "id": "src_app_py",
+      "label": "app.py",
+      "source_file": "src/app.py",
+      "source_location": "L1",
+      "file_type": "code",
+      "_origin": "ast",
+      "community": 1,
+      "community_name": "Server App Core"
+    },
+    {
+      "id": "src_app_py_symbol",
+      "label": "hello()",
+      "source_file": "src/app.py",
+      "source_location": "L1",
+      "file_type": "code",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "src_util_py",
+      "label": "util.py",
+      "source_file": "src/util.py",
+      "file_type": "code"
+    },
+    {
+      "id": "login_helper",
+      "label": "login_helper()",
+      "source_file": "src/auth.py",
+      "source_location": "L7",
+      "file_type": "code",
+      "_callable": true,
+      "_origin": "ast"
+    },
+    {
+      "id": "idea_1",
+      "label": "One idea the model found",
+      "file_type": "concept"
+    },
+    {
+      "id": "doc_1",
+      "label": "The README",
+      "file_type": "document",
+      "source_file": "README.md"
+    }
+  ],
+  "links": [
+    {
+      "source": "src_app_py",
+      "target": "src_util_py",
+      "relation": "imports",
+      "confidence": "EXTRACTED",
+      "_origin": "ast",
+      "source_file": "src/app.py",
+      "source_location": "L1",
+      "weight": 1
+    },
+    {
+      "source": "src_app_py",
+      "target": "login_helper",
+      "relation": "calls",
+      "confidence": "EXTRACTED",
+      "_origin": "ast",
+      "source_file": "src/app.py",
+      "source_location": "L3",
+      "weight": 1
+    },
+    {
+      "source": "idea_1",
+      "target": "doc_1",
+      "relation": "documented_in",
+      "confidence": "EXTRACTED",
+      "source_file": "docs/idea.md",
+      "weight": 1
+    }
+  ],
+  "hyperedges": [
+    {
+      "id": "idea_group",
+      "label": "Idea group",
+      "nodes": ["src_app_py", "idea_1", "doc_1"],
+      "relation": "form",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/idea.md"
+    }
+  ]
+}

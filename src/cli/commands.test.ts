@@ -35,6 +35,17 @@ interface BuildJson {
   edges: number
   byRepo: Record<string, { nodes: number; edges: number }>
   replacedBuilds: number
+  imports?: Array<{
+    repository: string
+    path: string
+    sha256: string
+    commit: string
+    nodes: number
+    edges: number
+    proposedNodes: number
+    proposedEdges: number
+    hyperedges: number
+  }>
 }
 
 interface StatusJson {
@@ -638,6 +649,76 @@ describe('atlas build', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain('error ATLAS_WORKSPACE_NOT_INITIALISED')
     expect(result.stderr).toContain('atlas init')
     expect(result.stderr).toContain('preserved: nothing was changed')
+  })
+})
+
+describe('atlas build --import', { timeout: 30_000 }, () => {
+  const IMPORT_FIXTURE = join(
+    import.meta.dirname,
+    '..',
+    'extract',
+    'substrate',
+    '__fixtures__',
+    'import-seam.json',
+  )
+  const IMPORT_SHA = '9aae19e296934eed57e876056c88cbaa7b5c4b3f126a08d6c469c918d119c728'
+
+  /** Put the import fixture beside the workspace and return its workspace-relative path. */
+  function placeImport(s: Seam): string {
+    writeFileSync(join(s.root, 'import-seam.json'), readFileSync(IMPORT_FIXTURE))
+    return '../import-seam.json'
+  }
+
+  it('refuses an import for a repository that is not configured, before building', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, [
+      'build',
+      '--import',
+      'other=graph.json',
+      '--import-commit',
+      'other=deadbeef',
+    ])
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('ATLAS_USAGE')
+    expect(result.stderr).toContain('other')
+    expect(result.stderr).toContain('not configured')
+  })
+
+  it('imports a graph per repository and records the file, digest and commit', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const sourceHead = head(s.source)
+
+    const payload = await build(s, [
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${sourceHead}`,
+    ])
+    expect(payload.imports).toEqual([
+      {
+        repository: 'agent-desk',
+        path: relative,
+        sha256: IMPORT_SHA,
+        commit: sourceHead,
+        nodes: 3,
+        edges: 2,
+        proposedNodes: 2,
+        proposedEdges: 1,
+        hyperedges: 1,
+      },
+    ])
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.metadata.imports).toEqual([
+        { repository: 'agent-desk', path: relative, sha256: IMPORT_SHA, commit: sourceHead },
+      ])
+    } finally {
+      store.close()
+    }
   })
 })
 
