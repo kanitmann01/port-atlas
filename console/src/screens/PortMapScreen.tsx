@@ -9,7 +9,7 @@ import { exactCount } from '../shell/counts.ts'
 import { DENSITY_ROW_HEIGHT } from '../shell/density.ts'
 import { ErrorPanel } from '../shell/ErrorPanel.tsx'
 import { NoResults } from '../shell/NoResults.tsx'
-import { SkeletonList } from '../shell/SkeletonList.tsx'
+import { Skeleton } from '../kit/Skeleton.tsx'
 import type { FilterChip, ScreenProps } from '../shell/screen-props.ts'
 import { FirstRunScreen } from './FirstRunScreen.tsx'
 import {
@@ -180,7 +180,7 @@ export function PortMapScreen({
     return (
       <div className="px-6 py-5 max-[1000px]:px-4">
         {statusError === null ? (
-          <SkeletonList rows={10} label="Loading the workspace status" />
+          <Skeleton rows={10} label="Loading the workspace status" />
         ) : (
           <ErrorPanel
             error={statusError}
@@ -265,7 +265,7 @@ export function PortMapScreen({
 
       {rows.length === 0 ? (
         loading ? (
-          <SkeletonList rows={10} label="Loading the Port map list" />
+          <Skeleton rows={10} label="Loading the Port map list" />
         ) : error !== null ? null : (
           <NoResults
             title="No nodes match these filters"

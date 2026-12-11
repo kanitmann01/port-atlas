@@ -4,7 +4,7 @@ import { Button } from '../kit/Button.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { ErrorPanel } from '../shell/ErrorPanel.tsx'
 import { NodeFacts } from '../shell/NodeFacts.tsx'
-import { SkeletonList } from '../shell/SkeletonList.tsx'
+import { Skeleton } from '../kit/Skeleton.tsx'
 
 /** The node as the page's focus: the peek promoted to a full page. */
 export function NodePage({
@@ -34,7 +34,7 @@ export function NodePage({
         </div>
       ) : detail === null ? (
         <div className="p-6">
-          <SkeletonList rows={4} label="Loading the node" />
+          <Skeleton rows={4} label="Loading the node" />
         </div>
       ) : (
         <div className="max-w-[860px]">
