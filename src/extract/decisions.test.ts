@@ -149,7 +149,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 8,
+      line: 9,
       message: 'Decision row has 3 cells; expected 4',
     })
     expect(result.nodes).toContainEqual(d1)
@@ -490,6 +490,27 @@ describe('extractDecisions', () => {
         extractor: 'decisions',
       },
       {
+        id: 'shared:Decision/D99',
+        repo: 'shared',
+        kind: 'Decision',
+        label: 'D99',
+        file: 'docs/engagement/decisions.md',
+        line: 8,
+        props: {
+          source: 'decisions_log',
+          decisionId: 'D99',
+          date: '2026-12-10',
+          decision:
+            '**#195 puts the packaged app icon on a solid dark canvas.** The face is inset on a full-bleed `#060609` background.',
+          why: 'The owner reported the icon rendering white on white on macOS.',
+          tickets: [195],
+          commits: [],
+          pinnedCommit: PIN,
+        },
+        provenance: 'parsed',
+        extractor: 'decisions',
+      },
+      {
         id: 'shared:Decision/EX-1',
         repo: 'shared',
         kind: 'Decision',
@@ -689,6 +710,14 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'documented_in|shared:Decision/D99|nexuus-bot:Doc/docs/engagement/decisions.md',
+        source: 'shared:Decision/D99',
+        target: 'nexuus-bot:Doc/docs/engagement/decisions.md',
+        relation: 'documented_in',
+        props: { citation: 'docs/engagement/decisions.md:8' },
+        provenance: 'parsed',
+      },
+      {
         id: 'documented_in|shared:Decision/EX-1|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
         source: 'shared:Decision/EX-1',
         target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
@@ -832,10 +861,10 @@ describe('extractDecisions', () => {
       },
     ])
     expect(result.summary).toEqual({
-      decisionsLogNodes: 3,
+      decisionsLogNodes: 4,
       exceptionTableNodes: 5,
       docNodes: 2,
-      documentedInEdges: 8,
+      documentedInEdges: 9,
       provenanceEdges: 7,
       commitEdges: 0,
       exceptionEdges: 6,
@@ -900,7 +929,7 @@ describe('extractDecisions', () => {
     mkdirSync(join(repoDir, 'docs/engagement'), { recursive: true })
     writeFileSync(
       join(repoDir, 'docs/engagement/decisions.md'),
-      '| # | Date | Decision | Why |\n|---|---|---|---|\n| D99 | 2026-12-08 | trap | trap |\n',
+      '| # | Date | Decision | Why |\n|---|---|---|---|\n| DTRAP | 2026-12-08 | trap | trap |\n',
     )
 
     const result = await extractDecisions({
@@ -909,7 +938,7 @@ describe('extractDecisions', () => {
       commit: PIN,
     })
 
-    expect(result.nodes.some((node) => node.id === 'shared:Decision/D99')).toBe(false)
+    expect(result.nodes.some((node) => node.id === 'shared:Decision/DTRAP')).toBe(false)
     expect(result.nodes.some((node) => node.id === 'shared:Decision/D1')).toBe(true)
   })
 
@@ -976,6 +1005,13 @@ describe('extractDecisions', () => {
         .filter((edge) => edge.target === 'shared:Decision/D9')
         .map((edge) => edge.source),
     ).toEqual(['nexuus-bot:File/src/main/plugins/render.ts'])
+  })
+
+  it('does not read a ticket number out of a hex colour', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+
+    const d99 = result.nodes.find((node) => node.id === 'shared:Decision/D99')
+    expect(d99?.props.tickets).toEqual([195])
   })
 
   it('parses a decisions row whose cells contain escaped pipes', async () => {
@@ -1311,7 +1347,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 8,
+      line: 9,
       message: 'Decision id is not addressable: D 3',
     })
     expect(result.nodes.some((node) => node.label === 'D 3')).toBe(false)
@@ -1328,7 +1364,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 8,
+      line: 9,
       message: 'Decision row has no id',
     })
     expect(result.nodes.some((node) => node.id === 'shared:Decision/')).toBe(false)

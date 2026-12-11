@@ -25,10 +25,14 @@ export function commitRefs(text: string): string[] {
   return [...new Set(found)]
 }
 
-/** Ticket numbers a decision row cites as `#123`. */
+// A hex colour written in a code span, `#060609`: not a ticket reference.
+const HEX_COLOUR = /`#[0-9a-fA-F]{6}`/g
+
+/** Ticket numbers a decision row cites as `#123`, never a colour's digits. */
 export function ticketRefs(text: string): number[] {
+  const prose = text.replace(HEX_COLOUR, (span) => ' '.repeat(span.length))
   const numbers = new Set<number>()
-  for (const match of text.matchAll(/#(\d+)/g)) numbers.add(Number(match[1]))
+  for (const match of prose.matchAll(/#(\d+)/g)) numbers.add(Number(match[1]))
   return [...numbers].sort((left, right) => left - right)
 }
 
