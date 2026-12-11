@@ -323,49 +323,46 @@ function viewPredicate(
 
 type SettingEntry = Omit<SettingFact, 'file' | 'line'>
 
-/**
- * One entry of SETTING_DEFINITIONS: a helper call (`toggle`, `choice`, `text`,
- * `secret`) or an object literal with the same fields.
- */
-function readSettingEntry(element: unknown): SettingEntry | null {
-  if (typeof element !== 'object' || element === null) return null
-  if ((element as { type?: string }).type === 'ObjectExpression') {
-    const object = element as { properties: { type: string; key: unknown; value: unknown }[] }
-    let key: string | null = null
-    let kind: string | null = null
-    let defaultValue: string | number | boolean = ''
-    let options: (string | number)[] | undefined
-    let secretName: string | undefined
-    for (const property of object.properties) {
-      if (property.type !== 'ObjectProperty') continue
-      const name = propertyName(property.key as { type: string })
-      if (name === 'key') {
-        const value = literalValue(property.value)
-        if (typeof value === 'string') key = value
-      } else if (name === 'kind') {
-        const value = literalValue(property.value)
-        if (typeof value === 'string') kind = value
-      } else if (name === 'defaultValue') {
-        defaultValue = literalValue(property.value) ?? ''
-      } else if (name === 'options') {
-        options = literalArray(property.value)
-      } else if (name === 'secretName') {
-        const value = literalValue(property.value)
-        if (typeof value === 'string') secretName = value
-      }
-    }
-    if (key === null || kind === null) return null
-    return {
-      key,
-      kind,
-      defaultValue,
-      ...(options === undefined ? {} : { options }),
-      ...(secretName === undefined ? {} : { secretName }),
+function readObjectSettingEntry(object: {
+  properties: { type: string; key: unknown; value: unknown }[]
+}): SettingEntry | null {
+  let key: string | null = null
+  let kind: string | null = null
+  let defaultValue: string | number | boolean = ''
+  let options: (string | number)[] | undefined
+  let secretName: string | undefined
+  for (const property of object.properties) {
+    if (property.type !== 'ObjectProperty') continue
+    const name = propertyName(property.key as { type: string })
+    if (name === 'key') {
+      const value = literalValue(property.value)
+      if (typeof value === 'string') key = value
+    } else if (name === 'kind') {
+      const value = literalValue(property.value)
+      if (typeof value === 'string') kind = value
+    } else if (name === 'defaultValue') {
+      defaultValue = literalValue(property.value) ?? ''
+    } else if (name === 'options') {
+      options = literalArray(property.value)
+    } else if (name === 'secretName') {
+      const value = literalValue(property.value)
+      if (typeof value === 'string') secretName = value
     }
   }
+  if (key === null || kind === null) return null
+  return {
+    key,
+    kind,
+    defaultValue,
+    ...(options === undefined ? {} : { options }),
+    ...(secretName === undefined ? {} : { secretName }),
+  }
+}
 
-  const call = element as { type?: string; callee?: unknown; arguments?: unknown[] }
-  if (call.type !== 'CallExpression') return null
+function readHelperSettingEntry(call: {
+  callee?: unknown
+  arguments?: unknown[]
+}): SettingEntry | null {
   const callee = call.callee as { type?: string; name?: string }
   if (callee.type !== 'Identifier' || call.arguments === undefined) return null
   const helper = callee.name
@@ -396,6 +393,22 @@ function readSettingEntry(element: unknown): SettingEntry | null {
     }
   }
   return null
+}
+
+/**
+ * One entry of SETTING_DEFINITIONS: a helper call (`toggle`, `choice`, `text`,
+ * `secret`) or an object literal with the same fields.
+ */
+function readSettingEntry(element: unknown): SettingEntry | null {
+  if (typeof element !== 'object' || element === null) return null
+  if ((element as { type?: string }).type === 'ObjectExpression') {
+    return readObjectSettingEntry(
+      element as { properties: { type: string; key: unknown; value: unknown }[] },
+    )
+  }
+  const call = element as { type?: string; callee?: unknown; arguments?: unknown[] }
+  if (call.type !== 'CallExpression') return null
+  return readHelperSettingEntry(call)
 }
 
 /** Walk the export once and gather every registry fact, recording unreadable files. */
@@ -684,56 +697,82 @@ function callSiteVisitor(facts: Facts, source: SourceFile): Visitor {
   }
 }
 
+interface ViewChain {
+  identifier: string
+  entries: { view: string; predicate: string; elements: string[]; line?: number }[]
+  fallbackElements: string[]
+  fallbackLine?: number
+}
+
+/** The view-selection chain at this conditional, or null when it is not one. */
+function readViewChain(path: {
+  node: unknown
+  parentPath?: { node: unknown } | null
+}): ViewChain | null {
+  const parent = path.parentPath?.node
+  if (
+    isNode(parent) &&
+    parent.type === 'ConditionalExpression' &&
+    field(parent, 'alternate') === path.node
+  ) {
+    return null
+  }
+  let current: unknown = path.node
+  let identifier: string | null = null
+  const entries: ViewChain['entries'] = []
+  while (isNode(current) && current.type === 'ConditionalExpression') {
+    const test = field(current, 'test')
+    const branch = viewPredicate(test)
+    if (branch === null) break
+    if (identifier !== null && branch.identifier !== identifier) break
+    identifier = branch.identifier
+    const elements = jsxElementNames(field(current, 'consequent'))
+    if (elements.length === 0) break
+    const line = lineOf(test)
+    entries.push({
+      view: branch.view,
+      predicate: branch.predicate,
+      elements,
+      ...(line === undefined ? {} : { line }),
+    })
+    current = field(current, 'alternate')
+  }
+  if (identifier === null || entries.length === 0) return null
+  // An unfinished chain is not the view-selection chain: stop rather than guess.
+  if (isNode(current) && current.type === 'ConditionalExpression') return null
+  const fallbackElements = jsxElementNames(current)
+  if (fallbackElements.length === 0) return null
+  const fallbackLine = lineOf(current)
+  return {
+    identifier,
+    entries,
+    fallbackElements,
+    ...(fallbackLine === undefined ? {} : { fallbackLine }),
+  }
+}
+
 function viewPathVisitor(facts: Facts, source: SourceFile): Visitor {
   return {
     ConditionalExpression(path) {
-      const parent = path.parentPath?.node
-      if (
-        isNode(parent) &&
-        parent.type === 'ConditionalExpression' &&
-        field(parent, 'alternate') === path.node
-      ) {
-        return
-      }
-      let current: unknown = path.node
-      let identifier: string | null = null
-      const chain: { view: string; predicate: string; elements: string[]; line?: number }[] = []
-      while (isNode(current) && current.type === 'ConditionalExpression') {
-        const test = field(current, 'test')
-        const branch = viewPredicate(test)
-        if (branch === null) break
-        if (identifier !== null && branch.identifier !== identifier) break
-        identifier = branch.identifier
-        const elements = jsxElementNames(field(current, 'consequent'))
-        if (elements.length === 0) break
-        const line = lineOf(test)
-        chain.push({ ...branch, elements, ...(line === undefined ? {} : { line }) })
-        current = field(current, 'alternate')
-      }
-      // An unfinished chain is not the view-selection chain: stop rather than guess.
-      if (chain.length === 0 || (isNode(current) && current.type === 'ConditionalExpression')) {
-        return
-      }
-      const fallbackElements = jsxElementNames(current)
-      if (fallbackElements.length === 0) return
-      for (const entry of chain) {
+      const chain = readViewChain(path)
+      if (chain === null) return
+      for (const entry of chain.entries) {
         facts.paths.push({
           view: entry.view,
           predicate: entry.predicate,
           elements: entry.elements,
-          ...(identifier === null ? {} : { identifier }),
+          identifier: chain.identifier,
           file: source.path,
           ...(entry.line === undefined ? {} : { line: entry.line }),
         })
       }
-      const fallbackLine = lineOf(current)
       facts.paths.push({
         view: null,
         predicate: 'else',
-        elements: fallbackElements,
-        ...(identifier === null ? {} : { identifier }),
+        elements: chain.fallbackElements,
+        identifier: chain.identifier,
         file: source.path,
-        ...(fallbackLine === undefined ? {} : { line: fallbackLine }),
+        ...(chain.fallbackLine === undefined ? {} : { line: chain.fallbackLine }),
       })
     },
   }

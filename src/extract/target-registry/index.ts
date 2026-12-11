@@ -149,17 +149,19 @@ function resolveApiName(facts: Facts, issues: TargetRegistryIssue[]): string | n
   return null
 }
 
-/**
- * Emit the IpcChannel nodes with their preload exposure, and return the
- * channel each exposed method invokes.
- */
-function emitChannels(
-  graph: Graph,
+interface PreloadMaps {
+  /** The first preload mapping per IPC_CHANNELS key. */
+  preloadByChannelKey: Map<string, PreloadFact>
+  /** The channel each exposed method invokes. */
+  channelByMethod: Map<string, string>
+}
+
+function preloadMaps(
   facts: Facts,
   channelByKey: Map<string, ChannelFact>,
   apiName: string | null,
   issues: TargetRegistryIssue[],
-): Map<string, string> {
+): PreloadMaps {
   const preloadByChannelKey = new Map<string, PreloadFact>()
   const channelByMethod = new Map<string, string>()
   for (const mapping of facts.preload) {
@@ -177,7 +179,16 @@ function emitChannels(
     }
     if (!channelByMethod.has(mapping.method)) channelByMethod.set(mapping.method, channel.channel)
   }
+  return { preloadByChannelKey, channelByMethod }
+}
 
+function emitChannelNodes(
+  graph: Graph,
+  channelByKey: Map<string, ChannelFact>,
+  preloadByChannelKey: Map<string, PreloadFact>,
+  apiName: string | null,
+  issues: TargetRegistryIssue[],
+): void {
   for (const channel of channelByKey.values()) {
     const id = nodeId('IpcChannel', channel.channel)
     const preload = preloadByChannelKey.get(channel.key)
@@ -211,7 +222,22 @@ function emitChannels(
       issues,
     )
   }
-  return channelByMethod
+}
+
+/**
+ * Emit the IpcChannel nodes with their preload exposure, and return the
+ * channel each exposed method invokes.
+ */
+function emitChannels(
+  graph: Graph,
+  facts: Facts,
+  channelByKey: Map<string, ChannelFact>,
+  apiName: string | null,
+  issues: TargetRegistryIssue[],
+): Map<string, string> {
+  const maps = preloadMaps(facts, channelByKey, apiName, issues)
+  emitChannelNodes(graph, channelByKey, maps.preloadByChannelKey, apiName, issues)
+  return maps.channelByMethod
 }
 
 function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
@@ -354,13 +380,8 @@ function fallbackView(
   return screenKeys.has(normalized) ? normalized : null
 }
 
-function emitViewPaths(
-  graph: Graph,
-  facts: Facts,
-  channelByMethod: Map<string, string>,
-  issues: TargetRegistryIssue[],
-): void {
-  const screenKeys = new Set(facts.screens.map((screen) => screen.key))
+/** Component name to the file that declares it, preferring a non-test file. */
+function componentFileMap(facts: Facts): Map<string, string> {
   const componentFile = new Map<string, string>()
   for (const component of facts.components) {
     const existing = componentFile.get(component.name)
@@ -368,7 +389,11 @@ function emitViewPaths(
       componentFile.set(component.name, component.file)
     }
   }
+  return componentFile
+}
 
+/** Element name to the view an explicit branch renders it for. */
+function elementViewMap(facts: Facts, screenKeys: Set<string>): Map<string, string> {
   const elementView = new Map<string, string>()
   for (const entry of facts.paths) {
     if (entry.view === null || !screenKeys.has(entry.view)) continue
@@ -376,7 +401,81 @@ function emitViewPaths(
       if (!elementView.has(element)) elementView.set(element, entry.view)
     }
   }
+  return elementView
+}
 
+function emitViewAction(
+  graph: Graph,
+  entry: Facts['paths'][number],
+  view: string,
+  issues: TargetRegistryIssue[],
+): void {
+  const id = nodeId('Action', `view/${view}`)
+  emitNode(
+    graph,
+    {
+      id,
+      repo,
+      kind: 'Action',
+      label: entry.predicate,
+      file: entry.file,
+      ...(entry.line === undefined ? {} : { line: entry.line }),
+      props: { predicate: entry.predicate, role: 'view-predicate' },
+      provenance: 'parsed',
+      extractor: EXTRACTOR,
+    },
+    issues,
+  )
+  addEdge(graph, issues, id, 'triggers', nodeId('Screen', view), citation(entry.file, entry.line))
+}
+
+function emitScreenChannelEdges(
+  graph: Graph,
+  entry: Facts['paths'][number],
+  view: string | null,
+  componentFile: Map<string, string>,
+  callSites: Facts['callSites'],
+  channelByMethod: Map<string, string>,
+  issues: TargetRegistryIssue[],
+): void {
+  for (const element of entry.elements) {
+    const file = componentFile.get(element)
+    if (file === undefined) {
+      if (/^[A-Z]/.test(element)) {
+        issues.push({
+          path: entry.file,
+          ...(entry.line === undefined ? {} : { line: entry.line }),
+          message: `no component file for ${element}`,
+        })
+      }
+      continue
+    }
+    if (view === null) continue
+    for (const call of callSites) {
+      if (call.file !== file) continue
+      const channel = channelByMethod.get(call.method)
+      if (channel === undefined) continue
+      addEdge(
+        graph,
+        issues,
+        nodeId('Screen', view),
+        'invokes',
+        nodeId('IpcChannel', channel),
+        citation(call.file, call.line),
+      )
+    }
+  }
+}
+
+function emitViewPaths(
+  graph: Graph,
+  facts: Facts,
+  channelByMethod: Map<string, string>,
+  issues: TargetRegistryIssue[],
+): void {
+  const screenKeys = new Set(facts.screens.map((screen) => screen.key))
+  const componentFile = componentFileMap(facts)
+  const elementView = elementViewMap(facts, screenKeys)
   for (const entry of facts.paths) {
     if (facts.viewsFile !== undefined && entry.file !== facts.viewsFile) continue
     if (entry.identifier === undefined || !facts.viewSelectorNames.includes(entry.identifier)) {
@@ -384,59 +483,16 @@ function emitViewPaths(
     }
     const derived = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
     const view = derived !== null && screenKeys.has(derived) ? derived : null
-    if (view !== null) {
-      const id = nodeId('Action', `view/${view}`)
-      emitNode(
-        graph,
-        {
-          id,
-          repo,
-          kind: 'Action',
-          label: entry.predicate,
-          file: entry.file,
-          ...(entry.line === undefined ? {} : { line: entry.line }),
-          props: { predicate: entry.predicate, role: 'view-predicate' },
-          provenance: 'parsed',
-          extractor: EXTRACTOR,
-        },
-        issues,
-      )
-      addEdge(
-        graph,
-        issues,
-        id,
-        'triggers',
-        nodeId('Screen', view),
-        citation(entry.file, entry.line),
-      )
-    }
-    for (const element of entry.elements) {
-      const file = componentFile.get(element)
-      if (file === undefined) {
-        if (/^[A-Z]/.test(element)) {
-          issues.push({
-            path: entry.file,
-            ...(entry.line === undefined ? {} : { line: entry.line }),
-            message: `no component file for ${element}`,
-          })
-        }
-        continue
-      }
-      if (view === null) continue
-      for (const call of facts.callSites) {
-        if (call.file !== file) continue
-        const channel = channelByMethod.get(call.method)
-        if (channel === undefined) continue
-        addEdge(
-          graph,
-          issues,
-          nodeId('Screen', view),
-          'invokes',
-          nodeId('IpcChannel', channel),
-          citation(call.file, call.line),
-        )
-      }
-    }
+    if (view !== null) emitViewAction(graph, entry, view, issues)
+    emitScreenChannelEdges(
+      graph,
+      entry,
+      view,
+      componentFile,
+      facts.callSites,
+      channelByMethod,
+      issues,
+    )
   }
 }
 
