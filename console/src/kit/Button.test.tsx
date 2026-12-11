@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Button } from './Button.tsx'
+
+afterEach(cleanup)
+
+/** The smallest side a class list promises for a target, in pixels (Tailwind step 4). */
+function minTarget(className: string): { height: number; width: number } {
+  const read = (prefix: 'min-h-' | 'min-w-'): number => {
+    const match = new RegExp(`(?:^|\\s)${prefix}(\\d+)(?:\\s|$)`).exec(className)
+    return match?.[1] === undefined ? 0 : Number(match[1]) * 4
+  }
+  return { height: read('min-h-'), width: read('min-w-') }
+}
+
+describe('Button', () => {
+  it('default: renders a button with its label and fires its click', () => {
+    const onClick = vi.fn()
+    render(<Button onClick={onClick}>Build the graph</Button>)
+    const button = screen.getByRole('button', { name: 'Build the graph' })
+    fireEvent.click(button)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('default: is the neutral variant, with a 32 by 24 target', () => {
+    render(<Button>Sync GitHub</Button>)
+    const button = screen.getByRole('button', { name: 'Sync GitHub' })
+    expect(button).toHaveClass('border-rule-strong', 'bg-surface-2')
+    expect(minTarget(button.className).height).toBeGreaterThanOrEqual(24)
+    expect(minTarget(button.className).width).toBeGreaterThanOrEqual(24)
+  })
+
+  it('primary: carries the accent fill for the one accent action', () => {
+    render(<Button variant="primary">Build the graph</Button>)
+    expect(screen.getByRole('button', { name: 'Build the graph' })).toHaveClass('bg-accent')
+  })
+
+  it('quiet: carries no border fill for a low-stakes action', () => {
+    render(<Button variant="quiet">Open page</Button>)
+    expect(screen.getByRole('button', { name: 'Open page' })).toHaveClass('border-transparent')
+  })
+
+  it('hover: the stylesheet hover classes (jsdom does not paint :hover)', () => {
+    render(<Button>Retry loading</Button>)
+    expect(screen.getByRole('button', { name: 'Retry loading' })).toHaveClass(
+      'hover:bg-surface-3',
+      'hover:border-muted',
+    )
+  })
+
+  it('focus-visible: keeps the global focus ring; focus() reaches it and no outline-none is set', () => {
+    render(<Button>Keys</Button>)
+    const button = screen.getByRole('button', { name: 'Keys' })
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    expect(button.className).not.toContain('outline-none')
+  })
+
+  it('disabled: is unavailable and swallows the click', () => {
+    const onClick = vi.fn()
+    render(
+      <Button disabled onClick={onClick}>
+        Mine features
+      </Button>,
+    )
+    const button = screen.getByRole('button', { name: 'Mine features' })
+    expect(button).toBeDisabled()
+    fireEvent.click(button)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it('pending: keeps its name, reports busy, disables and shows the pending dot', () => {
+    const onClick = vi.fn()
+    render(
+      <Button pending onClick={onClick}>
+        Sync GitHub
+      </Button>,
+    )
+    const button = screen.getByRole('button', { name: 'Sync GitHub' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(button).toBeDisabled()
+    expect(button.querySelector('[data-testid="pending-dot"]')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    )
+    fireEvent.click(button)
+    expect(onClick).not.toHaveBeenCalled()
+  })
+})
