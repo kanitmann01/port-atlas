@@ -44,7 +44,7 @@ describe('atlas run', { timeout: 60_000 }, () => {
     // Simulate a database from before the slice cache migration: a dry run
     // must not apply it.
     const db = new Database(join(s.workspace, '.atlas', 'graph.db'))
-    db.exec('DROP TABLE slices; DELETE FROM schema_migrations WHERE version = 2')
+    db.exec('DROP TABLE slices; DELETE FROM schema_migrations WHERE version = 4')
     db.close()
 
     const stub = createRunnerStub()

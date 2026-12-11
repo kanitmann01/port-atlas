@@ -21,7 +21,6 @@ import { SERVER_CODES } from '../server/codes.ts'
 import { defaultConsoleDir, packageVersion } from '../server/paths.ts'
 import { startServer } from '../server/serve.ts'
 import { createRunner } from '../swarm/adapters.ts'
-import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
 import { SliceCache } from '../swarm/cache.ts'
 import {
   chooseRunner,
@@ -41,6 +40,7 @@ import {
   type RunResult,
   startRun,
 } from '../swarm/run.ts'
+import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
