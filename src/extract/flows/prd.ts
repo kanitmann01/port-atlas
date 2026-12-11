@@ -1,8 +1,10 @@
 import {
   documentLines,
+  extendStep,
   type FlowDocument,
   type MentionVocabulary,
   NO_VOCABULARY,
+  type NumberedLine,
   plainText,
   pointer,
   resolveMentions,
@@ -35,6 +37,14 @@ export function parsePrd(
   }
 }
 
+/** A surface being read: its heading and the requirement steps under it. */
+interface Surface {
+  id: string
+  title: string
+  line: number
+  steps: FlowStep[]
+}
+
 /** One flow per `### S<n>. Title` section, each requirement bullet one step. */
 function surfaceFlows(
   document: FlowDocument,
@@ -43,24 +53,11 @@ function surfaceFlows(
   vocabulary: MentionVocabulary,
 ): DocumentedFlow[] {
   const flows: DocumentedFlow[] = []
-  let current: { id: string; title: string; line: number; steps: FlowStep[] } | null = null
+  let current: Surface | null = null
   const flush = (): void => {
     if (current === null) return
-    if (current.steps.length === 0) {
-      issues.push({ line: current.line, message: `Surface ${current.id} has no requirements` })
-      current = null
-      return
-    }
-    const last = current.steps.at(-1)?.evidence.endLine ?? current.line
-    flows.push({
-      schemaVersion: 1,
-      id: `${document.repository}:Flow/prd-${slug(current.id)}`,
-      name: `${current.id}. ${plainText(current.title)}`,
-      kind: 'prd-surfaces',
-      sourceDocument: pointer(document.repository, document.path, current.line, last),
-      provenance: 'parsed',
-      steps: current.steps,
-    })
+    const flow = surfaceFlow(document, current, issues)
+    if (flow !== null) flows.push(flow)
     current = null
   }
   for (const line of lines) {
@@ -76,30 +73,51 @@ function surfaceFlows(
     }
     const requirement = REQUIREMENT.exec(line.text)
     if (requirement !== null && current !== null) {
-      const text = plainText(`${requirement[1]} ${requirement[2]}`)
-      current.steps.push({
-        index: current.steps.length + 1,
-        text,
-        evidence: pointer(document.repository, document.path, line.number, line.number),
-        mentions: resolveMentions(requirement[0], vocabulary),
-      })
+      const index = current.steps.length + 1
+      current.steps.push(requirementStep(document, line, requirement, index, vocabulary))
       continue
     }
-    const previous = current?.steps.at(-1)
-    if (previous !== undefined && /^\s+\S/.test(line.text)) {
-      const continuation = plainText(line.text)
-      previous.text = `${previous.text} ${continuation}`
-      previous.evidence = pointer(
-        document.repository,
-        document.path,
-        previous.evidence.startLine,
-        line.number,
-      )
-      previous.mentions = resolveMentions(`${previous.text} ${line.text}`, vocabulary)
-    }
+    if (current !== null) extendStep(document, current.steps.at(-1), line, vocabulary)
   }
   flush()
   return flows
+}
+
+/** The flow for one finished surface, or an issue when it has no requirements. */
+function surfaceFlow(
+  document: FlowDocument,
+  surface: Surface,
+  issues: ParseIssue[],
+): DocumentedFlow | null {
+  if (surface.steps.length === 0) {
+    issues.push({ line: surface.line, message: `Surface ${surface.id} has no requirements` })
+    return null
+  }
+  const last = surface.steps.at(-1)?.evidence.endLine ?? surface.line
+  return {
+    schemaVersion: 1,
+    id: `${document.repository}:Flow/prd-${slug(surface.id)}`,
+    name: `${surface.id}. ${plainText(surface.title)}`,
+    kind: 'prd-surfaces',
+    sourceDocument: pointer(document.repository, document.path, surface.line, last),
+    provenance: 'parsed',
+    steps: surface.steps,
+  }
+}
+
+function requirementStep(
+  document: FlowDocument,
+  line: NumberedLine,
+  requirement: RegExpExecArray,
+  index: number,
+  vocabulary: MentionVocabulary,
+): FlowStep {
+  return {
+    index,
+    text: plainText(`${requirement[1]} ${requirement[2]}`),
+    evidence: pointer(document.repository, document.path, line.number, line.number),
+    mentions: resolveMentions(requirement[0], vocabulary),
+  }
 }
 
 /** The action inventory table as one flow, one row per step. */

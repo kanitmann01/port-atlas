@@ -1,8 +1,10 @@
 import {
   documentLines,
+  extendStep,
   type FlowDocument,
   type MentionVocabulary,
   NO_VOCABULARY,
+  type NumberedLine,
   plainText,
   pointer,
   resolveMentions,
@@ -11,6 +13,12 @@ import type { DocumentedFlow, FlowStep, ParseIssue, ParseResult } from './shapes
 
 const HEADING = /^##\s+the eight steps\s*$/i
 const ITEM = /^(\d+)\.\s*(.*)$/
+
+interface Section {
+  steps: FlowStep[]
+  issues: ParseIssue[]
+  end: number
+}
 
 /**
  * Read agent-desk's MVP walk (`MVP.md`): the numbered steps under
@@ -23,10 +31,32 @@ export function parseMvpWalk(
   const lines = documentLines(document)
   const start = lines.findIndex((line) => HEADING.test(line.text))
   if (start === -1) return { flows: [], issues: [] }
-  const issues: ParseIssue[] = []
+  const heading = lines[start]?.number ?? 1
+  const section = readSteps(document, lines.slice(start + 1), vocabulary, heading)
+  if (section.steps.length === 0) return { flows: [], issues: section.issues }
+  const flow: DocumentedFlow = {
+    schemaVersion: 1,
+    id: `${document.repository}:Flow/mvp-walk`,
+    name: 'MVP walk',
+    kind: 'mvp-walk',
+    sourceDocument: pointer(document.repository, document.path, heading, section.end),
+    provenance: 'parsed',
+    steps: section.steps,
+  }
+  return { flows: [flow], issues: section.issues }
+}
+
+/** The numbered items of the section, continuation lines joined to their item. */
+function readSteps(
+  document: FlowDocument,
+  lines: readonly NumberedLine[],
+  vocabulary: MentionVocabulary,
+  heading: number,
+): Section {
   const steps: FlowStep[] = []
-  let end = lines[start]?.number ?? 1
-  for (const line of lines.slice(start + 1)) {
+  const issues: ParseIssue[] = []
+  let end = heading
+  for (const line of lines) {
     if (/^#{1,2}\s/.test(line.text)) break
     const item = ITEM.exec(line.text)
     if (item !== null) {
@@ -46,34 +76,10 @@ export function parseMvpWalk(
       continue
     }
     const previous = steps.at(-1)
-    const continuation = plainText(line.text)
-    if (previous !== undefined && continuation !== '' && /^\s/.test(line.text)) {
-      previous.text = `${previous.text} ${continuation}`
-      previous.evidence = pointer(
-        document.repository,
-        document.path,
-        previous.evidence.startLine,
-        line.number,
-      )
-      previous.mentions = resolveMentions(`${previous.text} ${line.text}`, vocabulary)
-      end = line.number
-    }
+    if (extendStep(document, previous, line, vocabulary)) end = line.number
   }
   if (steps.length === 0) {
-    issues.push({
-      line: lines[start]?.number ?? 1,
-      message: 'The eight steps section has no steps',
-    })
-    return { flows: [], issues }
+    issues.push({ line: heading, message: 'The eight steps section has no steps' })
   }
-  const flow: DocumentedFlow = {
-    schemaVersion: 1,
-    id: `${document.repository}:Flow/mvp-walk`,
-    name: 'MVP walk',
-    kind: 'mvp-walk',
-    sourceDocument: pointer(document.repository, document.path, lines[start]?.number ?? 1, end),
-    provenance: 'parsed',
-    steps,
-  }
-  return { flows: [flow], issues }
+  return { steps, issues, end }
 }
