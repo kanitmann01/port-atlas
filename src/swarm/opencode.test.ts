@@ -168,7 +168,9 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
         'USERNAME',
       ].map((name) => name.toLowerCase()),
     )
-    const inherited = Object.keys(call?.env ?? {}).filter((name) => !allowed.has(name.toLowerCase()))
+    const inherited = Object.keys(call?.env ?? {}).filter(
+      (name) => !allowed.has(name.toLowerCase()),
+    )
     expect(inherited).toEqual([])
     // The two variables only the parent had are gone, so nothing leaked through.
     expect(call?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
@@ -203,7 +205,10 @@ setTimeout(() => {}, 60000)
     const stub = createRunnerStub({ behaviour: 'setTimeout(() => {}, 60000)' })
     const runner = new OpenCodeRunner({ env: stub.env })
     const events = await collect(
-      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder(), timeoutMs: 300 }),
+      runner.run(
+        { content: 'bundle', fileName: 'bundle.json' },
+        { cwd: runFolder(), timeoutMs: 1000 },
+      ),
     )
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' })
   })

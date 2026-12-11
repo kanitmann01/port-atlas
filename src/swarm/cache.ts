@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { SliceState } from './rules.ts'
-import { type SqliteDb, openDatabase } from '../core/graph/db.ts'
+import { openDatabase, type SqliteDb } from '../core/graph/db.ts'
 import { migrate } from '../core/graph/migrations.ts'
+import type { SliceState } from './rules.ts'
 
 /** One row of the slices table, following the spec's Slice record. */
 export interface SliceRecord {

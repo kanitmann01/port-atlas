@@ -5,7 +5,11 @@ describe('the ontology task', () => {
   it('accepts an answer of types and relations and rejects one that does not match', () => {
     const answer = {
       types: [
-        { name: 'Screen', definition: 'A product surface the owner navigates to', evidence: ['gui/main.py'] },
+        {
+          name: 'Screen',
+          definition: 'A product surface the owner navigates to',
+          evidence: ['gui/main.py'],
+        },
         { name: 'Panel', definition: 'A region inside a screen' },
       ],
       relations: [
@@ -18,9 +22,9 @@ describe('the ontology task', () => {
     expect(
       ontologyAnswerSchema.safeParse({ types: [{ name: 'Screen' }], relations: [] }).success,
     ).toBe(false)
-    expect(
-      ontologyAnswerSchema.safeParse({ types: [], relations: [], extra: true }).success,
-    ).toBe(false)
+    expect(ontologyAnswerSchema.safeParse({ types: [], relations: [], extra: true }).success).toBe(
+      false,
+    )
   })
 
   it('turns a validated answer into a pending proposal with provenance', () => {

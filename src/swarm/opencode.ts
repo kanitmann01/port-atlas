@@ -56,7 +56,10 @@ const tokensSchema = z
     output: z.number().nonnegative().optional(),
     reasoning: z.number().nonnegative().optional(),
     cache: z
-      .object({ read: z.number().nonnegative().optional(), write: z.number().nonnegative().optional() })
+      .object({
+        read: z.number().nonnegative().optional(),
+        write: z.number().nonnegative().optional(),
+      })
       .optional(),
   })
   .passthrough()
@@ -86,7 +89,9 @@ function toUsage(raw: z.infer<typeof tokensSchema>, cost?: number): TokenUsage {
  */
 export const openCodeEnvelopeSchema = z.object({ type: z.string() }).passthrough()
 
-const textLineSchema = z.object({ part: z.object({ text: z.string() }).passthrough() }).passthrough()
+const textLineSchema = z
+  .object({ part: z.object({ text: z.string() }).passthrough() })
+  .passthrough()
 const stepFinishLineSchema = z
   .object({
     part: z

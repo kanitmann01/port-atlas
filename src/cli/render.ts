@@ -5,6 +5,10 @@ export interface CliIo {
   env: NodeJS.ProcessEnv
   stdout: (text: string) => void
   stderr: (text: string) => void
+  /** True when stdin and stdout are a terminal; a command that asks checks it. */
+  interactive?: boolean
+  /** Ask a yes/no question when interactive. */
+  confirm?: (question: string) => Promise<boolean>
 }
 
 export interface ErrorPayload {

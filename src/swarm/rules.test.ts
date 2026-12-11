@@ -31,12 +31,12 @@ describe('progress', () => {
 
 describe('the outcome rule', () => {
   it('ends a run succeeded, failed, partial or cancelled', () => {
-    expect(runOutcome({ cancelled: false, slices: [{ state: 'succeeded' }, { state: 'cached' }] })).toBe(
-      'succeeded',
-    )
-    expect(runOutcome({ cancelled: false, slices: [{ state: 'succeeded' }, { state: 'failed' }] })).toBe(
-      'partial',
-    )
+    expect(
+      runOutcome({ cancelled: false, slices: [{ state: 'succeeded' }, { state: 'cached' }] }),
+    ).toBe('succeeded')
+    expect(
+      runOutcome({ cancelled: false, slices: [{ state: 'succeeded' }, { state: 'failed' }] }),
+    ).toBe('partial')
     expect(
       runOutcome({
         cancelled: false,
@@ -44,9 +44,9 @@ describe('the outcome rule', () => {
         slices: [{ state: 'succeeded' }],
       }),
     ).toBe('failed')
-    expect(runOutcome({ cancelled: true, slices: [{ state: 'succeeded' }, { state: 'queued' }] })).toBe(
-      'cancelled',
-    )
+    expect(
+      runOutcome({ cancelled: true, slices: [{ state: 'succeeded' }, { state: 'queued' }] }),
+    ).toBe('cancelled')
     expect(
       runOutcome({ cancelled: false, slices: [{ state: 'succeeded' }, { state: 'queued' }] }),
     ).toBe('failed')

@@ -9,7 +9,7 @@ import { detectRunner, selectRunner } from './detect.ts'
  * An environment whose PATH holds exactly the named fake CLI executables, so
  * detection sees nothing the real machine has installed.
  */
-export function stubPath(names: readonly string[]): NodeJS.ProcessEnv {
+function stubPath(names: readonly string[]): NodeJS.ProcessEnv {
   const dir = mkdtempSync(join(tmpdir(), 'atlas-stubs-'))
   for (const name of names) {
     const file = join(dir, name)
@@ -53,7 +53,11 @@ describe('runner detection', () => {
       'codex',
     )
     // The override wins over detection: Hermes is named even though OpenCode is first.
-    coded(() => selectRunner({ override: 'hermes', env: both }), ATLAS_CODES.runnerNoAdapter, 'hermes')
+    coded(
+      () => selectRunner({ override: 'hermes', env: both }),
+      ATLAS_CODES.runnerNoAdapter,
+      'hermes',
+    )
   })
 
   it('fails a detected CLI with no adapter yet, naming it and how to choose OpenCode', () => {

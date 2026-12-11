@@ -5,17 +5,24 @@ import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import {
   CACHE_DIR,
   CONFIG_FILE,
+  DB_FILE,
   initWorkspace,
   loadWorkspace,
   REGISTRY_DIR,
+  repositoryByRole,
 } from '../core/workspace/config.ts'
-import { buildGraph } from '../extract/build.ts'
+import { buildGraph, exportDirOf, openWorkspaceStore, pinnedCommit } from '../extract/build.ts'
 import { originRepository } from '../extract/git.ts'
 import { statusReport } from '../extract/status.ts'
 import { SERVER_CODES } from '../server/codes.ts'
 import { defaultConsoleDir, packageVersion } from '../server/paths.ts'
 import { startServer } from '../server/serve.ts'
 import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
+import { SliceCache } from '../swarm/cache.ts'
+import { selectRunner } from '../swarm/detect.ts'
+import { planOntologySlices, sliceContent } from '../swarm/planning.ts'
+import { type Preflight, preflight, sliceInputDigest } from '../swarm/rules.ts'
+import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from '../swarm/run.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
@@ -33,7 +40,12 @@ const VALUE_FLAGS = [
   'source-commit',
   'target-commit',
   'port',
+  'concurrency',
 ] as const
+
+/** The tasks `atlas run` knows; only the ontology is implemented in this build. */
+const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
+type RunTask = (typeof RUN_TASKS)[number]
 
 function jsonRequested(argv: readonly string[]): boolean {
   return argv.includes('--json')
@@ -69,6 +81,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await syncCommand(parsed, io)
       case 'serve':
         return await serveCommand(parsed, io)
+      case 'run':
+        return await runCommand(parsed, io)
       default:
         throw new UsageError(`Unknown command: ${parsed.command}`)
     }
@@ -355,4 +369,164 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     process.once('SIGTERM', stop)
   })
   return EXIT_OK
+}
+
+function parseConcurrency(parsed: ParsedArgs): number {
+  const raw = stringFlag(parsed, 'concurrency')
+  if (raw === undefined) return DEFAULT_CONCURRENCY
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1 || value > MAX_CONCURRENCY) {
+    throw new UsageError(`--concurrency must be a whole number from 1 to ${MAX_CONCURRENCY}`)
+  }
+  return value
+}
+
+function runTask(parsed: ParsedArgs): 'ontology' {
+  const task = parsed.positionals[0]
+  if (task === undefined) throw new UsageError('atlas run needs a task: ontology')
+  if (parsed.positionals.length > 1)
+    throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
+  if (!(RUN_TASKS as readonly string[]).includes(task)) {
+    throw new UsageError(`Unknown run task: ${task} (expected ${RUN_TASKS.join(', ')})`)
+  }
+  if (task !== 'ontology') {
+    throw new AtlasError({
+      code: ATLAS_CODES.taskUnsupported,
+      message: `The ${task} task is not implemented yet`,
+      why: 'This build runs the ontology task only',
+      fix: 'Run atlas run ontology',
+    })
+  }
+  return 'ontology'
+}
+
+interface PreparedRun {
+  workspace: ReturnType<typeof loadWorkspace>
+  task: RunTask
+  runnerName: string
+  concurrency: number
+  slices: ReturnType<typeof planOntologySlices>
+  plan: Preflight
+  /** Slice key to input digest, computed once for the preflight and the cache. */
+  digests: Map<string, string>
+  buildId: string
+  sourceLine: string
+}
+
+/** Read the build, plan the slices and compute the preflight, touching nothing. */
+function prepareRun(
+  parsed: ParsedArgs,
+  io: CliIo,
+  store: ReturnType<typeof openWorkspaceStore>,
+): PreparedRun {
+  const task = runTask(parsed)
+  const concurrency = parseConcurrency(parsed)
+  const workspace = loadWorkspace(io.cwd)
+  const runner = selectRunner({ override: stringFlag(parsed, 'runner'), env: io.env })
+  const build = store.currentBuild()
+  if (build === null) {
+    throw new AtlasError({
+      code: ATLAS_CODES.noBuild,
+      message: 'No graph build yet',
+      why: 'The swarm reads the current build of the graph',
+      fix: 'Run atlas build first',
+    })
+  }
+  const source = repositoryByRole(workspace.config, 'source')
+  const commit = pinnedCommit(build.metadata, source.name)
+  const exportDir = commit === null ? null : exportDirOf(workspace, source.name, commit)
+  if (commit === null || exportDir === null || !existsSync(exportDir)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.noBuild,
+      message: `The pinned export of ${source.name} is missing`,
+      why:
+        commit === null ? 'The current build records no pin for it' : `${exportDir} does not exist`,
+      fix: 'Run atlas build again',
+    })
+  }
+  const slices = planOntologySlices({
+    store,
+    task,
+    sourceRepository: source.name,
+    sourceExportDir: exportDir,
+  })
+  const digests = new Map(
+    slices.map((slice) => [
+      slice.key,
+      sliceInputDigest({ task, key: slice.key, content: sliceContent(slice) }),
+    ]),
+  )
+  const cachedDir = join(workspace.cacheDir, DB_FILE)
+  const cache = new SliceCache(cachedDir)
+  let cached: number
+  try {
+    cached = slices.filter(
+      (slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null,
+    ).length
+  } finally {
+    cache.close()
+  }
+  return {
+    workspace,
+    task,
+    runnerName: runner.name,
+    concurrency,
+    slices,
+    plan: preflight({ sliceCount: slices.length, cached }),
+    digests,
+    buildId: build.id,
+    sourceLine: `${source.name}@${commit.slice(0, 7)}`,
+  }
+}
+
+function preflightText(prepared: PreparedRun): string {
+  return [
+    `run         ${prepared.task}`,
+    `build       ${prepared.buildId.slice(0, 8)}  ${prepared.sourceLine}`,
+    `runner      ${prepared.runnerName}`,
+    `slices      ${prepared.plan.slices}`,
+    `cached      ${prepared.plan.cached} (skipped on this run)`,
+    `estimate    ${prepared.plan.estimatedTokens.toLocaleString('en-US')} tokens (${prepared.plan.basis})`,
+    `concurrency ${prepared.concurrency}`,
+  ].join('\n')
+}
+
+function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
+  return JSON.stringify(
+    {
+      task: prepared.task,
+      build: prepared.buildId,
+      source: prepared.sourceLine,
+      runner: prepared.runnerName,
+      slices: prepared.plan.slices,
+      cached: prepared.plan.cached,
+      toRun: prepared.plan.toRun,
+      estimatedTokens: prepared.plan.estimatedTokens,
+      basis: prepared.plan.basis,
+      concurrency: prepared.concurrency,
+      dryRun,
+    },
+    null,
+    2,
+  )
+}
+
+async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const allowed = new Set(['runner', 'concurrency', 'yes', 'dry-run', 'json', 'help'])
+  for (const name of parsed.flags.keys()) {
+    if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
+  }
+  const store = openWorkspaceStore(loadWorkspace(io.cwd))
+  try {
+    const prepared = prepareRun(parsed, io, store)
+    io.stdout(
+      parsed.json
+        ? preflightJson(prepared, parsed.flags.get('dry-run') === true)
+        : preflightText(prepared),
+    )
+    if (parsed.flags.get('dry-run') === true) return EXIT_OK
+    throw new UsageError('run execution arrives with the next test')
+  } finally {
+    store.close()
+  }
 }

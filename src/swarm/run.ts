@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import { addTokenUsage, EventLog, type TokenUsage } from '../core/events/log.ts'
+import { addTokenUsage, type EventLog, type TokenUsage } from '../core/events/log.ts'
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
 import { buildOntologyProposal, ontologyAnswerSchema } from './ontology.ts'
@@ -7,11 +7,11 @@ import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
 import { writeProposal } from './proposals.ts'
 import {
-  proposalId,
   progressPercent,
+  proposalId,
+  type RunOutcome,
   retryAfterFailure,
   runOutcome,
-  type RunOutcome,
   type SliceState,
   sliceInputDigest,
 } from './rules.ts'
@@ -98,12 +98,16 @@ export interface RunHandle {
 
 const ACTOR = 'swarm'
 
-function parseAnswer(text: string): { answer: ReturnType<typeof ontologyAnswerSchema.parse> } | { reason: string } {
+function parseAnswer(
+  text: string,
+): { answer: ReturnType<typeof ontologyAnswerSchema.parse> } | { reason: string } {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch (error) {
-    return { reason: `the answer is not JSON: ${error instanceof Error ? error.message : String(error)}` }
+    return {
+      reason: `the answer is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+    }
   }
   const result = ontologyAnswerSchema.safeParse(parsed)
   if (!result.success) {
@@ -200,11 +204,14 @@ export function startRun(input: StartRunInput): RunHandle {
       let tokens: TokenUsage | undefined
       let failure: string | undefined
       try {
-        for await (const event of runner.run(buildBundle({ runId: input.runId, task: input.task, slice }), {
-          cwd: input.runFolder,
-          model: input.model,
-          timeoutMs: input.timeoutMs,
-        })) {
+        for await (const event of runner.run(
+          buildBundle({ runId: input.runId, task: input.task, slice }),
+          {
+            cwd: input.runFolder,
+            model: input.model,
+            timeoutMs: input.timeoutMs,
+          },
+        )) {
           if (event.type === 'message') {
             text += event.text
           } else if (event.type === 'usage') {

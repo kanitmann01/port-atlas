@@ -50,9 +50,7 @@ export interface SelectRunnerOptions extends DetectOptions {
 }
 
 function isAvailable(entry: RunnerEntry, env: NodeJS.ProcessEnv): boolean {
-  return (
-    resolveExecutable(entry.executable, { path: env.PATH, pathext: env.PATHEXT }) !== null
-  )
+  return resolveExecutable(entry.executable, { path: env.PATH, pathext: env.PATHEXT }) !== null
 }
 
 function noAdapter(entry: RunnerEntry): AtlasError {
@@ -62,6 +60,20 @@ function noAdapter(entry: RunnerEntry): AtlasError {
     why: `${entry.name} was found, but only the OpenCode adapter exists in this build; the ${entry.name} adapter arrives with issue #13`,
     fix: 'Choose OpenCode for now with --runner opencode',
   })
+}
+
+/** The coded error for a runner whose adapter this build does not have. */
+export function noAdapterError(name: string): AtlasError {
+  const entry = runnerEntry(name)
+  if (entry === null) {
+    return new AtlasError({
+      code: ATLAS_CODES.runnerUnknown,
+      message: `Unknown runner "${name}"`,
+      why: `Known runners: ${RUNNER_ORDER.map((candidate) => candidate.name).join(', ')}`,
+      fix: 'Pass --runner with one of the known names',
+    })
+  }
+  return noAdapter(entry)
 }
 
 /**

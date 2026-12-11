@@ -26,7 +26,11 @@ function storeWith(nodes: Node[]): GraphStore {
     builtAt: '2026-12-11T10:00:00.000Z',
     substrate: 'graphify',
     repos: {
-      'agent-desk': { commit: 'a'.repeat(40), exportedAt: '2026-12-11T10:00:00.000Z', outcome: 'built' },
+      'agent-desk': {
+        commit: 'a'.repeat(40),
+        exportedAt: '2026-12-11T10:00:00.000Z',
+        outcome: 'built',
+      },
     },
   })
   store.writeGraph(build.id, nodes, [])
@@ -62,7 +66,9 @@ describe('ontology slice planning', () => {
       'ontology:agent-desk:Screen/main',
       'ontology:agent-desk:Screen/settings',
     ])
-    expect(slices[0]?.files).toEqual([{ path: 'agent_desk/gui/main.py', text: 'class Main: pass\n' }])
+    expect(slices[0]?.files).toEqual([
+      { path: 'agent_desk/gui/main.py', text: 'class Main: pass\n' },
+    ])
     expect(slices[1]?.files).toEqual([])
     store.close()
   })
