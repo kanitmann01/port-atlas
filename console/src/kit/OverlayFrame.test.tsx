@@ -72,22 +72,19 @@ describe('OverlayFrame', () => {
     expect(document.activeElement).toBe(last)
   })
 
+  it('focus: a dialog with nothing focusable keeps focus on the panel itself', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <p>body</p>
+      </OverlayFrame>,
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Keyboard' })
+    expect(document.activeElement).toBe(dialog)
+    fireEvent.keyDown(dialog, { key: 'Tab' })
+    expect(document.activeElement).toBe(dialog)
+  })
+
   it('focus: closing restores focus to the control that opened it', () => {
-    function Harness() {
-      const [open, setOpen] = useState(false)
-      return (
-        <>
-          <button type="button" onClick={() => setOpen(true)}>
-            Open the keys
-          </button>
-          <OverlayFrame open={open} label="Keyboard">
-            <button type="button" onClick={() => setOpen(false)}>
-              Close the keys
-            </button>
-          </OverlayFrame>
-        </>
-      )
-    }
     render(<Harness />)
     const trigger = screen.getByRole('button', { name: 'Open the keys' })
     trigger.focus()
@@ -98,3 +95,20 @@ describe('OverlayFrame', () => {
     expect(document.activeElement).toBe(trigger)
   })
 })
+
+/** Opens and closes the overlay, so the focus round trip can be observed. */
+function Harness() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open the keys
+      </button>
+      <OverlayFrame open={open} label="Keyboard">
+        <button type="button" onClick={() => setOpen(false)}>
+          Close the keys
+        </button>
+      </OverlayFrame>
+    </>
+  )
+}
