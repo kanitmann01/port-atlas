@@ -131,6 +131,16 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX slices_by_digest ON slices (task, input_digest);
     `,
   },
+  {
+    version: 5,
+    name: 'imported rows',
+    sql: `
+      ALTER TABLE nodes ADD COLUMN imported INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE edges ADD COLUMN imported INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX nodes_by_imported ON nodes (build_id, imported);
+      CREATE INDEX edges_by_imported ON edges (build_id, imported);
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */
