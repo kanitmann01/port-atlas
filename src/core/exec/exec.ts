@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -168,12 +168,61 @@ export function runCommand(
   const commandArgs = isCmdShim
     ? ['/d', '/v:off', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
     : [...args]
+  return collectOutput({ name, command, args: commandArgs, verbatim: isCmdShim, options, env })
+}
 
+/** The error for a tool that printed past the cap. */
+function outputLimitError(tool: string, limit: number): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.outputLimit,
+    message: `The output of ${tool} exceeded ${limit} bytes`,
+    why: 'The tool kept printing, so it was stopped',
+    fix: 'Run the tool by hand to see what it is printing',
+    preserved: 'nothing was written: the output was discarded when the tool was stopped',
+  })
+}
+
+/**
+ * Stop the whole tool. On Windows child.kill() ends only the immediate child,
+ * and a .cmd shim's real tool is a grandchild that would keep the pipes open,
+ * so the tree is ended first; the pipes are destroyed so the caller settles
+ * regardless.
+ */
+function stopTool(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    try {
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+    } catch {
+      // taskkill may be unavailable or the child already gone
+    }
+  }
+  child.kill()
+  child.stdout?.destroy()
+  child.stderr?.destroy()
+}
+
+/** One resolved tool invocation, ready to spawn. */
+interface ToolRun {
+  name: string
+  command: string
+  args: readonly string[]
+  /** True for a cmd.exe shim, whose command line is one verbatim string. */
+  verbatim: boolean
+  options: RunOptions
+  env: NodeJS.ProcessEnv
+}
+
+/** Spawn the tool and collect its output, stopping it at the cap. */
+function collectOutput(run: ToolRun): Promise<RunResult> {
+  const { name, command, args, verbatim, options, env } = run
   return new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, {
+    const child = spawn(command, args, {
       cwd: options.cwd,
       env,
-      windowsVerbatimArguments: isCmdShim,
+      windowsVerbatimArguments: verbatim,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES
@@ -183,52 +232,23 @@ export function runCommand(
     // whole across chunks, and Buffer.byteLength counts what a pipe carries.
     let outputBytes = 0
     let settled = false
-    /**
-     * Stop the whole tool once, then answer with the error. On Windows
-     * child.kill() ends only the immediate child, and a .cmd shim's real tool
-     * is a grandchild that would keep the pipes open, so the tree is ended
-     * first; the pipes are destroyed so the caller settles regardless.
-     */
     const fail = (error: Error): void => {
       if (settled) return
       settled = true
-      if (process.platform === 'win32' && child.pid !== undefined) {
-        try {
-          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          })
-        } catch {
-          // taskkill may be unavailable or the child already gone
-        }
-      }
-      child.kill()
-      child.stdout.destroy()
-      child.stderr.destroy()
+      stopTool(child)
       reject(error)
     }
-    const outputLimit = (): AtlasError =>
-      new AtlasError({
-        code: ATLAS_CODES.outputLimit,
-        message: `The output of ${name} exceeded ${limit} bytes`,
-        why: 'The tool kept printing, so it was stopped',
-        fix: 'Run the tool by hand to see what it is printing',
-        preserved: 'nothing was written: the output was discarded when the tool was stopped',
-      })
+    const onData = (chunk: string, target: 'stdout' | 'stderr'): void => {
+      if (settled) return
+      if (target === 'stdout') stdout += chunk
+      else stderr += chunk
+      outputBytes += Buffer.byteLength(chunk)
+      if (outputBytes > limit) fail(outputLimitError(name, limit))
+    }
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      if (settled) return
-      stdout += chunk
-      outputBytes += Buffer.byteLength(chunk)
-      if (outputBytes > limit) fail(outputLimit())
-    })
-    child.stderr.on('data', (chunk: string) => {
-      if (settled) return
-      stderr += chunk
-      outputBytes += Buffer.byteLength(chunk)
-      if (outputBytes > limit) fail(outputLimit())
-    })
+    child.stdout.on('data', (chunk: string) => onData(chunk, 'stdout'))
+    child.stderr.on('data', (chunk: string) => onData(chunk, 'stderr'))
     child.on('error', (error) => {
       if (settled) return
       settled = true
