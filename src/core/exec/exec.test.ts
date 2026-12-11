@@ -296,6 +296,65 @@ describe('runCommand', () => {
       expect(result.stdout).toContain('/d /v:off /s /c')
     },
   )
+
+  it('stops a tool that runs past the timeout with the full anatomy', async () => {
+    let caught: unknown
+    try {
+      await runCommand(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+        timeoutMs: 500,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    const error = caught as AtlasError
+    expect(error.code).toBe(ATLAS_CODES.toolTimeout)
+    expect(error.message).toContain('500')
+    expect(error.why).toContain('500')
+    expect(error.fix).toBeDefined()
+    expect(error.preserved).toContain('nothing was written')
+  })
+
+  it.runIf(process.platform === 'win32')(
+    'ends the whole tool tree when the timeout passes',
+    async () => {
+      const stubDir = join(dir, 'timeout-bin')
+      mkdirSync(stubDir)
+      const pidFile = join(dir, 'sleeper.pid')
+      writeFileSync(
+        join(stubDir, 'sleeper.js'),
+        `const { writeFileSync } = require('node:fs')\n` +
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))\n` +
+          'setTimeout(() => {}, 60000)\n',
+      )
+      writeFileSync(join(stubDir, 'sleepy.cmd'), '@node "%~dp0sleeper.js"\r\n')
+      const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+
+      await expect(runCommand('sleepy', [], { env, timeoutMs: 700 })).rejects.toMatchObject({
+        code: ATLAS_CODES.toolTimeout,
+      })
+
+      const pid = await waitFor(() => {
+        try {
+          const value = Number(readFileSync(pidFile, 'utf8'))
+          return Number.isInteger(value) && value > 0 ? value : null
+        } catch {
+          return null
+        }
+      })
+      leftoverPid = pid
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0)
+          return null
+        } catch {
+          return true
+        }
+      })
+      leftoverPid = undefined
+    },
+    30_000,
+  )
 })
 
 /** Poll until the value is not null, or fail after a few seconds. */

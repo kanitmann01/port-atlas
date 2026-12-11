@@ -1,6 +1,7 @@
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 /** Thrown when a tool is not on the PATH; callers turn it into a fixable error. */
@@ -81,6 +82,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv | undefined
   /** Abort when stdout and stderr together exceed this many UTF-8 bytes. */
   maxOutputBytes?: number | undefined
+  /** Abort when the tool runs longer than this, ending its whole tree. */
+  timeoutMs?: number | undefined
 }
 
 export interface RunResult {
@@ -182,6 +185,17 @@ function outputLimitError(tool: string, limit: number): AtlasError {
   })
 }
 
+/** The error for a tool that ran past its timeout. */
+function toolTimeoutError(tool: string, timeoutMs: number): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.toolTimeout,
+    message: `The tool ${tool} did not finish within ${timeoutMs} ms`,
+    why: `It was still running after ${timeoutMs} milliseconds, so it was stopped`,
+    fix: 'Run the tool by hand to see why it hangs',
+    preserved: 'nothing was written: the output was discarded when the tool was stopped',
+  })
+}
+
 /**
  * Stop the whole tool. On Windows child.kill() ends only the immediate child,
  * and a .cmd shim's real tool is a grandchild that would keep the pipes open,
@@ -215,26 +229,29 @@ interface ToolRun {
   env: NodeJS.ProcessEnv
 }
 
-/** Spawn the tool and collect its output, stopping it at the cap. */
+/** Spawn the tool and collect its output, stopping it at the cap or timeout. */
 function collectOutput(run: ToolRun): Promise<RunResult> {
   const { name, command, args, verbatim, options, env } = run
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env,
-      windowsVerbatimArguments: verbatim,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    const child = spawnTool(command, args, verbatim, options, env)
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES
+    const timeoutMs = options.timeoutMs
     let stdout = ''
     let stderr = ''
     // UTF-8 bytes, not UTF-16 code units: setEncoding('utf8') keeps characters
     // whole across chunks, and Buffer.byteLength counts what a pipe carries.
     let outputBytes = 0
     let settled = false
-    const fail = (error: Error): void => {
-      if (settled) return
+    let timer: NodeJS.Timeout | undefined
+    /** Mark the run done once, clearing the timeout; false when already done. */
+    const settle = (): boolean => {
+      if (settled) return false
       settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      return true
+    }
+    const fail = (error: Error): void => {
+      if (!settle()) return
       stopTool(child)
       reject(error)
     }
@@ -245,19 +262,34 @@ function collectOutput(run: ToolRun): Promise<RunResult> {
       outputBytes += Buffer.byteLength(chunk)
       if (outputBytes > limit) fail(outputLimitError(name, limit))
     }
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => fail(toolTimeoutError(name, timeoutMs)), timeoutMs)
+      timer.unref()
+    }
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => onData(chunk, 'stdout'))
     child.stderr.on('data', (chunk: string) => onData(chunk, 'stderr'))
     child.on('error', (error) => {
-      if (settled) return
-      settled = true
-      reject(error)
+      if (settle()) reject(error)
     })
     child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      resolve({ code: code ?? 1, stdout, stderr })
+      if (settle()) resolve({ code: code ?? 1, stdout, stderr })
     })
+  })
+}
+
+function spawnTool(
+  command: string,
+  args: readonly string[],
+  verbatim: boolean,
+  options: RunOptions,
+  env: NodeJS.ProcessEnv,
+): ChildProcessByStdio<null, Readable, Readable> {
+  return spawn(command, args, {
+    cwd: options.cwd,
+    env,
+    windowsVerbatimArguments: verbatim,
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
