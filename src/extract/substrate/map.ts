@@ -14,6 +14,8 @@ const rawGraphSchema = z.looseObject({
   // graphify extract writes `edges`; graphify merge-graphs writes networkx `links`.
   edges: z.array(rawEdgeSchema).optional(),
   links: z.array(rawEdgeSchema).optional(),
+  // n-ary records of the richer pass; they have no binary edge form.
+  hyperedges: z.array(z.unknown()).optional(),
 })
 
 export type RawNode = z.infer<typeof rawNodeSchema>
@@ -22,6 +24,8 @@ export type RawEdge = z.infer<typeof rawEdgeSchema>
 export interface RawGraph {
   nodes: RawNode[]
   edges: RawEdge[]
+  /** How many n-ary hyperedges the file held (they are not mapped to edges). */
+  hyperedges: number
 }
 
 /** Validate the substrate tool's graph JSON and normalise edges and links. */
@@ -41,6 +45,7 @@ export function parseRawGraph(value: unknown, source: string): RawGraph {
   return {
     nodes: parsed.data.nodes,
     edges: [...(parsed.data.edges ?? []), ...(parsed.data.links ?? [])],
+    hyperedges: parsed.data.hyperedges?.length ?? 0,
   }
 }
 
@@ -48,6 +53,12 @@ export interface MapOptions {
   /** Repository names the substrate graphs may carry as tags. */
   repos: readonly string[]
   extractor: string
+  /**
+   * Import mode: every node belongs to this repository (the import is per
+   * repository), and provenance and kind follow the substrate's richer
+   * attributes instead of assuming a code-only pass.
+   */
+  importRepo?: string
 }
 
 export interface MappedGraph {
@@ -55,11 +66,25 @@ export interface MappedGraph {
   edges: Edge[]
   /** Edges left out because one endpoint was not a mapped node. */
   droppedEdges: number
+  /** The first few dropped edges, naming the endpoints that were missing. */
+  dropped: DroppedEdge[]
   /** Nodes left out because no repository matched their tag or their id was taken. */
   skippedNodes: number
   /** File nodes with no usable source path, which kept the tool's key. */
   fileNodesWithoutPath: number
 }
+
+/** An edge the mapping left out, kept for the error that reports it. */
+export interface DroppedEdge {
+  source: string
+  target: string
+  relation: string | null
+  /** Raw endpoint ids that are not nodes of the graph.
+   * A self-edge whose one endpoint is missing names it once. */
+  missing: string[]
+}
+
+const MAX_REPORTED_DROPPED = 10
 
 function tagOf(raw: RawNode): string | null {
   const separator = raw.id.indexOf('::')
@@ -85,6 +110,30 @@ function kindOf(raw: RawNode): string {
   const label = typeof raw.label === 'string' ? raw.label : undefined
   if (file !== undefined && label !== undefined && basename(file) === label) return 'File'
   return 'Module'
+}
+
+/**
+ * The kind of an imported record. Code facts keep the structural kinds the
+ * code-only mapping uses; model-produced records say what they are through the
+ * documented `file_type`, never a feature kind.
+ */
+function importKindOf(raw: RawNode): string {
+  if (raw._origin === 'ast') return kindOf(raw)
+  switch (raw.file_type) {
+    case 'concept':
+      return 'Concept'
+    case 'rationale':
+      return 'Rationale'
+    case 'document':
+      return 'Doc'
+    case 'image':
+      return 'Image'
+    case 'paper':
+      return 'Paper'
+    default:
+      // A description of a code file (or an untyped record) is still about a file.
+      return kindOf(raw)
+  }
 }
 
 function lineOf(raw: RawNode): number | undefined {
@@ -152,15 +201,18 @@ export function importProvenance(
 export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   const nodes: Node[] = []
   const byRawId = new Map<string, Node>()
+  const byId = new Map<string, Node>()
   const takenIds = new Set<string>()
+  const importMode = options.importRepo !== undefined
   let skippedNodes = 0
   let fileNodesWithoutPath = 0
 
   for (const entry of raw.nodes) {
-    const tag = tagOf(entry)
-    const parsedRepo = tag === null ? null : nodeRepoSchema.safeParse(tag)
+    const tag = importMode ? options.importRepo : tagOf(entry)
+    const parsedRepo = tag === null || tag === undefined ? null : nodeRepoSchema.safeParse(tag)
     if (
       tag === null ||
+      tag === undefined ||
       parsedRepo === null ||
       !parsedRepo.success ||
       !options.repos.includes(tag)
@@ -168,7 +220,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       skippedNodes += 1
       continue
     }
-    const kind = kindOf(entry)
+    const kind = importMode ? importKindOf(entry) : kindOf(entry)
     const file = typeof entry.source_file === 'string' ? entry.source_file : ''
     let local = sanitizeLocal(localIdOf(entry), entry.id)
     if (kind === 'File') {
@@ -181,6 +233,11 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     // Two raw nodes can clean up to one id; the first wins and the rest are counted.
     if (takenIds.has(id)) {
       skippedNodes += 1
+      // An edge to the losing raw id still points at the node that kept the id.
+      if (importMode) {
+        const kept = byId.get(id)
+        if (kept !== undefined) byRawId.set(entry.id, kept)
+      }
       continue
     }
     takenIds.add(id)
@@ -190,24 +247,37 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       kind,
       label,
       props: propsOf(entry, ['id', 'label']),
-      provenance: 'parsed',
+      provenance: importMode ? importProvenance(entry, 'node') : 'parsed',
       extractor: options.extractor,
     }
     if (file !== '') node.file = file
     const line = lineOf(entry)
     if (line !== undefined) node.line = line
     byRawId.set(entry.id, node)
+    byId.set(id, node)
     nodes.push(node)
   }
 
   const edges: Edge[] = []
   const seen = new Set<string>()
+  const dropped: DroppedEdge[] = []
   let droppedEdges = 0
   for (const entry of raw.edges) {
     const source = byRawId.get(entry.source)
     const target = byRawId.get(entry.target)
     if (source === undefined || target === undefined) {
       droppedEdges += 1
+      if (dropped.length < MAX_REPORTED_DROPPED) {
+        const missing: string[] = []
+        if (source === undefined) missing.push(entry.source)
+        if (target === undefined && entry.target !== entry.source) missing.push(entry.target)
+        dropped.push({
+          source: entry.source,
+          target: entry.target,
+          relation: typeof entry.relation === 'string' ? entry.relation : null,
+          missing,
+        })
+      }
       continue
     }
     const toolRelation = typeof entry.relation === 'string' ? entry.relation : 'references'
@@ -223,7 +293,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       target: target.id,
       relation,
       props,
-      provenance: provenanceOf(entry.confidence),
+      provenance: importMode ? importProvenance(entry, 'edge') : provenanceOf(entry.confidence),
     }
     if (typeof entry.source_file === 'string' && entry.source_file !== '') {
       edge.evidence = [entry.source_file]
@@ -233,5 +303,5 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
 
   nodes.sort((a, b) => a.id.localeCompare(b.id))
   edges.sort((a, b) => a.id.localeCompare(b.id))
-  return { nodes, edges, droppedEdges, skippedNodes, fileNodesWithoutPath }
+  return { nodes, edges, droppedEdges, dropped, skippedNodes, fileNodesWithoutPath }
 }
