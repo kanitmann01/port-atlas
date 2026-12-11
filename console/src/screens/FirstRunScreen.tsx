@@ -1,5 +1,5 @@
 import type { Job, StatusReport } from '../api/types.ts'
-import { Button } from '../shell/controls/Button.tsx'
+import { Button } from '../kit/Button.tsx'
 import { exactCount } from '../shell/counts.ts'
 import type { DestinationId } from '../shell/destination-ids.ts'
 import { JobProgress } from '../shell/JobProgress.tsx'

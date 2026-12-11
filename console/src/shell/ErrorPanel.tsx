@@ -1,5 +1,5 @@
 import type { ApiError } from '../api/client.ts'
-import { Button } from './controls/Button.tsx'
+import { Button } from '../kit/Button.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { StatePanel } from './StatePanel.tsx'
 

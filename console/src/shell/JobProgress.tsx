@@ -1,5 +1,5 @@
 import type { Job } from '../api/types.ts'
-import { Button } from './controls/Button.tsx'
+import { Button } from '../kit/Button.tsx'
 import { PendingDot } from './controls/PendingDot.tsx'
 
 function shortCommit(commit: string | null): string {

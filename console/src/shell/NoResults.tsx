@@ -1,4 +1,4 @@
-import { Button } from './controls/Button.tsx'
+import { Button } from '../kit/Button.tsx'
 import { StatePanel } from './StatePanel.tsx'
 
 /** The no-results state: what was filtered, and one clear action. */
