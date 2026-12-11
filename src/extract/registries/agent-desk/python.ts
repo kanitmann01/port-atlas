@@ -150,7 +150,7 @@ export async function readPythonFacts(
       ],
     }
   }
-  const result = await runProcess(interpreter, [SCRIPT_PATH, exportDir])
+  const result = await runProcess(interpreter, ['-I', SCRIPT_PATH, exportDir])
   if (result.code !== 0) {
     const detail = result.stderr.trim()
     return {

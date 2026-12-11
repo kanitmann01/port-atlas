@@ -104,9 +104,10 @@ describe('the Python interpreter boundary', () => {
     const calls = recordedCalls(stub.logFile)
     expect(calls).toHaveLength(1)
     const [argv] = calls
-    expect(argv).toHaveLength(2)
-    expect(argv?.[0]).toMatch(/agent-desk-ast\.py$/)
-    expect(argv?.[1]).toBe(stub.exportDir)
+    expect(argv).toHaveLength(3)
+    expect(argv?.[0]).toBe('-I')
+    expect(argv?.[1]).toMatch(/agent-desk-ast\.py$/)
+    expect(argv?.[2]).toBe(stub.exportDir)
     expect(result.nodes.map((n) => [n.id, n.file, n.line])).toEqual([
       ['agent-desk:Action/_canned', 'src/app/routes.py', 7],
       ['agent-desk:Route/GET:/canned', 'src/app/routes.py', 7],
