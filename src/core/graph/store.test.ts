@@ -5,7 +5,9 @@ import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BuildMetadata, Edge, Node } from '../../shared/contracts.ts'
 import { parseNodeId } from '../../shared/ids.ts'
+import { openDatabase } from './db.ts'
 import { DanglingEdgesError, GraphStoreError } from './errors.ts'
+import { MIGRATIONS } from './migrations.ts'
 import { GraphStore } from './store.ts'
 
 const ISO = '2026-12-10T09:30:00.000Z'
@@ -304,6 +306,84 @@ describe('GraphStore queries', () => {
           byRelation: { decided_by: 1, renders: 1 },
           byProvenance: { confirmed: 1, parsed: 1 },
         },
+      })
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('GraphStore imports', () => {
+  it('marks imported rows and counts them per repository beside the code-only ones', () => {
+    const store = openStore()
+    try {
+      const file = makeNode('agent-desk:File/src_app_py', { kind: 'File' })
+      const idea = makeNode('agent-desk:Concept/idea', { kind: 'Concept', provenance: 'proposed' })
+      const route = makeNode('nexuus-bot:Route/ask', { kind: 'Route' })
+      const codeEdge = makeEdge(file.id, route.id, { id: 'e1' })
+      const modelEdge = makeEdge(idea.id, file.id, {
+        id: 'e2',
+        relation: 'references',
+        provenance: 'proposed',
+      })
+      store.writeGraph(currentBuildId(store), [file, idea, route], [codeEdge, modelEdge], {
+        importedNodeIds: new Set([idea.id]),
+        importedEdgeIds: new Set([modelEdge.id]),
+      })
+
+      // Totals are unchanged: an imported row is still a row of the build.
+      expect(store.countsByRepo()).toEqual({
+        'agent-desk': { nodes: 2, edges: 2 },
+        'nexuus-bot': { nodes: 1, edges: 0 },
+      })
+      expect(store.importedCountsByRepo()).toEqual({
+        'agent-desk': { importedNodes: 1, importedEdges: 1 },
+      })
+      expect(store.listNodes({ imported: true }).nodes.map((node) => node.id)).toEqual([idea.id])
+      expect(store.listNodes({ imported: false }).total).toBe(2)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('upgrades a version 1 database in place, keeping its rows', () => {
+    const path = tempDbPath()
+    const db = openDatabase(path)
+    const first = MIGRATIONS[0]
+    if (first === undefined) throw new Error('no migrations')
+    db.exec(first.sql)
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `)
+    db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+      first.version,
+      first.name,
+      ISO,
+    )
+    db.prepare('INSERT INTO builds (id, metadata, created_at) VALUES (?, ?, ?)').run(
+      'old-build',
+      JSON.stringify(META),
+      ISO,
+    )
+    db.prepare(
+      `INSERT INTO nodes (build_id, id, repo, kind, label, props, provenance, extractor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run('old-build', 'nexuus-bot:Module/old', 'nexuus-bot', 'Module', 'old', '{}', 'parsed', 't')
+    db.close()
+
+    const store = new GraphStore(path)
+    try {
+      store.setCurrentBuild('old-build')
+      expect(store.listNodes().nodes.map((node) => node.id)).toEqual(['nexuus-bot:Module/old'])
+      expect(store.importedCountsByRepo()).toEqual({})
+      const node = makeNode('nexuus-bot:Module/new', { kind: 'Module' })
+      store.writeGraph('old-build', [node], [], { importedNodeIds: new Set([node.id]) })
+      expect(store.importedCountsByRepo()).toEqual({
+        'nexuus-bot': { importedNodes: 1, importedEdges: 0 },
       })
     } finally {
       store.close()

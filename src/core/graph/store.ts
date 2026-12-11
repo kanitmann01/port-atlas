@@ -19,6 +19,8 @@ export interface NodeFilter {
   repo?: NodeRepo
   kind?: string
   provenance?: Provenance
+  /** Only rows that came from an import (true) or only code-only rows (false). */
+  imported?: boolean
   /** Case-insensitive substring match on id, label or file. */
   q?: string
   limit?: number
@@ -61,6 +63,18 @@ export interface RepoCounts {
 
 /** `app_state` key holding the current build's id; query modules read it too. */
 export const CURRENT_BUILD_KEY = 'current_build_id'
+
+/** How many of a repository's rows came only from an import. */
+export interface RepoImportCounts {
+  importedNodes: number
+  importedEdges: number
+}
+
+/** Which rows of a write came only from an import; everything else is code-only. */
+export interface WriteGraphOptions {
+  importedNodeIds?: ReadonlySet<string>
+  importedEdgeIds?: ReadonlySet<string>
+}
 const MAX_REPORTED_DANGLING = 10
 const SQL_CHUNK = 500
 
@@ -168,9 +182,16 @@ export class GraphStore {
   /**
    * Append a graph to a build in one transaction. Referential integrity is
    * checked first: every edge endpoint must be a node of the build, either
-   * already stored or in this call. Nothing is written when it fails.
+   * already stored or in this call. Nothing is written when it fails. Rows
+   * named in `options` are marked as imported, so status can count them
+   * beside the code-only ones.
    */
-  writeGraph(buildId: string, nodes: readonly Node[], edges: readonly Edge[]): void {
+  writeGraph(
+    buildId: string,
+    nodes: readonly Node[],
+    edges: readonly Edge[],
+    options: WriteGraphOptions = {},
+  ): void {
     const parsedNodes = nodes.map((node) => nodeSchema.parse(node))
     const parsedEdges = edges.map((edge) => edgeSchema.parse(edge))
     if (this.db.prepare('SELECT 1 AS ok FROM builds WHERE id = ?').get(buildId) === undefined) {
@@ -211,8 +232,8 @@ export class GraphStore {
       if (danglingTotal > 0) throw new DanglingEdgesError(dangling, danglingTotal)
 
       const insertNode = this.db.prepare(
-        `INSERT INTO nodes (build_id, id, repo, kind, label, file, line, props, provenance, extractor)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO nodes (build_id, id, repo, kind, label, file, line, props, provenance, extractor, imported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       for (const node of parsedNodes) {
         insertNode.run(
@@ -226,12 +247,13 @@ export class GraphStore {
           JSON.stringify(node.props),
           node.provenance,
           node.extractor,
+          options.importedNodeIds?.has(node.id) === true ? 1 : 0,
         )
       }
 
       const insertEdge = this.db.prepare(
-        `INSERT INTO edges (build_id, id, source, target, relation, props, provenance, confidence, evidence)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO edges (build_id, id, source, target, relation, props, provenance, confidence, evidence, imported)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       for (const edge of parsedEdges) {
         insertEdge.run(
@@ -244,6 +266,7 @@ export class GraphStore {
           edge.provenance,
           edge.confidence ?? null,
           edge.evidence === undefined ? null : JSON.stringify(edge.evidence),
+          options.importedEdgeIds?.has(edge.id) === true ? 1 : 0,
         )
       }
     })
@@ -265,6 +288,10 @@ export class GraphStore {
     if (filter.provenance !== undefined) {
       conditions.push('provenance = @provenance')
       params.provenance = filter.provenance
+    }
+    if (filter.imported !== undefined) {
+      conditions.push('imported = @imported')
+      params.imported = filter.imported ? 1 : 0
     }
     if (filter.q !== undefined && filter.q !== '') {
       conditions.push(
@@ -459,6 +486,39 @@ export class GraphStore {
       )
       .all(buildId) as Array<{ repo: string; extractor: string; n: number }>
     for (const row of edgeRows) entry(row.repo, row.extractor).edges = row.n
+    return counts
+  }
+
+  /**
+   * Imported node and edge counts per repository in the current build, beside
+   * the totals in countsByRepo. An imported edge is attributed like any other,
+   * to the repository of its source node.
+   */
+  importedCountsByRepo(): Record<string, RepoImportCounts> {
+    const buildId = this.requireCurrentBuildId()
+    const counts: Record<string, RepoImportCounts> = {}
+    const entry = (repo: string): RepoImportCounts => {
+      const existing = counts[repo]
+      if (existing !== undefined) return existing
+      const created: RepoImportCounts = { importedNodes: 0, importedEdges: 0 }
+      counts[repo] = created
+      return created
+    }
+    const nodeRows = this.db
+      .prepare(
+        `SELECT repo, COUNT(*) AS n FROM nodes
+         WHERE build_id = ? AND imported = 1 GROUP BY repo`,
+      )
+      .all(buildId) as Array<{ repo: string; n: number }>
+    for (const row of nodeRows) entry(row.repo).importedNodes = row.n
+    const edgeRows = this.db
+      .prepare(
+        `SELECT n.repo AS repo, COUNT(*) AS n
+         FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
+         WHERE e.build_id = ? AND e.imported = 1 GROUP BY n.repo`,
+      )
+      .all(buildId) as Array<{ repo: string; n: number }>
+    for (const row of edgeRows) entry(row.repo).importedEdges = row.n
     return counts
   }
 
