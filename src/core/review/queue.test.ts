@@ -2,8 +2,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { reviewQueue } from './decide.ts'
 import { reviewWorkspace, writeProposalFixture } from './fixture.test-utils.ts'
-import { getProposal, reviewQueue } from './queue.ts'
+import { getProposal } from './queue.ts'
 
 const RUN_A = 'run-20261211T100000Z-aaaa'
 const RUN_B = 'run-20261211T103000Z-bbbb'
@@ -57,7 +58,11 @@ describe('the review queue', () => {
     const workspace = reviewWorkspace()
     fourProposals(workspace.cacheDir)
 
-    const queue = reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog })
+    const queue = reviewQueue({
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+    })
 
     // Run A (10:00) first though its feature proposal was written at 10:59.
     expect(queue.items.map((item) => item.key)).toEqual([
@@ -79,12 +84,17 @@ describe('the review queue', () => {
 
   it('reads one run as empty when no proposals were written', () => {
     const workspace = reviewWorkspace()
-    const queue = reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog })
+    const queue = reviewQueue({
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+    })
     expect(queue).toEqual({
       items: [],
       next: null,
       total: 0,
       remaining: { ontology: 0, feature: 0, ports_to: 0, tracked_by: 0, flow: 0 },
+      incomplete: [],
     })
   })
 
@@ -109,7 +119,11 @@ describe('the review queue', () => {
       after: { decision: 'snoozed', decidedAt: time, decidedBy: 'owner' },
     })
 
-    const queue = reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog })
+    const queue = reviewQueue({
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+    })
 
     expect(queue.items.map((item) => item.key)).toEqual([`${RUN_A}/P-002`, `${RUN_B}/P-003`])
     expect(queue.remaining).toEqual({
@@ -142,7 +156,11 @@ describe('the review queue', () => {
 
     // The file says pending, but the log is the record: no queue, one decision.
     expect(
-      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items,
+      reviewQueue({
+        cacheDir: workspace.cacheDir,
+        registryDir: workspace.registryDir,
+        eventLog: workspace.eventLog,
+      }).items,
     ).toEqual([])
     expect(
       getProposal({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }, `${RUN_A}/P-001`),
@@ -165,9 +183,11 @@ describe('the review queue', () => {
 
     // Nothing in the log decided it, so it is still pending for both readers.
     expect(
-      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items.map(
-        (item) => item.key,
-      ),
+      reviewQueue({
+        cacheDir: workspace.cacheDir,
+        registryDir: workspace.registryDir,
+        eventLog: workspace.eventLog,
+      }).items.map((item) => item.key),
     ).toEqual([`${RUN_A}/P-001`])
     expect(
       getProposal({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }, `${RUN_A}/P-001`),
@@ -237,7 +257,11 @@ describe('the review queue', () => {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'P-001.json'), '{"kind":"ontology"}\n')
     const error = caught(() =>
-      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }),
+      reviewQueue({
+        cacheDir: workspace.cacheDir,
+        registryDir: workspace.registryDir,
+        eventLog: workspace.eventLog,
+      }),
     )
     expect(error).toMatchObject({ code: ATLAS_CODES.proposalInvalid })
     expect((error as AtlasError).why).toContain('P-001.json')

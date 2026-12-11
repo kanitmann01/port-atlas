@@ -4,14 +4,19 @@ import { describe, expect, it, vi } from 'vitest'
 import type { OntologyProposal } from '../../swarm/ontology.ts'
 import { writeProposal } from '../../swarm/proposals.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { decideProposal, editProposal, type ReviewDecisionOptions } from './decide.ts'
+import {
+  completeProposal,
+  decideProposal,
+  editProposal,
+  type ReviewDecisionOptions,
+  reviewQueue,
+} from './decide.ts'
 import {
   REVIEW_TIME,
   type ReviewWorkspace,
   reviewWorkspace,
   writeProposalFixture,
 } from './fixture.test-utils.ts'
-import { reviewQueue } from './queue.ts'
 
 /**
  * The one point two writers can interleave: just before a rename. The hook
@@ -59,11 +64,8 @@ function options(workspace: ReviewWorkspace): ReviewDecisionOptions {
   }
 }
 
-function queueOptions(workspace: ReviewWorkspace): {
-  cacheDir: string
-  eventLog: ReviewWorkspace['eventLog']
-} {
-  return { cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }
+function queueOptions(workspace: ReviewWorkspace): ReviewDecisionOptions {
+  return options(workspace)
 }
 
 function caught(run: () => unknown): unknown {
@@ -390,10 +392,77 @@ describe('review decisions', () => {
       decision: 'accepted',
       provenance: 'confirmed',
     })
-    expect(
-      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items,
-    ).toEqual([])
+    expect(reviewQueue(options(workspace)).items).toEqual([])
     expect(workspace.eventLog.read()).toHaveLength(1)
+  })
+
+  it('reports an incomplete accept after a restart and completes it on request', () => {
+    const workspace = reviewWorkspace()
+    const path = ontology(workspace)
+    const ontologyFile = join(workspace.registryDir, 'ontology.json')
+    renameHook.target = ontologyFile
+    renameHook.fail = true
+
+    expect(() => decideProposal(options(workspace), KEY, { action: 'accept' })).toThrow()
+
+    // A restart: the log kept the accept, the files are missing, the queue says so.
+    const restarted = reviewQueue(options(workspace))
+    expect(restarted.items).toEqual([])
+    expect(restarted.incomplete).toHaveLength(1)
+    expect(restarted.incomplete[0]).toEqual({
+      key: KEY,
+      id: 'P-001',
+      decision: 'accepted',
+      missing: ['ontology', 'proposal'],
+    })
+
+    const done = completeProposal(options(workspace), KEY)
+
+    expect(done).toMatchObject({
+      key: KEY,
+      decision: 'accepted',
+      completed: ['ontology', 'proposal'],
+    })
+    expect(existsSync(ontologyFile)).toBe(true)
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ decision: 'accepted' })
+    expect(reviewQueue(options(workspace)).incomplete).toEqual([])
+    expect(workspace.eventLog.read()).toHaveLength(1)
+  })
+
+  it('completes a reject, duplicate or snooze whose file write failed, on the second call', () => {
+    const requests = [
+      { action: 'reject' as const, expected: 'rejected' },
+      { action: 'duplicate' as const, duplicateOf: OTHER, expected: 'duplicate' },
+      { action: 'snooze' as const, expected: 'snoozed' },
+    ]
+    for (const { expected, ...request } of requests) {
+      const workspace = reviewWorkspace()
+      const path = feature(workspace, 'P-001')
+      feature(workspace, 'P-002')
+      renameHook.target = path
+      renameHook.fail = true
+
+      expect(() => decideProposal(options(workspace), KEY, request)).toThrow()
+      expect(workspace.eventLog.read()).toHaveLength(1)
+      expect(reviewQueue(options(workspace)).incomplete[0]).toMatchObject({
+        key: KEY,
+        missing: ['proposal'],
+      })
+
+      const again = decideProposal(options(workspace), KEY, request)
+
+      expect(again).toMatchObject({ decision: expected, event: null })
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ decision: expected })
+      expect(workspace.eventLog.read()).toHaveLength(1)
+    }
+  })
+
+  it('refuses to complete a proposal with no recorded decision', () => {
+    const workspace = reviewWorkspace()
+    feature(workspace)
+    expect(caught(() => completeProposal(options(workspace), KEY))).toMatchObject({
+      code: ATLAS_CODES.proposalPending,
+    })
   })
 
   it('writes nothing for an edit that changes nothing', () => {

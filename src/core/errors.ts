@@ -66,6 +66,7 @@ export const ATLAS_CODES = {
   runCancelled: 'ATLAS_RUN_CANCELLED',
   proposalInvalid: 'ATLAS_PROPOSAL_INVALID',
   proposalUnknown: 'ATLAS_PROPOSAL_UNKNOWN',
+  proposalPending: 'ATLAS_PROPOSAL_PENDING',
   proposalDecided: 'ATLAS_PROPOSAL_DECIDED',
   proposalNotEditable: 'ATLAS_PROPOSAL_NOT_EDITABLE',
   duplicateInvalid: 'ATLAS_DUPLICATE_INVALID',

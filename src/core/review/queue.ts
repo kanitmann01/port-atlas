@@ -12,6 +12,7 @@ import {
   parseProposalKey,
   proposalKey,
   proposalRecordSchema,
+  type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog } from '../events/log.ts'
@@ -61,12 +62,29 @@ export interface ReviewItem {
   createdAt: string
 }
 
-/** The next proposal to review plus what remains, by kind. */
+/** What a recorded decision still has to write, in repair order. */
+export type MissingPart = 'ontology' | 'proposal'
+
+/**
+ * A decision that is in the event log but not yet in its files. The queue read
+ * reports them so the owner sees the gap; Review repairs them with
+ * `completeProposal` (reads never write).
+ */
+export interface IncompleteDecision {
+  key: string
+  id: string
+  decision: RecordedDecisionKind
+  missing: MissingPart[]
+}
+
+/** The next proposal to review plus what remains, by kind and by decision. */
 export interface ReviewQueue {
   items: ReviewItem[]
   next: ReviewItem | null
   total: number
   remaining: Record<ProposalKind, number>
+  /** Decisions recorded but not written: counted here, named by id above. */
+  incomplete: IncompleteDecision[]
 }
 
 /** Zod issues as one line, for an error's `why`. */
@@ -210,19 +228,6 @@ export function reviewItem(
     duplicateOf: recorded?.duplicateOf ?? null,
     createdAt: proposal.createdAt,
   }
-}
-
-/** The pending proposals in queue order, with the counts the screen shows. */
-export function reviewQueue(options: ReviewQueueOptions): ReviewQueue {
-  const decisions = recordedDecisions(options.eventLog)
-  const pending = loadProposals(options.cacheDir)
-    .map((stored) => stored.proposal)
-    .filter((proposal) => effectiveDecision(proposal, decisions) === 'pending')
-  const items = orderProposals(pending).map((proposal) => reviewItem(proposal, decisions))
-  const remaining = Object.fromEntries(
-    PROPOSAL_KINDS.map((kind) => [kind, items.filter((item) => item.kind === kind).length]),
-  ) as Record<ProposalKind, number>
-  return { items, next: items[0] ?? null, total: items.length, remaining }
 }
 
 /** One stored proposal by key, or an error that says what a key looks like. */

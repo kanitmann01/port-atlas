@@ -1,3 +1,12 @@
+/**
+ * Review's decisions. The event log is the record: a decision is appended
+ * before its files are written, so a crash leaves it recoverable. Incomplete
+ * decisions are reported by `reviewQueue` and repaired by the explicit
+ * `completeProposal` action, chosen over repairing on read so that a read
+ * stays a read and the owner sees the gap before it is written; the test names
+ * say the same.
+ */
+import { existsSync } from 'node:fs'
 import { asJson, canonicalJson } from '../../shared/json.ts'
 import {
   DECISION_EVENT_KINDS,
@@ -6,26 +15,40 @@ import {
   type OntologyProposal,
   type OntologyRelation,
   type OntologyTerm,
+  PROPOSAL_KINDS,
   type ProposalDecision,
   type ProposalKind,
   type ProposalRecord,
+  proposalKey,
   proposalRecordSchema,
+  type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventRecord } from '../events/log.ts'
-import { type Ontology, readOntology, writeOntology } from '../registry/ontology.ts'
+import { type Ontology, ontologyPath, readOntology, writeOntology } from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import {
   effectiveDecision,
   findProposal,
+  type IncompleteDecision,
   issuesText,
+  loadProposals,
+  type MissingPart,
+  orderProposals,
   type RecordedDecision,
+  type ReviewQueue,
   type ReviewQueueOptions,
   recordedDecisions,
+  reviewItem,
+  type StoredProposal,
 } from './queue.ts'
 
-export interface ReviewDecisionOptions extends ReviewQueueOptions {
+/** A review read sees the registry, to know whether an accepted ontology is there. */
+export interface ReviewReadOptions extends ReviewQueueOptions {
   registryDir: string
+}
+
+export interface ReviewDecisionOptions extends ReviewReadOptions {
   now?: (() => Date) | undefined
 }
 
@@ -186,69 +209,176 @@ function resolveDuplicate(
   return duplicateTarget(options, key, request.duplicateOf)
 }
 
+function needsDecisionWrite(proposal: ProposalRecord, recorded: RecordedDecision): boolean {
+  return (
+    proposal.decision !== recorded.decision ||
+    proposal.decidedAt !== recorded.decidedAt ||
+    proposal.decidedBy !== recorded.decidedBy ||
+    proposal.duplicateOf !== recorded.duplicateOf ||
+    (recorded.decision === 'accepted' && proposal.provenance !== 'confirmed')
+  )
+}
+
+function missingParts(
+  proposal: ProposalRecord,
+  recorded: RecordedDecision,
+  registryDir: string,
+): MissingPart[] {
+  const missing: MissingPart[] = []
+  const ontologyMissing =
+    recorded.decision === 'accepted' &&
+    proposal.kind === 'ontology' &&
+    !existsSync(ontologyPath(registryDir))
+  if (ontologyMissing) missing.push('ontology')
+  if (needsDecisionWrite(proposal, recorded)) missing.push('proposal')
+  return missing
+}
+
 /**
- * Finish an accept whose event was already recorded: write whatever the crash
- * left unwritten (the ontology, then the proposal file) and log nothing new.
+ * The queue read: pending proposals in order, what remains by kind, and the
+ * decisions the log holds but the files do not, each named with what is
+ * missing. Reads never write; completeProposal repairs what this reports.
  */
-function completeAccept(
+export function reviewQueue(options: ReviewReadOptions): ReviewQueue {
+  const decisions = recordedDecisions(options.eventLog)
+  const proposals = loadProposals(options.cacheDir).map((stored) => stored.proposal)
+  const pending = proposals.filter(
+    (proposal) => effectiveDecision(proposal, decisions) === 'pending',
+  )
+  const items = orderProposals(pending).map((proposal) => reviewItem(proposal, decisions))
+  const decided = proposals.filter((proposal) =>
+    decisions.has(proposalKey(proposal.runId, proposal.id)),
+  )
+  const incomplete = orderProposals(decided).flatMap((proposal): IncompleteDecision[] => {
+    const key = proposalKey(proposal.runId, proposal.id)
+    const recorded = decisions.get(key)
+    if (recorded === undefined) return []
+    const missing = missingParts(proposal, recorded, options.registryDir)
+    return missing.length === 0
+      ? []
+      : [{ key, id: proposal.id, decision: recorded.decision, missing }]
+  })
+  const remaining = Object.fromEntries(
+    PROPOSAL_KINDS.map((kind) => [kind, items.filter((item) => item.kind === kind).length]),
+  ) as Record<ProposalKind, number>
+  return { items, next: items[0] ?? null, total: items.length, remaining, incomplete }
+}
+
+export interface CompletionResult {
+  key: string
+  decision: RecordedDecisionKind
+  /** What this call wrote, in repair order; empty when nothing was missing. */
+  completed: MissingPart[]
+  ontology: Ontology | null
+}
+
+/** Finish a recorded decision's file writes; no event is ever appended. */
+function completeRecorded(
   options: ReviewDecisionOptions,
-  key: string,
-  stored: ReturnType<typeof findProposal>,
-  recorded: RecordedDecision | undefined,
-): DecisionResult {
+  stored: StoredProposal,
+  recorded: RecordedDecision,
+): CompletionResult {
   const before = stored.proposal
-  const decidedAt = recorded?.decidedAt ?? clock(options)
-  const decidedBy = recorded?.decidedBy ?? REVIEW_ACTOR
-  const ontology =
-    before.kind === 'ontology'
-      ? (readOntology(options.registryDir) ??
-        writeApprovedOntology(options.registryDir, before, decidedAt))
-      : null
+  const completed: MissingPart[] = []
+  let ontology: Ontology | null = null
+  if (recorded.decision === 'accepted' && before.kind === 'ontology') {
+    ontology = readOntology(options.registryDir)
+    if (ontology === null) {
+      ontology = writeApprovedOntology(options.registryDir, before, recorded.decidedAt)
+      completed.push('ontology')
+    }
+  }
   const after = proposalRecordSchema.parse({
     ...before,
-    decision: 'accepted',
-    decidedAt,
-    decidedBy,
-    ...(recorded?.duplicateOf === undefined ? {} : { duplicateOf: recorded.duplicateOf }),
-    provenance: 'confirmed',
+    decision: recorded.decision,
+    decidedAt: recorded.decidedAt,
+    decidedBy: recorded.decidedBy,
+    ...(recorded.duplicateOf === undefined ? {} : { duplicateOf: recorded.duplicateOf }),
+    ...(recorded.decision === 'accepted' ? { provenance: 'confirmed' } : {}),
   })
   if (canonicalJson(asJson(after)) !== canonicalJson(asJson(before))) {
     writeJsonAtomic(stored.path, asJson(after))
+    completed.push('proposal')
   }
   return {
-    key,
-    decision: 'accepted',
-    decidedAt,
-    decidedBy,
-    duplicateOf: recorded?.duplicateOf ?? null,
-    event: null,
+    key: proposalKey(before.runId, before.id),
+    decision: recorded.decision,
+    completed,
     ontology,
   }
 }
 
 /**
- * Record one decision. The event (kind, subject, actor, before, after, time)
- * is appended before the files are written, because it is the durable record;
- * if the files fail, accepting again completes them without a second event.
+ * Repair one incomplete decision the queue reported: write the missing
+ * ontology and proposal file from the log, and append no second event. This
+ * is the explicit action Review calls; the queue read itself never writes.
  */
-export function decideProposal(
+export function completeProposal(options: ReviewDecisionOptions, key: string): CompletionResult {
+  const stored = findProposal(options.cacheDir, key)
+  const recorded = recordedDecisions(options.eventLog).get(key)
+  if (recorded === undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.proposalPending,
+      message: `Proposal ${key} has no recorded decision`,
+      why: 'Nothing in the event log decided it, so there is nothing to complete',
+      fix: 'Decide the proposal first',
+      preserved: 'the proposal is unchanged',
+    })
+  }
+  return completeRecorded(options, stored, recorded)
+}
+
+function resultOfCompletion(
+  key: string,
+  recorded: RecordedDecision,
+  done: CompletionResult,
+): DecisionResult {
+  return {
+    key,
+    decision: done.decision,
+    decidedAt: recorded.decidedAt,
+    decidedBy: recorded.decidedBy,
+    duplicateOf: recorded.duplicateOf ?? null,
+    event: null,
+    ontology: done.ontology,
+  }
+}
+
+/**
+ * The answer when the log already holds a decision: a repeat of the same
+ * decision completes its files and answers success; anything else is refused.
+ */
+function existingDecision(
   options: ReviewDecisionOptions,
   key: string,
+  stored: StoredProposal,
+  recorded: RecordedDecision | undefined,
+  request: DecisionRequest,
+): DecisionResult | null {
+  if (recorded === undefined) return null
+  const requested = ACTION_DECISION[request.action]
+  const sameTarget =
+    request.action !== 'duplicate' ||
+    request.duplicateOf === undefined ||
+    request.duplicateOf === recorded.duplicateOf
+  if (recorded.decision !== requested || !sameTarget) {
+    throw alreadyDecided(key, recorded.decision, recorded.decidedAt, recorded.decidedBy)
+  }
+  return resultOfCompletion(key, recorded, completeRecorded(options, stored, recorded))
+}
+
+/**
+ * Log a new decision, then write its files: the ontology when the proposal is
+ * an accepted ontology, then the proposal. The event is the durable record.
+ */
+function recordDecision(
+  options: ReviewDecisionOptions,
+  key: string,
+  stored: StoredProposal,
   request: DecisionRequest,
 ): DecisionResult {
-  const stored = findProposal(options.cacheDir, key)
   const before = stored.proposal
-  const decisions = recordedDecisions(options.eventLog)
-  const recorded = decisions.get(key)
-  const current = effectiveDecision(before, decisions)
   const decision = ACTION_DECISION[request.action]
-  if (isDecided(current)) {
-    if (decision === 'accepted' && current === 'accepted') {
-      return completeAccept(options, key, stored, recorded)
-    }
-    throw alreadyDecided(key, current, recorded?.decidedAt, recorded?.decidedBy)
-  }
-
   const duplicateOf = resolveDuplicate(options, key, request)
   const time = clock(options)
   if (request.action === 'accept' && before.kind === 'ontology') {
@@ -284,6 +414,20 @@ export function decideProposal(
     event,
     ontology,
   }
+}
+
+/** One decision on one proposal: complete a repeat, refuse a conflict, or record. */
+export function decideProposal(
+  options: ReviewDecisionOptions,
+  key: string,
+  request: DecisionRequest,
+): DecisionResult {
+  const stored = findProposal(options.cacheDir, key)
+  const recorded = recordedDecisions(options.eventLog).get(key)
+  return (
+    existingDecision(options, key, stored, recorded, request) ??
+    recordDecision(options, key, stored, request)
+  )
 }
 
 export type EditableField = 'note' | 'title' | 'types' | 'relations'
