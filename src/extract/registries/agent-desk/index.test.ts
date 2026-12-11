@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DanglingEdgesError } from '../../../core/graph/errors.ts'
 import { GraphStore } from '../../../core/graph/store.ts'
 import { type Edge, edgeSchema, nodeSchema } from '../../../shared/contracts.ts'
-import { run } from './index.ts'
+import { KIND, NAME, REPO, run } from './index.ts'
 import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
 /** A small export sampled from agent-desk's registries, read-only. */
@@ -125,6 +125,14 @@ describe('the agent-desk registry adapter', () => {
     expect(result.issues[0]?.path).toBe('src/bad.py')
     expect(result.issues[0]?.line).toBe(2)
     expect(result.issues[0]?.message).not.toContain(exportDir)
+  })
+
+  it('identifies itself with the exported extractor constants', async () => {
+    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+
+    expect([...new Set(result.nodes.map((n) => n.extractor))]).toEqual([NAME])
+    expect([...new Set(result.nodes.map((n) => n.repo))]).toEqual([REPO])
+    expect(KIND).toBe('registry')
   })
 
   it('reads only the export, never a live repository beside it', async () => {
