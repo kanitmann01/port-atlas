@@ -213,6 +213,7 @@ export function repositoryByRole(config: WorkspaceConfig, role: RepositoryRole):
     throw new AtlasError({
       code: ATLAS_CODES.configInvalid,
       message: `No ${role} repository is configured`,
+      why: `The workspace config lists no repository with the role ${role}`,
       fix: 'Run atlas init again with both repository paths',
       preserved: READ_ONLY_PRESERVED,
     })

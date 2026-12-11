@@ -122,7 +122,7 @@ describe('workspace paths', () => {
     expect(repositoryPath(workspace, sourceConfig)).toBe(source)
   })
 
-  it('throws a coded error when a role is missing', async () => {
+  it('throws a coded error with the full anatomy when a role is missing', async () => {
     const { workspace } = await initWorkspace({
       root: dir,
       source: makeRepo('agent-desk'),
@@ -133,7 +133,12 @@ describe('workspace paths', () => {
       ...workspace.config,
       repositories: workspace.config.repositories.filter((repo) => repo.role === 'source'),
     }
-    expect(() => repositoryByRole(broken, 'target')).toThrow(AtlasError)
+    const error = catchAtlasError(() => repositoryByRole(broken, 'target'))
+    expect(error).toBeInstanceOf(AtlasError)
+    expect(error.code).toBe(ATLAS_CODES.configInvalid)
+    expect(error.why).toContain('target')
+    expect(error.fix).toBeDefined()
+    expect(error.preserved).toBeDefined()
   })
 })
 
