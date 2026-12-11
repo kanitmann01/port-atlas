@@ -11,10 +11,33 @@ import { itemIdSchema } from '../shared/ids.ts'
  */
 const MARKER_CANDIDATE = /<!-- port-atlas: (\S+) -->/g
 
+/**
+ * Drop fenced code blocks and quoted lines: a marker there is an example or
+ * someone else's words, not a claim that this ticket belongs to the item.
+ */
+function withoutExamples(body: string): string {
+  const kept: string[] = []
+  let fence: string | null = null
+  for (const line of body.split(/\r?\n/)) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (fence !== null) {
+      if (fenceMatch?.[1]?.startsWith(fence[0] ?? '')) fence = null
+      continue
+    }
+    if (fenceMatch?.[1] !== undefined) {
+      fence = fenceMatch[1]
+      continue
+    }
+    if (/^\s*>/.test(line)) continue
+    kept.push(line)
+  }
+  return kept.join('\n')
+}
+
 /** The item ids a body marks, in order of appearance, each once. */
 export function parseMarkers(body: string): string[] {
   const ids: string[] = []
-  for (const match of body.matchAll(MARKER_CANDIDATE)) {
+  for (const match of withoutExamples(body).matchAll(MARKER_CANDIDATE)) {
     const id = match[1]
     if (id === undefined || ids.includes(id)) continue
     if (!itemIdSchema.safeParse(id).success) continue

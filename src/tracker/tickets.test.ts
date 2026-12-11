@@ -42,8 +42,30 @@ describe('parseMarkers', () => {
     ],
     ['a marker inside hostile markup', '<script>x</script>\n<!-- port-atlas: F-007 -->', ['F-007']],
     ['an exact match only, not a substring', 'x<!-- port-atlas: F-012 -->y', ['F-012']],
+    ['none in a fenced block', 'Example:\n\n```md\n<!-- port-atlas: F-099 -->\n```\n', []],
+    ['none in a tilde fence', '~~~\n<!-- port-atlas: F-099 -->\n~~~', []],
+    ['none in a quoted reply', '> <!-- port-atlas: F-077 -->', []],
+    ['none in a quoted paragraph', '> The ticket said:\n>\n> <!-- port-atlas: F-077 -->\n', []],
+    [
+      'one after a fence closes',
+      '```\n<!-- port-atlas: F-099 -->\n```\n<!-- port-atlas: F-012 -->',
+      ['F-012'],
+    ],
+    [
+      'one after a quote ends',
+      '> <!-- port-atlas: F-077 -->\n<!-- port-atlas: F-012 -->',
+      ['F-012'],
+    ],
   ])('%s', (_name, body, expected) => {
     expect(parseMarkers(body)).toEqual(expected)
+  })
+
+  it('keeps only the marker outside the examples of a real body', () => {
+    const raw = githubIssuesPageSchema.parse([fixture('issue-markers-in-context.json')])
+    const record = mapGithubIssue(raw[0] as (typeof raw)[number], FETCHED_AT)
+    expect(record.body).toContain('F-099')
+    expect(record.body).toContain('F-077')
+    expect(record.itemIds).toEqual(['F-012'])
   })
 })
 
