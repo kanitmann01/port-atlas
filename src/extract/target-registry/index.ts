@@ -435,6 +435,7 @@ function emitScreenChannelEdges(
   view: string | null,
   componentFile: Map<string, string>,
   callSites: Facts['callSites'],
+  apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
 ): void {
@@ -452,6 +453,7 @@ function emitScreenChannelEdges(
     }
     if (view === null) continue
     for (const call of callSites) {
+      if (apiName === null || call.api !== apiName) continue
       if (call.file !== file) continue
       const channel = channelByMethod.get(call.method)
       if (channel === undefined) continue
@@ -470,6 +472,7 @@ function emitScreenChannelEdges(
 function emitViewPaths(
   graph: Graph,
   facts: Facts,
+  apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
 ): void {
@@ -490,6 +493,7 @@ function emitViewPaths(
       view,
       componentFile,
       facts.callSites,
+      apiName,
       channelByMethod,
       issues,
     )
@@ -557,7 +561,7 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
   emitScreens(graph, facts, issues)
   emitTables(graph, facts, issues)
   emitHandlers(graph, facts, channelByKey, issues)
-  emitViewPaths(graph, facts, channelByMethod, issues)
+  emitViewPaths(graph, facts, apiName, channelByMethod, issues)
   emitCallSites(graph, facts, apiName, channelByMethod, issues)
 
   const nodeList = [...graph.nodes.values()].sort((a, b) =>

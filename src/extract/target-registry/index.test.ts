@@ -715,4 +715,15 @@ describe('target registry adapter', () => {
       ],
     ])
   })
+
+  it('attributes a screen channel edge only to calls on the exposed API', async () => {
+    const output = await run({ exportDir: fixture('api-attribution'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => node.id)).toEqual([
+      'nexuus-bot:Action/view/desk',
+      'nexuus-bot:IpcChannel/brief:get',
+      'nexuus-bot:Screen/desk',
+    ])
+    expect(output.edges.filter((edge) => edge.relation === 'invokes')).toEqual([])
+  })
 })
