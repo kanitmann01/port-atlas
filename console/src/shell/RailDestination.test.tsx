@@ -27,14 +27,13 @@ describe('RailDestination', () => {
 
   it('current: marks the showing destination as the current page', () => {
     render(<RailDestination destination={OVERVIEW} count={null} current onNavigate={() => {}} />)
-    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('narrow: reveals the label on hover and on focus, never unprompted', () => {
-    render(<RailDestination destination={OVERVIEW} count={null} current={false} onNavigate={() => {}} />)
+    render(
+      <RailDestination destination={OVERVIEW} count={null} current={false} onNavigate={() => {}} />,
+    )
     const button = screen.getByRole('button', { name: 'Overview' })
     const label = screen.getByText('Overview')
     expect(button.className).toContain('group')
