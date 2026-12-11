@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { StatusReport } from './api/types.ts'
-import { buildSentence } from './screens/FirstRunScreen.tsx'
+import {
+  BUILT_EMPTY,
+  buildSentence,
+  FIRST_RUN,
+  NO_ACTION_EXCEPTION,
+} from './screens/FirstRunScreen.tsx'
+import { DESTINATION_IDS } from './shell/destination-ids.ts'
+import { DESTINATIONS as DESTINATION_META } from './shell/destinations.tsx'
 import { bootConsole, type ConsoleFixture, renderConsole, seedRunningJob } from './test/harness.tsx'
 
 afterEach(cleanup)
@@ -79,6 +88,26 @@ describe('the console shell', () => {
         expect(within(main).getByRole('button'), chord).toBeEnabled()
       }
       expect(main.textContent ?? '', chord).not.toMatch(/not built|arrives|coming soon|\bsoon\b/i)
+    }
+  })
+
+  it('bounds the no-action exception to the views recorded in D10', () => {
+    const decisions = readFileSync(resolve('docs/decisions.md'), 'utf8')
+    const d10 = decisions.split('\n').find((line) => line.startsWith('| D10 '))
+    expect(d10, 'D10 is recorded in docs/decisions.md').toBeDefined()
+    for (const id of NO_ACTION_EXCEPTION) {
+      const label = DESTINATION_META.find((destination) => destination.id === id)?.label ?? id
+      expect(d10, label).toContain(label)
+    }
+    for (const id of DESTINATION_IDS) {
+      const actionless = [FIRST_RUN[id], BUILT_EMPTY[id]].filter(
+        (config) => config.action === undefined,
+      )
+      if (NO_ACTION_EXCEPTION.includes(id)) {
+        expect(actionless, `${id} is listed, so it may not gain an action`).toHaveLength(2)
+      } else {
+        expect(actionless, `${id} is not listed, so every state needs an action`).toHaveLength(0)
+      }
     }
   })
 

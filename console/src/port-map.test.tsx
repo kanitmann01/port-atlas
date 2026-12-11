@@ -241,7 +241,7 @@ describe('the Port map list', () => {
     }
   })
 
-  it('Runs, once built, says when runs appear and offers no action it cannot do', async () => {
+  it('Runs, once built, offers the one real action: rebuilding the graph', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     fireEvent.keyDown(window, { key: 'g' })
@@ -250,7 +250,9 @@ describe('the Port map list', () => {
     await waitFor(() =>
       expect(main).toHaveTextContent('Runs appear here once a swarm run has been made'),
     )
-    expect(within(main).queryAllByRole('button')).toHaveLength(0)
+    const buttons = within(main).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toHaveAccessibleName('Rebuild the graph')
   })
 
   it('shows an unknown kind in the filters and the peek without console changes', async () => {

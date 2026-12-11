@@ -19,6 +19,20 @@ export interface EmptyConfig {
 }
 
 /**
+ * The views allowed to show an empty state with no action, recorded as D10 in
+ * docs/decisions.md: their content can only come from a part of the product
+ * this build does not have yet. The list may only shrink: a view leaves it as
+ * soon as it has a real action, and app.test.tsx fails if a listed view gains
+ * one or an unlisted view has none.
+ */
+export const NO_ACTION_EXCEPTION: readonly DestinationId[] = [
+  'items',
+  'board',
+  'checklist',
+  'tickets',
+]
+
+/**
  * First-run states, shown only when no graph build exists: what goes there,
  * and exactly one primary action where a real one exists. A screen with
  * nothing to start today says what will live there instead, in one sentence
@@ -113,6 +127,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   runs: {
     title: 'No runs listed yet',
     body: 'Runs appear here once a swarm run has been made; each shows what started it and its result.',
+    action: { label: 'Rebuild the graph', kind: 'build' },
   },
 }
 
