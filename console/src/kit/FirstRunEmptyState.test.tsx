@@ -43,17 +43,31 @@ describe('FirstRunEmptyState', () => {
     expect(document.getElementById(describedBy ?? '')?.textContent).toMatch(/not built yet/)
   })
 
-  it('default: leaves room for the caller to show the running job under the copy', () => {
+  it('default: leaves room for the running job under the explanation', () => {
     render(
       <FirstRunEmptyState
         title="No graph yet"
         description="Build the graph, then browse here."
         action={{ label: 'Build the graph', onClick: () => {} }}
-      >
-        <p role="status">Building the graph: extracting</p>
-      </FirstRunEmptyState>,
+        job={<p role="status">Building the graph: extracting</p>}
+      />,
     )
     expect(screen.getByRole('status')).toHaveTextContent('Building the graph: extracting')
+  })
+
+  it('default: puts the build sentence above the explanation', () => {
+    render(
+      <FirstRunEmptyState
+        title="The graph is built"
+        sentence="The graph is built from agent-desk at abc1234."
+        description="The overview numbers arrive with the tracker."
+      />,
+    )
+    const sentence = screen.getByText(/built from agent-desk/)
+    const description = screen.getByText(/overview numbers/)
+    expect(sentence.compareDocumentPosition(description)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
   })
 
   it('default: renders no action at all when the state has none to offer', () => {

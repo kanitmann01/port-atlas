@@ -1,9 +1,8 @@
 import type { Job, StatusReport } from '../api/types.ts'
-import { Button } from '../kit/Button.tsx'
+import { FirstRunEmptyState } from '../kit/FirstRunEmptyState.tsx'
 import { exactCount } from '../shell/counts.ts'
 import type { DestinationId } from '../shell/destination-ids.ts'
 import { JobProgress } from '../shell/JobProgress.tsx'
-import { StatePanel } from '../shell/StatePanel.tsx'
 
 export interface EmptyAction {
   label: string
@@ -170,34 +169,21 @@ export function FirstRunScreen({
   const config = built ? BUILT_EMPTY[screen] : FIRST_RUN[screen]
   const action = config.action
   const sentence = built && status !== null ? buildSentence(status) : ''
-  let primary = null
-  if (action !== undefined && action.kind === 'build') {
-    primary = (
-      <Button variant="primary" onClick={startBuild}>
-        {action.label}
-      </Button>
-    )
-  } else if (action !== undefined && action.kind === 'navigate') {
-    primary = (
-      <Button
-        variant="primary"
-        onClick={() => {
-          if (action.to !== undefined) onNavigate(action.to)
-        }}
-      >
-        {action.label}
-      </Button>
-    )
-  }
+  const onClick =
+    action?.kind === 'build'
+      ? startBuild
+      : action?.kind === 'navigate'
+        ? () => {
+            if (action.to !== undefined) onNavigate(action.to)
+          }
+        : undefined
   return (
-    <StatePanel title={config.title} actions={primary}>
-      {sentence === '' ? null : <p className="max-w-[52ch] text-body-sm text-text-2">{sentence}</p>}
-      <p className="max-w-[52ch] text-body-sm text-muted">{config.body}</p>
-      {job === null || built ? null : (
-        <div className="mt-2 grid justify-items-center">
-          <JobProgress job={job} onRetry={startBuild} />
-        </div>
-      )}
-    </StatePanel>
+    <FirstRunEmptyState
+      title={config.title}
+      description={config.body}
+      sentence={sentence === '' ? undefined : sentence}
+      action={action === undefined ? undefined : { label: action.label, onClick }}
+      job={job === null || built ? undefined : <JobProgress job={job} onRetry={startBuild} />}
+    />
   )
 }

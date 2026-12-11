@@ -3,27 +3,32 @@ import { Button } from './Button.tsx'
 
 export interface EmptyAction {
   label: string
-  onClick?: () => void
+  onClick?: (() => void) | undefined
   /** The action cannot run yet; the reason is said beside it, never hidden. */
-  disabled?: boolean
-  reason?: string
+  disabled?: boolean | undefined
+  reason?: string | undefined
 }
 
 /**
  * The first-run state: what goes here, a short explanation, and exactly one
  * primary action. An unavailable action stays disabled and explains itself.
- * Children render under the copy, for a running job or a build sentence.
+ * The build sentence sits above the explanation and the running job below it,
+ * in the order the Port map has always shown them.
  */
 export function FirstRunEmptyState({
   title,
   description,
+  sentence,
   action,
-  children,
+  job,
 }: {
   title: string
   description: string
-  action?: EmptyAction
-  children?: ReactNode
+  /** One line on the current build, above the explanation. */
+  sentence?: string | undefined
+  action?: EmptyAction | undefined
+  /** A running job's progress, under the explanation. */
+  job?: ReactNode | undefined
 }) {
   const headingId = useId()
   const reasonId = useId()
@@ -36,8 +41,16 @@ export function FirstRunEmptyState({
       <h2 id={headingId} className="text-title font-semibold text-text">
         {title}
       </h2>
+      {sentence === undefined ? null : (
+        <p className="max-w-[52ch] text-body-sm text-text-2">{sentence}</p>
+      )}
       <p className="max-w-[52ch] text-body-sm text-muted">{description}</p>
-      {children}
+      {explained ? (
+        <p id={reasonId} className="max-w-[52ch] text-body-sm text-muted">
+          {action.reason}
+        </p>
+      ) : null}
+      {job === undefined ? null : <div className="mt-2 grid justify-items-center">{job}</div>}
       {action === undefined ? null : (
         <div className="mt-1 flex flex-wrap justify-center gap-2">
           <Button
@@ -50,11 +63,6 @@ export function FirstRunEmptyState({
           </Button>
         </div>
       )}
-      {explained ? (
-        <p id={reasonId} className="max-w-[52ch] text-body-sm text-muted">
-          {action.reason}
-        </p>
-      ) : null}
     </section>
   )
 }
