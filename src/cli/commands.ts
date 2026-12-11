@@ -125,9 +125,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         new AtlasError({
           code: ATLAS_CODES.usage,
           message: error.message,
-          why: 'The command line did not match any command or option atlas knows',
-          fix: 'Run atlas --help for usage',
-          preserved: 'nothing was changed: the command did not run',
+          why: error.why ?? 'The command line did not match any command or option atlas knows',
+          fix: error.fix ?? 'Run atlas --help for usage',
+          preserved: error.preserved ?? 'nothing was changed: the command did not run',
         }),
         io,
         jsonRequested(argv),
@@ -396,9 +396,11 @@ function importRequests(parsed: ParsedArgs, workspace: Workspace): ImportRequest
   const byRepository = new Map<string, { path?: string; commit?: string }>()
   const entry = (repository: string): { path?: string; commit?: string } => {
     if (!configured.includes(repository)) {
-      throw new UsageError(
-        `Repository ${repository} is not configured in this workspace (configured: ${configured.join(', ')})`,
-      )
+      throw new UsageError(`Repository ${repository} is not configured in this workspace`, {
+        why: `Configured repositories: ${configured.join(', ')}`,
+        fix: 'Use a configured repository name with --import and --import-commit, or run atlas init first',
+        preserved: 'nothing was built: the previous build, if any, is unchanged',
+      })
     }
     const existing = byRepository.get(repository)
     if (existing !== undefined) return existing
