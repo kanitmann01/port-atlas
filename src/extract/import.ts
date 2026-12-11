@@ -198,7 +198,8 @@ function readImportFile(
   const sha256 = createHash('sha256').update(content).digest('hex')
   let json: unknown
   try {
-    json = JSON.parse(content.toString('utf8'))
+    // A leading byte order mark is not JSON, and editors on Windows add it.
+    json = JSON.parse(content.toString('utf8').replace(/^\uFEFF/, ''))
   } catch (error) {
     throw new AtlasError({
       code: ATLAS_CODES.importInvalid,
