@@ -1,0 +1,8 @@
+---
+repository: agent-desk
+path: src/nexuusbot/server/static/navigation.json
+commit: bfec47a5e2f591df7410e96da3d77a971a03a2ed
+lines: 2-3
+---
+  {"href": "/", "label": "Dashboard", "icon": "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3Z"},
+  {"href": "/inbox", "label": "Inbox", "icon": "M4 4h16l2 10v6H2v-6Zm2 10h12"},
