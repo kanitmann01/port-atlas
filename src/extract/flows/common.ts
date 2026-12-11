@@ -126,10 +126,15 @@ interface Match {
  * The screens and actions a text mentions, in text order.
  *
  * Vocabulary names are matched anywhere in the text, case-insensitively and on
- * word boundaries, longest first so `Sales card` hides `Sales`. A name written
- * in double quotes that matches no vocabulary name is reported as `unknown`
- * when it looks like a UI name: it starts with a capital or a digit, has at
- * most eight words and is not code, a path or a sentence fragment.
+ * word boundaries, longest first so `Sales card` hides `Sales`. The spelling
+ * decides what the mention is: an exact-case name is a fact to link, while a
+ * spelling that differs only in case is a `case` variant, recorded but not
+ * linked, because cross-mapping is what turns it into a proposal.
+ *
+ * A name written in double quotes that matches no vocabulary name is reported
+ * as `unknown` when it looks like a UI name: it starts with a capital or a
+ * digit, has at most eight words and is not code, a path or a sentence
+ * fragment.
  */
 export function resolveMentions(text: string, vocabulary: MentionVocabulary): Mention[] {
   const matches: Match[] = []
@@ -141,7 +146,8 @@ export function resolveMentions(text: string, vocabulary: MentionVocabulary): Me
   for (const { name, kind } of names) {
     const pattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(name)}(?![A-Za-z0-9])`, 'gi')
     for (const found of rest.matchAll(pattern)) {
-      matches.push({ at: found.index, mention: { kind, name } })
+      const match = found[0] === name ? 'exact' : 'case'
+      matches.push({ at: found.index, mention: { kind, name, match } })
     }
     rest = rest.replace(pattern, (found) => ' '.repeat(found.length))
   }
@@ -155,7 +161,8 @@ export function resolveMentions(text: string, vocabulary: MentionVocabulary): Me
   const seen = new Set<string>()
   const mentions: Mention[] = []
   for (const { mention } of matches) {
-    const key = `${mention.kind}:${mention.name.toLowerCase()}`
+    const match = mention.kind === 'unknown' ? 'none' : mention.match
+    const key = `${mention.kind}:${mention.name.toLowerCase()}:${match}`
     if (seen.has(key)) continue
     seen.add(key)
     mentions.push(mention)

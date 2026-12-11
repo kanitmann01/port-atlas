@@ -44,7 +44,9 @@ describe('parseE2eTitles', () => {
     expect(result.flows[0]?.name).toBe('settings')
     expect(result.flows[0]?.id).toBe('nexuus-bot:Flow/e2e-settings')
     expect(result.flows[0]?.steps.map((step) => step.text)).toEqual(['saves Settings'])
-    expect(result.flows[0]?.steps[0]?.mentions).toEqual([{ kind: 'screen', name: 'Settings' }])
+    expect(result.flows[0]?.steps[0]?.mentions).toEqual([
+      { kind: 'screen', name: 'Settings', match: 'exact' },
+    ])
   })
 
   it('reads no flow from a file with no literal test titles', () => {

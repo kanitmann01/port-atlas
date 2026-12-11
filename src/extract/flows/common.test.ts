@@ -109,13 +109,13 @@ describe('resolveMentions', () => {
 
   it('finds a screen named in plain prose', () => {
     expect(resolveMentions('Settings, key form first.', vocabulary)).toEqual([
-      { kind: 'screen', name: 'Settings' },
+      { kind: 'screen', name: 'Settings', match: 'exact' },
     ])
   })
 
   it('finds an action named in plain prose', () => {
     expect(resolveMentions('press Retest on the card', vocabulary)).toEqual([
-      { kind: 'action', name: 'Retest' },
+      { kind: 'action', name: 'Retest', match: 'exact' },
     ])
   })
 
@@ -131,7 +131,7 @@ describe('resolveMentions', () => {
 
   it('does not repeat a quoted name the vocabulary already resolved', () => {
     expect(resolveMentions('Open "Settings" now.', vocabulary)).toEqual([
-      { kind: 'screen', name: 'Settings' },
+      { kind: 'screen', name: 'Settings', match: 'exact' },
     ])
   })
 
@@ -142,7 +142,26 @@ describe('resolveMentions', () => {
   it('prefers the longest vocabulary name and lists mentions in text order', () => {
     const longer = { screens: ['Sales card', 'Sales'], actions: [] }
     expect(resolveMentions('the Sales card on the Inbox', longer)).toEqual([
-      { kind: 'screen', name: 'Sales card' },
+      { kind: 'screen', name: 'Sales card', match: 'exact' },
+    ])
+  })
+
+  it('records a spelling that differs only in case as a case variant, not a link', () => {
+    expect(resolveMentions('open the inbox', vocabulary)).toEqual([
+      { kind: 'screen', name: 'Inbox', match: 'case' },
+    ])
+  })
+
+  it('keeps an exact match and a case variant of the same name apart', () => {
+    expect(resolveMentions('Inbox, then inbox again', vocabulary)).toEqual([
+      { kind: 'screen', name: 'Inbox', match: 'exact' },
+      { kind: 'screen', name: 'Inbox', match: 'case' },
+    ])
+  })
+
+  it('repeats a case variant only once', () => {
+    expect(resolveMentions('inbox and INBOX', vocabulary)).toEqual([
+      { kind: 'screen', name: 'Inbox', match: 'case' },
     ])
   })
 

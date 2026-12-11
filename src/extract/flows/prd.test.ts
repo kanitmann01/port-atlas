@@ -41,7 +41,7 @@ describe('parsePrd', () => {
     // Text order: the quoted name comes before the dashboard words.
     expect(flow?.steps[0]?.mentions).toEqual([
       { kind: 'unknown', name: 'Add a plugin' },
-      { kind: 'screen', name: 'Dashboard' },
+      { kind: 'screen', name: 'Dashboard', match: 'case' },
     ])
   })
 
@@ -59,7 +59,9 @@ describe('parsePrd', () => {
       'A2 Remove widget',
       'A3 Uninstall plugin',
     ])
-    expect(flow?.steps[0]?.mentions).toEqual([{ kind: 'action', name: 'Add plugin' }])
+    expect(flow?.steps[0]?.mentions).toEqual([
+      { kind: 'action', name: 'Add plugin', match: 'exact' },
+    ])
     expect(flow?.steps[0]?.evidence.startLine).toBe(88)
   })
 

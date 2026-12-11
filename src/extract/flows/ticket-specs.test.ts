@@ -32,7 +32,7 @@ describe('parseTicketSpecs', () => {
       'With no saved row and no env, a presentation call receives 120.',
     )
     expect(flow.steps[0]?.evidence.startLine).toBe(9)
-    expect(flow.steps[5]?.mentions).toEqual([{ kind: 'screen', name: 'Settings' }])
+    expect(flow.steps[5]?.mentions).toEqual([{ kind: 'screen', name: 'Settings', match: 'exact' }])
   })
 
   it('keeps a ticked criterion as a step', () => {
