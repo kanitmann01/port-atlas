@@ -1,4 +1,5 @@
 import type { Edge } from '../../shared/contracts.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 import type { Citation } from './provenance.ts'
 import { provenanceCitations } from './provenance.ts'
@@ -49,7 +50,7 @@ function citationEdges(
     recordCitationProblem(citation, resolution, issues, summary)
     return []
   }
-  const sourceId = fileNodeId('nexuus-bot', citation.file)
+  const sourceId = fileNodeId(TARGET_REPOSITORY, citation.file)
   if (sourceId === null) {
     recordInvalidFileId(citation.file, citation.file, citation.line, issues, summary)
     return []
@@ -100,7 +101,7 @@ function referenceEdge(
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
 ): Edge[] {
-  const targetId = fileNodeId('agent-desk', target)
+  const targetId = fileNodeId(SOURCE_REPOSITORY, target)
   if (targetId === null) {
     recordInvalidFileId(citation.file, target, citation.line, issues, summary)
     return []

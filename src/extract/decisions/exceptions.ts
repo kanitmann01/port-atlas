@@ -1,4 +1,5 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 import { DECISIONS_EXTRACTOR, EXCEPTIONS_DOC } from './common.ts'
 import type { DecisionsSummary } from './summary.ts'
@@ -212,7 +213,9 @@ function exceptionEdge(
   summary: DecisionsSummary,
 ): Edge[] {
   const repo =
-    roots.find((root) => root.files.includes(file)) === sourceTree ? 'agent-desk' : 'nexuus-bot'
+    roots.find((root) => root.files.includes(file)) === sourceTree
+      ? SOURCE_REPOSITORY
+      : TARGET_REPOSITORY
   const sourceId = fileNodeId(repo, file)
   if (sourceId === null) {
     issues.push({
