@@ -197,9 +197,21 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
     ensureWorkspaceFolders(root)
     return { workspace, created: false }
   }
+  const sourcePath = options.source ?? '../agent-desk'
+  const targetPath = options.target ?? '../nexuus-bot'
+  const sharedPath = resolve(root, sourcePath)
+  if (sharedPath === resolve(root, targetPath)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.configInvalid,
+      message: `The source and target repositories are the same folder: ${sharedPath}`,
+      why: 'Both roles would export and tag one repository graph twice',
+      fix: 'Pass two different repository paths to atlas init',
+      preserved: INIT_PRESERVED,
+    })
+  }
   const repositories = [
-    await repositoryEntry(root, 'source', options.source ?? '../agent-desk', options),
-    await repositoryEntry(root, 'target', options.target ?? '../nexuus-bot', options),
+    await repositoryEntry(root, 'source', sourcePath, options),
+    await repositoryEntry(root, 'target', targetPath, options),
   ]
   // Validate before creating any folder, so a bad configuration leaves nothing behind.
   const parsed = workspaceConfigSchema.safeParse({

@@ -173,6 +173,30 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')).toBe(before)
   })
 
+  it('refuses one folder for both roles and names it', async () => {
+    const s = seam()
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      '.',
+      '--target',
+      '.',
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
+    expect(payload.error.message).toContain(s.workspace)
+    expect(payload.error.why).toBeDefined()
+    expect(payload.error.fix).toContain('atlas init')
+    expect(payload.error.preserved).toContain('nothing was changed')
+    expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(false)
+  })
+
   it('reads the GitHub owner and name from the origin remote', async () => {
     const s = seam()
     git(s.source, 'remote', 'add', 'origin', 'https://github.com/kanitmann01/agent-desk.git')
