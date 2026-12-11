@@ -114,7 +114,12 @@ export function PortMapScreen({
   }, [density])
 
   useEffect(() => {
-    onSummary(rows.length === 0 ? '' : `${exactCount(rows.length)} of ${exactCount(total)} nodes`)
+    if (rows.length === 0) {
+      onSummary('')
+      return
+    }
+    const loaded = `${exactCount(rows.length)} of ${exactCount(total)} loaded`
+    onSummary(rows.length < total ? `${loaded}, more load on scroll` : loaded)
   }, [rows.length, total, onSummary])
 
   useEffect(() => {

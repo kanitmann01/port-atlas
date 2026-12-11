@@ -123,6 +123,13 @@ describe('the Port map list', () => {
     })
   })
 
+  it('shows the same total in the filter row and the status line, which says more loads on scroll', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    expect(await screen.findByText('309 nodes')).toBeVisible()
+    expect(await screen.findByText('200 of 309 loaded, more load on scroll')).toBeVisible()
+  })
+
   it('virtualises: only the visible window is in the DOM', async () => {
     const list = await openMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(5))
