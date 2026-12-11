@@ -2,8 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
-import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import { EventLog } from '../core/events/log.ts'
+import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import {
   CACHE_DIR,
   CONFIG_FILE,
