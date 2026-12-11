@@ -1,0 +1,969 @@
+<!doctype html>
+<html lang="en" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Port Atlas: the agent-desk to nexuus-bot port, mapped</title>
+<meta name="description" content="Port Atlas is a local-first migration framework for the agent-desk to nexuus-bot port: a knowledge graph of both repositories, a reviewable port map, a tracker against GitHub issues and a checklist that coding agents tick over MCP.">
+<meta name="theme-color" content="#060609">
+<style>
+  /*
+    Port Atlas landing page. Tokens only: the palette, radii, duration,
+    fonts and type scale come from console/src/index.css, the code
+    counterpart of docs/design-language.md. Page-level tokens are built
+    from those values, never invented colours.
+  */
+  :root {
+    color-scheme: dark;
+
+    --canvas: #060609;
+    --surface: #0c0c0f;
+    --surface-2: #101014;
+    --surface-3: #16161a;
+    --rule: #26272a;
+    --rule-strong: #3a3b3f;
+    --text: #fbfbfb;
+    --text-2: #c8c8cc;
+    --muted: #8e8e93;
+    --accent: #e1f56a;
+    --accent-text: #e1f56a;
+    --accent-tint: rgb(225 245 106 / 0.1);
+    --on-accent: #060609;
+    --focus: #e1f56a;
+    --bad: #e5484d;
+
+    --r-card: 8px;
+    --r-field: 10px;
+    --r-panel: 14px;
+    --r-modal: 18px;
+    --r-control: 6px;
+    --r-inner: 4px;
+    --r-pill: 6px;
+    --dur: 120ms;
+
+    --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace;
+
+    --type-caption: 11px;
+    --type-meta: 12px;
+    --type-body-sm: 13px;
+    --type-body: 15px;
+    --type-title: 18px;
+    --type-heading: 20px;
+    --type-display: 32px;
+
+    /* Page scale, built from the console tokens. */
+    --page-max: 1120px;
+    --gutter: clamp(20px, 5vw, 40px);
+    --section-gap: clamp(56px, 9vw, 104px);
+    --type-hero: clamp(34px, 5.6vw, calc(var(--type-display) * 1.75));
+    --type-lede: clamp(16px, 1.6vw, var(--type-title));
+    --leading-hero: 1.06;
+    --leading-body: 1.6;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    background: var(--canvas);
+  }
+
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: var(--type-body);
+    line-height: var(--leading-body);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: var(--rule-strong);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    transition: color var(--dur) ease, text-decoration-color var(--dur) ease;
+  }
+
+  a:hover {
+    color: var(--accent-text);
+    text-decoration-color: var(--accent);
+  }
+
+  a:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--accent-tint);
+    color: var(--text);
+  }
+
+  .wrap {
+    width: 100%;
+    max-width: var(--page-max);
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+  }
+
+  .skip {
+    position: absolute;
+    top: 0;
+    left: -9999px;
+    z-index: 10;
+    padding: 10px 14px;
+    background: var(--surface-3);
+    border: 1px solid var(--accent);
+    border-radius: var(--r-control);
+    color: var(--text);
+    font-size: var(--type-body-sm);
+  }
+
+  .skip:focus-visible {
+    left: 16px;
+    top: 16px;
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  /* Header */
+  .site-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 24px;
+    padding-block: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 24px;
+    color: var(--text);
+    font-size: var(--type-body);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-decoration: none;
+  }
+
+  .brand:hover {
+    color: var(--text);
+    text-decoration-color: var(--accent);
+  }
+
+  .brand-mark {
+    flex: none;
+    color: var(--text-2);
+  }
+
+  .site-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 18px;
+  }
+
+  .site-nav a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    color: var(--text-2);
+    font-size: var(--type-body-sm);
+    text-decoration: none;
+  }
+
+  .site-nav a:hover {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+  }
+
+  /* Hero */
+  .hero {
+    padding-top: clamp(48px, 9vw, 96px);
+  }
+
+  .eyebrow {
+    margin: 0 0 18px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  h1 {
+    max-width: 21ch;
+    margin: 0;
+    font-size: var(--type-hero);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: var(--leading-hero);
+    text-wrap: balance;
+  }
+
+  .lede {
+    max-width: 62ch;
+    margin: 22px 0 0;
+    color: var(--text-2);
+    font-size: var(--type-lede);
+    line-height: 1.55;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 30px;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 9px 18px;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--r-control);
+    background: transparent;
+    color: var(--text);
+    font-size: var(--type-body-sm);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-decoration: none;
+    transition: color var(--dur) ease, background-color var(--dur) ease, border-color var(--dur) ease;
+  }
+
+  .button:hover {
+    border-color: var(--text-2);
+    color: var(--text);
+  }
+
+  .button-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .button-primary:hover {
+    background: transparent;
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+
+  /* Port map plate */
+  .map {
+    margin: clamp(40px, 7vw, 72px) 0 0;
+    padding: clamp(16px, 3vw, 24px);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-panel);
+  }
+
+  .map-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: clamp(16px, 3vw, 24px);
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .map-title {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .map-direction {
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+  }
+
+  .map-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1.05fr) 76px minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .node {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 14px 16px;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-card);
+  }
+
+  .node-hub {
+    background: var(--surface-3);
+    border-color: var(--rule-strong);
+  }
+
+  .node-role {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .node-name {
+    font-size: var(--type-title);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .node-meta {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    line-height: 1.5;
+  }
+
+  .edge {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+  }
+
+  .edge-line {
+    width: 100%;
+    border-top: 1px solid var(--rule-strong);
+  }
+
+  .edge-parsed .edge-line {
+    border-top-color: var(--text-2);
+    border-top-style: dotted;
+  }
+
+  .edge-confirmed .edge-line {
+    border-top: 2px solid var(--accent);
+  }
+
+  .edge-proposed .edge-line {
+    border-top-style: dashed;
+  }
+
+  .edge-tag {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    padding: 2px 6px;
+    transform: translate(-50%, -50%);
+    background: var(--surface);
+    border-radius: var(--r-pill);
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    white-space: nowrap;
+  }
+
+  .edges {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+  }
+
+  .edges .edge {
+    min-height: 24px;
+  }
+
+  .map-caption {
+    margin-top: clamp(16px, 3vw, 22px);
+    padding-top: 14px;
+    border-top: 1px solid var(--rule);
+    color: var(--text-2);
+    font-size: var(--type-body);
+    line-height: 1.55;
+  }
+
+  .map-note {
+    display: block;
+    margin-top: 8px;
+    color: var(--muted);
+    font-size: var(--type-body);
+  }
+
+  .map-note .mono {
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.06em;
+  }
+
+  /* Sections */
+  .section {
+    margin-top: var(--section-gap);
+    padding-top: clamp(32px, 5vw, 56px);
+    border-top: 1px solid var(--rule);
+  }
+
+  .section h2 {
+    margin: 0;
+    font-size: var(--type-display);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.15;
+  }
+
+  .section-lede {
+    max-width: 60ch;
+    margin: 12px 0 0;
+    color: var(--text-2);
+  }
+
+  /* What it does */
+  .steps {
+    margin: clamp(24px, 4vw, 36px) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .steps li {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    gap: 16px;
+    padding: 22px 0;
+    border-top: 1px solid var(--rule);
+  }
+
+  .steps li:last-child {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .step-num {
+    padding-top: 3px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.06em;
+  }
+
+  .step-body h3 {
+    margin: 0 0 6px;
+    font-size: var(--type-title);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    line-height: 1.3;
+  }
+
+  .step-body p {
+    max-width: 66ch;
+    margin: 0;
+    color: var(--text-2);
+  }
+
+  /* Status */
+  .status-card {
+    margin-top: 24px;
+    padding: clamp(18px, 3vw, 24px);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-panel);
+  }
+
+  .status-word {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 10px;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .status-mark {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .status-body {
+    max-width: 74ch;
+    margin: 0;
+    color: var(--text-2);
+  }
+
+  .status-body code {
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+  }
+
+  /* Run it locally */
+  .commands {
+    display: grid;
+    gap: 0;
+    margin: 24px 0 0;
+  }
+
+  .command {
+    display: grid;
+    grid-template-columns: minmax(220px, 0.9fr) minmax(0, 1.1fr);
+    gap: 6px 20px;
+    align-items: baseline;
+    padding: 12px 0;
+    border-top: 1px solid var(--rule);
+  }
+
+  .command:last-child {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .command dt {
+    min-width: 0;
+  }
+
+  .command code {
+    display: inline-block;
+    max-width: 100%;
+    padding: 5px 10px;
+    overflow-x: auto;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    border-radius: var(--r-control);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .command dd {
+    margin: 0;
+    color: var(--text-2);
+    font-size: var(--type-body-sm);
+  }
+
+  /* Documents */
+  .docs {
+    margin: 24px 0 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--rule);
+  }
+
+  .docs li {
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .doc-link {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 24px;
+    align-items: baseline;
+    padding: 16px 8px;
+    color: var(--text);
+    text-decoration: none;
+    transition: background-color var(--dur) ease;
+  }
+
+  .doc-link:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .doc-name {
+    font-size: var(--type-body);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--rule-strong);
+    text-underline-offset: 3px;
+  }
+
+  .doc-link:hover .doc-name {
+    text-decoration-color: var(--accent);
+  }
+
+  .doc-desc {
+    grid-column: 1;
+    color: var(--text-2);
+    font-size: var(--type-body-sm);
+  }
+
+  .doc-path {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: var(--type-meta);
+    text-align: right;
+  }
+
+  /* Footer */
+  .site-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 32px;
+    margin-top: var(--section-gap);
+    padding-block: 28px 40px;
+    border-top: 1px solid var(--rule);
+    color: var(--muted);
+    font-size: var(--type-meta);
+  }
+
+  .site-foot p {
+    margin: 0;
+  }
+
+  .foot-brand {
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .site-foot a {
+    color: var(--text-2);
+  }
+
+  /* Narrow screens */
+  @media (max-width: 820px) {
+    .map-body {
+      grid-template-columns: 1fr;
+    }
+
+    .edge {
+      min-height: 40px;
+    }
+
+    .edge-line {
+      width: 1px;
+      align-self: stretch;
+      border-top: 0;
+      border-left: 1px solid var(--rule-strong);
+    }
+
+    .edge-parsed .edge-line {
+      border-left-color: var(--text-2);
+      border-left-style: dotted;
+    }
+
+    .edge-confirmed .edge-line {
+      border-left: 2px solid var(--accent);
+    }
+
+    .edge-proposed .edge-line {
+      border-left-style: dashed;
+    }
+
+    .edges {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0;
+    }
+
+    .edges .edge {
+      min-height: 56px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .site-nav {
+      width: 100%;
+      gap: 2px 16px;
+    }
+
+    .command {
+      grid-template-columns: 1fr;
+    }
+
+    .doc-link {
+      grid-template-columns: 1fr;
+    }
+
+    .doc-path {
+      grid-column: 1;
+      grid-row: auto;
+      text-align: left;
+    }
+
+    .steps li {
+      grid-template-columns: 40px minmax(0, 1fr);
+      gap: 12px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+</style>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-head wrap">
+  <a class="brand" href="#top">
+    <svg class="brand-mark" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" focusable="false">
+      <circle cx="5" cy="11" r="3" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
+      <circle cx="17" cy="11" r="3" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
+      <path d="M8 11h6" stroke="currentColor" stroke-width="1.5"></path>
+    </svg>
+    <span>Port Atlas</span>
+  </a>
+  <nav class="site-nav" aria-label="Sections">
+    <a href="#how">What it does</a>
+    <a href="#status">Status</a>
+    <a href="#run">Run it</a>
+    <a href="#documents">Documents</a>
+    <a href="https://github.com/kanitmann01/port-atlas">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero wrap" aria-labelledby="hero-title">
+    <p class="eyebrow">Ontology-first migration framework</p>
+    <h1 id="hero-title">agent-desk ports to nexuus-bot. Port Atlas keeps the map.</h1>
+    <p class="lede">
+      A knowledge graph of both repositories, a reviewable map of what ports to what, a tracker
+      against GitHub issues, and a checklist that coding agents tick over MCP. Every link waits
+      for your decision; every status comes from evidence. Local-first: the repositories, the
+      database and the decisions stay on your machine.
+    </p>
+    <div class="actions">
+      <a class="button button-primary" href="https://github.com/kanitmann01/port-atlas/issues/1">Read the spec</a>
+      <a class="button" href="prototypes/port-atlas-interactive-prototype.html">Open the interactive prototype</a>
+    </div>
+
+    <figure class="map" aria-labelledby="map-caption">
+      <div class="map-head">
+        <span class="map-title">Port map</span>
+        <span class="map-direction">source to target</span>
+      </div>
+      <div class="map-body">
+        <div class="node">
+          <span class="node-role">source</span>
+          <span class="node-name">agent-desk</span>
+          <span class="node-meta">Python &middot; React</span>
+        </div>
+        <div class="edge edge-parsed">
+          <span class="edge-line" aria-hidden="true"></span>
+          <span class="edge-tag">parsed</span>
+        </div>
+        <div class="node node-hub">
+          <span class="node-name">Port Atlas</span>
+          <span class="node-meta">graph &middot; port map &middot; checklist</span>
+        </div>
+        <div class="edges">
+          <div class="edge edge-confirmed">
+            <span class="edge-line" aria-hidden="true"></span>
+            <span class="edge-tag">confirmed</span>
+          </div>
+          <div class="edge edge-proposed">
+            <span class="edge-line" aria-hidden="true"></span>
+            <span class="edge-tag">proposed</span>
+          </div>
+        </div>
+        <div class="node">
+          <span class="node-role">target</span>
+          <span class="node-name">nexuus-bot</span>
+          <span class="node-meta">TypeScript &middot; Electron</span>
+        </div>
+      </div>
+      <figcaption class="map-caption" id="map-caption">
+        Facts parsed from either repository arrive without review. A link from source to target is
+        either confirmed by you or still a proposal.
+        <span class="map-note"><span class="mono">D3</span> The repository names are constants of the
+        product: the source is always agent-desk and the target always nexuus-bot, whatever the
+        folders holding them are called.</span>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="section wrap" id="how" aria-labelledby="how-title">
+    <h2 id="how-title">What it does</h2>
+    <p class="section-lede">
+      One pipeline from two pinned repositories to a checklist that agents can act on.
+    </p>
+    <ol class="steps">
+      <li>
+        <span class="step-num">01</span>
+        <div class="step-body">
+          <h3>Graph both sides</h3>
+          <p>
+            Pin each repository at a commit, export read-only copies, and extract one merged code
+            graph with repository-tagged ids. Registry adapters and documents (the decision log,
+            specs, the glossary) arrive as parsed facts, so your review time goes to AI proposals
+            only.
+          </p>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">02</span>
+        <div class="step-body">
+          <h3>Propose the ontology</h3>
+          <p>
+            A swarm of coding agents proposes an ontology from the product's own words, then mines
+            features per slice and cross-maps them: this source feature ports to that target code,
+            with parity, confidence and quoted lines on both sides.
+          </p>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">03</span>
+        <div class="step-body">
+          <h3>Decide every link</h3>
+          <p>
+            Each proposal waits in a review queue: accept, edit, reject, mark duplicate or snooze.
+            Accepted items get stable ids such as F-012 and live as one file each in a tracked
+            registry, so tickets, checklists and conversations refer to the same thing.
+          </p>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">04</span>
+        <div class="step-body">
+          <h3>Derive status from evidence</h3>
+          <p>
+            Overrides, skip decisions, owner verification, ticket state and confirmed links, in
+            that order. A closed ticket never means verified, and a stale build says so: the
+            console names the built commit and the current one.
+          </p>
+        </div>
+      </li>
+      <li>
+        <span class="step-num">05</span>
+        <div class="step-body">
+          <h3>Hand off to agents</h3>
+          <p>
+            GitHub issues sync read-only. The checklist publishes as Markdown into the target
+            repository's docs, and coding agents tick entries over MCP with evidence and the
+            expected revision, so a tick cannot overwrite another change.
+          </p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="section wrap" id="status" aria-labelledby="status-title">
+    <h2 id="status-title">Status</h2>
+    <div class="status-card">
+      <p class="status-word"><span class="status-mark" aria-hidden="true"></span>In development</p>
+      <p class="status-body">
+        On <code>main</code> today: the foundation (#2), the graph build from pinned commits (#3),
+        the console shell and Port map (#4), the source and target registry adapters (#7, #8), and
+        the real workspace (#40). The rest is open in the tracker; the spec is #1.
+      </p>
+    </div>
+  </section>
+
+  <section class="section wrap" id="run" aria-labelledby="run-title">
+    <h2 id="run-title">Run it locally</h2>
+    <p class="section-lede">
+      Node 22.12 or newer and pnpm 11. The console binds to 127.0.0.1.
+    </p>
+    <dl class="commands">
+      <div class="command">
+        <dt><code>pnpm install --frozen-lockfile</code></dt>
+        <dd>Install the workspace from the pinned lockfile.</dd>
+      </div>
+      <div class="command">
+        <dt><code>pnpm atlas --help</code></dt>
+        <dd>The CLI: init, build, status, sync, serve, run.</dd>
+      </div>
+      <div class="command">
+        <dt><code>pnpm dev</code></dt>
+        <dd>The console in Vite on localhost.</dd>
+      </div>
+      <div class="command">
+        <dt><code>pnpm check</code></dt>
+        <dd>Typecheck, Biome and the test suite with coverage.</dd>
+      </div>
+      <div class="command">
+        <dt><code>pnpm render:check</code></dt>
+        <dd>Build the console and render it at 900x600, 1280x800 and 1600x1000.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="section wrap" id="documents" aria-labelledby="documents-title">
+    <h2 id="documents-title">Documents</h2>
+    <p class="section-lede">
+      The prototype is served from this site. The rest lives in the repository.
+    </p>
+    <ul class="docs">
+      <li>
+        <a class="doc-link" href="prototypes/port-atlas-interactive-prototype.html">
+          <span class="doc-name">Interactive prototype</span>
+          <span class="doc-desc">The reviewed console prototype.</span>
+          <span class="doc-path">prototypes/port-atlas-interactive-prototype.html</span>
+        </a>
+      </li>
+      <li>
+        <a class="doc-link" href="https://github.com/kanitmann01/port-atlas">
+          <span class="doc-name">Repository</span>
+          <span class="doc-desc">The code, the history and the pull requests.</span>
+          <span class="doc-path">github.com/kanitmann01/port-atlas</span>
+        </a>
+      </li>
+      <li>
+        <a class="doc-link" href="https://github.com/kanitmann01/port-atlas/issues">
+          <span class="doc-name">Issues</span>
+          <span class="doc-desc">The spec (#1) and every ticket.</span>
+          <span class="doc-path">github.com/kanitmann01/port-atlas/issues</span>
+        </a>
+      </li>
+      <li>
+        <a class="doc-link" href="https://github.com/kanitmann01/port-atlas/blob/main/docs/decisions.md">
+          <span class="doc-name">Decision log</span>
+          <span class="doc-desc">Every decision that shapes the product, with its number.</span>
+          <span class="doc-path">docs/decisions.md</span>
+        </a>
+      </li>
+      <li>
+        <a class="doc-link" href="https://github.com/kanitmann01/port-atlas/blob/main/docs/design-language.md">
+          <span class="doc-name">Design language</span>
+          <span class="doc-desc">The console's design master: principles, views, tokens.</span>
+          <span class="doc-path">docs/design-language.md</span>
+        </a>
+      </li>
+      <li>
+        <a class="doc-link" href="https://github.com/kanitmann01/port-atlas/blob/main/docs/licensing.md">
+          <span class="doc-name">Licensing note</span>
+          <span class="doc-desc">What ships under which licence, and the gate that checks it.</span>
+          <span class="doc-path">docs/licensing.md</span>
+        </a>
+      </li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site-foot wrap">
+  <p class="foot-brand">Port Atlas</p>
+  <p>Copyright 2026 Kanit Mann. All rights reserved.</p>
+  <p><a href="https://github.com/kanitmann01/port-atlas">github.com/kanitmann01/port-atlas</a></p>
+</footer>
+</body>
+</html>
