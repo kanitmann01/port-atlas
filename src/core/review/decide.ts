@@ -19,6 +19,7 @@ import {
   effectiveDecision,
   findProposal,
   issuesText,
+  type RecordedDecision,
   type ReviewQueueOptions,
   recordedDecisions,
 } from './queue.ts'
@@ -52,7 +53,8 @@ export interface DecisionResult {
   decidedAt: string
   decidedBy: string
   duplicateOf: string | null
-  event: EventRecord
+  /** Null when the accept was already recorded: the repeat is a no-op. */
+  event: EventRecord | null
   /** The ontology written by accepting an ontology proposal. */
   ontology: Ontology | null
 }
@@ -126,20 +128,27 @@ function duplicateTarget(options: ReviewDecisionOptions, key: string, named: str
 }
 
 /**
- * Approve the ontology proposal: the registry write goes through the one
- * writer, and an existing approval is never replaced.
+ * Refuse an accept when an ontology is already approved: the registry write
+ * goes through the one writer, which never replaces an approval.
  */
-function approveOntology(registryDir: string, proposal: OntologyProposal, at: string): Ontology {
+function assertOntologyAvailable(registryDir: string): void {
   const approved = readOntology(registryDir)
-  if (approved !== null) {
-    throw new AtlasError({
-      code: ATLAS_CODES.ontologyApproved,
-      message: 'An ontology is already approved',
-      why: `the registry holds version ${approved.version}, approved by ${approved.approval.by} at ${approved.approval.at}`,
-      fix: 'Change the ontology through Review instead of accepting another proposal',
-      preserved: `the approved ontology (version ${approved.version}) is unchanged`,
-    })
-  }
+  if (approved === null) return
+  throw new AtlasError({
+    code: ATLAS_CODES.ontologyApproved,
+    message: 'An ontology is already approved',
+    why: `the registry holds version ${approved.version}, approved by ${approved.approval.by} at ${approved.approval.at}`,
+    fix: 'Change the ontology through Review instead of accepting another proposal',
+    preserved: `the approved ontology (version ${approved.version}) is unchanged`,
+  })
+}
+
+/** Write the approved ontology through the registry's one writer. */
+function writeApprovedOntology(
+  registryDir: string,
+  proposal: OntologyProposal,
+  at: string,
+): Ontology {
   const ontology: Ontology = {
     schemaVersion: 1,
     version: 1,
@@ -178,23 +187,73 @@ function resolveDuplicate(
 }
 
 /**
- * Record one decision: update the proposal, append the event (kind, subject,
- * actor, before, after, time) and, for an accepted ontology, write the
- * approved ontology. The event log is the durable record.
+ * Finish an accept whose event was already recorded: write whatever the crash
+ * left unwritten (the ontology, then the proposal file) and log nothing new.
+ */
+function completeAccept(
+  options: ReviewDecisionOptions,
+  key: string,
+  stored: ReturnType<typeof findProposal>,
+  recorded: RecordedDecision | undefined,
+): DecisionResult {
+  const before = stored.proposal
+  const decidedAt = recorded?.decidedAt ?? clock(options)
+  const decidedBy = recorded?.decidedBy ?? REVIEW_ACTOR
+  const ontology =
+    before.kind === 'ontology'
+      ? (readOntology(options.registryDir) ??
+        writeApprovedOntology(options.registryDir, before, decidedAt))
+      : null
+  const after = proposalRecordSchema.parse({
+    ...before,
+    decision: 'accepted',
+    decidedAt,
+    decidedBy,
+    ...(recorded?.duplicateOf === undefined ? {} : { duplicateOf: recorded.duplicateOf }),
+    provenance: 'confirmed',
+  })
+  if (canonicalJson(asJson(after)) !== canonicalJson(asJson(before))) {
+    writeJsonAtomic(stored.path, asJson(after))
+  }
+  return {
+    key,
+    decision: 'accepted',
+    decidedAt,
+    decidedBy,
+    duplicateOf: recorded?.duplicateOf ?? null,
+    event: null,
+    ontology,
+  }
+}
+
+/**
+ * Record one decision. The event (kind, subject, actor, before, after, time)
+ * is appended before the files are written, because it is the durable record;
+ * if the files fail, accepting again completes them without a second event.
  */
 export function decideProposal(
   options: ReviewDecisionOptions,
   key: string,
   request: DecisionRequest,
 ): DecisionResult {
-  const { stored, before } = pendingProposal(options, key)
+  const stored = findProposal(options.cacheDir, key)
+  const before = stored.proposal
+  const decisions = recordedDecisions(options.eventLog)
+  const recorded = decisions.get(key)
+  const current = effectiveDecision(before, decisions)
   const decision = ACTION_DECISION[request.action]
+  if (isDecided(current)) {
+    if (decision === 'accepted' && current === 'accepted') {
+      return completeAccept(options, key, stored, recorded)
+    }
+    throw alreadyDecided(key, current, recorded?.decidedAt, recorded?.decidedBy)
+  }
+
   const duplicateOf = resolveDuplicate(options, key, request)
   const time = clock(options)
-  const ontology =
-    request.action === 'accept' && before.kind === 'ontology'
-      ? approveOntology(options.registryDir, before, time)
-      : null
+  if (request.action === 'accept' && before.kind === 'ontology') {
+    assertOntologyAvailable(options.registryDir)
+  }
   const after = proposalRecordSchema.parse({
     ...before,
     decision,
@@ -211,6 +270,10 @@ export function decideProposal(
     after: asJson(after),
     time,
   })
+  const ontology =
+    request.action === 'accept' && before.kind === 'ontology'
+      ? writeApprovedOntology(options.registryDir, before, time)
+      : null
   writeJsonAtomic(stored.path, asJson(after))
   return {
     key,

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { OntologyProposal } from '../../swarm/ontology.ts'
@@ -20,6 +20,7 @@ import { reviewQueue } from './queue.ts'
 const renameHook = vi.hoisted(() => ({
   target: undefined as string | undefined,
   before: undefined as (() => void) | undefined,
+  fail: false,
 }))
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -28,10 +29,17 @@ vi.mock('node:fs', async (importOriginal) => {
     ...actual,
     default: actual,
     renameSync: (from: string, to: string) => {
-      if (renameHook.before !== undefined && to === renameHook.target) {
+      if (to === renameHook.target) {
+        if (renameHook.fail) {
+          renameHook.fail = false
+          renameHook.target = undefined
+          throw new Error('injected: the write failed after the event')
+        }
         const run = renameHook.before
-        renameHook.before = undefined
-        run()
+        if (run !== undefined) {
+          renameHook.before = undefined
+          run()
+        }
       }
       return actual.renameSync(from, to)
     },
@@ -134,6 +142,13 @@ describe('review decisions', () => {
       provenance: 'confirmed',
     })
     expect(reviewQueue(queueOptions(workspace)).items).toEqual([])
+
+    // Accepting again is a no-op that answers success, never a second event.
+    expect(decideProposal(options(workspace), KEY, { action: 'accept' })).toMatchObject({
+      decision: 'accepted',
+      event: null,
+    })
+    expect(workspace.eventLog.read()).toHaveLength(1)
   })
 
   it('rejects and snoozes, and neither proposal returns to the queue', () => {
@@ -353,6 +368,32 @@ describe('review decisions', () => {
       decision: 'accepted',
       provenance: 'confirmed',
     })
+  })
+
+  it('recovers an accept whose files were never written: one event, then the files', () => {
+    const workspace = reviewWorkspace()
+    const path = ontology(workspace)
+    const ontologyFile = join(workspace.registryDir, 'ontology.json')
+    renameHook.target = ontologyFile
+    renameHook.fail = true
+
+    // The event is appended first, so the failure leaves the record behind.
+    expect(() => decideProposal(options(workspace), KEY, { action: 'accept' })).toThrow()
+    expect(existsSync(ontologyFile)).toBe(false)
+    expect(workspace.eventLog.read().map((event) => event.kind)).toEqual(['review.accepted'])
+
+    // A restart, then the same accept: it completes the writes, logs nothing new.
+    const again = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(again).toMatchObject({ decision: 'accepted', event: null })
+    expect(existsSync(ontologyFile)).toBe(true)
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+      decision: 'accepted',
+      provenance: 'confirmed',
+    })
+    expect(
+      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items,
+    ).toEqual([])
+    expect(workspace.eventLog.read()).toHaveLength(1)
   })
 
   it('writes nothing for an edit that changes nothing', () => {
