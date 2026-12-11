@@ -202,6 +202,36 @@ describe('initWorkspace and loadWorkspace', () => {
     expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
   })
 
+  it('refuses a hand-edited config that points both roles at one folder', () => {
+    writeFileSync(
+      join(dir, CONFIG_FILE),
+      JSON.stringify({
+        schemaVersion: 1,
+        repositories: [
+          {
+            name: 'agent-desk',
+            path: '../one',
+            role: 'source',
+            github: { owner: 'acme', name: 'agent-desk' },
+          },
+          {
+            name: 'nexuus-bot',
+            path: '../one',
+            role: 'target',
+            github: { owner: 'acme', name: 'nexuus-bot' },
+          },
+        ],
+        adapters: { substrate: 'graphify' },
+        runner: 'hermes',
+      }),
+    )
+    const error = catchAtlasError(() => loadWorkspace(dir))
+    expect(error.code).toBe(ATLAS_CODES.configInvalid)
+    expect(error.message).toContain('same folder')
+    expect(error.why).toBeDefined()
+    expect(error.preserved).toBeDefined()
+  })
+
   it('refuses a hand-edited config that renames a repository', () => {
     writeFileSync(
       join(dir, CONFIG_FILE),

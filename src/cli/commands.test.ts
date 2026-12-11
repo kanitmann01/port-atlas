@@ -671,6 +671,25 @@ describe('atlas status', { timeout: 30_000 }, () => {
     expect(staleJson.repositories[1]?.head).toBe(head(s.target))
   })
 
+  it('refuses a hand-edited config that points both roles at one folder', async () => {
+    const s = seam()
+    await init(s)
+    const config = JSON.parse(readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')) as {
+      repositories: Array<{ path: string }>
+    }
+    const first = config.repositories[0]
+    const second = config.repositories[1]
+    if (first === undefined || second === undefined) throw new Error('expected two repositories')
+    second.path = first.path
+    writeFileSync(join(s.workspace, CONFIG_FILE), JSON.stringify(config))
+
+    const result = await runInProcess(s, ['status', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; message: string } }
+    expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
+    expect(payload.error.message).toContain('same folder')
+  })
+
   it('reports an empty workspace state before the first build', async () => {
     const s = seam()
     await init(s)

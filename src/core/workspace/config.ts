@@ -141,7 +141,9 @@ export function loadWorkspace(root: string): Workspace {
       preserved: READ_ONLY_PRESERVED,
     })
   }
-  return workspaceFrom(absoluteRoot, parsed.data)
+  const workspace = workspaceFrom(absoluteRoot, parsed.data)
+  assertDistinctRepositories(absoluteRoot, parsed.data.repositories, READ_ONLY_PRESERVED)
+  return workspace
 }
 
 /** A repository path as the config stores it: relative, forward slashes, when possible. */
