@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -137,6 +137,18 @@ function noCorsHeaders(headers: RawResponse['headers']): void {
   }
 }
 
+/** A raw request: curl sends the path exactly as written, dot segments and all. */
+function curl(port: number, path: string): { status: number; body: string } {
+  const result = spawnSync(
+    'curl',
+    ['--path-as-is', '-s', '-w', '\n%{http_code}', `http://127.0.0.1:${port}${path}`],
+    { encoding: 'utf8' },
+  )
+  const out = result.stdout
+  const split = out.lastIndexOf('\n')
+  return { status: Number(out.slice(split + 1)), body: out.slice(0, split) }
+}
+
 afterEach(async () => {
   for (const server of running.splice(0)) {
     if (server.child.exitCode !== null) continue
@@ -237,6 +249,19 @@ describe('atlas serve as a process', () => {
       expect(response.headers['x-content-type-options']).toBe('nosniff')
       expect(response.headers['referrer-policy']).toBe('no-referrer')
     }
+  })
+
+  it('refuses a raw path that escapes the console folder', async () => {
+    const seam = await prepareWorkspace()
+    const server = await startServe(seam)
+    // %2f survives URL normalisation, so the dot segments reach the static
+    // lookup, which decodes them: only the lookup's own guard stops them.
+    const response = curl(server.port, '/..%2f..%2fpackage.json')
+    expect(response.status).toBe(404)
+    expect(response.body).not.toContain('"name": "port-atlas"')
+    expect((JSON.parse(response.body) as { error: { code: string } }).error.code).toBe(
+      'CONSOLE_NOT_FOUND',
+    )
   })
 
   it('exits with a coded error when the port is already in use', async () => {
