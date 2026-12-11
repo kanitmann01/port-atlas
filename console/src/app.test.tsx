@@ -272,6 +272,8 @@ describe('the console shell', () => {
           edges: 1,
         },
       ],
+      shared: { nodes: 0, edges: 0, byExtractor: {} },
+      totals: { nodes: 10, edges: 3 },
       job: null,
     }
     expect(buildSentence(status)).toBe(
