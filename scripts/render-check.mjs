@@ -137,6 +137,8 @@ async function renderWorkspace(workspace, env, options) {
       await page.keyboard.press('j')
       await page.keyboard.press('Space')
       await page.getByRole('complementary', { name: 'Details' }).waitFor({ timeout: 10000 })
+      // The panel first shows a skeleton; wait for the node facts it loads.
+      await page.getByRole('button', { name: 'Open page' }).waitFor({ timeout: 20000 })
       await shot('port-map-peek')
       await page.keyboard.press('Space')
 
