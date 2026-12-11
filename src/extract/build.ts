@@ -171,6 +171,21 @@ async function pinRepository(
   }
 }
 
+/** Where one pinned commit is exported: `repos/<repository>/<commit>` under the cache. */
+export function exportDirOf(workspace: Workspace, repositoryName: string, commit: string): string {
+  return join(workspace.cacheDir, 'repos', repositoryName, commit)
+}
+
+/** Where the substrate writes its output and the merged graph. */
+function graphDirOf(workspace: Workspace): string {
+  return join(workspace.cacheDir, 'graph')
+}
+
+/** One repository's extraction output; the folder name is the merge tag of its nodes. */
+function extractionDirOf(workspace: Workspace, repositoryName: string): string {
+  return join(graphDirOf(workspace), repositoryName)
+}
+
 /**
  * Open the workspace database, creating the cache folder first: a deleted
  * cache means a rebuild, not a crash. Any failure is a coded error with a fix.
@@ -232,8 +247,8 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
 
     const graphs: string[] = []
     for (const pin of pins) {
-      const exportDir = join(workspace.cacheDir, 'exports', pin.repository.name, pin.commit)
-      const outDir = join(workspace.cacheDir, 'extract', pin.repository.name)
+      const exportDir = exportDirOf(workspace, pin.repository.name, pin.commit)
+      const outDir = extractionDirOf(workspace, pin.repository.name)
       try {
         await exportCommit(pin.path, pin.commit, exportDir, { env: options.env })
       } catch (error) {
@@ -255,7 +270,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       }
     }
 
-    const mergedPath = join(workspace.cacheDir, 'merged.json')
+    const mergedPath = join(graphDirOf(workspace), 'merged.json')
     let mergedFile: string
     try {
       mergedFile = await adapter.merge({ graphs, outPath: mergedPath })
@@ -321,7 +336,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       let result: ExtractorResult
       try {
         result = await extractor.run({
-          exportDir: join(workspace.cacheDir, 'exports', pin.repository.name, pin.commit),
+          exportDir: exportDirOf(workspace, pin.repository.name, pin.commit),
           commit: pin.commit,
         })
       } catch (error) {

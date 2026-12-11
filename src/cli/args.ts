@@ -38,7 +38,9 @@ export function parseArgs(argv: readonly string[], options: ParseOptions = {}): 
       const equals = arg.indexOf('=')
       const name = equals === -1 ? arg.slice(2) : arg.slice(2, equals)
       if (name === '') throw new UsageError(`Empty flag: ${arg}`)
+      if (flags.has(name)) throw new UsageError(`Flag --${name} given twice`)
       if (equals !== -1) {
+        if (!valueFlags.has(name)) throw new UsageError(`Flag --${name} does not take a value`)
         flags.set(name, arg.slice(equals + 1))
       } else if (valueFlags.has(name)) {
         const value = argv[index + 1]

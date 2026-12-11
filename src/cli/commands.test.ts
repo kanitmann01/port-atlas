@@ -48,6 +48,7 @@ interface StatusJson {
     stale: boolean
     nodes: number
     edges: number
+    byExtractor: Record<string, { nodes: number; edges: number }>
   }>
 }
 
@@ -96,6 +97,8 @@ describe('atlas usage', () => {
     ['an unknown substrate', ['init', '--substrate', 'graphify-py']],
     ['a flag without its value', ['init', '--source']],
     ['a stray argument', ['status', 'extra']],
+    ['a repeated flag', ['status', '--json', '--json']],
+    ['a value on a switch', ['status', '--json=false']],
   ])('rejects %s with exit code 2', async (_name, args) => {
     const s = seam()
     const result = await runInProcess(s, args)
@@ -245,12 +248,12 @@ describe('atlas build', { timeout: 30_000 }, () => {
     const extract = stubCalls(s).find((call) => call.argv[0] === 'extract')
     expect(extract?.argv).toEqual([
       'extract',
-      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', head(s.source)),
+      join(s.workspace, CACHE_DIR, 'repos', 'agent-desk', head(s.source)),
       '--code-only',
       '--no-cluster',
       '--no-gitignore',
       '--out',
-      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'),
+      join(s.workspace, CACHE_DIR, 'graph', 'agent-desk'),
     ])
   })
 
@@ -280,23 +283,23 @@ describe('atlas build', { timeout: 30_000 }, () => {
     expect(extractCalls).toHaveLength(2)
     expect(extractCalls[0]?.argv).toEqual([
       'extract',
-      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', sourceHead),
+      join(s.workspace, CACHE_DIR, 'repos', 'agent-desk', sourceHead),
       '--code-only',
       '--no-cluster',
       '--no-gitignore',
       '--out',
-      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'),
+      join(s.workspace, CACHE_DIR, 'graph', 'agent-desk'),
     ])
     expect(extractCalls[1]?.argv[1]).toBe(
-      join(s.workspace, CACHE_DIR, 'exports', 'nexuus-bot', targetHead),
+      join(s.workspace, CACHE_DIR, 'repos', 'nexuus-bot', targetHead),
     )
     const mergeCall = calls.find((call) => call.argv[0] === 'merge-graphs')
     expect(mergeCall?.argv).toEqual([
       'merge-graphs',
-      join(s.workspace, CACHE_DIR, 'extract', 'agent-desk', 'graphify-out', 'graph.json'),
-      join(s.workspace, CACHE_DIR, 'extract', 'nexuus-bot', 'graphify-out', 'graph.json'),
+      join(s.workspace, CACHE_DIR, 'graph', 'agent-desk', 'graphify-out', 'graph.json'),
+      join(s.workspace, CACHE_DIR, 'graph', 'nexuus-bot', 'graphify-out', 'graph.json'),
       '--out',
-      join(s.workspace, CACHE_DIR, 'merged.json'),
+      join(s.workspace, CACHE_DIR, 'graph', 'merged.json'),
     ])
 
     const store = openSeamStore(s)
@@ -329,7 +332,7 @@ describe('atlas build', { timeout: 30_000 }, () => {
     writeFileSync(join(s.source, 'src/untracked.py'), 'def extra():\n    return 1\n')
     await build(s)
 
-    const exportDir = join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', sourceHead)
+    const exportDir = join(s.workspace, CACHE_DIR, 'repos', 'agent-desk', sourceHead)
     expect(readFileSync(join(exportDir, 'src/app.py'), 'utf8').replace(/\r\n/g, '\n')).toBe(
       committed,
     )
@@ -348,7 +351,7 @@ describe('atlas build', { timeout: 30_000 }, () => {
     expect(payload.repositories[1]).toMatchObject({ name: 'nexuus-bot', commit: head(s.target) })
 
     const exported = readFileSync(
-      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', first, 'src/app.py'),
+      join(s.workspace, CACHE_DIR, 'repos', 'agent-desk', first, 'src/app.py'),
       'utf8',
     )
     expect(exported).toContain('hi ')
@@ -507,9 +510,9 @@ describe('atlas build', { timeout: 30_000 }, () => {
     const generate = calls.find((call) => call.argv[0] === 'generate')
     expect(generate?.argv).toEqual([
       'generate',
-      join(s.workspace, CACHE_DIR, 'exports', 'agent-desk', head(s.source)),
+      join(s.workspace, CACHE_DIR, 'repos', 'agent-desk', head(s.source)),
     ])
-    expect(generate?.cwd).toBe(join(s.workspace, CACHE_DIR, 'extract', 'agent-desk'))
+    expect(generate?.cwd).toBe(join(s.workspace, CACHE_DIR, 'graph', 'agent-desk'))
 
     const store = openSeamStore(s)
     try {
@@ -549,6 +552,15 @@ describe('atlas status', { timeout: 30_000 }, () => {
       nodes: built.byRepo['agent-desk']?.nodes,
       edges: built.byRepo['agent-desk']?.edges,
     })
+    // The stub fixture has two files per repository: four nodes, three edges.
+    expect(freshReport.repositories[0]?.byExtractor).toEqual({
+      graphify: { nodes: 4, edges: 3 },
+    })
+    expect(freshReport.repositories[1]?.byExtractor).toEqual({
+      graphify: { nodes: 4, edges: 3 },
+    })
+    const freshText = await runInProcess(s, ['status'])
+    expect(freshText.stdout).toContain('graphify')
 
     commit(
       s.target,

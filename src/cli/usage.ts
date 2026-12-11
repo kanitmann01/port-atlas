@@ -26,7 +26,7 @@ build options:
   --target-commit <rev>  Pin the target repository at this commit (default HEAD)
 
 The workspace is the directory atlas runs in. init writes the tracked config
-atlas.config.json and registry folder atlas/, and the ignored cache .atlas/.
+atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
 
 Exit codes: 0 success, 1 failure, 2 usage.`
 }

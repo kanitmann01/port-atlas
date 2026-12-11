@@ -7,7 +7,7 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 /** Tracked workspace config at the workspace root. */
 export const CONFIG_FILE = 'atlas.config.json'
 /** Tracked registry folder for durable decisions. */
-export const REGISTRY_DIR = 'atlas'
+export const REGISTRY_DIR = 'registry'
 /** Ignored cache folder for exports, extraction output and the database. */
 export const CACHE_DIR = '.atlas'
 /** The SQLite graph database inside the cache. */
