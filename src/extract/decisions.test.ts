@@ -782,6 +782,11 @@ describe('extractDecisions', () => {
         message: 'Citation target not found in the source export: nexuusbot/mail/gone.py',
       },
       {
+        path: 'src/main/plugins/bad name.ts',
+        line: 1,
+        message: 'File path cannot form a node id: src/main/plugins/bad name.ts',
+      },
+      {
         path: 'src/shared/settings.ts',
         line: 1,
         message: 'Citation target is ambiguous in the source export: settings.py (2 matches)',
@@ -802,8 +807,9 @@ describe('extractDecisions', () => {
       unresolvedCommits: 0,
       missingCommitFiles: 0,
       unresolvedExceptionItems: 1,
+      invalidFileIds: 1,
       proseOnlyComments: 2,
-      issues: 5,
+      issues: 6,
     })
   })
 
@@ -1091,6 +1097,23 @@ describe('extractDecisions', () => {
       message: 'Provenance comment cites no path',
     })
     expect(result.summary.proseOnlyComments).toBe(2)
+  })
+
+  it('records a file path that cannot form a node id as an issue', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(result.issues).toContainEqual({
+      path: 'src/main/plugins/bad name.ts',
+      line: 1,
+      message: 'File path cannot form a node id: src/main/plugins/bad name.ts',
+    })
+    expect(
+      result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/bad name.ts'),
+    ).toEqual([])
   })
 
   it('expands a merge commit against its first parent only', () => {

@@ -59,6 +59,7 @@ interface DecisionsSummary extends Record<string, number> {
   unresolvedCommits: number
   missingCommitFiles: number
   unresolvedExceptionItems: number
+  invalidFileIds: number
   issues: number
 }
 
@@ -79,6 +80,7 @@ function emptySummary(): DecisionsSummary {
     unresolvedCommits: 0,
     missingCommitFiles: 0,
     unresolvedExceptionItems: 0,
+    invalidFileIds: 0,
     issues: 0,
   }
 }
@@ -256,7 +258,10 @@ function commitEdges(
   summary: DecisionsSummary,
 ): Edge[] {
   if (repos.length === 0) return []
-  const perFile = new Map<string, { decision: Node; repo: string; commits: string[] }>()
+  const perFile = new Map<
+    string,
+    { decision: Node; repo: 'nexuus-bot' | 'agent-desk'; commits: string[] }
+  >()
   for (const decision of decisions) {
     const refs = decision.props.commits
     if (!Array.isArray(refs)) continue
@@ -306,17 +311,29 @@ function commitEdges(
       }
     }
   }
-  return [...perFile.entries()].map(([key, { decision, repo, commits }]) => {
+  const edges: Edge[] = []
+  for (const [key, { decision, repo, commits }] of perFile) {
     const file = key.split('\u0000')[0] ?? ''
-    return {
-      id: `decided_by|${repo}:File/${file}|${decision.id}`,
-      source: `${repo}:File/${file}`,
+    const sourceId = fileNodeId(repo, file)
+    if (sourceId === null) {
+      issues.push({
+        path: DECISIONS_DOC,
+        line: decision.line ?? 1,
+        message: `File path cannot form a node id: ${file}`,
+      })
+      summary.invalidFileIds += 1
+      continue
+    }
+    edges.push({
+      id: `decided_by|${sourceId}|${decision.id}`,
+      source: sourceId,
       target: decision.id,
       relation: 'decided_by',
       props: { citation: `${DECISIONS_DOC}:${decision.line ?? 1}`, commits },
       provenance: 'parsed',
-    }
-  })
+    })
+  }
+  return edges
 }
 
 interface TableRow {
@@ -492,9 +509,19 @@ function exceptionCodeEdges(
             roots.find((root) => root.files.includes(file)) === sourceTree
               ? 'agent-desk'
               : 'nexuus-bot'
+          const sourceId = fileNodeId(repo, file)
+          if (sourceId === null) {
+            issues.push({
+              path: EXCEPTIONS_DOC,
+              line: row.line,
+              message: `File path cannot form a node id: ${file}`,
+            })
+            summary.invalidFileIds += 1
+            continue
+          }
           edges.push({
-            id: `decided_by|${repo}:File/${file}|${node.id}`,
-            source: `${repo}:File/${file}`,
+            id: `decided_by|${sourceId}|${node.id}`,
+            source: sourceId,
             target: node.id,
             relation: 'decided_by',
             props: { citation: `${EXCEPTIONS_DOC}:${row.line}`, token: candidate },
@@ -719,6 +746,12 @@ function filesUnder(source: ExportTree, dir: string): string[] {
   return source.files.filter((file) => file.startsWith(`${dir}/`))
 }
 
+/** A file node id, or null when the path breaks the id grammar (a space, a colon). */
+function fileNodeId(repo: 'nexuus-bot' | 'agent-desk', file: string): string | null {
+  const id = `${repo}:File/${file}`
+  return nodeIdSchema.safeParse(id).success ? id : null
+}
+
 function provenanceEdges(
   exportDir: string,
   sourceTree: ExportTree | null,
@@ -766,9 +799,27 @@ function provenanceEdges(
       summary.ambiguousCitations += 1
       continue
     }
-    const sourceId = `nexuus-bot:File/${citation.file}`
+    const sourceId = fileNodeId('nexuus-bot', citation.file)
+    if (sourceId === null) {
+      issues.push({
+        path: citation.file,
+        line: citation.line,
+        message: `File path cannot form a node id: ${citation.file}`,
+      })
+      summary.invalidFileIds += 1
+      continue
+    }
     for (const target of resolution.files) {
-      const targetId = `agent-desk:File/${target}`
+      const targetId = fileNodeId('agent-desk', target)
+      if (targetId === null) {
+        issues.push({
+          path: citation.file,
+          line: citation.line,
+          message: `File path cannot form a node id: ${target}`,
+        })
+        summary.invalidFileIds += 1
+        continue
+      }
       edges.push({
         id: `references|${sourceId}|${targetId}`,
         source: sourceId,
