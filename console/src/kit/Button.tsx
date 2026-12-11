@@ -8,6 +8,7 @@ export type ButtonVariant =
   | 'tab'
   | 'bare'
   | 'bareMuted'
+  | 'link'
 
 // Display, type size and padding live in the variants: a nav row inherits the
 // rail's text instead of the control's, and must stay a block-level flex box.
@@ -27,6 +28,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
   bare: 'inline-flex min-h-6 gap-2 text-text-2 hover:text-text',
   // The muted chromeless trigger, for a secondary affordance.
   bareMuted: 'inline-flex min-h-6 gap-1.5 text-muted hover:text-text',
+  // An inline text action that reads as a link, for a name in a list.
+  link: 'inline-flex min-h-6 rounded-inner text-left text-text underline decoration-rule-strong underline-offset-4 hover:decoration-muted',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

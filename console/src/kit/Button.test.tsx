@@ -151,4 +151,12 @@ describe('Button', () => {
     expect(button).toHaveClass('text-muted')
     expect(button.className).toContain('min-h-6')
   })
+
+  it('link: is an inline text action with the 24px floor', () => {
+    render(<Button variant="link">Orion constellation</Button>)
+    const button = screen.getByRole('button', { name: 'Orion constellation' })
+    expect(button).toHaveClass('underline')
+    expect(button.className).toContain('min-h-6')
+    expect(button.className).toContain('min-w-6')
+  })
 })

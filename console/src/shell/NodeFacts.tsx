@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import type { NodeDetail } from '../api/types.ts'
+import { Button } from '../kit/Button.tsx'
 import { Chip } from '../kit/Chip.tsx'
 import { shortCommit } from './JobProgress.tsx'
 
@@ -50,13 +51,9 @@ export function NodeFacts({
               <li key={edge.id} className="flex flex-wrap items-center gap-1.5 text-body-sm">
                 <span className="text-muted">{edge.direction === 'out' ? 'to' : 'from'}</span>
                 <Chip muted>{edge.relation}</Chip>
-                <button
-                  type="button"
-                  onClick={() => onOpen(edge.other.id)}
-                  className="min-h-6 min-w-6 rounded-inner text-left text-text underline decoration-rule-strong underline-offset-4 hover:decoration-muted"
-                >
+                <Button variant="link" onClick={() => onOpen(edge.other.id)}>
                   {edge.other.label}
-                </button>
+                </Button>
                 <Chip muted>{edge.other.kind}</Chip>
               </li>
             ))}
