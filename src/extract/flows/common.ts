@@ -1,5 +1,5 @@
 import type { RepositoryName } from '../../shared/repos.ts'
-import type { EvidencePointer, Mention } from './shapes.ts'
+import type { EvidencePointer, FlowStep, Mention } from './shapes.ts'
 
 /** One line of a document, with its 1-based line number. */
 export interface NumberedLine {
@@ -151,6 +151,24 @@ export function resolveMentions(text: string, vocabulary: MentionVocabulary): Me
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Join an indented continuation line to the step above it: the step's text
+ * grows, its evidence range extends to the line, and its mentions are read
+ * again from the joined wording. Returns whether the line was a continuation.
+ */
+export function extendStep(
+  document: FlowDocument,
+  step: FlowStep | undefined,
+  line: NumberedLine,
+  vocabulary: MentionVocabulary,
+): boolean {
+  if (step === undefined || !/^\s+\S/.test(line.text)) return false
+  step.text = `${step.text} ${plainText(line.text)}`
+  step.evidence = pointer(document.repository, document.path, step.evidence.startLine, line.number)
+  step.mentions = resolveMentions(`${step.text} ${line.text}`, vocabulary)
+  return true
 }
 
 /** A quoted name with whitespace collapsed and closing punctuation dropped. */

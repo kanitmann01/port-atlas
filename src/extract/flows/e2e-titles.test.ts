@@ -89,7 +89,7 @@ describe('parseE2eTitles', () => {
     const result = parseE2eTitles({
       repository: 'nexuus-bot',
       path: 'e2e/template.spec.ts',
-      text: 'test(`download ${name}`, async () => {})\n',
+      text: `test(\`download \${name}\`, async () => {})\n`,
     })
     expect(result).toEqual({ flows: [], issues: [] })
   })

@@ -46,7 +46,6 @@ export function parseNorthStar(
       continue
     }
     seen.add(number)
-    const name = shortName(wording)
     const steps: FlowStep[] = [
       {
         index: 1,
@@ -57,17 +56,12 @@ export function parseNorthStar(
     ]
     const item = items.get(number)
     if (item !== undefined && evidence !== undefined) {
-      steps.push({
-        index: 2,
-        text: plainText(item.text),
-        evidence: pointer(evidence.repository, evidence.path, item.start, item.end),
-        mentions: resolveMentions(item.text, vocabulary),
-      })
+      steps.push(evidenceStep(item, evidence, vocabulary))
     }
     flows.push({
       schemaVersion: 1,
       id: `${statements.repository}:Flow/north-star-${number}`,
-      name: `North Star: ${name}`,
+      name: `North Star: ${shortName(wording)}`,
       kind: 'north-star',
       sourceDocument: pointer(statements.repository, statements.path, row.line, row.line),
       provenance: 'parsed',
@@ -75,6 +69,20 @@ export function parseNorthStar(
     })
   }
   return { flows, issues }
+}
+
+/** The evidence document's item for a statement, as the flow's second step. */
+function evidenceStep(
+  item: EvidenceItem,
+  evidence: FlowDocument,
+  vocabulary: MentionVocabulary,
+): FlowStep {
+  return {
+    index: 2,
+    text: plainText(item.text),
+    evidence: pointer(evidence.repository, evidence.path, item.start, item.end),
+    mentions: resolveMentions(item.text, vocabulary),
+  }
 }
 
 /** The statement's leading sentence, which names it: `Arrival`, `It already knows`. */
