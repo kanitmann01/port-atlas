@@ -2,25 +2,13 @@ import type { Job } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Kbd } from './controls/Kbd.tsx'
-import { PendingDot } from './controls/PendingDot.tsx'
 import { DENSITIES, type Density } from './density.ts'
-
-/** A job shows in the tray only after this long, so quick builds stay quiet. */
-export const TRAY_THRESHOLD_MS = 30_000
+import { JobTray } from './JobTray.tsx'
 
 export const DENSITY_LABELS: Record<Density, string> = {
   compact: 'Compact',
   default: 'Default',
   comfortable: 'Comfortable',
-}
-
-/** The job if it is running long enough to need the tray, else null. */
-export function trayJob(job: Job | null, now: number): Job | null {
-  if (job === null) return null
-  if (job.state !== 'queued' && job.state !== 'running') return null
-  const started = Date.parse(job.startedAt ?? job.createdAt)
-  if (Number.isNaN(started)) return null
-  return now - started > TRAY_THRESHOLD_MS ? job : null
 }
 
 /**
@@ -44,19 +32,11 @@ export function StatusLine({
   onHelp(): void
   onOpenRuns(): void
 }) {
-  const tray = trayJob(job, now)
   return (
     <footer className="flex min-h-8 min-w-0 items-center gap-4 overflow-hidden border-t border-rule px-6 text-body-sm text-muted max-[1000px]:px-4">
       <span className="truncate">{summary}</span>
       <span className="grow" />
-      {tray === null ? null : (
-        <Button variant="bare" onClick={onOpenRuns}>
-          <PendingDot />
-          <span className="max-w-[36ch] truncate">
-            {tray.name}: {tray.phase ?? 'Waiting to start'}
-          </span>
-        </Button>
-      )}
+      <JobTray job={job} now={now} onOpenRuns={onOpenRuns} />
       <Select
         label="Density"
         value={density}
