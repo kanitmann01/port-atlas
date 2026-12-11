@@ -1,0 +1,23 @@
+[
+  {
+    "name": "lightningcss",
+    "platformPackages": [
+      "lightningcss-android-arm64",
+      "lightningcss-darwin-arm64",
+      "lightningcss-darwin-x64",
+      "lightningcss-freebsd-x64",
+      "lightningcss-linux-arm-gnueabihf",
+      "lightningcss-linux-arm64-gnu",
+      "lightningcss-linux-arm64-musl",
+      "lightningcss-linux-x64-gnu",
+      "lightningcss-linux-x64-musl",
+      "lightningcss-win32-arm64-msvc",
+      "lightningcss-win32-x64-msvc"
+    ],
+    "version": "1.33.0",
+    "license": "MPL-2.0",
+    "scope": "development-only",
+    "approvedBy": "Kanit Mann",
+    "rationale": "The same build-only Tailwind 4 and Vite CSS compiler the owner approved for nexuus-bot, brought in by the same toolchain; neither it nor its native platform packages may be distributed."
+  }
+]
