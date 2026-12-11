@@ -165,6 +165,13 @@ function screenName(node: Node): string {
   return local.startsWith(`${node.kind}/`) ? local.slice(node.kind.length + 1) : local
 }
 
+/**
+ * The root screen is the shell: its module reaches every sub-screen's files
+ * and owns none of its own (measured at the pin: 101 paths reached, 0 unique),
+ * so it gets no slice of its own.
+ */
+const ROOT_SCREEN = 'root'
+
 /** The text a slice's input digest covers: its excerpts, canonically. */
 export function sliceContent(slice: { files: readonly SliceFile[] }): string {
   return canonicalJson(slice.files as unknown as Json)
@@ -179,7 +186,7 @@ export function sliceContent(slice: { files: readonly SliceFile[] }): string {
 export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
   const repo = nodeRepoSchema.parse(input.sourceRepository)
   const nodes = input.store.listNodes({ repo }).nodes
-  const screens = nodes.filter((node) => node.kind === 'Screen')
+  const screens = nodes.filter((node) => node.kind === 'Screen' && screenName(node) !== ROOT_SCREEN)
   if (screens.length > 0) {
     const index = pathIndex(nodes)
     return screens
