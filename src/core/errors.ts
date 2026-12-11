@@ -1,0 +1,44 @@
+/**
+ * One error anatomy for every command, in text and in JSON: what failed
+ * (`message`), why (`why`), what to do (`fix`), what was preserved
+ * (`preserved`) and a machine-readable `code`.
+ */
+export interface AtlasErrorDetails {
+  code: string
+  message: string
+  why?: string
+  fix?: string
+  preserved?: string
+}
+
+export class AtlasError extends Error {
+  readonly code: string
+  readonly why: string | undefined
+  readonly fix: string | undefined
+  readonly preserved: string | undefined
+
+  constructor(details: AtlasErrorDetails) {
+    super(details.message)
+    this.name = 'AtlasError'
+    this.code = details.code
+    this.why = details.why
+    this.fix = details.fix
+    this.preserved = details.preserved
+  }
+}
+
+/** Codes the CLI can print; kept together so tests can name them. */
+export const ATLAS_CODES = {
+  usage: 'ATLAS_USAGE',
+  workspaceMissing: 'ATLAS_WORKSPACE_NOT_INITIALISED',
+  configInvalid: 'ATLAS_CONFIG_INVALID',
+  repoMissing: 'ATLAS_REPO_MISSING',
+  repoNotGit: 'ATLAS_REPO_NOT_GIT',
+  commitUnknown: 'ATLAS_COMMIT_UNKNOWN',
+  gitFailed: 'ATLAS_GIT_FAILED',
+  exportFailed: 'ATLAS_EXPORT_FAILED',
+  substrateMissing: 'ATLAS_SUBSTRATE_MISSING',
+  substrateFailed: 'ATLAS_SUBSTRATE_FAILED',
+  graphInvalid: 'ATLAS_GRAPH_INVALID',
+  loadFailed: 'ATLAS_LOAD_FAILED',
+} as const

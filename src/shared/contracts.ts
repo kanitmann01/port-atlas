@@ -58,10 +58,15 @@ const repoBuildSchema = z.object({
   outcome: z.enum(['built', 'failed']).optional(),
 })
 
+/** The code-only substrate extractors: the Python tool and its MIT alternative. */
+export const SUBSTRATES = ['graphify', 'graphify-ts'] as const
+export const substrateNameSchema = z.enum(SUBSTRATES)
+export type SubstrateName = z.infer<typeof substrateNameSchema>
+
 /** What produced a build of the graph and from which repo snapshots. */
 export const buildMetadataSchema = z.object({
   builtAt: z.iso.datetime({ offset: true }),
-  substrate: z.enum(['graphify', 'graphify-ts']),
+  substrate: substrateNameSchema,
   /** Version the substrate tool reported, when it reports one. */
   substrateVersion: z.string().min(1).optional(),
   repos: z.strictObject({

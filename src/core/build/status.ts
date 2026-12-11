@@ -1,0 +1,98 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import type { SubstrateName } from '../../shared/contracts.ts'
+import { gitHead } from '../git/git.ts'
+import { GraphStore } from '../graph/store.ts'
+import {
+  DB_FILE,
+  type RepositoryRole,
+  repositoryPath,
+  type Workspace,
+} from '../workspace/config.ts'
+import { pinnedCommit } from './build.ts'
+
+export interface StatusOptions {
+  env?: NodeJS.ProcessEnv | undefined
+}
+
+export interface RepositoryStatus {
+  name: string
+  role: RepositoryRole
+  path: string
+  pinnedCommit: string | null
+  /** The repository's live HEAD, null when it cannot be read. */
+  head: string | null
+  stale: boolean
+  nodes: number
+  edges: number
+}
+
+export interface StatusReport {
+  workspace: string
+  build: {
+    id: string
+    builtAt: string
+    substrate: SubstrateName
+    substrateVersion?: string
+  } | null
+  stale: boolean
+  repositories: RepositoryStatus[]
+}
+
+/**
+ * Compare the current build's pins with each repository's live HEAD and count
+ * the graph per repository. Stale means no build, a repository that cannot be
+ * read, or a pin that no longer matches HEAD.
+ */
+export async function statusReport(
+  workspace: Workspace,
+  options: StatusOptions = {},
+): Promise<StatusReport> {
+  const dbPath = join(workspace.cacheDir, DB_FILE)
+  const store = existsSync(dbPath) ? new GraphStore(dbPath) : null
+  try {
+    const build = store?.currentBuild() ?? null
+    const counts = store !== null && build !== null ? store.countsByRepo() : {}
+    const repositories: RepositoryStatus[] = []
+    for (const repository of workspace.config.repositories) {
+      const path = repositoryPath(workspace, repository)
+      const pinned = build === null ? null : pinnedCommit(build.metadata, repository.name)
+      let head: string | null = null
+      try {
+        head = await gitHead(path, { env: options.env })
+      } catch {
+        head = null
+      }
+      const repoCounts = counts[repository.name] ?? { nodes: 0, edges: 0 }
+      repositories.push({
+        name: repository.name,
+        role: repository.role,
+        path,
+        pinnedCommit: pinned,
+        head,
+        stale: pinned === null || head === null || pinned !== head,
+        nodes: repoCounts.nodes,
+        edges: repoCounts.edges,
+      })
+    }
+    const buildSummary =
+      build === null
+        ? null
+        : {
+            id: build.id,
+            builtAt: build.metadata.builtAt,
+            substrate: build.metadata.substrate,
+            ...(build.metadata.substrateVersion === undefined
+              ? {}
+              : { substrateVersion: build.metadata.substrateVersion }),
+          }
+    return {
+      workspace: workspace.root,
+      build: buildSummary,
+      stale: build === null || repositories.some((repository) => repository.stale),
+      repositories,
+    }
+  } finally {
+    store?.close()
+  }
+}

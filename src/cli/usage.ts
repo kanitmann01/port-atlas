@@ -1,0 +1,32 @@
+/** The usage text `atlas` prints with no arguments, --help or a bad command. */
+export function usageText(): string {
+  return `atlas: knowledge graph of the agent-desk to nexuus-bot port
+
+Usage:
+  atlas <command> [options]
+
+Commands:
+  init    Create the workspace: registry, cache, repositories and adapters
+  build   Pin, export and extract both repositories, then load the graph
+  status  Show pins, live heads, counts and staleness per repository
+
+Global options:
+  --json  Print the result as JSON (every command)
+  --help  Print this usage
+
+init options:
+  --source <path>        Source repository (default ../agent-desk)
+  --target <path>        Target repository (default ../nexuus-bot)
+  --owner <owner>        GitHub owner when a repository has no origin remote
+  --substrate <name>     Substrate adapter: graphify (default) or graphify-ts
+  --runner <name>        Preferred swarm runner (default hermes)
+
+build options:
+  --source-commit <rev>  Pin the source repository at this commit (default HEAD)
+  --target-commit <rev>  Pin the target repository at this commit (default HEAD)
+
+The workspace is the directory atlas runs in. init writes the tracked config
+atlas.config.json and registry folder atlas/, and the ignored cache .atlas/.
+
+Exit codes: 0 success, 1 failure, 2 usage.`
+}

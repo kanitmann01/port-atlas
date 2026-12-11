@@ -1,0 +1,146 @@
+import { mkdirSync, rmSync } from 'node:fs'
+import { basename, dirname } from 'node:path'
+import { runCommand } from '../exec/exec.ts'
+
+/** A git command that exited non-zero. */
+export class GitError extends Error {
+  readonly args: readonly string[]
+  readonly code: number
+  readonly stderr: string
+
+  constructor(args: readonly string[], code: number, stderr: string) {
+    super(`git ${args.join(' ')} failed with exit code ${code}${stderr ? `: ${stderr}` : ''}`)
+    this.name = 'GitError'
+    this.args = args
+    this.code = code
+    this.stderr = stderr
+  }
+}
+
+/** Extraction of an archived commit failed after git wrote the archive. */
+export class ExportError extends Error {
+  readonly stderr: string
+
+  constructor(message: string, stderr: string) {
+    super(message)
+    this.name = 'ExportError'
+    this.stderr = stderr
+  }
+}
+
+export interface GitOptions {
+  env?: NodeJS.ProcessEnv | undefined
+}
+
+async function git(
+  args: readonly string[],
+  cwd: string,
+  options: GitOptions = {},
+): Promise<string> {
+  const result = await runCommand('git', args, { cwd, env: options.env })
+  if (result.code !== 0) throw new GitError(args, result.code, result.stderr.trim())
+  return result.stdout.trim()
+}
+
+/** The commit HEAD points at. Read-only. */
+export function gitHead(repoPath: string, options: GitOptions = {}): Promise<string> {
+  return git(['rev-parse', 'HEAD'], repoPath, options)
+}
+
+/** Resolve a revision to a full commit id. Read-only. */
+export function resolveCommit(
+  repoPath: string,
+  rev: string,
+  options: GitOptions = {},
+): Promise<string> {
+  return git(['rev-parse', '--verify', `${rev}^{commit}`], repoPath, options)
+}
+
+export async function isGitRepository(
+  repoPath: string,
+  options: GitOptions = {},
+): Promise<boolean> {
+  try {
+    await git(['rev-parse', '--git-dir'], repoPath, options)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export interface OriginRepository {
+  owner: string
+  name: string
+}
+
+/** Parse a GitHub remote URL (https or ssh) into owner and repository name. */
+export function parseGitHubRemote(url: string): OriginRepository | null {
+  const trimmed = url.trim()
+  const patterns = [
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/,
+    /^ssh:\/\/git@github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/,
+  ]
+  for (const pattern of patterns) {
+    const match = trimmed.match(pattern)
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      return { owner: match[1], name: match[2] }
+    }
+  }
+  return null
+}
+
+/** Owner and name from the `origin` remote, or null when there is none. */
+export async function originRepository(
+  repoPath: string,
+  options: GitOptions = {},
+): Promise<OriginRepository | null> {
+  let url: string
+  try {
+    url = await git(['remote', 'get-url', 'origin'], repoPath, options)
+  } catch {
+    return null
+  }
+  return parseGitHubRemote(url)
+}
+
+/** Forward slashes: every tool accepts them and MSYS tools mangle backslashes. */
+function slashPath(value: string): string {
+  return value.replace(/\\/g, '/')
+}
+
+/**
+ * Export one commit into a directory: git writes the commit's tree as a tar
+ * archive (never the working tree), which is then unpacked. The directory is
+ * replaced, so a rebuild of the same pin starts from a clean copy.
+ */
+export async function exportCommit(
+  repoPath: string,
+  commit: string,
+  destDir: string,
+  options: GitOptions = {},
+): Promise<void> {
+  rmSync(destDir, { recursive: true, force: true })
+  mkdirSync(destDir, { recursive: true })
+  const tarPath = `${destDir}.tar`
+  try {
+    await git(['archive', '--format=tar', `--output=${tarPath}`, commit], repoPath, options)
+    // tar runs beside the archive and gets its bare name: GNU tar reads a
+    // colon in an archive name (D:\...) as a remote host. The destination uses
+    // forward slashes, which every tar accepts and MSYS tar needs.
+    const result = await runCommand('tar', ['-xf', basename(tarPath), '-C', slashPath(destDir)], {
+      cwd: dirname(tarPath),
+      env: options.env,
+    })
+    if (result.code !== 0) {
+      const detail = result.stderr.trim()
+      throw new ExportError(
+        `Unpacking the export of ${commit} failed with exit code ${result.code}` +
+          (detail === '' ? '' : `: ${detail}`),
+        detail,
+      )
+    }
+  } finally {
+    rmSync(tarPath, { force: true })
+  }
+}

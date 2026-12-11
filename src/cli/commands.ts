@@ -1,0 +1,219 @@
+import { buildGraph } from '../core/build/build.ts'
+import { statusReport } from '../core/build/status.ts'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import {
+  CACHE_DIR,
+  CONFIG_FILE,
+  initWorkspace,
+  loadWorkspace,
+  REGISTRY_DIR,
+} from '../core/workspace/config.ts'
+import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
+import { cell, type CliIo, errorPayload, errorText, shortCommit } from './render.ts'
+import { usageText } from './usage.ts'
+
+export const EXIT_OK = 0
+export const EXIT_FAILURE = 1
+export const EXIT_USAGE = 2
+
+const VALUE_FLAGS = [
+  'source',
+  'target',
+  'owner',
+  'substrate',
+  'runner',
+  'source-commit',
+  'target-commit',
+] as const
+
+function jsonRequested(argv: readonly string[]): boolean {
+  return argv.includes('--json')
+}
+
+function printError(error: AtlasError, io: CliIo, json: boolean): void {
+  io.stderr(json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
+}
+
+/**
+ * The command line: argv in, exit code and output out. Every command answers
+ * with text, or with JSON when --json is given; every error carries a code.
+ */
+export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
+  try {
+    const parsed = parseArgs(argv, { valueFlags: VALUE_FLAGS })
+    if (parsed.help) {
+      io.stdout(usageText())
+      return EXIT_OK
+    }
+    if (parsed.command === null) {
+      io.stderr(usageText())
+      return EXIT_USAGE
+    }
+    switch (parsed.command) {
+      case 'init':
+        return await initCommand(parsed, io)
+      case 'build':
+        return await buildCommand(parsed, io)
+      case 'status':
+        return await statusCommand(parsed, io)
+      default:
+        throw new UsageError(`Unknown command: ${parsed.command}`)
+    }
+  } catch (error) {
+    if (error instanceof UsageError) {
+      printError(
+        new AtlasError({
+          code: ATLAS_CODES.usage,
+          message: error.message,
+          fix: 'Run atlas --help for usage',
+        }),
+        io,
+        jsonRequested(argv),
+      )
+      return EXIT_USAGE
+    }
+    if (error instanceof AtlasError) {
+      printError(error, io, jsonRequested(argv))
+      return EXIT_FAILURE
+    }
+    throw error
+  }
+}
+
+async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, ['source', 'target', 'owner', 'substrate', 'runner'])
+  const substrate = stringFlag(parsed, 'substrate')
+  if (substrate !== undefined && substrate !== 'graphify' && substrate !== 'graphify-ts') {
+    throw new UsageError(`Unknown substrate adapter: ${substrate} (expected graphify or graphify-ts)`)
+  }
+  const { workspace, created } = await initWorkspace({
+    root: io.cwd,
+    source: stringFlag(parsed, 'source'),
+    target: stringFlag(parsed, 'target'),
+    owner: stringFlag(parsed, 'owner'),
+    substrate,
+    runner: stringFlag(parsed, 'runner'),
+    env: io.env,
+  })
+  if (parsed.json) {
+    io.stdout(
+      JSON.stringify(
+        {
+          workspace: workspace.root,
+          config: CONFIG_FILE,
+          registry: REGISTRY_DIR,
+          cache: CACHE_DIR,
+          created,
+          repositories: workspace.config.repositories,
+          adapters: workspace.config.adapters,
+          runner: workspace.config.runner,
+        },
+        null,
+        2,
+      ),
+    )
+  } else {
+    const lines = [
+      `workspace  ${workspace.root}`,
+      `config     ${CONFIG_FILE}${created ? '' : ' (kept the existing configuration)'}`,
+      `registry   ${REGISTRY_DIR}`,
+      `cache      ${CACHE_DIR} (ignored)`,
+    ]
+    for (const repository of workspace.config.repositories) {
+      lines.push(
+        `${cell(repository.role, 7)} ${cell(repository.name, 14)} -> ${repository.path} (${repository.github.owner}/${repository.github.name})`,
+      )
+    }
+    lines.push(`substrate  ${workspace.config.adapters.substrate}`)
+    lines.push(`runner     ${workspace.config.runner}`)
+    io.stdout(lines.join('\n'))
+  }
+  return EXIT_OK
+}
+
+async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, ['source-commit', 'target-commit'])
+  const workspace = loadWorkspace(io.cwd)
+  const summary = await buildGraph({
+    workspace,
+    sourceCommit: stringFlag(parsed, 'source-commit'),
+    targetCommit: stringFlag(parsed, 'target-commit'),
+    env: io.env,
+  })
+  if (parsed.json) {
+    io.stdout(
+      JSON.stringify(
+        {
+          buildId: summary.buildId,
+          builtAt: summary.metadata.builtAt,
+          substrate: summary.metadata.substrate,
+          substrateVersion: summary.metadata.substrateVersion,
+          repositories: summary.repositories,
+          nodes: summary.nodes,
+          edges: summary.edges,
+          byRepo: summary.byRepo,
+          replacedBuilds: summary.replacedBuilds,
+          durationMs: summary.durationMs,
+        },
+        null,
+        2,
+      ),
+    )
+  } else {
+    const counts = Object.entries(summary.byRepo)
+      .map(([name, count]) => `${name} ${count.nodes}/${count.edges}`)
+      .join(', ')
+    const lines = [
+      `build      ${summary.buildId.slice(0, 8)}  ${summary.metadata.substrate} ${summary.metadata.substrateVersion ?? 'unknown'}`,
+    ]
+    for (const repository of summary.repositories) {
+      lines.push(
+        `pinned     ${cell(repository.role, 7)} ${cell(repository.name, 14)} ${shortCommit(repository.commit)}`,
+      )
+    }
+    lines.push(
+      `graph      ${summary.nodes} nodes, ${summary.edges} edges${counts === '' ? '' : ` (${counts})`}`,
+    )
+    if (summary.replacedBuilds > 0) {
+      const plural = summary.replacedBuilds === 1 ? '' : 's'
+      lines.push(`replaced   ${summary.replacedBuilds} earlier build${plural} of the same pins`)
+    }
+    lines.push(`took       ${summary.durationMs} ms`)
+    io.stdout(lines.join('\n'))
+  }
+  return EXIT_OK
+}
+
+async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, [])
+  const workspace = loadWorkspace(io.cwd)
+  const report = await statusReport(workspace, { env: io.env })
+  if (parsed.json) {
+    io.stdout(JSON.stringify(report, null, 2))
+  } else {
+    const lines = [`workspace  ${report.workspace}`]
+    if (report.build === null) {
+      lines.push('build      none (run atlas build)')
+    } else {
+      lines.push(
+        `build      ${report.build.id.slice(0, 8)}  ${report.build.substrate} ${report.build.substrateVersion ?? 'unknown'}  ${report.build.builtAt}`,
+      )
+    }
+    for (const repository of report.repositories) {
+      lines.push(
+        `${cell(repository.role, 7)} ${cell(repository.name, 14)} ` +
+          `pinned ${cell(shortCommit(repository.pinnedCommit), 7)}  ` +
+          `head ${cell(shortCommit(repository.head), 7)}  ` +
+          `nodes ${cell(String(repository.nodes), 6)} edges ${cell(String(repository.edges), 6)} ` +
+          `${repository.stale ? 'stale' : 'fresh'}`,
+      )
+    }
+    const totalNodes = report.repositories.reduce((sum, repository) => sum + repository.nodes, 0)
+    const totalEdges = report.repositories.reduce((sum, repository) => sum + repository.edges, 0)
+    lines.push(
+      `graph      ${totalNodes} nodes, ${totalEdges} edges, ${report.stale ? 'stale' : 'fresh'}`,
+    )
+    io.stdout(lines.join('\n'))
+  }
+  return EXIT_OK
+}

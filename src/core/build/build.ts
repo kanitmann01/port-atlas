@@ -1,0 +1,301 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { BuildMetadata, SubstrateName } from '../../shared/contracts.ts'
+import { buildMetadataSchema } from '../../shared/contracts.ts'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { ExecutableNotFoundError } from '../exec/exec.ts'
+import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from '../git/git.ts'
+import type { BuildRecord, RepoCounts } from '../graph/store.ts'
+import { GraphStore } from '../graph/store.ts'
+import { SubstrateError } from '../substrate/adapter.ts'
+import { createSubstrateAdapter } from '../substrate/adapter.ts'
+import { mapRawGraph, parseRawGraph } from '../substrate/map.ts'
+import {
+  DB_FILE,
+  type RepositoryConfig,
+  type RepositoryRole,
+  repositoryByRole,
+  repositoryPath,
+  type Workspace,
+} from '../workspace/config.ts'
+
+export interface BuildOptions {
+  workspace: Workspace
+  /** Pin the source repository at this commit instead of HEAD. */
+  sourceCommit?: string | undefined
+  /** Pin the target repository at this commit instead of HEAD. */
+  targetCommit?: string | undefined
+  env?: NodeJS.ProcessEnv | undefined
+}
+
+export interface RepositoryBuildSummary {
+  name: string
+  role: RepositoryRole
+  commit: string
+  outcome: 'built'
+}
+
+export interface BuildSummary {
+  buildId: string
+  metadata: BuildMetadata
+  repositories: RepositoryBuildSummary[]
+  nodes: number
+  edges: number
+  byRepo: Record<string, RepoCounts>
+  /** Builds of the same pins that this build replaced. */
+  replacedBuilds: number
+  durationMs: number
+}
+
+interface Pin {
+  repository: RepositoryConfig
+  path: string
+  commit: string
+}
+
+/** Repository names the shared build metadata contract is keyed by. */
+const CONTRACT_REPOSITORIES = ['agent-desk', 'nexuus-bot'] as const
+
+/** The commit a repository was pinned at, from a build's metadata. */
+export function pinnedCommit(metadata: BuildMetadata, repositoryName: string): string | null {
+  const repos = metadata.repos as Record<string, { commit: string } | undefined>
+  return repos[repositoryName]?.commit ?? null
+}
+
+/** Plain sentence for an error's `preserved` line. */
+export function preservedBuildText(build: BuildRecord | null): string {
+  if (build === null) return 'nothing: there was no previous build'
+  const pins = Object.entries(build.metadata.repos)
+    .flatMap(([name, entry]) => (entry === undefined ? [] : [`${name}@${entry.commit.slice(0, 7)}`]))
+    .join(', ')
+  const detail = pins === '' ? '' : ` (${pins})`
+  return `the previous build ${build.id.slice(0, 8)}${detail} is still current`
+}
+
+function samePins(a: BuildMetadata, b: BuildMetadata): boolean {
+  const names = new Set([...Object.keys(a.repos), ...Object.keys(b.repos)])
+  for (const name of names) {
+    if (pinnedCommit(a, name) !== pinnedCommit(b, name)) return false
+  }
+  return names.size > 0
+}
+
+function substrateInstallHint(name: SubstrateName): string {
+  if (name === 'graphify') {
+    return 'Install it with "uv tool install graphifyy" (or "pipx install graphifyy"), or switch to the MIT alternative by setting adapters.substrate to graphify-ts in atlas.config.json'
+  }
+  return 'Install it with "npm install -g graphify-ts", or switch to the Python tool by setting adapters.substrate to graphify in atlas.config.json'
+}
+
+async function pinRepository(
+  workspace: Workspace,
+  repository: RepositoryConfig,
+  requested: string | undefined,
+  preserved: string,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<Pin> {
+  const path = repositoryPath(workspace, repository)
+  if (!existsSync(path)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.repoMissing,
+      message: `The ${repository.role} repository ${repository.name} is missing`,
+      why: `${path} does not exist`,
+      fix: `Restore the repository, or fix its path in ${workspace.configPath}`,
+      preserved,
+    })
+  }
+  if (!(await isGitRepository(path, { env }))) {
+    throw new AtlasError({
+      code: ATLAS_CODES.repoNotGit,
+      message: `${repository.name} is not a git repository`,
+      why: `${path} exists but git cannot read a repository there`,
+      fix: 'Point the workspace at a git checkout, or run atlas init again',
+      preserved,
+    })
+  }
+  const rev = requested ?? 'HEAD'
+  try {
+    return { repository, path, commit: await resolveCommit(path, rev, { env }) }
+  } catch (error) {
+    if (error instanceof GitError) {
+      throw new AtlasError({
+        code: ATLAS_CODES.commitUnknown,
+        message: `Unknown commit "${rev}" in ${repository.name}`,
+        why: error.stderr !== '' ? error.stderr : error.message,
+        fix: `Pass a commit that exists in ${repository.name}, or omit the commit flag to pin HEAD`,
+        preserved,
+      })
+    }
+    throw error
+  }
+}
+
+/**
+ * Build the knowledge graph: pin both repositories, export each pin with
+ * git archive, extract the exports with the substrate adapter, merge, map into
+ * the shared contracts and load the result through the graph store. Only a
+ * complete build becomes current; a failure leaves the previous one in place.
+ */
+export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
+  const started = Date.now()
+  const { workspace } = options
+  const source = repositoryByRole(workspace.config, 'source')
+  const target = repositoryByRole(workspace.config, 'target')
+  const adapter = createSubstrateAdapter(workspace.config.adapters.substrate, { env: options.env })
+  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
+  const preserved = preservedBuildText(store.currentBuild())
+
+  try {
+    const pins: Pin[] = []
+    for (const repository of [source, target]) {
+      const requested = repository.role === 'source' ? options.sourceCommit : options.targetCommit
+      pins.push(await pinRepository(workspace, repository, requested, preserved, options.env))
+    }
+
+    let version: string
+    try {
+      version = await adapter.version()
+    } catch (error) {
+      if (error instanceof ExecutableNotFoundError) {
+        throw new AtlasError({
+          code: ATLAS_CODES.substrateMissing,
+          message: `The substrate tool "${error.executable}" is not installed`,
+          why: `${error.executable} was not found on PATH (PATHEXT included)`,
+          fix: substrateInstallHint(adapter.name),
+          preserved,
+        })
+      }
+      throw error
+    }
+
+    const graphs: string[] = []
+    for (const pin of pins) {
+      const exportDir = join(workspace.cacheDir, 'exports', pin.repository.name, pin.commit)
+      const outDir = join(workspace.cacheDir, 'extract', pin.repository.name)
+      try {
+        await exportCommit(pin.path, pin.commit, exportDir, { env: options.env })
+      } catch (error) {
+        throw new AtlasError({
+          code: ATLAS_CODES.exportFailed,
+          message: `Exporting ${pin.repository.name} at ${pin.commit.slice(0, 7)} failed`,
+          why: error instanceof GitError || error instanceof ExportError ? error.message : String(error),
+          fix: 'Check that git can read the repository, then run atlas build again',
+          preserved,
+        })
+      }
+      try {
+        graphs.push(await adapter.extract({ exportDir, outDir }))
+      } catch (error) {
+        throw substrateFailure(adapter.name, error, preserved)
+      }
+    }
+
+    const mergedPath = join(workspace.cacheDir, 'merged.json')
+    let mergedFile: string
+    try {
+      mergedFile = await adapter.merge({ graphs, outPath: mergedPath })
+    } catch (error) {
+      throw substrateFailure(adapter.name, error, preserved)
+    }
+
+    const raw = parseRawGraph(JSON.parse(readFileSync(mergedFile, 'utf8')), mergedFile)
+    const mapped = mapRawGraph(raw, {
+      repos: workspace.config.repositories.map((repository) => repository.name),
+      extractor: adapter.name,
+    })
+    if (mapped.nodes.length === 0) {
+      throw new AtlasError({
+        code: ATLAS_CODES.graphInvalid,
+        message: 'The substrate produced no nodes',
+        why: `The merged graph at ${mergedFile} has no node tagged with a configured repository`,
+        fix: 'Check that the export contains code, then run atlas build again',
+        preserved,
+      })
+    }
+
+    // The shared build contract names the two repositories of this port.
+    for (const pin of pins) {
+      if (!(CONTRACT_REPOSITORIES as readonly string[]).includes(pin.repository.name)) {
+        throw new AtlasError({
+          code: ATLAS_CODES.configInvalid,
+          message: `Repository name "${pin.repository.name}" is not part of the build contract`,
+          why: `Build metadata is keyed by ${CONTRACT_REPOSITORIES.join(' and ')}`,
+          fix: 'Name the repository folders agent-desk and nexuus-bot, then run atlas init again',
+          preserved,
+        })
+      }
+    }
+
+    const metadata = buildMetadataSchema.parse({
+      builtAt: new Date().toISOString(),
+      substrate: adapter.name,
+      substrateVersion: version,
+      repos: Object.fromEntries(
+        pins.map((pin) => [
+          pin.repository.name,
+          { commit: pin.commit, exportedAt: new Date().toISOString(), outcome: 'built' },
+        ]),
+      ),
+    })
+    const build = store.createBuild(metadata)
+    try {
+      store.writeGraph(build.id, mapped.nodes, mapped.edges)
+      store.setCurrentBuild(build.id)
+    } catch (error) {
+      store.deleteBuild(build.id)
+      throw new AtlasError({
+        code: ATLAS_CODES.loadFailed,
+        message: 'Loading the graph into the database failed',
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Delete the cache folder and run atlas build again',
+        preserved,
+      })
+    }
+
+    let replacedBuilds = 0
+    for (const earlier of store.listBuilds()) {
+      if (earlier.id === build.id || !samePins(earlier.metadata, metadata)) continue
+      store.deleteBuild(earlier.id)
+      replacedBuilds += 1
+    }
+
+    const stats = store.stats()
+    return {
+      buildId: build.id,
+      metadata,
+      repositories: pins.map((pin) => ({
+        name: pin.repository.name,
+        role: pin.repository.role,
+        commit: pin.commit,
+        outcome: 'built',
+      })),
+      nodes: stats.nodes.total,
+      edges: stats.edges.total,
+      byRepo: store.countsByRepo(),
+      replacedBuilds,
+      durationMs: Date.now() - started,
+    }
+  } finally {
+    store.close()
+  }
+}
+
+function substrateFailure(tool: string, error: unknown, preserved: string): AtlasError {
+  if (error instanceof ExecutableNotFoundError) {
+    return new AtlasError({
+      code: ATLAS_CODES.substrateMissing,
+      message: `The substrate tool "${error.executable}" is not installed`,
+      why: `${error.executable} was not found on PATH (PATHEXT included)`,
+      fix: substrateInstallHint(tool === 'graphify' ? 'graphify' : 'graphify-ts'),
+      preserved,
+    })
+  }
+  const why = error instanceof SubstrateError ? error.stderr || error.message : String(error)
+  return new AtlasError({
+    code: ATLAS_CODES.substrateFailed,
+    message: `The substrate tool ${tool} failed`,
+    why,
+    fix: 'Check the tool works on the export, then run atlas build again',
+    preserved,
+  })
+}
