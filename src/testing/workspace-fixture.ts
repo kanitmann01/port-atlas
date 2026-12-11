@@ -14,6 +14,8 @@ const GIT_IDENTITY = {
 export interface SeamOptions {
   substrate?: 'graphify' | 'graphify-ts'
   withStub?: boolean
+  /** Put a stub `gh` on the PATH that answers with recorded pages. */
+  withGhStub?: boolean
   /** Put the workspace and the stub directory under paths containing spaces. */
   spacedPaths?: boolean
 }
@@ -148,14 +150,80 @@ if (command === '--version') {
 }
 `
 
-export function writeStub(stubDir: string, name: 'graphify' | 'graphify-ts'): void {
-  writeFileSync(join(stubDir, 'stub.js'), STUB_SOURCE)
+/**
+ * A stub `gh` that records its argv and answers with recorded pages. The test
+ * configures it through the environment: ATLAS_GH_FIRST_PAGE (a JSON file),
+ * ATLAS_GH_SECOND_PAGE and ATLAS_GH_THIRD_PAGE (pages 2 and 3 and later),
+ * ATLAS_GH_SINCE_PAGE (page 1 when the request carries `since`),
+ * ATLAS_GH_ETAG (the ETag header), ATLAS_GH_304 ('1' answers 304 to a
+ * conditional request, as real gh does with exit code 1), ATLAS_GH_FAIL
+ * ('auth' or 'page') and ATLAS_GH_FAIL_PAGE (fail on that page number).
+ */
+const GH_STUB_SOURCE = `#!/usr/bin/env node
+const { appendFileSync, readFileSync } = require('node:fs')
+
+const argv = process.argv.slice(2)
+const log = process.env.ATLAS_STUB_LOG
+if (log) appendFileSync(log, JSON.stringify({ argv, cwd: process.cwd() }) + '\\n')
+
+const endpoint = argv.find((arg) => arg.startsWith('repos/')) || ''
+const include = argv.includes('--include')
+const since = /[?&]since=/.test(endpoint)
+const conditional = argv.some((arg) => arg.startsWith('If-None-Match:'))
+const etag = process.env.ATLAS_GH_ETAG || null
+const pageMatch = /[?&]page=(\\d+)/.exec(endpoint)
+const page = pageMatch ? Number(pageMatch[1]) : 1
+
+const fail = process.env.ATLAS_GH_FAIL
+if (fail === 'auth') {
+  console.error('gh: HTTP 401: Bad credentials (https://api.github.com)')
+  process.exit(1)
+}
+if (fail === 'page' || process.env.ATLAS_GH_FAIL_PAGE === String(page)) {
+  console.error('gh: HTTP 500: Internal Server Error')
+  process.exit(1)
+}
+
+if (include) {
+  if (process.env.ATLAS_GH_304 === '1' && conditional) {
+    // Real gh prints the headers but treats 304 as an HTTP error: exit 1.
+    console.log('HTTP/2.0 304 Not Modified')
+    if (etag) console.log('Etag: ' + etag)
+    console.log('')
+    console.error('gh: HTTP 304')
+    process.exit(1)
+  }
+  console.log('HTTP/2.0 200 OK')
+  if (etag) console.log('Etag: ' + etag)
+  console.log('Content-Type: application/json; charset=utf-8')
+  console.log('')
+}
+
+const pageFile =
+  page === 1
+    ? since
+      ? process.env.ATLAS_GH_SINCE_PAGE || process.env.ATLAS_GH_FIRST_PAGE
+      : process.env.ATLAS_GH_FIRST_PAGE
+    : page === 2
+      ? process.env.ATLAS_GH_SECOND_PAGE
+      : process.env.ATLAS_GH_THIRD_PAGE
+if (!pageFile) {
+  console.error('gh stub: no fixture configured')
+  process.exit(1)
+}
+process.stdout.write(readFileSync(pageFile, 'utf8'))
+`
+
+export function writeStub(stubDir: string, name: 'graphify' | 'graphify-ts' | 'gh'): void {
+  const script = name === 'gh' ? 'gh-stub.js' : 'stub.js'
+  const source = name === 'gh' ? GH_STUB_SOURCE : STUB_SOURCE
+  writeFileSync(join(stubDir, script), source)
   if (process.platform === 'win32') {
     // A cmd shim, so the tests exercise PATHEXT resolution on Windows.
-    writeFileSync(join(stubDir, `${name}.cmd`), `@node "%~dp0stub.js" %*\r\n`)
+    writeFileSync(join(stubDir, `${name}.cmd`), `@node "%~dp0${script}" %*\r\n`)
   } else {
     const file = join(stubDir, name)
-    writeFileSync(file, '#!/bin/sh\nexec node "$(dirname "$0")/stub.js" "$@"\n')
+    writeFileSync(file, `#!/bin/sh\nexec node "$(dirname "$0")/${script}" "$@"\n`)
     chmodSync(file, 0o755)
   }
 }
@@ -183,6 +251,7 @@ export function createSeam(options: SeamOptions = {}): Seam {
     'src/route.ts': 'export function route(path: string): string {\n  return path\n}\n',
   })
   if (options.withStub !== false) writeStub(stubDir, options.substrate ?? 'graphify')
+  if (options.withGhStub === true) writeStub(stubDir, 'gh')
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...GIT_IDENTITY,
