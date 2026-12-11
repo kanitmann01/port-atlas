@@ -12,7 +12,9 @@ export type ButtonVariant =
 
 // Display, type size and padding live in the variants: a nav row inherits the
 // rail's text instead of the control's, and must stay a block-level flex box.
-const BASE = 'items-center min-w-6 transition-colors duration-[var(--dur)]'
+// A disabled button drops its variant's colour and weight for the muted surface.
+const BASE =
+  'items-center min-w-6 transition-colors duration-[var(--dur)] disabled:cursor-not-allowed disabled:border-rule-strong disabled:bg-surface-2 disabled:font-normal disabled:text-muted'
 const VARIANTS: Record<ButtonVariant, string> = {
   default:
     'inline-flex justify-center gap-1.5 min-h-8 px-3 rounded-control border border-rule-strong bg-surface-2 text-body-sm text-text hover:bg-surface-3 hover:border-muted',

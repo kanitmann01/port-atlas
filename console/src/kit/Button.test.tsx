@@ -82,6 +82,9 @@ describe('Button', () => {
     )
     const button = screen.getByRole('button', { name: 'Mine features' })
     expect(button).toBeDisabled()
+    // The disabled styles override the primary accent, as the shell's button always did.
+    expect(button.className).toContain('disabled:bg-surface-2')
+    expect(button.className).toContain('disabled:text-muted')
     fireEvent.click(button)
     expect(onClick).not.toHaveBeenCalled()
   })
