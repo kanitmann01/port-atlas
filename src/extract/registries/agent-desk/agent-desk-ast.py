@@ -41,12 +41,26 @@ def relative(path, root):
     return os.path.relpath(path, root).replace(os.sep, '/')
 
 
+def json_safe(value):
+    """Whether value survives a JSON round trip unchanged in kind."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(json_safe(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and json_safe(item) for key, item in value.items())
+    return False
+
+
 def literal(node, constants):
-    """(value, True) for a literal or a known module constant, else (None, False)."""
+    """(value, True) for a JSON-safe literal or a known module constant, else (None, False)."""
     try:
-        return ast.literal_eval(node), True
+        value = ast.literal_eval(node)
     except (ValueError, SyntaxError):
-        pass
+        value = None
+    else:
+        if json_safe(value):
+            return value, True
     if isinstance(node, ast.Name) and node.id in constants:
         return constants[node.id], True
     return None, False
@@ -223,9 +237,13 @@ def main(argv):
         try:
             facts = file_facts(path, root)
         except SyntaxError as error:
-            files.append({'path': name, 'error': str(error), 'line': error.lineno})
+            # error.msg, not str(error): the latter embeds the checkout path.
+            files.append({'path': name, 'error': error.msg, 'line': error.lineno})
             continue
-        except (OSError, ValueError) as error:
+        except OSError as error:
+            files.append({'path': name, 'error': error.strerror or type(error).__name__})
+            continue
+        except ValueError as error:
             files.append({'path': name, 'error': str(error)})
             continue
         if facts is not None:

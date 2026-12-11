@@ -106,6 +106,27 @@ describe('the agent-desk registry adapter', () => {
     expect(result.nodes.filter((node) => !nodeSchema.safeParse(node).success)).toEqual([])
   })
 
+  it('keeps the rest of the export when a registry value is not JSON', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/settings.py',
+      ['TOGGLES = {', '    "weird": {1, 2},', '    "fine": True,', '}', ''].join('\n'),
+    )
+    writeFile(exportDir, 'src/bad.py', 'x = 1\ndef broken(\n')
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(result.nodes.map((n) => [n.id, n.props])).toEqual([
+      ['agent-desk:Setting/fine', { key: 'fine', type: 'toggle', default: true }],
+      ['agent-desk:Setting/weird', { key: 'weird', type: 'toggle', expression: '{1, 2}' }],
+    ])
+    expect(result.issues).toHaveLength(1)
+    expect(result.issues[0]?.path).toBe('src/bad.py')
+    expect(result.issues[0]?.line).toBe(2)
+    expect(result.issues[0]?.message).not.toContain(exportDir)
+  })
+
   it('reads only the export, never a live repository beside it', async () => {
     const root = tempExport()
     const exportDir = join(root, 'export')
