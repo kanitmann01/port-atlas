@@ -50,4 +50,28 @@ describe('Chip', () => {
       'w-6',
     )
   })
+
+  it('interactive hover: the remove button carries the stylesheet hover classes', () => {
+    render(
+      <Chip onRemove={() => {}} removeLabel="Remove filter Kind: Symbol">
+        Kind: Symbol
+      </Chip>,
+    )
+    expect(screen.getByRole('button', { name: 'Remove filter Kind: Symbol' })).toHaveClass(
+      'hover:bg-surface-3',
+      'hover:text-text',
+    )
+  })
+
+  it('interactive focus-visible: the remove button takes focus and keeps the global ring', () => {
+    render(
+      <Chip onRemove={() => {}} removeLabel="Remove filter Kind: Symbol">
+        Kind: Symbol
+      </Chip>,
+    )
+    const remove = screen.getByRole('button', { name: 'Remove filter Kind: Symbol' })
+    remove.focus()
+    expect(document.activeElement).toBe(remove)
+    expect(remove.className).not.toContain('outline-none')
+  })
 })
