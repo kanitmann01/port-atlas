@@ -77,10 +77,7 @@ describe('target registry adapter on malformed input', () => {
         message: 'preload method desk.unknown maps to unknown channel key missingChannel',
       },
     ])
-    expect(output.nodes.map((node) => node.id)).toEqual([
-      'nexuus-bot:Capability/desk.known',
-      'nexuus-bot:IpcChannel/known:channel',
-    ])
+    expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/known:channel'])
   })
 
   it('records an issue for a call site using a method the preload does not expose', async () => {
@@ -95,7 +92,6 @@ describe('target registry adapter on malformed input', () => {
     ])
     expect(output.nodes.map((node) => node.id)).toEqual([
       'nexuus-bot:Action/call/desk.known@src/renderer/src/App.tsx:4',
-      'nexuus-bot:Capability/desk.known',
       'nexuus-bot:IpcChannel/known:channel',
     ])
   })

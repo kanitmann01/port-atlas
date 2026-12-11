@@ -1,19 +1,30 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
 import type { Relation } from '../../shared/vocab.ts'
-import { type ChannelFact, collect } from './facts.ts'
+import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts.ts'
 import type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
 
 export type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
 
-const EXTRACTOR = 'target-registry'
-const REGISTRY_KINDS = [
-  'IpcChannel',
-  'DbTable',
-  'Setting',
-  'Screen',
-  'Action',
-  'Capability',
-] as const
+/** The extractor's identity, ready for registration into the build. */
+export const name = 'target-registry'
+export const repo = 'nexuus-bot'
+export const kind = 'registry'
+
+const EXTRACTOR = name
+const REGISTRY_KINDS = ['IpcChannel', 'DbTable', 'Setting', 'Screen', 'Action'] as const
+
+interface Graph {
+  nodes: Map<string, Node>
+  edges: Map<string, Edge>
+}
+
+const nodeId = (nodeKind: string, key: string): string => `${repo}:${nodeKind}/${key}`
+
+function addEdge(graph: Graph, source: string, relation: Relation, target: string): void {
+  const id = `${source}|${relation}|${target}`
+  if (graph.edges.has(id)) return
+  graph.edges.set(id, { id, source, target, relation, props: {}, provenance: 'parsed' })
+}
 
 function countSummary(
   nodes: Node[],
@@ -21,8 +32,8 @@ function countSummary(
   issues: TargetRegistryIssue[],
 ): Record<string, number> {
   const summary: Record<string, number> = {}
-  for (const kind of REGISTRY_KINDS) {
-    summary[kind] = nodes.filter((node) => node.kind === kind).length
+  for (const registryKind of REGISTRY_KINDS) {
+    summary[registryKind] = nodes.filter((node) => node.kind === registryKind).length
   }
   summary.nodes = nodes.length
   summary.edges = edges.length
@@ -30,79 +41,99 @@ function countSummary(
   return summary
 }
 
-/**
- * Read nexuus-bot's registries from a pinned export and emit the graph facts
- * they declare. Every fact is `parsed` with a citation. One unreadable file
- * becomes an issue; it never aborts the rest of the export.
- */
-export async function run(input: TargetRegistryInput): Promise<TargetRegistryOutput> {
-  const issues: TargetRegistryIssue[] = []
-  const { facts } = collect(input.exportDir, issues)
-  const nodes = new Map<string, Node>()
-  const edges = new Map<string, Edge>()
-
-  const addEdge = (source: string, relation: Relation, target: string): void => {
-    const id = `${source}|${relation}|${target}`
-    if (edges.has(id)) return
-    edges.set(id, { id, source, target, relation, props: {}, provenance: 'parsed' })
-  }
-
-  const channelByKey = new Map<string, ChannelFact>()
+/** The first channel per IPC_CHANNELS key. */
+function indexChannels(facts: Facts): Map<string, ChannelFact> {
+  const byKey = new Map<string, ChannelFact>()
   for (const channel of facts.channels) {
-    if (channelByKey.has(channel.key)) continue
-    channelByKey.set(channel.key, channel)
-    const id = `nexuus-bot:IpcChannel/${channel.channel}`
-    if (nodes.has(id)) continue
-    nodes.set(id, {
-      id,
-      repo: 'nexuus-bot',
-      kind: 'IpcChannel',
-      label: channel.channel,
-      file: channel.file,
-      ...(channel.line === undefined ? {} : { line: channel.line }),
-      props: { key: channel.key, channel: channel.channel },
-      provenance: 'parsed',
-      extractor: EXTRACTOR,
-    })
+    if (!byKey.has(channel.key)) byKey.set(channel.key, channel)
   }
+  return byKey
+}
 
-  const apiName = facts.preloadApiNames[0] ?? 'desk'
-  const capabilityChannel = new Map<string, string>()
+/**
+ * The one API name the preload exposes. Zero or several names is an issue,
+ * never a guess; with no preload at all there is nothing to attribute.
+ */
+function resolveApiName(facts: Facts, issues: TargetRegistryIssue[]): string | null {
+  const names = [...new Set(facts.preloadApiNames.map((entry) => entry.name))]
+  if (names.length === 1) return names[0] ?? null
+  if (facts.preload.length === 0) return null
+  const where = facts.preloadApiNames[0] ?? facts.preload[0]
+  if (where === undefined) return null
+  issues.push({
+    path: where.file,
+    ...(where.line === undefined ? {} : { line: where.line }),
+    message:
+      names.length === 0
+        ? 'preload exposes no API name'
+        : `preload exposes more than one API name: ${names.join(', ')}`,
+  })
+  return null
+}
+
+/**
+ * Emit the IpcChannel nodes with their preload exposure, and return the
+ * channel each exposed method invokes.
+ */
+function emitChannels(
+  graph: Graph,
+  facts: Facts,
+  channelByKey: Map<string, ChannelFact>,
+  apiName: string | null,
+  issues: TargetRegistryIssue[],
+): Map<string, string> {
+  const preloadByChannelKey = new Map<string, PreloadFact>()
+  const channelByMethod = new Map<string, string>()
   for (const mapping of facts.preload) {
     const channel = channelByKey.get(mapping.channelKey)
     if (!channel) {
       issues.push({
         path: mapping.file,
         ...(mapping.line === undefined ? {} : { line: mapping.line }),
-        message: `preload method ${apiName}.${mapping.method} maps to unknown channel key ${mapping.channelKey}`,
+        message: `preload method ${apiName ?? 'desk'}.${mapping.method} maps to unknown channel key ${mapping.channelKey}`,
       })
       continue
     }
-    const id = `nexuus-bot:Capability/${apiName}.${mapping.method}`
-    if (!nodes.has(id)) {
-      nodes.set(id, {
-        id,
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: `${apiName}.${mapping.method}`,
-        file: mapping.file,
-        ...(mapping.line === undefined ? {} : { line: mapping.line }),
-        props: {
-          api: apiName,
-          method: mapping.method,
-          channel: channel.channel,
-          direction: mapping.direction,
-        },
-        provenance: 'parsed',
-        extractor: EXTRACTOR,
-      })
+    if (!preloadByChannelKey.has(mapping.channelKey)) {
+      preloadByChannelKey.set(mapping.channelKey, mapping)
     }
-    addEdge(id, 'invokes', `nexuus-bot:IpcChannel/${channel.channel}`)
-    if (!capabilityChannel.has(mapping.method)) {
-      capabilityChannel.set(mapping.method, channel.channel)
-    }
+    if (!channelByMethod.has(mapping.method)) channelByMethod.set(mapping.method, channel.channel)
   }
 
+  for (const channel of channelByKey.values()) {
+    const id = nodeId('IpcChannel', channel.channel)
+    if (graph.nodes.has(id)) continue
+    const preload = preloadByChannelKey.get(channel.key)
+    graph.nodes.set(id, {
+      id,
+      repo,
+      kind: 'IpcChannel',
+      label: channel.channel,
+      file: channel.file,
+      ...(channel.line === undefined ? {} : { line: channel.line }),
+      props: {
+        key: channel.key,
+        channel: channel.channel,
+        ...(preload === undefined
+          ? {}
+          : {
+              preload: {
+                ...(apiName === null ? {} : { api: apiName }),
+                method: preload.method,
+                direction: preload.direction,
+                file: preload.file,
+                ...(preload.line === undefined ? {} : { line: preload.line }),
+              },
+            }),
+      },
+      provenance: 'parsed',
+      extractor: EXTRACTOR,
+    })
+  }
+  return channelByMethod
+}
+
+function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
   const inEffectKeys = new Set(facts.settingsInEffect.map((entry) => entry.key))
   const definedSettings = new Set(facts.settings.map((setting) => setting.key))
   for (const entry of facts.settingsInEffect) {
@@ -114,11 +145,11 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
     })
   }
   for (const setting of facts.settings) {
-    const id = `nexuus-bot:Setting/${setting.key}`
-    if (nodes.has(id)) continue
-    nodes.set(id, {
+    const id = nodeId('Setting', setting.key)
+    if (graph.nodes.has(id)) continue
+    graph.nodes.set(id, {
       id,
-      repo: 'nexuus-bot',
+      repo,
       kind: 'Setting',
       label: setting.key,
       file: setting.file,
@@ -134,13 +165,15 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
       extractor: EXTRACTOR,
     })
   }
+}
 
+function emitScreens(graph: Graph, facts: Facts): void {
   for (const screen of facts.screens) {
-    const id = `nexuus-bot:Screen/${screen.key}`
-    if (nodes.has(id)) continue
-    nodes.set(id, {
+    const id = nodeId('Screen', screen.key)
+    if (graph.nodes.has(id)) continue
+    graph.nodes.set(id, {
       id,
-      repo: 'nexuus-bot',
+      repo,
       kind: 'Screen',
       label: screen.label,
       file: screen.file,
@@ -150,13 +183,15 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
       extractor: EXTRACTOR,
     })
   }
+}
 
+function emitTables(graph: Graph, facts: Facts): void {
   for (const table of facts.tables) {
-    const id = `nexuus-bot:DbTable/${table.name}`
-    if (nodes.has(id)) continue
-    nodes.set(id, {
+    const id = nodeId('DbTable', table.name)
+    if (graph.nodes.has(id)) continue
+    graph.nodes.set(id, {
       id,
-      repo: 'nexuus-bot',
+      repo,
       kind: 'DbTable',
       label: table.name,
       file: table.file,
@@ -166,7 +201,14 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
       extractor: EXTRACTOR,
     })
   }
+}
 
+function emitHandlers(
+  graph: Graph,
+  facts: Facts,
+  channelByKey: Map<string, ChannelFact>,
+  issues: TargetRegistryIssue[],
+): void {
   for (const handler of facts.handlers) {
     const channel = channelByKey.get(handler.channelKey)
     if (!channel) {
@@ -177,11 +219,11 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
       })
       continue
     }
-    const id = `nexuus-bot:Action/handler/${channel.channel}`
-    if (!nodes.has(id)) {
-      nodes.set(id, {
+    const id = nodeId('Action', `handler/${channel.channel}`)
+    if (!graph.nodes.has(id)) {
+      graph.nodes.set(id, {
         id,
-        repo: 'nexuus-bot',
+        repo,
         kind: 'Action',
         label: `${handler.method} ${channel.channel}`,
         file: handler.file,
@@ -191,9 +233,11 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
         extractor: EXTRACTOR,
       })
     }
-    addEdge(`nexuus-bot:IpcChannel/${channel.channel}`, 'handles', id)
+    addEdge(graph, nodeId('IpcChannel', channel.channel), 'handles', id)
   }
+}
 
+function emitViewPaths(graph: Graph, facts: Facts, channelByMethod: Map<string, string>): void {
   const componentFile = new Map<string, string>()
   for (const component of facts.components) {
     if (!componentFile.has(component.name)) componentFile.set(component.name, component.file)
@@ -203,11 +247,11 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
     const view = entry.view ?? lastScreen?.key
     if (view === undefined) continue
     if (!facts.screens.some((screen) => screen.key === view)) continue
-    const id = `nexuus-bot:Action/view/${view}`
-    if (!nodes.has(id)) {
-      nodes.set(id, {
+    const id = nodeId('Action', `view/${view}`)
+    if (!graph.nodes.has(id)) {
+      graph.nodes.set(id, {
         id,
-        repo: 'nexuus-bot',
+        repo,
         kind: 'Action',
         label: entry.predicate,
         file: entry.file,
@@ -217,22 +261,31 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
         extractor: EXTRACTOR,
       })
     }
-    addEdge(id, 'triggers', `nexuus-bot:Screen/${view}`)
+    addEdge(graph, id, 'triggers', nodeId('Screen', view))
     for (const element of entry.elements) {
       const file = componentFile.get(element)
       if (file === undefined) continue
       for (const call of facts.callSites) {
         if (call.file !== file) continue
-        const channel = capabilityChannel.get(call.method)
+        const channel = channelByMethod.get(call.method)
         if (channel === undefined) continue
-        addEdge(`nexuus-bot:Screen/${view}`, 'invokes', `nexuus-bot:IpcChannel/${channel}`)
+        addEdge(graph, nodeId('Screen', view), 'invokes', nodeId('IpcChannel', channel))
       }
     }
   }
+}
 
+function emitCallSites(
+  graph: Graph,
+  facts: Facts,
+  apiName: string | null,
+  channelByMethod: Map<string, string>,
+  issues: TargetRegistryIssue[],
+): void {
   for (const call of facts.callSites) {
-    const capabilityId = `nexuus-bot:Capability/${call.api}.${call.method}`
-    if (!nodes.has(capabilityId)) {
+    if (apiName === null || call.api !== apiName) continue
+    const channel = channelByMethod.get(call.method)
+    if (channel === undefined) {
       issues.push({
         path: call.file,
         line: call.line,
@@ -240,11 +293,11 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
       })
       continue
     }
-    const id = `nexuus-bot:Action/call/${call.api}.${call.method}@${call.file}:${call.line}`
-    if (!nodes.has(id)) {
-      nodes.set(id, {
+    const id = nodeId('Action', `call/${call.api}.${call.method}@${call.file}:${call.line}`)
+    if (!graph.nodes.has(id)) {
+      graph.nodes.set(id, {
         id,
-        repo: 'nexuus-bot',
+        repo,
         kind: 'Action',
         label: `${call.api}.${call.method}()`,
         file: call.file,
@@ -254,11 +307,35 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
         extractor: EXTRACTOR,
       })
     }
-    addEdge(id, 'invokes', capabilityId)
+    addEdge(graph, id, 'invokes', nodeId('IpcChannel', channel))
   }
+}
 
-  const nodeList = [...nodes.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  const edgeList = [...edges.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+/**
+ * Read nexuus-bot's registries from a pinned export and emit the graph facts
+ * they declare. Every fact is `parsed` with a citation. One unreadable file
+ * becomes an issue; it never aborts the rest of the export.
+ */
+export async function run(input: TargetRegistryInput): Promise<TargetRegistryOutput> {
+  const issues: TargetRegistryIssue[] = []
+  const { facts } = collect(input.exportDir, issues)
+  const graph: Graph = { nodes: new Map(), edges: new Map() }
+  const channelByKey = indexChannels(facts)
+  const apiName = resolveApiName(facts, issues)
+  const channelByMethod = emitChannels(graph, facts, channelByKey, apiName, issues)
+  emitSettings(graph, facts, issues)
+  emitScreens(graph, facts)
+  emitTables(graph, facts)
+  emitHandlers(graph, facts, channelByKey, issues)
+  emitViewPaths(graph, facts, channelByMethod)
+  emitCallSites(graph, facts, apiName, channelByMethod, issues)
+
+  const nodeList = [...graph.nodes.values()].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  )
+  const edgeList = [...graph.edges.values()].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  )
   return {
     nodes: nodeList,
     edges: edgeList,

@@ -1,4 +1,4 @@
-import { ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc-channels'
 
 const deskApi = {
@@ -6,4 +6,4 @@ const deskApi = {
   unknown: () => ipcRenderer.invoke(IPC_CHANNELS.missingChannel),
 }
 
-export { deskApi }
+contextBridge.exposeInMainWorld('desk', deskApi)

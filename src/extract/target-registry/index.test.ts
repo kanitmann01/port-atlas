@@ -43,55 +43,16 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 0,
       Action: 0,
-      Capability: 0,
       nodes: 2,
       edges: 0,
       issues: 0,
     })
   })
 
-  it('maps each preload API method to its channel as a Capability', async () => {
+  it('records the preload exposure on each channel', async () => {
     const output = await run({ exportDir: fixture('preload'), commit: COMMIT })
 
     expect(output.nodes).toEqual([
-      {
-        id: 'nexuus-bot:Capability/desk.getVersion',
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: 'desk.getVersion',
-        file: 'src/preload/index.ts',
-        line: 6,
-        props: {
-          api: 'desk',
-          method: 'getVersion',
-          channel: 'app:get-version',
-          direction: 'invoke',
-        },
-        provenance: 'parsed',
-        extractor: 'target-registry',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.listInbox',
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: 'desk.listInbox',
-        file: 'src/preload/index.ts',
-        line: 7,
-        props: { api: 'desk', method: 'listInbox', channel: 'inbox:list', direction: 'invoke' },
-        provenance: 'parsed',
-        extractor: 'target-registry',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.onAskEvent',
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: 'desk.onAskEvent',
-        file: 'src/preload/index.ts',
-        line: 13,
-        props: { api: 'desk', method: 'onAskEvent', channel: 'ask:event', direction: 'listen' },
-        provenance: 'parsed',
-        extractor: 'target-registry',
-      },
       {
         id: 'nexuus-bot:IpcChannel/app:get-version',
         repo: 'nexuus-bot',
@@ -99,7 +60,17 @@ describe('target registry adapter', () => {
         label: 'app:get-version',
         file: 'src/shared/ipc-channels.ts',
         line: 2,
-        props: { key: 'appGetVersion', channel: 'app:get-version' },
+        props: {
+          key: 'appGetVersion',
+          channel: 'app:get-version',
+          preload: {
+            api: 'desk',
+            method: 'getVersion',
+            direction: 'invoke',
+            file: 'src/preload/index.ts',
+            line: 6,
+          },
+        },
         provenance: 'parsed',
         extractor: 'target-registry',
       },
@@ -110,7 +81,17 @@ describe('target registry adapter', () => {
         label: 'ask:event',
         file: 'src/shared/ipc-channels.ts',
         line: 4,
-        props: { key: 'askEvent', channel: 'ask:event' },
+        props: {
+          key: 'askEvent',
+          channel: 'ask:event',
+          preload: {
+            api: 'desk',
+            method: 'onAskEvent',
+            direction: 'listen',
+            file: 'src/preload/index.ts',
+            line: 13,
+          },
+        },
         provenance: 'parsed',
         extractor: 'target-registry',
       },
@@ -121,37 +102,22 @@ describe('target registry adapter', () => {
         label: 'inbox:list',
         file: 'src/shared/ipc-channels.ts',
         line: 3,
-        props: { key: 'inboxList', channel: 'inbox:list' },
+        props: {
+          key: 'inboxList',
+          channel: 'inbox:list',
+          preload: {
+            api: 'desk',
+            method: 'listInbox',
+            direction: 'invoke',
+            file: 'src/preload/index.ts',
+            line: 7,
+          },
+        },
         provenance: 'parsed',
         extractor: 'target-registry',
       },
     ])
-    expect(output.edges).toEqual([
-      {
-        id: 'nexuus-bot:Capability/desk.getVersion|invokes|nexuus-bot:IpcChannel/app:get-version',
-        source: 'nexuus-bot:Capability/desk.getVersion',
-        target: 'nexuus-bot:IpcChannel/app:get-version',
-        relation: 'invokes',
-        props: {},
-        provenance: 'parsed',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.listInbox|invokes|nexuus-bot:IpcChannel/inbox:list',
-        source: 'nexuus-bot:Capability/desk.listInbox',
-        target: 'nexuus-bot:IpcChannel/inbox:list',
-        relation: 'invokes',
-        props: {},
-        provenance: 'parsed',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.onAskEvent|invokes|nexuus-bot:IpcChannel/ask:event',
-        source: 'nexuus-bot:Capability/desk.onAskEvent',
-        target: 'nexuus-bot:IpcChannel/ask:event',
-        relation: 'invokes',
-        props: {},
-        provenance: 'parsed',
-      },
-    ])
+    expect(output.edges).toEqual([])
     expect(output.issues).toEqual([])
     expect(output.summary).toEqual({
       IpcChannel: 3,
@@ -159,14 +125,13 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 0,
       Action: 0,
-      Capability: 3,
-      nodes: 6,
-      edges: 3,
+      nodes: 3,
+      edges: 0,
       issues: 0,
     })
   })
 
-  it('records each window.desk call site as an Action invoking its Capability', async () => {
+  it('records each window.desk call site as an Action invoking its channel', async () => {
     const output = await run({ exportDir: fixture('call-sites'), commit: COMMIT })
 
     expect(output.nodes).toEqual([
@@ -193,40 +158,23 @@ describe('target registry adapter', () => {
         extractor: 'target-registry',
       },
       {
-        id: 'nexuus-bot:Capability/desk.getVersion',
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: 'desk.getVersion',
-        file: 'src/preload/index.ts',
-        line: 5,
-        props: {
-          api: 'desk',
-          method: 'getVersion',
-          channel: 'app:get-version',
-          direction: 'invoke',
-        },
-        provenance: 'parsed',
-        extractor: 'target-registry',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.listInbox',
-        repo: 'nexuus-bot',
-        kind: 'Capability',
-        label: 'desk.listInbox',
-        file: 'src/preload/index.ts',
-        line: 6,
-        props: { api: 'desk', method: 'listInbox', channel: 'inbox:list', direction: 'invoke' },
-        provenance: 'parsed',
-        extractor: 'target-registry',
-      },
-      {
         id: 'nexuus-bot:IpcChannel/app:get-version',
         repo: 'nexuus-bot',
         kind: 'IpcChannel',
         label: 'app:get-version',
         file: 'src/shared/ipc-channels.ts',
         line: 2,
-        props: { key: 'appGetVersion', channel: 'app:get-version' },
+        props: {
+          key: 'appGetVersion',
+          channel: 'app:get-version',
+          preload: {
+            api: 'desk',
+            method: 'getVersion',
+            direction: 'invoke',
+            file: 'src/preload/index.ts',
+            line: 5,
+          },
+        },
         provenance: 'parsed',
         extractor: 'target-registry',
       },
@@ -237,39 +185,33 @@ describe('target registry adapter', () => {
         label: 'inbox:list',
         file: 'src/shared/ipc-channels.ts',
         line: 3,
-        props: { key: 'inboxList', channel: 'inbox:list' },
+        props: {
+          key: 'inboxList',
+          channel: 'inbox:list',
+          preload: {
+            api: 'desk',
+            method: 'listInbox',
+            direction: 'invoke',
+            file: 'src/preload/index.ts',
+            line: 6,
+          },
+        },
         provenance: 'parsed',
         extractor: 'target-registry',
       },
     ])
     expect(output.edges).toEqual([
       {
-        id: 'nexuus-bot:Action/call/desk.getVersion@src/renderer/src/App.tsx:6|invokes|nexuus-bot:Capability/desk.getVersion',
+        id: 'nexuus-bot:Action/call/desk.getVersion@src/renderer/src/App.tsx:6|invokes|nexuus-bot:IpcChannel/app:get-version',
         source: 'nexuus-bot:Action/call/desk.getVersion@src/renderer/src/App.tsx:6',
-        target: 'nexuus-bot:Capability/desk.getVersion',
-        relation: 'invokes',
-        props: {},
-        provenance: 'parsed',
-      },
-      {
-        id: 'nexuus-bot:Action/call/desk.listInbox@src/renderer/src/App.tsx:9|invokes|nexuus-bot:Capability/desk.listInbox',
-        source: 'nexuus-bot:Action/call/desk.listInbox@src/renderer/src/App.tsx:9',
-        target: 'nexuus-bot:Capability/desk.listInbox',
-        relation: 'invokes',
-        props: {},
-        provenance: 'parsed',
-      },
-      {
-        id: 'nexuus-bot:Capability/desk.getVersion|invokes|nexuus-bot:IpcChannel/app:get-version',
-        source: 'nexuus-bot:Capability/desk.getVersion',
         target: 'nexuus-bot:IpcChannel/app:get-version',
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
       },
       {
-        id: 'nexuus-bot:Capability/desk.listInbox|invokes|nexuus-bot:IpcChannel/inbox:list',
-        source: 'nexuus-bot:Capability/desk.listInbox',
+        id: 'nexuus-bot:Action/call/desk.listInbox@src/renderer/src/App.tsx:9|invokes|nexuus-bot:IpcChannel/inbox:list',
+        source: 'nexuus-bot:Action/call/desk.listInbox@src/renderer/src/App.tsx:9',
         target: 'nexuus-bot:IpcChannel/inbox:list',
         relation: 'invokes',
         props: {},
@@ -283,9 +225,8 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 0,
       Action: 2,
-      Capability: 2,
-      nodes: 6,
-      edges: 4,
+      nodes: 4,
+      edges: 2,
       issues: 0,
     })
   })
@@ -336,7 +277,6 @@ describe('target registry adapter', () => {
       Setting: 3,
       Screen: 0,
       Action: 0,
-      Capability: 0,
       nodes: 3,
       edges: 0,
       issues: 0,
@@ -389,7 +329,6 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 3,
       Action: 0,
-      Capability: 0,
       nodes: 3,
       edges: 0,
       issues: 0,
@@ -431,7 +370,6 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 0,
       Action: 0,
-      Capability: 0,
       nodes: 2,
       edges: 0,
       issues: 0,
@@ -532,7 +470,6 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 0,
       Action: 4,
-      Capability: 0,
       nodes: 8,
       edges: 4,
       issues: 0,
@@ -643,7 +580,6 @@ describe('target registry adapter', () => {
       Setting: 0,
       Screen: 3,
       Action: 3,
-      Capability: 0,
       nodes: 6,
       edges: 3,
       issues: 0,

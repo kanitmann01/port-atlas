@@ -27,7 +27,7 @@ export interface ChannelFact {
   line?: number
 }
 
-interface PreloadFact {
+export interface PreloadFact {
   method: string
   channelKey: string
   direction: 'invoke' | 'listen'
@@ -96,10 +96,16 @@ interface ComponentFact {
   file: string
 }
 
+interface ExposeFact {
+  name: string
+  file: string
+  line?: number
+}
+
 export interface Facts {
   channels: ChannelFact[]
   preload: PreloadFact[]
-  preloadApiNames: string[]
+  preloadApiNames: ExposeFact[]
   callSites: CallSiteFact[]
   settings: SettingFact[]
   settingsInEffect: InEffectFact[]
@@ -176,6 +182,19 @@ function channelKeyOf(node: unknown): string | null {
   if (member.property?.type !== 'Identifier' || typeof member.property.name !== 'string')
     return null
   return member.property.name
+}
+
+/** The method a callee names on `ipcMain`, or null for anything else. */
+function ipcMainMethod(callee: unknown): 'handle' | 'on' | null {
+  if (!isNode(callee) || callee.type !== 'MemberExpression') return null
+  const object = field(callee, 'object')
+  const property = field(callee, 'property')
+  if (!isNode(object) || object.type !== 'Identifier') return null
+  if (field(object, 'name') !== 'ipcMain' || !isNode(property) || property.type !== 'Identifier') {
+    return null
+  }
+  const method = field(property, 'name')
+  return method === 'handle' || method === 'on' ? method : null
 }
 
 /** The channel variable a `for (const channel of ...)` or `for (const [channel, ...] of ...)` binds. */
@@ -446,18 +465,11 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
               return
             const ipcMethod = callee.property.name
             if (ipcMethod !== 'invoke' && ipcMethod !== 'on') return
-            const first = args[0]
-            if (
-              first?.type !== 'MemberExpression' ||
-              first.object.type !== 'Identifier' ||
-              first.object.name !== 'IPC_CHANNELS' ||
-              first.property.type !== 'Identifier'
-            ) {
-              return
-            }
+            const channelKey = channelKeyOf(args[0])
+            if (channelKey === null) return
             facts.preload.push({
               method,
-              channelKey: first.property.name,
+              channelKey,
               direction: ipcMethod === 'invoke' ? 'invoke' : 'listen',
               file: source.path,
               ...(inner.node.loc ? { line: inner.node.loc.start.line } : {}),
@@ -487,18 +499,13 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
           })
           return
         }
-        if (
-          callee.type === 'MemberExpression' &&
-          callee.object.type === 'Identifier' &&
-          callee.object.name === 'ipcMain' &&
-          callee.property.type === 'Identifier' &&
-          (callee.property.name === 'handle' || callee.property.name === 'on')
-        ) {
+        const method = ipcMainMethod(callee)
+        if (method !== null) {
           const channelKey = channelKeyOf(args[0])
           if (channelKey !== null) {
             facts.handlers.push({
               channelKey,
-              method: callee.property.name === 'on' ? 'on' : 'handle',
+              method,
               file: source.path,
               ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
             })
@@ -508,7 +515,13 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
         if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier') return
         if (callee.property.name === 'exposeInMainWorld') {
           const first = args[0]
-          if (first?.type === 'StringLiteral') facts.preloadApiNames.push(first.value)
+          if (first?.type === 'StringLiteral') {
+            facts.preloadApiNames.push({
+              name: first.value,
+              file: source.path,
+              ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
+            })
+          }
           return
         }
         if (
@@ -536,10 +549,8 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
         path.get('body').traverse({
           CallExpression(inner) {
             const { callee, arguments: args } = inner.node
-            if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return
-            if (callee.object.name !== 'ipcMain' || callee.property.type !== 'Identifier') return
-            const method = callee.property.name
-            if (method !== 'handle' && method !== 'on') return
+            const method = ipcMainMethod(callee)
+            if (method === null) return
             const first = args[0]
             if (first?.type !== 'Identifier' || first.name !== channelVar) return
             for (const channelKey of keys) {
