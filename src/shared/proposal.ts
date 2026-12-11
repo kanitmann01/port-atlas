@@ -1,0 +1,149 @@
+import { z } from 'zod'
+import { paritySchema } from './contracts.ts'
+
+/**
+ * The kinds of proposal a run can produce, in the order Review counts them.
+ * The ontology is approved once; every other kind is decided per proposal.
+ */
+export const PROPOSAL_KINDS = ['ontology', 'feature', 'ports_to', 'tracked_by', 'flow'] as const
+export const proposalKindSchema = z.enum(PROPOSAL_KINDS)
+export type ProposalKind = z.infer<typeof proposalKindSchema>
+
+/** What the owner decided. A proposal stays pending until Review records one. */
+export const PROPOSAL_DECISIONS = [
+  'pending',
+  'accepted',
+  'rejected',
+  'duplicate',
+  'snoozed',
+] as const
+export const proposalDecisionSchema = z.enum(PROPOSAL_DECISIONS)
+export type ProposalDecision = z.infer<typeof proposalDecisionSchema>
+
+/** A decision that ends a proposal; it never returns to the queue. */
+export type RecordedDecisionKind = Exclude<ProposalDecision, 'pending'>
+
+export const DECISION_EVENT_KINDS: Record<RecordedDecisionKind, string> = {
+  accepted: 'review.accepted',
+  rejected: 'review.rejected',
+  duplicate: 'review.duplicate',
+  snoozed: 'review.snoozed',
+}
+
+/** An edit of a proposal before it is decided. */
+export const EDIT_EVENT_KIND = 'review.edited'
+
+/** A decided proposal never returns to the queue. */
+export function isDecided(decision: ProposalDecision): boolean {
+  return decision !== 'pending'
+}
+
+/** A proposal's stable key across runs: `<run id>/<P-nnn>`. */
+export function proposalKey(runId: string, id: string): string {
+  return `${runId}/${id}`
+}
+
+/** Split a key back into its run and proposal id, or null when it is malformed. */
+export function parseProposalKey(key: string): { runId: string; id: string } | null {
+  const slash = key.lastIndexOf('/')
+  if (slash <= 0 || slash === key.length - 1) return null
+  return { runId: key.slice(0, slash), id: key.slice(slash + 1) }
+}
+
+/** A type the swarm proposes for the ontology: a kind with its definition. */
+export const ontologyTermSchema = z.strictObject({
+  name: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'Type names are identifiers such as Screen or IpcChannel'),
+  definition: z.string().min(1),
+  /** Where in the slice the proposal saw it (relative paths or node ids). */
+  evidence: z.array(z.string().min(1)).optional(),
+})
+export type OntologyTerm = z.infer<typeof ontologyTermSchema>
+
+/** A relation the swarm proposes: a snake_case name with its definition and ends. */
+export const ontologyRelationSchema = z.strictObject({
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]*$/, 'Relation names are snake_case such as renders or ports_to'),
+  definition: z.string().min(1),
+  from: z.array(z.string().min(1)).optional(),
+  to: z.array(z.string().min(1)).optional(),
+  evidence: z.array(z.string().min(1)).optional(),
+})
+export type OntologyRelation = z.infer<typeof ontologyRelationSchema>
+
+/** One name dropped by the merge, and the first spelling that was kept. */
+export const mergeNoteSchema = z.strictObject({
+  kind: z.enum(['type', 'relation']),
+  kept: z.string().min(1),
+  dropped: z.string().min(1),
+})
+export type MergeNote = z.infer<typeof mergeNoteSchema>
+
+/** Fields every proposal carries, whatever its kind. */
+const proposalBaseFields = {
+  schemaVersion: z.literal(1),
+  id: z.string().regex(/^P-\d{3}$/),
+  runId: z.string().min(1),
+  /** The item this proposal is about, when it has one. */
+  item: z.string().min(1).optional(),
+  /** A display title; an ontology proposal falls back to its slice key. */
+  title: z.string().min(1).optional(),
+  /** Slice key, node ids and export-relative paths: never a repository path. */
+  sourceEvidence: z.array(z.string().min(1)),
+  targetEvidence: z.array(z.string().min(1)).optional(),
+  parity: paritySchema.optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  rationale: z.string(),
+  /** The source side: quoted excerpts from the slice. */
+  quotedExcerpts: z.array(z.string()),
+  /** The target side, when a kind has one. */
+  targetQuotedExcerpts: z.array(z.string()).optional(),
+  /** The owner's free-text note, edited in Review. */
+  note: z.string().optional(),
+  /** Set once the owner accepts: the proposal's fact is confirmed. */
+  provenance: z.enum(['proposed', 'confirmed']).optional(),
+  decision: proposalDecisionSchema,
+  decidedAt: z.iso.datetime({ offset: true }).optional(),
+  decidedBy: z.string().min(1).optional(),
+  /** For a duplicate decision: the key of the proposal this one duplicates. */
+  duplicateOf: z.string().min(1).optional(),
+  createdAt: z.iso.datetime({ offset: true }),
+}
+
+/**
+ * The ontology proposal written by the swarm: the spec's Proposal with kind
+ * `ontology`, the proposed terms and the slice they came from.
+ */
+export const ontologyProposalSchema = z.strictObject({
+  ...proposalBaseFields,
+  kind: z.literal('ontology'),
+  /** The slice key this answer came from. */
+  slice: z.string().min(1),
+  types: z.array(ontologyTermSchema),
+  relations: z.array(ontologyRelationSchema),
+  /** What the merge dropped, when names collided case-insensitively. */
+  merged: z.array(mergeNoteSchema),
+})
+export type OntologyProposal = z.infer<typeof ontologyProposalSchema>
+
+/** The other proposal kinds: their content is opaque to the review queue. */
+export const OTHER_PROPOSAL_KINDS = ['feature', 'ports_to', 'tracked_by', 'flow'] as const
+
+export const genericProposalSchema = z.strictObject({
+  ...proposalBaseFields,
+  kind: z.enum(OTHER_PROPOSAL_KINDS),
+  title: z.string().min(1),
+  targetEvidence: z.array(z.string().min(1)),
+  /** The proposed content, in the kind's own shape. */
+  content: z.json(),
+})
+export type GenericProposal = z.infer<typeof genericProposalSchema>
+
+/** Any proposal in the cache, whatever produced it. */
+export const proposalRecordSchema = z.discriminatedUnion('kind', [
+  ontologyProposalSchema,
+  genericProposalSchema,
+])
+export type ProposalRecord = z.infer<typeof proposalRecordSchema>

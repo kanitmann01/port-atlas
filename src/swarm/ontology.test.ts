@@ -74,6 +74,29 @@ describe('the ontology task', () => {
     ])
   })
 
+  it('carries the review decision, who decided and the owner note', () => {
+    const pending = buildOntologyProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: { key: 'ontology:agent-desk:Area/(root)', title: '(root)', nodeIds: [], files: [] },
+      answer: { types: [{ name: 'Screen', definition: 'A product surface' }], relations: [] },
+      createdAt: '2026-12-11T10:00:00.000Z',
+    })
+    expect(pending.decision).toBe('pending')
+    const decided = ontologyProposalSchema.parse({
+      ...pending,
+      decision: 'accepted',
+      decidedAt: '2026-12-11T12:00:00.000Z',
+      decidedBy: 'owner',
+      note: 'Narrowed to the GUI windows',
+      provenance: 'confirmed',
+    })
+    expect(decided.decision).toBe('accepted')
+    expect(decided.decidedBy).toBe('owner')
+    expect(decided.note).toBe('Narrowed to the GUI windows')
+    expect(ontologyProposalSchema.safeParse({ ...pending, decision: 'maybe' }).success).toBe(false)
+  })
+
   it('turns a validated answer into a pending proposal with provenance', () => {
     const proposal = buildOntologyProposal({
       id: 'P-001',
