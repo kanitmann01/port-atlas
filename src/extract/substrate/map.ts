@@ -126,6 +126,22 @@ function provenanceOf(confidence: unknown): Provenance {
 }
 
 /**
+ * Provenance for a record imported from the substrate's richer pass. The AST
+ * pass stamps `_origin: "ast"` on what it reads from code; anything without
+ * that marker (model-written summaries, concepts, cluster material) is a
+ * proposal, and an edge the tool marks INFERRED or AMBIGUOUS is too. When a
+ * record cannot be shown to be a code fact, it is proposed.
+ */
+export function importProvenance(
+  record: Record<string, unknown>,
+  recordType: 'node' | 'edge',
+): Provenance {
+  if (record._origin !== 'ast') return 'proposed'
+  if (recordType === 'edge' && provenanceOf(record.confidence) === 'proposed') return 'proposed'
+  return 'parsed'
+}
+
+/**
  * Map a merged substrate graph into the shared contracts. Every node id is
  * `<repo>:<Kind>/<key>`: a File's key is its path relative to the export root
  * with runs of whitespace replaced by underscores (the grammar allows no
