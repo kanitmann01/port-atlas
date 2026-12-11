@@ -82,4 +82,18 @@ describe('runner detection', () => {
       expect((error as AtlasError).code).toBe(ATLAS_CODES.runnerMissing)
     }
   })
+
+  it('fails a preferred runner with no adapter instead of falling through to detection', () => {
+    try {
+      selectRunner({ preferred: 'hermes', env: stubPath(['hermes', 'opencode']) })
+      throw new Error('expected a coded error')
+    } catch (error) {
+      expect(error).toBeInstanceOf(AtlasError)
+      const atlas = error as AtlasError
+      expect(atlas.code).toBe(ATLAS_CODES.runnerNoAdapter)
+      expect(atlas.message).toContain('preferred runner hermes')
+      expect(atlas.fix).toContain('--runner opencode')
+      expect(atlas.fix).toContain('atlas.config.json')
+    }
+  })
 })
