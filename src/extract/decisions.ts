@@ -1,0 +1,742 @@
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Edge, Node } from '../shared/contracts.ts'
+import { nodeIdSchema } from '../shared/ids.ts'
+
+/** What the decisions parser reads: exports only, plus read-only git plumbing. */
+export interface DecisionsInput {
+  /** Root of the target repository export (nexuus-bot). */
+  exportDir: string
+  /** The pinned target commit the export was made from. */
+  commit: string
+  /** Root of the source repository export (agent-desk); resolves citations. */
+  sourceExportDir?: string
+  /** Live target repository, read only through git plumbing for commit ids. */
+  repoDir?: string
+}
+
+/** One input the parser could not use, with the file (and line) it came from. */
+export interface DecisionsIssue {
+  path: string
+  line?: number
+  message: string
+}
+
+/** Parsed facts for the build, in the shape every extractor returns. */
+export interface DecisionsResult {
+  nodes: Node[]
+  edges: Edge[]
+  issues: DecisionsIssue[]
+  summary: Record<string, number>
+}
+
+/** `extractor` recorded on every node this module emits. */
+export const DECISIONS_EXTRACTOR = 'decisions'
+
+const DECISIONS_DOC = 'docs/engagement/decisions.md'
+const EXCEPTIONS_DOC = 'docs/engagement/face-port-exceptions.md'
+
+interface DecisionsSummary extends Record<string, number> {
+  decisionsLogNodes: number
+  exceptionTableNodes: number
+  docNodes: number
+  documentedInEdges: number
+  provenanceEdges: number
+  commitEdges: number
+  exceptionEdges: number
+  missingCitations: number
+  ambiguousCitations: number
+  uncheckedCitations: number
+  resolvedCommits: number
+  unresolvedCommits: number
+  missingCommitFiles: number
+  unresolvedExceptionItems: number
+  issues: number
+}
+
+function emptySummary(): DecisionsSummary {
+  return {
+    decisionsLogNodes: 0,
+    exceptionTableNodes: 0,
+    docNodes: 0,
+    documentedInEdges: 0,
+    provenanceEdges: 0,
+    commitEdges: 0,
+    exceptionEdges: 0,
+    missingCitations: 0,
+    ambiguousCitations: 0,
+    uncheckedCitations: 0,
+    resolvedCommits: 0,
+    unresolvedCommits: 0,
+    missingCommitFiles: 0,
+    unresolvedExceptionItems: 0,
+    issues: 0,
+  }
+}
+
+/**
+ * Parse the port's written decisions (the decisions log, the exception table)
+ * and the provenance comments in target files into graph nodes and edges.
+ *
+ * File content is read only from the export directories. Commit ids are read
+ * only through read-only git plumbing on `repoDir`. One bad input becomes an
+ * issue; it never throws.
+ */
+export function extractDecisions(input: DecisionsInput): DecisionsResult {
+  const issues: DecisionsIssue[] = []
+  const nodes: Node[] = []
+  const edges: Edge[] = []
+  const summary = emptySummary()
+  const targetTree = listTree(input.exportDir)
+  const sourceTree = input.sourceExportDir === undefined ? null : listTree(input.sourceExportDir)
+
+  const decisionsLog = readDocument(input.exportDir, DECISIONS_DOC, 'Decisions log', issues)
+  if (decisionsLog !== null) {
+    const logNodes = decisionLogNodes(decisionsLog, input.commit, issues)
+    nodes.push(docNode(DECISIONS_DOC, 'Decisions log', 'decisions_log'), ...logNodes)
+    edges.push(...documentedInEdges(logNodes, DECISIONS_DOC))
+    summary.docNodes += 1
+    summary.decisionsLogNodes = logNodes.length
+    summary.documentedInEdges += logNodes.length
+    const commits = commitEdges(logNodes, input.repoDir, targetTree.files, issues, summary)
+    edges.push(...commits)
+    summary.commitEdges = commits.length
+  }
+  const exceptions = readDocument(input.exportDir, EXCEPTIONS_DOC, 'Exception table', issues)
+  if (exceptions !== null) {
+    const entries = exceptionTableEntries(exceptions, input.commit, issues)
+    const exceptionNodes = entries.map((entry) => entry.node)
+    nodes.push(
+      docNode(EXCEPTIONS_DOC, 'Face port exceptions', 'exception_table'),
+      ...exceptionNodes,
+    )
+    edges.push(...documentedInEdges(exceptionNodes, EXCEPTIONS_DOC))
+    summary.docNodes += 1
+    summary.exceptionTableNodes = exceptionNodes.length
+    summary.documentedInEdges += exceptionNodes.length
+    const exempted = exceptionCodeEdges(entries, sourceTree, targetTree, issues, summary)
+    edges.push(...exempted)
+    summary.exceptionEdges = exempted.length
+  }
+
+  const provenance = provenanceEdges(input.exportDir, sourceTree, issues, summary)
+  edges.push(...provenance)
+  summary.provenanceEdges = provenance.length
+
+  const uniqueNodes = dedupeById(nodes)
+  const uniqueEdges = dedupeById(edges)
+  uniqueNodes.sort(byId)
+  uniqueEdges.sort(byId)
+  summary.issues = issues.length
+  return { nodes: uniqueNodes, edges: uniqueEdges, issues, summary }
+}
+
+function byId(left: { id: string }, right: { id: string }): number {
+  if (left.id < right.id) return -1
+  return left.id > right.id ? 1 : 0
+}
+
+/** Edge ids are unique in a build, so a repeated fact keeps its first record. */
+function dedupeById<T extends { id: string }>(items: readonly T[]): T[] {
+  const byId = new Map<string, T>()
+  for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item)
+  return [...byId.values()]
+}
+
+function docNode(path: string, label: string, role: string): Node {
+  return {
+    id: `nexuus-bot:Doc/${path}`,
+    repo: 'nexuus-bot',
+    kind: 'Doc',
+    label,
+    file: path,
+    line: 1,
+    props: { role },
+    provenance: 'parsed',
+    extractor: DECISIONS_EXTRACTOR,
+  }
+}
+
+/** `documented_in` from each decision to the document that records it. */
+function documentedInEdges(decisions: readonly Node[], docPath: string): Edge[] {
+  const docId = `nexuus-bot:Doc/${docPath}`
+  return decisions.map((decision) => ({
+    id: `documented_in|${decision.id}|${docId}`,
+    source: decision.id,
+    target: docId,
+    relation: 'documented_in',
+    props: { citation: `${docPath}:${decision.line ?? 1}` },
+    provenance: 'parsed',
+  }))
+}
+
+/**
+ * Read-only git plumbing. The repository is only ever read: no command here
+ * writes, checks out or scans the working tree. Returns null on any failure
+ * (an unknown commit, a shallow clone, no git), which the caller counts.
+ */
+function gitOutput(repoDir: string, args: readonly string[]): string | null {
+  try {
+    return execFileSync('git', ['-C', repoDir, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 64 * 1024 * 1024,
+    })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * `decided_by` from each file a decision's cited commits touched to that
+ * decision. Commit ids are resolved and expanded through git plumbing; a file
+ * the commit touched but the export no longer has is an issue, never an edge.
+ */
+function commitEdges(
+  decisions: readonly Node[],
+  repoDir: string | undefined,
+  exportFiles: readonly string[],
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): Edge[] {
+  if (repoDir === undefined) return []
+  const known = new Set(exportFiles)
+  const perFile = new Map<string, { decision: Node; commits: string[] }>()
+  for (const decision of decisions) {
+    const refs = decision.props.commits
+    if (!Array.isArray(refs)) continue
+    for (const ref of refs) {
+      if (typeof ref !== 'string') continue
+      const resolved = gitOutput(repoDir, ['rev-parse', '--verify', `${ref}^{commit}`])
+      if (resolved === null) {
+        summary.unresolvedCommits += 1
+        continue
+      }
+      const sha = resolved.trim()
+      summary.resolvedCommits += 1
+      // `-m --first-parent` makes a merge show the change it brought in
+      // instead of the empty diff diff-tree prints for merges by default.
+      const listing = gitOutput(repoDir, [
+        'diff-tree',
+        '--no-commit-id',
+        '--name-only',
+        '-r',
+        '--root',
+        '-m',
+        '--first-parent',
+        '-z',
+        sha,
+      ])
+      if (listing === null) continue
+      for (const path of listing.split('\0').filter(Boolean)) {
+        if (!known.has(path)) {
+          issues.push({
+            path: DECISIONS_DOC,
+            line: decision.line ?? 1,
+            message: `Commit ${sha} touches ${path}, which is not in the export`,
+          })
+          summary.missingCommitFiles += 1
+          continue
+        }
+        const key = `${path}\u0000${decision.id}`
+        const entry = perFile.get(key)
+        if (entry === undefined) perFile.set(key, { decision, commits: [sha] })
+        else if (!entry.commits.includes(sha)) entry.commits.push(sha)
+      }
+    }
+  }
+  return [...perFile.entries()].map(([key, { decision, commits }]) => {
+    const file = key.split('\u0000')[0] ?? ''
+    return {
+      id: `decided_by|nexuus-bot:File/${file}|${decision.id}`,
+      source: `nexuus-bot:File/${file}`,
+      target: decision.id,
+      relation: 'decided_by',
+      props: { citation: `${DECISIONS_DOC}:${decision.line ?? 1}`, commits },
+      provenance: 'parsed',
+    }
+  })
+}
+
+interface TableRow {
+  cells: string[]
+  line: number
+}
+
+/** Data rows of every markdown table in the text, with 1-based line numbers. */
+function parseTableRows(text: string): TableRow[] {
+  const rows: TableRow[] = []
+  const lines = text.split(/\r?\n/)
+  let inTable = false
+  for (let index = 0; index < lines.length; index += 1) {
+    const trimmed = (lines[index] ?? '').trim()
+    if (!trimmed.startsWith('|')) {
+      inTable = false
+      continue
+    }
+    const cells = trimmed
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim())
+    if (!inTable) {
+      inTable = true
+      continue
+    }
+    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue
+    rows.push({ cells, line: index + 1 })
+  }
+  return rows
+}
+
+interface ExceptionEntry {
+  node: Node
+  row: TableRow
+}
+
+function exceptionTableEntries(
+  text: string,
+  pinnedCommit: string,
+  issues: DecisionsIssue[],
+): ExceptionEntry[] {
+  const entries: ExceptionEntry[] = []
+  let rowNumber = 0
+  for (const row of parseTableRows(text)) {
+    rowNumber += 1
+    if (row.cells.length !== 4) {
+      issues.push({
+        path: EXCEPTIONS_DOC,
+        line: row.line,
+        message: `Exception row has ${row.cells.length} cells; expected 4`,
+      })
+      continue
+    }
+    const [item = '', where = '', decision = '', reason = ''] = row.cells
+    entries.push({
+      row,
+      node: {
+        id: `shared:Decision/EX-${rowNumber}`,
+        repo: 'shared',
+        kind: 'Decision',
+        label: `EX-${rowNumber}`,
+        file: EXCEPTIONS_DOC,
+        line: row.line,
+        props: {
+          source: 'exception_table',
+          row: rowNumber,
+          item,
+          where,
+          decision,
+          reason,
+          pinnedCommit,
+        },
+        provenance: 'parsed',
+        extractor: DECISIONS_EXTRACTOR,
+      },
+    })
+  }
+  return entries
+}
+
+/** A location in an exception row: `shell.css:110-112` is line 110 onward of shell.css. */
+function normalizeLocation(token: string): string {
+  return token
+    .replace(/^`+/, '')
+    .replace(/`+$/, '')
+    .replace(/:\d+[-.\d]*$/, '')
+    .replace(/\/+$/, '')
+}
+
+function isPathLike(token: string): boolean {
+  return token.includes('/') || /\.[A-Za-z0-9]+$/.test(token)
+}
+
+function resolveInRoots(token: string, roots: readonly ExportTree[]): Resolution {
+  for (const root of roots) {
+    const resolution = resolveCitation(token, root)
+    if (resolution.kind !== 'missing') return resolution
+  }
+  return { kind: 'missing' }
+}
+
+/**
+ * `decided_by` from the source files an exception row names to its Decision.
+ * The location column is free text, so only path-like fragments are resolved;
+ * `source`/`target` before a fragment picks that export, otherwise the source
+ * export is tried first.
+ */
+function exceptionCodeEdges(
+  entries: readonly ExceptionEntry[],
+  sourceTree: ExportTree | null,
+  targetTree: ExportTree,
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): Edge[] {
+  const edges: Edge[] = []
+  for (const { node, row } of entries) {
+    const where = String(node.props.where ?? '')
+    const parts = where.split(/[\s,]+/).filter(Boolean)
+    for (let index = 0; index < parts.length; index += 1) {
+      const raw = parts[index] ?? ''
+      const token = normalizeLocation(raw)
+      if (!isPathLike(token) || /[{}]/.test(token)) continue
+      const previous = parts[index - 1]
+      const roots = rootsFor(previous, sourceTree, targetTree)
+      const resolution = resolveInRoots(token, roots)
+      if (resolution.kind !== 'resolved') {
+        const detail =
+          resolution.kind === 'ambiguous'
+            ? `is ambiguous (${resolution.count} matches)`
+            : 'is not in either export'
+        issues.push({
+          path: EXCEPTIONS_DOC,
+          line: row.line,
+          message: `Exception location ${token} ${detail}`,
+        })
+        summary.unresolvedExceptionItems += 1
+        continue
+      }
+      for (const file of resolution.files) {
+        const repo =
+          roots.find((root) => root.files.includes(file)) === sourceTree
+            ? 'agent-desk'
+            : 'nexuus-bot'
+        edges.push({
+          id: `decided_by|${repo}:File/${file}|${node.id}`,
+          source: `${repo}:File/${file}`,
+          target: node.id,
+          relation: 'decided_by',
+          props: { citation: `${EXCEPTIONS_DOC}:${row.line}`, token },
+          provenance: 'parsed',
+        })
+      }
+    }
+  }
+  return edges
+}
+
+function rootsFor(
+  previous: string | undefined,
+  sourceTree: ExportTree | null,
+  targetTree: ExportTree,
+): ExportTree[] {
+  if (previous === 'target') return [targetTree]
+  if (previous === 'source') return sourceTree === null ? [] : [sourceTree]
+  return sourceTree === null ? [targetTree] : [sourceTree, targetTree]
+}
+
+interface ExportTree {
+  files: string[]
+  dirs: string[]
+}
+
+/** Every file and directory under root, as posix-relative paths, sorted. */
+function listTree(root: string): ExportTree {
+  const files: string[] = []
+  const dirs: string[] = []
+  const walk = (relative: string): void => {
+    const absolute = relative === '' ? root : join(root, ...relative.split('/'))
+    for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+      const child = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (entry.isDirectory()) {
+        dirs.push(child)
+        walk(child)
+      } else if (entry.isFile()) files.push(child)
+    }
+  }
+  try {
+    walk('')
+  } catch {
+    // A missing or unreadable root has no entries; the caller decides what
+    // that means (a missing export is reported where it is expected).
+  }
+  return { files: files.sort(), dirs: dirs.sort() }
+}
+
+const PORTED_FROM = /ported from/i
+const BACKTICKED = /`([^`]+)`/g
+
+interface Comment {
+  text: string
+  start: number
+}
+
+/**
+ * Comments in a TypeScript source, skipping string and template literals so
+ * `//` or a comment marker inside a string is not mistaken for a comment.
+ * A comment inside a template expression is not seen; missing one is safer
+ * than inventing one.
+ */
+function scanComments(source: string): Comment[] {
+  const comments: Comment[] = []
+  let index = 0
+  while (index < source.length) {
+    const char = source[index]
+    const next = source[index + 1]
+    if (char === '/' && next === '/') {
+      const end = source.indexOf('\n', index)
+      const stop = end === -1 ? source.length : end
+      comments.push({ text: source.slice(index, stop), start: index })
+      index = stop
+    } else if (char === '/' && next === '*') {
+      const end = source.indexOf('*/', index + 2)
+      const stop = end === -1 ? source.length : end + 2
+      comments.push({ text: source.slice(index, stop), start: index })
+      index = stop
+    } else if (char === '"' || char === "'" || char === '`') {
+      index = skipString(source, index)
+    } else {
+      index += 1
+    }
+  }
+  return comments
+}
+
+function skipString(source: string, start: number): number {
+  const quote = source[start]
+  let index = start + 1
+  while (index < source.length) {
+    const char = source[index]
+    if (char === '\\') {
+      index += 2
+      continue
+    }
+    if (char === quote) return index + 1
+    if (quote !== '`' && char === '\n') return index
+    index += 1
+  }
+  return index
+}
+
+function lineAt(text: string, index: number): number {
+  let line = 1
+  for (let cursor = 0; cursor < index && cursor < text.length; cursor += 1) {
+    if (text[cursor] === '\n') line += 1
+  }
+  return line
+}
+
+interface Citation {
+  file: string
+  line: number
+  token: string
+}
+
+/** Comments in target files that say they were ported, with each path they cite. */
+function provenanceCitations(exportDir: string): Citation[] {
+  const citations: Citation[] = []
+  for (const file of listTree(exportDir).files) {
+    if (!/\.tsx?$/.test(file)) continue
+    let text: string
+    try {
+      text = readFileSync(join(exportDir, ...file.split('/')), 'utf8')
+    } catch {
+      continue
+    }
+    for (const comment of scanComments(text)) {
+      if (!PORTED_FROM.test(comment.text)) continue
+      for (const token of comment.text.matchAll(BACKTICKED)) {
+        const value = token[1] ?? ''
+        if (!value.includes('/') && !/\.pyi?$/i.test(value)) continue
+        citations.push({
+          file,
+          line: lineAt(text, comment.start + (token.index ?? 0) + 1),
+          token: value,
+        })
+      }
+    }
+  }
+  return citations
+}
+
+type Resolution =
+  | { kind: 'resolved'; files: string[] }
+  | { kind: 'ambiguous'; count: number }
+  | { kind: 'missing' }
+
+/**
+ * The files a citation names: an exact path first, then a unique path suffix
+ * (comments cite package-relative paths such as `nexuusbot/plugins/render.py`).
+ * Several suffix matches are ambiguous and never guessed between.
+ */
+function resolveCitation(token: string, source: ExportTree): Resolution {
+  if (token.endsWith('*')) {
+    const prefix = token.slice(0, -1)
+    const matches = source.files.filter(
+      (file) => file.startsWith(prefix) || file.includes(`/${prefix}`),
+    )
+    return matches.length > 0 ? { kind: 'resolved', files: matches } : { kind: 'missing' }
+  }
+  if (source.files.includes(token)) return { kind: 'resolved', files: [token] }
+  const exactDir = source.dirs.find((dir) => dir === token)
+  if (exactDir !== undefined) return { kind: 'resolved', files: filesUnder(source, exactDir) }
+  const fileMatches = source.files.filter((file) => file.endsWith(`/${token}`))
+  if (fileMatches.length === 1) return { kind: 'resolved', files: fileMatches }
+  if (fileMatches.length > 1) return { kind: 'ambiguous', count: fileMatches.length }
+  const dirMatches = source.dirs.filter((dir) => dir.endsWith(`/${token}`))
+  if (dirMatches.length === 1) {
+    return { kind: 'resolved', files: filesUnder(source, dirMatches[0] ?? '') }
+  }
+  if (dirMatches.length > 1) return { kind: 'ambiguous', count: dirMatches.length }
+  return { kind: 'missing' }
+}
+
+function filesUnder(source: ExportTree, dir: string): string[] {
+  return source.files.filter((file) => file.startsWith(`${dir}/`))
+}
+
+function provenanceEdges(
+  exportDir: string,
+  sourceTree: ExportTree | null,
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): Edge[] {
+  const citations = provenanceCitations(exportDir)
+  if (sourceTree === null) {
+    for (const citation of citations) {
+      issues.push({
+        path: citation.file,
+        line: citation.line,
+        message: `Cannot check citation target without a source export: ${citation.token}`,
+      })
+      summary.uncheckedCitations += 1
+    }
+    return []
+  }
+  const edges: Edge[] = []
+  for (const citation of citations) {
+    const resolution = resolveCitation(citation.token, sourceTree)
+    if (resolution.kind === 'missing') {
+      issues.push({
+        path: citation.file,
+        line: citation.line,
+        message: `Citation target not found in the source export: ${citation.token}`,
+      })
+      summary.missingCitations += 1
+      continue
+    }
+    if (resolution.kind === 'ambiguous') {
+      issues.push({
+        path: citation.file,
+        line: citation.line,
+        message: `Citation target is ambiguous in the source export: ${citation.token} (${resolution.count} matches)`,
+      })
+      summary.ambiguousCitations += 1
+      continue
+    }
+    const sourceId = `nexuus-bot:File/${citation.file}`
+    for (const target of resolution.files) {
+      const targetId = `agent-desk:File/${target}`
+      edges.push({
+        id: `references|${sourceId}|${targetId}`,
+        source: sourceId,
+        target: targetId,
+        relation: 'references',
+        props: { citation: `${citation.file}:${citation.line}`, token: citation.token },
+        provenance: 'parsed',
+      })
+    }
+  }
+  return edges
+}
+const BARE_HEX = /(?<![0-9a-zA-Z`])[0-9a-f]{7,40}(?![0-9a-zA-Z`])/g
+const HEX_COMMIT = /^[0-9a-f]{7,40}$/
+
+/**
+ * Commit ids a decision cites: backticked hex tokens plus bare hex tokens.
+ * A token needs a letter a-f, so a numeric id such as a run number is not
+ * mistaken for a commit. Whether an id exists is checked later by git.
+ */
+function commitRefs(text: string): string[] {
+  const found: string[] = []
+  for (const match of text.matchAll(BACKTICKED)) {
+    const token = match[1] ?? ''
+    if (HEX_COMMIT.test(token) && /[a-f]/.test(token)) found.push(token)
+  }
+  for (const match of text.matchAll(BARE_HEX)) {
+    if (/[a-f]/.test(match[0])) found.push(match[0])
+  }
+  return [...new Set(found)]
+}
+
+function ticketRefs(text: string): number[] {
+  const numbers = new Set<number>()
+  for (const match of text.matchAll(/#(\d+)/g)) numbers.add(Number(match[1]))
+  return [...numbers].sort((left, right) => left - right)
+}
+
+function decisionLogNodes(text: string, pinnedCommit: string, issues: DecisionsIssue[]): Node[] {
+  const nodes: Node[] = []
+  for (const row of parseTableRows(text)) {
+    if (row.cells.length !== 4) {
+      issues.push({
+        path: DECISIONS_DOC,
+        line: row.line,
+        message: `Decision row has ${row.cells.length} cells; expected 4`,
+      })
+      continue
+    }
+    const [rawId = '', date = '', decision = '', why = ''] = row.cells
+    const id = rawId.trim()
+    if (id === '') {
+      issues.push({ path: DECISIONS_DOC, line: row.line, message: 'Decision row has no id' })
+      continue
+    }
+    if (!nodeIdSchema.safeParse(`shared:Decision/${id}`).success) {
+      issues.push({
+        path: DECISIONS_DOC,
+        line: row.line,
+        message: `Decision id is not addressable: ${id}`,
+      })
+      continue
+    }
+    const rowText = row.cells.join(' ')
+    nodes.push({
+      id: `shared:Decision/${id}`,
+      repo: 'shared',
+      kind: 'Decision',
+      label: id,
+      file: DECISIONS_DOC,
+      line: row.line,
+      props: {
+        source: 'decisions_log',
+        decisionId: id,
+        date,
+        decision,
+        why,
+        tickets: ticketRefs(rowText),
+        commits: commitRefs(rowText),
+        pinnedCommit,
+      },
+      provenance: 'parsed',
+      extractor: DECISIONS_EXTRACTOR,
+    })
+  }
+  return nodes
+}
+
+function readDocument(
+  exportDir: string,
+  path: string,
+  label: string,
+  issues: DecisionsIssue[],
+): string | null {
+  try {
+    return readFileSync(joinPath(exportDir, path), 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    issues.push({
+      path,
+      message:
+        code === 'ENOENT'
+          ? `${label} not found in the export`
+          : `Could not read ${label} from the export`,
+    })
+    return null
+  }
+}
+
+function joinPath(root: string, relative: string): string {
+  return `${root.replace(/[\\/]+$/, '')}/${relative}`
+}
