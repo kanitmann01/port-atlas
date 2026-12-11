@@ -275,11 +275,14 @@ function parseTableRows(text: string): TableRow[] {
       inTable = false
       continue
     }
+    // A `\|` inside a cell (common in code spans) is an escaped pipe, not a
+    // cell boundary: hide it before splitting and restore it afterwards.
     const cells = trimmed
+      .replace(/\\\|/g, '\u0000')
       .replace(/^\|/, '')
       .replace(/\|$/, '')
       .split('|')
-      .map((cell) => cell.trim())
+      .map((cell) => cell.trim().replace(/\u0000/g, '|'))
     if (!inTable) {
       inTable = true
       continue

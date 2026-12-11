@@ -126,7 +126,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 7,
+      line: 8,
       message: 'Decision row has 3 cells; expected 4',
     })
     expect(result.nodes).toContainEqual(d1)
@@ -438,6 +438,27 @@ describe('extractDecisions', () => {
         extractor: 'decisions',
       },
       {
+        id: 'shared:Decision/D70',
+        repo: 'shared',
+        kind: 'Decision',
+        label: 'D70',
+        file: 'docs/engagement/decisions.md',
+        line: 7,
+        props: {
+          source: 'decisions_log',
+          decisionId: 'D70',
+          date: '2026-12-08',
+          decision:
+            "**One canonical ask contract** (commit `888bc6b`). Resolved disagreements: `requestId` (not `correlationId`), `name` (not `displayName`), and #42's invented `type: 'sources' | 'action' | 'complete'` removed.",
+          why: "spec-reconciler; advisor's cross-PR drift warning.",
+          tickets: [42],
+          commits: ['888bc6b'],
+          pinnedCommit: PIN,
+        },
+        provenance: 'parsed',
+        extractor: 'decisions',
+      },
+      {
         id: 'shared:Decision/EX-1',
         repo: 'shared',
         kind: 'Decision',
@@ -535,6 +556,14 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'documented_in|shared:Decision/D70|nexuus-bot:Doc/docs/engagement/decisions.md',
+        source: 'shared:Decision/D70',
+        target: 'nexuus-bot:Doc/docs/engagement/decisions.md',
+        relation: 'documented_in',
+        props: { citation: 'docs/engagement/decisions.md:7' },
+        provenance: 'parsed',
+      },
+      {
         id: 'documented_in|shared:Decision/EX-1|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
         source: 'shared:Decision/EX-1',
         target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
@@ -601,10 +630,10 @@ describe('extractDecisions', () => {
       },
     ])
     expect(result.summary).toEqual({
-      decisionsLogNodes: 2,
+      decisionsLogNodes: 3,
       exceptionTableNodes: 2,
       docNodes: 2,
-      documentedInEdges: 4,
+      documentedInEdges: 5,
       provenanceEdges: 5,
       commitEdges: 0,
       exceptionEdges: 3,
@@ -696,6 +725,32 @@ describe('extractDecisions', () => {
     expect(result.edges.some((edge) => edge.relation === 'decided_by')).toBe(false)
   })
 
+  it('parses a decisions row whose cells contain escaped pipes', () => {
+    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+
+    expect(result.nodes).toContainEqual({
+      id: 'shared:Decision/D70',
+      repo: 'shared',
+      kind: 'Decision',
+      label: 'D70',
+      file: 'docs/engagement/decisions.md',
+      line: 7,
+      props: {
+        source: 'decisions_log',
+        decisionId: 'D70',
+        date: '2026-12-08',
+        decision:
+          "**One canonical ask contract** (commit `888bc6b`). Resolved disagreements: `requestId` (not `correlationId`), `name` (not `displayName`), and #42's invented `type: 'sources' | 'action' | 'complete'` removed.",
+        why: "spec-reconciler; advisor's cross-PR drift warning.",
+        tickets: [42],
+        commits: ['888bc6b'],
+        pinnedCommit: PIN,
+      },
+      provenance: 'parsed',
+      extractor: 'decisions',
+    })
+  })
+
   it('records a decision id that cannot form a node id as an issue', () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
@@ -707,7 +762,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 7,
+      line: 8,
       message: 'Decision id is not addressable: D 3',
     })
     expect(result.nodes.some((node) => node.label === 'D 3')).toBe(false)
@@ -724,7 +779,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
-      line: 7,
+      line: 8,
       message: 'Decision row has no id',
     })
     expect(result.nodes.some((node) => node.id === 'shared:Decision/')).toBe(false)
