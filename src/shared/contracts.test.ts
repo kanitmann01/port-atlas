@@ -1,0 +1,265 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildMetadataSchema,
+  edgeSchema,
+  nodeSchema,
+  portItemSchema,
+  ticketFactsSchema,
+} from './contracts.ts'
+import {
+  KNOWN_NODE_KINDS,
+  KNOWN_RELATIONS,
+  nodeKindSchema,
+  relationSchema,
+  STATUS_CATEGORIES,
+  STATUSES,
+  statusSchema,
+} from './vocab.ts'
+
+const ISO = '2026-12-10T09:30:00.000Z'
+
+const validNode = {
+  id: 'nexuus-bot:IpcChannel/ask:start',
+  repo: 'nexuus-bot',
+  kind: 'IpcChannel',
+  label: 'ask:start',
+  file: 'src/shared/ipc-channels.ts',
+  line: 24,
+  props: { direction: 'invoke' },
+  provenance: 'parsed',
+  extractor: 'ipc-registry',
+}
+
+describe('nodeSchema', () => {
+  it('accepts a structural node', () => {
+    expect(nodeSchema.parse(validNode)).toMatchObject({
+      id: 'nexuus-bot:IpcChannel/ask:start',
+      repo: 'nexuus-bot',
+      kind: 'IpcChannel',
+      line: 24,
+    })
+  })
+
+  it('accepts a shared evidence node', () => {
+    const node = {
+      ...validNode,
+      id: 'shared:Decision/adr-012',
+      repo: 'shared',
+      kind: 'Decision',
+      label: 'Local data only',
+      file: undefined,
+      line: undefined,
+    }
+    expect(nodeSchema.parse(node).repo).toBe('shared')
+  })
+
+  it.each([
+    ['an item id', { ...validNode, id: 'F-012' }],
+    ['a repo that disagrees with the id', { ...validNode, repo: 'agent-desk' }],
+    ['a kind that is not an identifier', { ...validNode, kind: 'not a kind' }],
+    ['an unknown provenance', { ...validNode, provenance: 'guessed' }],
+    ['a prop that is not JSON', { ...validNode, props: { handler: () => 1 } }],
+    ['a zero line number', { ...validNode, line: 0 }],
+    ['an empty extractor', { ...validNode, extractor: '' }],
+  ])('rejects %s', (_name, value) => {
+    expect(nodeSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('edgeSchema', () => {
+  const validEdge = {
+    id: 'nexuus-bot:IpcChannel/ask:start|handles|nexuus-bot:Route/ask',
+    source: 'nexuus-bot:IpcChannel/ask:start',
+    target: 'nexuus-bot:Route/ask',
+    relation: 'handles',
+    props: {},
+    provenance: 'proposed',
+    confidence: 0.72,
+    evidence: ['src/main/ask/ask-ipc.ts'],
+  }
+
+  it('accepts a proposed edge with confidence and evidence', () => {
+    expect(edgeSchema.parse(validEdge)).toMatchObject({ relation: 'handles', confidence: 0.72 })
+  })
+
+  it('accepts an item as a ports_to target', () => {
+    const edge = { ...validEdge, relation: 'ports_to', target: 'F-012', confidence: undefined }
+    expect(edgeSchema.parse(edge).target).toBe('F-012')
+  })
+
+  it.each([
+    ['a malformed source', { ...validEdge, source: 'nope' }],
+    ['a relation with capitals', { ...validEdge, relation: 'Handles' }],
+    ['confidence above one', { ...validEdge, confidence: 1.5 }],
+    ['empty evidence text', { ...validEdge, evidence: [''] }],
+    ['a missing props object', { ...validEdge, props: undefined }],
+  ])('rejects %s', (_name, value) => {
+    expect(edgeSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('buildMetadataSchema', () => {
+  it('accepts one repo snapshot', () => {
+    const meta = {
+      builtAt: ISO,
+      substrate: 'graphify-ts',
+      repos: { 'agent-desk': { commit: 'a1b2c3d', exportedAt: ISO } },
+    }
+    expect(buildMetadataSchema.parse(meta).repos['agent-desk']?.commit).toBe('a1b2c3d')
+  })
+
+  it('accepts no repo snapshots', () => {
+    const meta = { builtAt: ISO, substrate: 'graphify', repos: {} }
+    expect(buildMetadataSchema.parse(meta).substrate).toBe('graphify')
+  })
+
+  it.each([
+    ['an unknown substrate', { builtAt: ISO, substrate: 'graphify-py', repos: {} }],
+    ['a non-ISO builtAt', { builtAt: 'yesterday', substrate: 'graphify', repos: {} }],
+    [
+      'an empty commit',
+      {
+        builtAt: ISO,
+        substrate: 'graphify',
+        repos: { 'nexuus-bot': { commit: '', exportedAt: ISO } },
+      },
+    ],
+    [
+      'an unknown repo key',
+      { builtAt: ISO, substrate: 'graphify', repos: { other: { commit: 'a', exportedAt: ISO } } },
+    ],
+  ])('rejects %s', (_name, value) => {
+    expect(buildMetadataSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+const validItem = {
+  schemaVersion: 1,
+  id: 'F-012',
+  title: 'Ask flow',
+  area: 'Ask',
+  parentId: 'F-001',
+  parity: 'partial',
+  reviewedAt: ISO,
+  sourceNodeIds: ['agent-desk:Route/api/ask'],
+  links: [
+    {
+      targetId: 'nexuus-bot:IpcChannel/ask:start',
+      parity: 'partial',
+      provenance: 'confirmed',
+      confidence: 0.9,
+      confirmedAt: ISO,
+      confirmedBy: 'Dana',
+    },
+  ],
+  tickets: [{ number: 260, kind: 'pr' }],
+  decisionRefs: ['shared:Decision/adr-012'],
+  statusOverride: { status: 'planned', reason: 'waiting on the provider', by: 'Dana', at: ISO },
+  verification: { evidence: ['manual click through'], by: 'Dana', at: ISO },
+  checklistItemIds: ['check-001'],
+}
+
+describe('portItemSchema', () => {
+  it('accepts a fully populated item', () => {
+    expect(portItemSchema.parse(validItem)).toMatchObject({
+      id: 'F-012',
+      tickets: [{ number: 260 }],
+    })
+  })
+
+  it('accepts a minimal item', () => {
+    const item = {
+      schemaVersion: 1,
+      id: 'F-100',
+      title: 'Settings',
+      area: 'Settings',
+      parity: 'none',
+      sourceNodeIds: [],
+      links: [],
+      tickets: [],
+    }
+    expect(portItemSchema.parse(item).parentId).toBeUndefined()
+  })
+
+  it.each([
+    ['the wrong schema version', { ...validItem, schemaVersion: 2 }],
+    ['a short item id', { ...validItem, id: 'F-12' }],
+    ['an unknown parity', { ...validItem, parity: 'done' }],
+    [
+      'a malformed link target',
+      { ...validItem, links: [{ ...validItem.links[0], targetId: 'nope' }] },
+    ],
+    [
+      'empty verification evidence',
+      { ...validItem, verification: { evidence: [], by: 'Dana', at: ISO } },
+    ],
+    ['a zero ticket number', { ...validItem, tickets: [{ number: 0, kind: 'issue' }] }],
+    [
+      'an unknown override status',
+      { ...validItem, statusOverride: { ...validItem.statusOverride, status: 'done' } },
+    ],
+  ])('rejects %s', (_name, value) => {
+    expect(portItemSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('ticketFactsSchema', () => {
+  it('accepts a merged pull request', () => {
+    const ticket = {
+      number: 260,
+      kind: 'pr',
+      state: 'merged',
+      labels: ['ready-for-agent'],
+      mergedAt: ISO,
+      closingIssues: [12],
+    }
+    expect(ticketFactsSchema.parse(ticket).state).toBe('merged')
+  })
+
+  it('accepts an issue closed as not planned', () => {
+    const ticket = {
+      number: 12,
+      kind: 'issue',
+      state: 'closed',
+      stateReason: 'not_planned',
+      labels: [],
+      blockedBy: [9],
+    }
+    expect(ticketFactsSchema.parse(ticket).stateReason).toBe('not_planned')
+  })
+
+  it.each([
+    ['a merged issue', { number: 12, kind: 'issue', state: 'merged', labels: [] }],
+    ['an unknown state', { number: 12, kind: 'issue', state: 'done', labels: [] }],
+    ['a negative number', { number: -1, kind: 'issue', state: 'open', labels: [] }],
+    ['non-string labels', { number: 12, kind: 'issue', state: 'open', labels: [1] }],
+  ])('rejects %s', (_name, value) => {
+    expect(ticketFactsSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('vocabularies', () => {
+  it('lists the intended node kinds but keeps the vocabulary open', () => {
+    expect(KNOWN_NODE_KINDS).toContain('IpcChannel')
+    expect(KNOWN_NODE_KINDS).toContain('Statement')
+    expect(nodeKindSchema.parse('NewKind')).toBe('NewKind')
+  })
+
+  it('lists the intended relations but keeps the vocabulary open', () => {
+    expect(KNOWN_RELATIONS).toContain('ports_to')
+    expect(KNOWN_RELATIONS).toContain('tracked_by')
+    expect(relationSchema.parse('new_relation')).toBe('new_relation')
+  })
+
+  it('gives every status a category', () => {
+    expect(Object.keys(STATUS_CATEGORIES).sort()).toEqual([...STATUSES].sort())
+    expect(STATUS_CATEGORIES.unassessed).toBe('Backlog')
+    expect(STATUS_CATEGORIES.inreview).toBe('In progress')
+    expect(STATUS_CATEGORIES.verified).toBe('Done')
+    expect(STATUS_CATEGORIES.skipped).toBe('Skipped')
+  })
+
+  it('rejects a status outside the list', () => {
+    expect(statusSchema.safeParse('done').success).toBe(false)
+  })
+})

@@ -1,0 +1,88 @@
+import type { SqliteDb } from './db.ts'
+
+export interface Migration {
+  version: number
+  name: string
+  sql: string
+}
+
+/**
+ * Numbered migrations, applied in order and recorded in schema_migrations.
+ * Never edit an applied migration; add the next version instead.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: 'graph core',
+    sql: `
+      CREATE TABLE builds (
+        id TEXT PRIMARY KEY,
+        metadata TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE nodes (
+        build_id TEXT NOT NULL REFERENCES builds(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        file TEXT,
+        line INTEGER,
+        props TEXT NOT NULL,
+        provenance TEXT NOT NULL,
+        extractor TEXT NOT NULL,
+        PRIMARY KEY (build_id, id)
+      );
+      CREATE INDEX nodes_by_repo ON nodes (build_id, repo);
+      CREATE INDEX nodes_by_kind ON nodes (build_id, kind);
+      CREATE INDEX nodes_by_provenance ON nodes (build_id, provenance);
+
+      CREATE TABLE edges (
+        build_id TEXT NOT NULL REFERENCES builds(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        target TEXT NOT NULL,
+        relation TEXT NOT NULL,
+        props TEXT NOT NULL,
+        provenance TEXT NOT NULL,
+        confidence REAL,
+        evidence TEXT,
+        PRIMARY KEY (build_id, id)
+      );
+      CREATE INDEX edges_by_source ON edges (build_id, source);
+      CREATE INDEX edges_by_target ON edges (build_id, target);
+      CREATE INDEX edges_by_relation ON edges (build_id, relation);
+    `,
+  },
+]
+
+/** Apply pending migrations. Each migration runs in its own transaction. */
+export function migrate(db: SqliteDb): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `)
+  const appliedRows = db.prepare('SELECT version FROM schema_migrations').all() as Array<{
+    version: number
+  }>
+  const applied = new Set(appliedRows.map((row) => row.version))
+  const record = db.prepare(
+    'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
+  )
+  const run = db.transaction((migration: Migration) => {
+    db.exec(migration.sql)
+    record.run(migration.version, migration.name, new Date().toISOString())
+  })
+  for (const migration of MIGRATIONS) {
+    if (!applied.has(migration.version)) run(migration)
+  }
+}

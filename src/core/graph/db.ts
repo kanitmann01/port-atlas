@@ -1,0 +1,15 @@
+import Database from 'better-sqlite3'
+
+export type SqliteDb = InstanceType<typeof Database>
+
+/**
+ * Open a graph database. `:memory:` works for tests; file paths get WAL so the
+ * console and the CLI can read while a build is running.
+ */
+export function openDatabase(path: string): SqliteDb {
+  const db = new Database(path)
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+  db.pragma('busy_timeout = 5000')
+  return db
+}

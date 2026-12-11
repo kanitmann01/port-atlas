@@ -1,0 +1,149 @@
+import { z } from 'zod'
+import { itemIdSchema, nodeIdSchema, parseNodeId } from './ids.ts'
+import { jsonObjectSchema } from './json.ts'
+import { nodeKindSchema, provenanceSchema, relationSchema, statusSchema } from './vocab.ts'
+
+/** Shared evidence nodes live under `shared`, so nodes allow that source too. */
+export const nodeRepoSchema = z.enum(['agent-desk', 'nexuus-bot', 'shared'])
+export type NodeRepo = z.infer<typeof nodeRepoSchema>
+
+/**
+ * One vertex of the knowledge graph. `repo` must agree with the id's source
+ * (`agent-desk`, `nexuus-bot` or `shared`); item ids are not graph nodes.
+ */
+export const nodeSchema = z
+  .object({
+    id: nodeIdSchema,
+    repo: nodeRepoSchema,
+    kind: nodeKindSchema,
+    label: z.string().min(1),
+    file: z.string().min(1).optional(),
+    line: z.number().int().positive().optional(),
+    props: jsonObjectSchema,
+    provenance: provenanceSchema,
+    extractor: z.string().min(1),
+  })
+  .superRefine((node, ctx) => {
+    const parsed = parseNodeId(node.id)
+    if (!parsed || parsed.repo !== node.repo) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Node id ${node.id} does not belong to repo ${node.repo}`,
+        path: ['id'],
+      })
+    }
+  })
+export type Node = z.infer<typeof nodeSchema>
+
+/**
+ * One edge of the graph. `confidence` is only meaningful for proposed links
+ * and `evidence` lists the files, tests or documents that back the claim.
+ */
+export const edgeSchema = z.object({
+  id: z.string().min(1),
+  source: nodeIdSchema,
+  target: nodeIdSchema,
+  relation: relationSchema,
+  props: jsonObjectSchema,
+  provenance: provenanceSchema,
+  confidence: z.number().min(0).max(1).optional(),
+  evidence: z.array(z.string().min(1)).optional(),
+})
+export type Edge = z.infer<typeof edgeSchema>
+
+const repoBuildSchema = z.object({
+  commit: z.string().min(1),
+  exportedAt: z.iso.datetime({ offset: true }),
+})
+
+/** What produced a build of the graph and from which repo snapshots. */
+export const buildMetadataSchema = z.object({
+  builtAt: z.iso.datetime({ offset: true }),
+  substrate: z.enum(['graphify', 'graphify-ts']),
+  repos: z.strictObject({
+    'agent-desk': repoBuildSchema.optional(),
+    'nexuus-bot': repoBuildSchema.optional(),
+  }),
+})
+export type BuildMetadata = z.infer<typeof buildMetadataSchema>
+
+export const PARITIES = ['none', 'partial', 'full', 'replaced'] as const
+export const paritySchema = z.enum(PARITIES)
+export type Parity = z.infer<typeof paritySchema>
+
+export const ticketKindSchema = z.enum(['issue', 'pr'])
+export type TicketKind = z.infer<typeof ticketKindSchema>
+
+/** A ticket attached to a port item; the facts live in `ticketFactsSchema`. */
+export const ticketRefSchema = z.object({
+  number: z.number().int().positive(),
+  kind: ticketKindSchema,
+})
+export type TicketRef = z.infer<typeof ticketRefSchema>
+
+export const portLinkSchema = z.object({
+  targetId: nodeIdSchema,
+  parity: paritySchema,
+  provenance: provenanceSchema,
+  confidence: z.number().min(0).max(1).optional(),
+  confirmedAt: z.iso.datetime({ offset: true }).optional(),
+  confirmedBy: z.string().min(1).optional(),
+})
+export type PortLink = z.infer<typeof portLinkSchema>
+
+export const statusOverrideSchema = z.object({
+  status: statusSchema,
+  reason: z.string().min(1),
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+})
+export type StatusOverride = z.infer<typeof statusOverrideSchema>
+
+/** A human check that the port works, with at least one piece of evidence. */
+export const verificationSchema = z.object({
+  evidence: z.array(z.string().min(1)).min(1),
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+})
+export type Verification = z.infer<typeof verificationSchema>
+
+/** One source feature tracked through the port, stored as one JSON file. */
+export const portItemSchema = z.object({
+  schemaVersion: z.literal(1),
+  id: itemIdSchema,
+  title: z.string().min(1),
+  area: z.string().min(1),
+  parentId: itemIdSchema.optional(),
+  parity: paritySchema,
+  reviewedAt: z.iso.datetime({ offset: true }).optional(),
+  sourceNodeIds: z.array(nodeIdSchema),
+  links: z.array(portLinkSchema),
+  tickets: z.array(ticketRefSchema),
+  decisionRefs: z.array(z.string().min(1)).optional(),
+  statusOverride: statusOverrideSchema.optional(),
+  verification: verificationSchema.optional(),
+  checklistItemIds: z.array(z.string().min(1)).optional(),
+})
+export type PortItem = z.infer<typeof portItemSchema>
+
+/**
+ * Ticket facts as the GitHub sync supplies them. A merged pull request is
+ * `state: 'merged'`; a closed issue carries GitHub's `stateReason`.
+ */
+export const ticketFactsSchema = z
+  .object({
+    number: z.number().int().positive(),
+    kind: ticketKindSchema,
+    state: z.enum(['open', 'closed', 'merged']),
+    stateReason: z.enum(['completed', 'not_planned']).optional(),
+    labels: z.array(z.string()),
+    mergedAt: z.iso.datetime({ offset: true }).optional(),
+    closingIssues: z.array(z.number().int().positive()).optional(),
+    blockedBy: z.array(z.number().int().positive()).optional(),
+  })
+  .superRefine((ticket, ctx) => {
+    if (ticket.state === 'merged' && ticket.kind !== 'pr') {
+      ctx.addIssue({ code: 'custom', message: 'Only pull requests can be merged', path: ['state'] })
+    }
+  })
+export type TicketFacts = z.infer<typeof ticketFactsSchema>

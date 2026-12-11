@@ -1,0 +1,362 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { BuildMetadata, Edge, Node } from '../../shared/contracts.ts'
+import { parseNodeId } from '../../shared/ids.ts'
+import { DanglingEdgesError, GraphStoreError } from './errors.ts'
+import { GraphStore } from './store.ts'
+
+const ISO = '2026-12-10T09:30:00.000Z'
+
+const META: BuildMetadata = {
+  builtAt: ISO,
+  substrate: 'graphify-ts',
+  repos: { 'nexuus-bot': { commit: 'abc1234', exportedAt: ISO } },
+}
+
+const dirs: string[] = []
+
+afterEach(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+  dirs.length = 0
+})
+
+function tempDbPath(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'port-atlas-'))
+  dirs.push(dir)
+  return join(dir, 'graph.db')
+}
+
+function makeNode(id: string, overrides: Partial<Node> = {}): Node {
+  const parsed = parseNodeId(id)
+  if (parsed === null || parsed.repo === 'item') throw new Error(`Not a graph node id: ${id}`)
+  return {
+    id,
+    repo: parsed.repo,
+    kind: 'Symbol',
+    label: id,
+    props: {},
+    provenance: 'parsed',
+    extractor: 'test',
+    ...overrides,
+  }
+}
+
+function makeEdge(source: string, target: string, overrides: Partial<Edge> = {}): Edge {
+  return {
+    id: `${source}|calls|${target}`,
+    source,
+    target,
+    relation: 'calls',
+    props: {},
+    provenance: 'parsed',
+    ...overrides,
+  }
+}
+
+/** A store with a current build, ready for writes. */
+function openStore(path = ':memory:'): GraphStore {
+  const store = new GraphStore(path)
+  const build = store.createBuild(META)
+  store.setCurrentBuild(build.id)
+  return store
+}
+
+function currentBuildId(store: GraphStore): string {
+  const build = store.currentBuild()
+  if (build === null) throw new Error('no current build')
+  return build.id
+}
+
+describe('GraphStore round trip', () => {
+  it('writes and reads back nodes and edges on :memory:', () => {
+    const store = openStore()
+    try {
+      const nodes = [
+        makeNode('nexuus-bot:IpcChannel/ask:start', {
+          kind: 'IpcChannel',
+          label: 'ask:start',
+          file: 'src/shared/ipc-channels.ts',
+          line: 24,
+          props: { direction: 'invoke' },
+        }),
+        makeNode('nexuus-bot:Route/ask', { kind: 'Route', label: 'ask' }),
+        makeNode('shared:Decision/adr-012', {
+          kind: 'Decision',
+          label: 'Local data only',
+          provenance: 'confirmed',
+        }),
+      ]
+      const edges = [
+        makeEdge('nexuus-bot:IpcChannel/ask:start', 'nexuus-bot:Route/ask', {
+          id: 'edge-1',
+          relation: 'handles',
+          confidence: 0.8,
+          evidence: ['src/main/ask/ask-ipc.ts'],
+        }),
+        makeEdge('shared:Decision/adr-012', 'nexuus-bot:Route/ask', {
+          id: 'edge-2',
+          relation: 'decided_by',
+          provenance: 'proposed',
+        }),
+      ]
+      store.writeGraph(currentBuildId(store), nodes, edges)
+
+      expect(store.currentBuild()?.metadata).toEqual(META)
+      expect(store.getNodes(nodes.map((node) => node.id))).toEqual(nodes)
+      expect(store.getNodes(['unknown:id/x', 'nexuus-bot:Route/ask'])).toEqual([nodes[1]])
+      expect(store.getEdgesOf('nexuus-bot:Route/ask', 'in')).toEqual(edges)
+      expect(store.getEdgesOf('nexuus-bot:Route/ask', 'out')).toEqual([])
+    } finally {
+      store.close()
+    }
+  })
+
+  it('persists a build to a temporary file', () => {
+    const path = tempDbPath()
+    const first = new GraphStore(path)
+    const build = first.createBuild(META)
+    first.setCurrentBuild(build.id)
+    first.writeGraph(build.id, [makeNode('agent-desk:Module/src', { kind: 'Module' })], [])
+    first.close()
+
+    const second = new GraphStore(path)
+    try {
+      expect(second.currentBuild()).toEqual({ id: build.id, metadata: META })
+      expect(second.listNodes().nodes.map((node) => node.id)).toEqual(['agent-desk:Module/src'])
+    } finally {
+      second.close()
+    }
+  })
+
+  it('starts with no current build and refuses reads until one is set', () => {
+    const store = new GraphStore(':memory:')
+    try {
+      expect(store.currentBuild()).toBeNull()
+      expect(() => store.listNodes()).toThrow(GraphStoreError)
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('GraphStore queries', () => {
+  function seeded(): GraphStore {
+    const store = openStore()
+    store.writeGraph(
+      currentBuildId(store),
+      [
+        makeNode('agent-desk:Screen/five', { kind: 'Screen', provenance: 'confirmed' }),
+        makeNode('agent-desk:Route/four', { kind: 'Route' }),
+        makeNode('nexuus-bot:Route/one', { kind: 'Route', label: 'Ask route' }),
+        makeNode('nexuus-bot:Route/two', { kind: 'Route', label: '100% done' }),
+        makeNode('nexuus-bot:Screen/three', {
+          kind: 'Screen',
+          provenance: 'proposed',
+          file: 'src/main/ask.ts',
+        }),
+      ],
+      [],
+    )
+    return store
+  }
+
+  it('paginates in a stable id order and reports the total', () => {
+    const store = seeded()
+    try {
+      const all = store.listNodes()
+      expect(all.total).toBe(5)
+      expect(all.nodes.map((node) => node.id)).toEqual([
+        'agent-desk:Route/four',
+        'agent-desk:Screen/five',
+        'nexuus-bot:Route/one',
+        'nexuus-bot:Route/two',
+        'nexuus-bot:Screen/three',
+      ])
+      expect(store.listNodes({ limit: 2 })).toMatchObject({
+        total: 5,
+        nodes: [{ id: 'agent-desk:Route/four' }, { id: 'agent-desk:Screen/five' }],
+      })
+      expect(store.listNodes({ limit: 2, offset: 2 }).nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:Route/one',
+        'nexuus-bot:Route/two',
+      ])
+      expect(store.listNodes({ offset: 3 }).nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:Route/two',
+        'nexuus-bot:Screen/three',
+      ])
+      expect(() => store.listNodes({ limit: -1 })).toThrow(RangeError)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('filters by repo, kind and provenance', () => {
+    const store = seeded()
+    try {
+      expect(store.listNodes({ repo: 'nexuus-bot' }).total).toBe(3)
+      expect(store.listNodes({ kind: 'Route' }).total).toBe(3)
+      expect(store.listNodes({ provenance: 'proposed' }).nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:Screen/three',
+      ])
+      expect(store.listNodes({ repo: 'agent-desk', kind: 'Route' }).total).toBe(1)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('searches id, label and file case-insensitively, escaping LIKE wildcards', () => {
+    const store = seeded()
+    try {
+      expect(store.listNodes({ q: 'ask route' }).total).toBe(1)
+      expect(store.listNodes({ q: 'ASK.TS' }).total).toBe(1)
+      expect(store.listNodes({ q: 'route/two' }).total).toBe(1)
+      expect(store.listNodes({ q: '%' }).nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:Route/two',
+      ])
+    } finally {
+      store.close()
+    }
+  })
+
+  it('walks the neighborhood by depth and relation', () => {
+    const store = openStore()
+    try {
+      const a = makeNode('nexuus-bot:Module/a', { kind: 'Module' })
+      const b = makeNode('nexuus-bot:Route/b', { kind: 'Route' })
+      const c = makeNode('nexuus-bot:Screen/c', { kind: 'Screen' })
+      const d = makeNode('nexuus-bot:Panel/d', { kind: 'Panel' })
+      store.writeGraph(
+        currentBuildId(store),
+        [a, b, c, d],
+        [
+          makeEdge(a.id, b.id, { id: 'e1', relation: 'calls' }),
+          makeEdge(b.id, c.id, { id: 'e2', relation: 'renders' }),
+          makeEdge(c.id, d.id, { id: 'e3', relation: 'calls' }),
+        ],
+      )
+
+      expect(store.getNeighborhood(b.id)).toEqual({
+        nodes: [a, b, c],
+        edges: [expect.objectContaining({ id: 'e1' }), expect.objectContaining({ id: 'e2' })],
+      })
+      expect(store.getNeighborhood(b.id, { depth: 2 }).nodes.map((node) => node.id)).toEqual([
+        a.id,
+        d.id,
+        b.id,
+        c.id,
+      ])
+      expect(store.getNeighborhood(b.id, { depth: 2, relations: ['calls'] })).toMatchObject({
+        nodes: [a, b],
+        edges: [{ id: 'e1' }],
+      })
+      expect(store.getNeighborhood(b.id, { depth: 0 })).toEqual({ nodes: [b], edges: [] })
+    } finally {
+      store.close()
+    }
+  })
+
+  it('counts nodes and edges by repo, kind, provenance and relation', () => {
+    const store = openStore()
+    try {
+      store.writeGraph(
+        currentBuildId(store),
+        [
+          makeNode('nexuus-bot:Route/a', { kind: 'Route' }),
+          makeNode('nexuus-bot:Screen/b', { kind: 'Screen', provenance: 'proposed' }),
+          makeNode('shared:Decision/c', { kind: 'Decision' }),
+        ],
+        [
+          makeEdge('nexuus-bot:Route/a', 'nexuus-bot:Screen/b', { id: 'e1', relation: 'renders' }),
+          makeEdge('shared:Decision/c', 'nexuus-bot:Route/a', {
+            id: 'e2',
+            relation: 'decided_by',
+            provenance: 'confirmed',
+          }),
+        ],
+      )
+      expect(store.stats()).toEqual({
+        nodes: {
+          total: 3,
+          byRepo: { 'nexuus-bot': 2, shared: 1 },
+          byKind: { Decision: 1, Route: 1, Screen: 1 },
+          byProvenance: { parsed: 2, proposed: 1 },
+        },
+        edges: {
+          total: 2,
+          byRelation: { decided_by: 1, renders: 1 },
+          byProvenance: { confirmed: 1, parsed: 1 },
+        },
+      })
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('GraphStore integrity', () => {
+  it('rejects dangling edges with a typed error and writes nothing', () => {
+    const store = openStore()
+    try {
+      const buildId = currentBuildId(store)
+      const known = makeNode('nexuus-bot:Route/ask')
+      const edges = Array.from({ length: 12 }, (_, index) =>
+        makeEdge('nexuus-bot:Route/ask', `nexuus-bot:Missing/x${index}`, {
+          id: `dangling-${index}`,
+        }),
+      )
+      let caught: unknown
+      try {
+        store.writeGraph(buildId, [known], edges)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(DanglingEdgesError)
+      const dangling = caught as DanglingEdgesError
+      expect(dangling.total).toBe(12)
+      expect(dangling.dangling).toHaveLength(10)
+      expect(dangling.dangling[0]?.missing).toEqual(['nexuus-bot:Missing/x0'])
+      expect(store.listNodes().total).toBe(0)
+      expect(store.stats().edges.total).toBe(0)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('accepts edges that point at nodes written by an earlier call', () => {
+    const store = openStore()
+    try {
+      const buildId = currentBuildId(store)
+      const a = makeNode('nexuus-bot:Module/a', { kind: 'Module' })
+      const b = makeNode('nexuus-bot:Route/b', { kind: 'Route' })
+      store.writeGraph(buildId, [a], [])
+      store.writeGraph(buildId, [b], [makeEdge(a.id, b.id)])
+      expect(store.getEdgesOf(a.id, 'out')).toHaveLength(1)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('rejects duplicate node ids without writing the batch', () => {
+    const store = openStore()
+    try {
+      const buildId = currentBuildId(store)
+      const node = makeNode('nexuus-bot:Module/a', { kind: 'Module' })
+      store.writeGraph(buildId, [node], [])
+      expect(() => store.writeGraph(buildId, [node], [])).toThrow(GraphStoreError)
+      expect(store.listNodes().total).toBe(1)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('rejects a graph for an unknown build', () => {
+    const store = openStore()
+    try {
+      expect(() => store.writeGraph('missing-build', [], [])).toThrow(GraphStoreError)
+    } finally {
+      store.close()
+    }
+  })
+})
