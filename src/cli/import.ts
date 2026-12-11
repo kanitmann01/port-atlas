@@ -149,9 +149,27 @@ export function importWarningTexts(summary: BuildSummary): string[] {
   return importNotices(summary).map((notice) => notice.text)
 }
 
-/** The JSON forms of the import notices. */
-export function importWarningsJson(
-  summary: BuildSummary,
-): Array<{ what: string; count: number; ids: string[] }> {
-  return importNotices(summary).map(({ what, count, ids }) => ({ what, count, ids }))
+/** The import fields of the build JSON, absent when there is nothing to say. */
+export function importJsonFields(summary: BuildSummary): {
+  imports?: BuildSummary['imports']
+  importWarnings?: Array<{ what: string; count: number; ids: string[] }>
+} {
+  const warnings = importNotices(summary).map(({ what, count, ids }) => ({ what, count, ids }))
+  return {
+    ...(summary.imports.length === 0 ? {} : { imports: summary.imports }),
+    ...(warnings.length === 0 ? {} : { importWarnings: warnings }),
+  }
+}
+
+/** The status note beside a repository's counts: code-only and imported. */
+export function importCountNote(repository: {
+  nodes: number
+  edges: number
+  importedNodes: number
+  importedEdges: number
+}): string {
+  if (repository.importedNodes === 0 && repository.importedEdges === 0) return ''
+  const code = `${repository.nodes - repository.importedNodes}/${repository.edges - repository.importedEdges}`
+  const imported = `${repository.importedNodes}/${repository.importedEdges}`
+  return `(code ${code}, imported ${imported}) `
 }

@@ -42,13 +42,7 @@ import {
 } from '../swarm/run.ts'
 import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
-import {
-  IMPORT_VALUE_FLAGS,
-  importLines,
-  importRequests,
-  importWarningsJson,
-  importWarningTexts,
-} from './import.ts'
+import * as importCli from './import.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
 
@@ -66,11 +60,8 @@ const VALUE_FLAGS = [
   'target-commit',
   'port',
   'concurrency',
-  ...IMPORT_VALUE_FLAGS,
+  ...importCli.IMPORT_VALUE_FLAGS,
 ] as const
-
-/** Flags that may repeat, once per repository. */
-const REPEATABLE_FLAGS = IMPORT_VALUE_FLAGS
 
 /** The tasks `atlas run` knows; only the ontology is implemented in this build. */
 const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
@@ -91,7 +82,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     const parsed = parseArgs(argv, {
       valueFlags: VALUE_FLAGS,
-      repeatableFlags: REPEATABLE_FLAGS,
+      repeatableFlags: importCli.IMPORT_VALUE_FLAGS,
     })
     if (parsed.help) {
       io.stdout(usageText())
@@ -211,16 +202,14 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
 async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertFlags(parsed, ['source-commit', 'target-commit', 'import', 'import-commit'])
   const workspace = loadWorkspace(io.cwd)
-  const imports = importRequests(parsed, workspace)
   const summary = await buildGraph({
     workspace,
     sourceCommit: stringFlag(parsed, 'source-commit'),
     targetCommit: stringFlag(parsed, 'target-commit'),
-    imports,
+    imports: importCli.importRequests(parsed, workspace),
     env: io.env,
   })
   if (parsed.json) {
-    const importWarningEntries = importWarningsJson(summary)
     io.stdout(
       JSON.stringify(
         {
@@ -234,8 +223,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           byRepo: summary.byRepo,
           replacedBuilds: summary.replacedBuilds,
           extractors: summary.extractors,
-          ...(summary.imports.length === 0 ? {} : { imports: summary.imports }),
-          ...(importWarningEntries.length === 0 ? {} : { importWarnings: importWarningEntries }),
+          ...importCli.importJsonFields(summary),
           warnings: summary.warnings,
           durationMs: summary.durationMs,
         },
@@ -255,7 +243,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         `pinned     ${cell(repository.role, 7)} ${cell(repository.name, 14)} ${shortCommit(repository.commit)}`,
       )
     }
-    lines.push(...importLines(summary))
+    lines.push(...importCli.importLines(summary))
     lines.push(
       `graph      ${summary.nodes} nodes, ${summary.edges} edges${counts === '' ? '' : ` (${counts})`}`,
     )
@@ -277,7 +265,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       const where = warning.line === undefined ? warning.path : `${warning.path}:${warning.line}`
       io.stderr(`warning    ${warning.extractor} ${where}: ${warning.message}`)
     }
-    for (const text of importWarningTexts(summary)) io.stderr(`warning    ${text}`)
+    for (const text of importCli.importWarningTexts(summary)) io.stderr(`warning    ${text}`)
   }
   return EXIT_OK
 }
@@ -313,16 +301,12 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       )
     }
     for (const repository of report.repositories) {
-      const hasImports = repository.importedNodes > 0 || repository.importedEdges > 0
-      const importNote = hasImports
-        ? `(code ${repository.nodes - repository.importedNodes}/${repository.edges - repository.importedEdges}, imported ${repository.importedNodes}/${repository.importedEdges}) `
-        : ''
       lines.push(
         `${cell(repository.role, 7)} ${cell(repository.name, 14)} ` +
           `pinned ${cell(shortCommit(repository.pinnedCommit), 7)}  ` +
           `head ${cell(shortCommit(repository.head), 7)}  ` +
           `nodes ${cell(String(repository.nodes), 6)} edges ${cell(String(repository.edges), 6)} ` +
-          `${importNote}${repository.stale ? 'stale' : 'fresh'}`,
+          `${importCli.importCountNote(repository)}${repository.stale ? 'stale' : 'fresh'}`,
       )
       for (const [extractor, counts] of Object.entries(repository.byExtractor)) {
         lines.push(
