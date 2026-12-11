@@ -44,4 +44,17 @@ describe('the navigation manifest', () => {
     ])
     expect(result.summary.screens).toBe(2)
   })
+
+  it('reads an entry line from the manifest text whatever its spacing', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/server/static/navigation.json',
+      ['[', '  { "href" : "/inbox", "label": "Inbox" }', ']', ''].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(result.nodes.map((n) => [n.id, n.line])).toEqual([['agent-desk:Screen/inbox', 2]])
+  })
 })

@@ -15,11 +15,28 @@ export function screenKey(href: string): string {
   return trimmed === '' ? 'root' : idKey(trimmed.split('/').join('-'))
 }
 
-/** The 1-based line the first occurrence of `needle` sits on, if any. */
-function lineOf(text: string, needle: string): number | undefined {
-  const lines = text.split(/\r?\n/)
-  const index = lines.findIndex((line) => line.includes(needle))
-  return index === -1 ? undefined : index + 1
+/**
+ * The 1-based lines of every `"href": "<value>"` occurrence, in file order,
+ * keyed by the unescaped href. Each manifest entry consumes the next line of
+ * its href, so the citation follows the entry whatever the spacing.
+ */
+function hrefLines(text: string): Map<string, number[]> {
+  const lines = new Map<string, number[]>()
+  const pattern = /"href"\s*:\s*"((?:[^"\\]|\\.)*)"/g
+  text.split(/\r?\n/).forEach((line, index) => {
+    for (const match of line.matchAll(pattern)) {
+      let href: string
+      try {
+        href = JSON.parse(`"${match[1]}"`) as string
+      } catch {
+        continue
+      }
+      const list = lines.get(href) ?? []
+      list.push(index + 1)
+      lines.set(href, list)
+    }
+  })
+  return lines
 }
 
 /** One Screen per navigation manifest entry, keyed by its href. */
@@ -49,6 +66,7 @@ export function screenNodes(
       })
       continue
     }
+    const occurrences = hrefLines(text)
     for (const entry of entries as Array<Partial<NavigationEntry> | null>) {
       if (typeof entry?.href !== 'string' || typeof entry.label !== 'string') {
         issues.push({
@@ -57,9 +75,15 @@ export function screenNodes(
         })
         continue
       }
-      const line = lineOf(text, `"href": "${entry.href}"`)
       const id = `${REPO}:Screen/${screenKey(entry.href)}`
       if (nodes.has(id)) continue
+      const line = occurrences.get(entry.href)?.shift()
+      if (line === undefined) {
+        issues.push({
+          path: file,
+          message: `Could not locate the line of the navigation entry ${entry.href}`,
+        })
+      }
       nodes.set(id, {
         id,
         repo: REPO,
