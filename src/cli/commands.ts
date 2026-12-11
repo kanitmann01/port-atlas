@@ -17,6 +17,7 @@ import {
 } from '../core/workspace/config.ts'
 import {
   buildGraph,
+  type BuildSummary,
   exportDirOf,
   type ImportRequest,
   openWorkspaceStore,
@@ -209,6 +210,55 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return EXIT_OK
 }
 
+/** One warning in the --json payload: what happened, how many, and a few ids. */
+interface BuildWarningJson {
+  what: string
+  count: number
+  ids: string[]
+}
+
+/** Every warning of a build in one shape, for --json. */
+function buildWarnings(summary: BuildSummary): BuildWarningJson[] {
+  const warnings: BuildWarningJson[] = summary.warnings.map((warning) => ({
+    what: `${warning.extractor} ${warning.path}${warning.line === undefined ? '' : `:${warning.line}`}: ${warning.message}`,
+    count: 1,
+    ids: [warning.path],
+  }))
+  for (const imported of summary.imports) {
+    if (imported.hyperedges > 0) {
+      warnings.push({
+        what: `import ${imported.repository}: hyperedges have no binary edge form`,
+        count: imported.hyperedges,
+        ids: imported.hyperedgeIds,
+      })
+    }
+    if (imported.skippedNodes + imported.skippedEdges > 0) {
+      warnings.push({
+        what: `import ${imported.repository}: records skipped because the same id mapped twice`,
+        count: imported.skippedNodes + imported.skippedEdges,
+        ids: imported.skippedIds,
+      })
+    }
+    const displaced = imported.merge.nodes.displaced + imported.merge.edges.displaced
+    if (displaced > 0) {
+      warnings.push({
+        what: `import ${imported.repository}: records already in the build kept their code-only record`,
+        count: displaced,
+        ids: imported.displacedIds,
+      })
+    }
+    const replaced = imported.merge.nodes.replaced + imported.merge.edges.replaced
+    if (replaced > 0) {
+      warnings.push({
+        what: `import ${imported.repository}: parsed import records replaced a base proposal`,
+        count: replaced,
+        ids: imported.replacedIds,
+      })
+    }
+  }
+  return warnings
+}
+
 async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertFlags(parsed, ['source-commit', 'target-commit', 'import', 'import-commit'])
   const workspace = loadWorkspace(io.cwd)
@@ -221,6 +271,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     env: io.env,
   })
   if (parsed.json) {
+    const warnings = buildWarnings(summary)
     io.stdout(
       JSON.stringify(
         {
@@ -235,7 +286,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           replacedBuilds: summary.replacedBuilds,
           extractors: summary.extractors,
           ...(summary.imports.length === 0 ? {} : { imports: summary.imports }),
-          warnings: summary.warnings,
+          ...(warnings.length === 0 ? {} : { warnings }),
           durationMs: summary.durationMs,
         },
         null,
