@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveExecutable } from '../core/exec/exec.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
-import { createSeam, parseJson, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
+import { createSeam, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const seams: Seam[] = []
 
@@ -102,14 +102,15 @@ describe('atlas run', { timeout: 60_000 }, () => {
     const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
     const result = runAsProcess(s, ['run', 'ontology', '--yes', '--json'], withRunner(s, stub))
     expect(result.code, result.stderr).toBe(0)
-    const payload = parseJson<{
+    // The preflight document comes first; the result is the last one.
+    const payload = jsonDocuments(result.stdout).at(-1) as {
       outcome: string
       slices: number
       cached: number
       proposals: string[]
       tokensUsed: number
       failed: string[]
-    }>(result)
+    }
     expect(payload.outcome).toBe('succeeded')
     expect(payload.slices).toBe(1)
     expect(payload.cached).toBe(0)
@@ -161,6 +162,32 @@ describe('atlas run', { timeout: 60_000 }, () => {
     const result = runAsProcess(s, ['run', 'ontology', '--dry-run'], withoutRunners(s))
     expect(result.code, result.stderr).toBe(0)
     expect(result.stdout).toContain('runner      hermes (preferred, not installed)')
+  })
+
+  it('prints the preflight as the first JSON document, and only it for a dry run', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const env = withRunner(s, stub)
+
+    const ran = runAsProcess(s, ['run', 'ontology', '--yes', '--json'], env)
+    expect(ran.code, ran.stderr).toBe(0)
+    const documents = jsonDocuments(ran.stdout)
+    expect(documents).toHaveLength(2)
+    expect(documents[0]).toMatchObject({ task: 'ontology', dryRun: false })
+    expect(documents[0]).toHaveProperty('slices')
+    expect(documents[1]).toMatchObject({ outcome: 'succeeded' })
+
+    // The confirmation still applies without --yes, after the preflight.
+    const unconfirmed = runAsProcess(s, ['run', 'ontology', '--json'], env)
+    expect(unconfirmed.code).toBe(2)
+    expect(jsonDocuments(unconfirmed.stdout)).toHaveLength(1)
+
+    const dry = runAsProcess(s, ['run', 'ontology', '--dry-run', '--json'], env)
+    expect(dry.code).toBe(0)
+    const dryDocuments = jsonDocuments(dry.stdout)
+    expect(dryDocuments).toHaveLength(1)
+    expect(dryDocuments[0]).toMatchObject({ dryRun: true })
   })
 
   it('uses the workspace preferred runner and fails naming it when it is not installed', () => {
@@ -231,6 +258,22 @@ describe('atlas run in process', { timeout: 60_000 }, () => {
 
 function errorCode(result: { stderr: string }): string {
   return (JSON.parse(result.stderr) as { error: { code: string } }).error.code
+}
+
+/** Every complete JSON document in a stream, one per line or spread over lines. */
+function jsonDocuments(text: string): unknown[] {
+  const documents: unknown[] = []
+  let buffer = ''
+  for (const line of text.split('\n')) {
+    buffer += `${line}\n`
+    try {
+      documents.push(JSON.parse(buffer))
+      buffer = ''
+    } catch {
+      // Not complete yet: keep accumulating.
+    }
+  }
+  return documents
 }
 
 /** The seam environment without any runner CLI: the real machine's ones are dropped too. */

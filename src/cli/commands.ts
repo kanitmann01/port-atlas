@@ -516,24 +516,20 @@ function preflightText(prepared: PreparedRun): string {
 }
 
 function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
-  return JSON.stringify(
-    {
-      task: prepared.task,
-      build: prepared.buildId,
-      source: prepared.sourceLine,
-      runner: prepared.runner.name,
-      runnerSource: prepared.runner.source,
-      slices: prepared.plan.slices,
-      cached: prepared.plan.cached,
-      toRun: prepared.plan.toRun,
-      estimatedTokens: prepared.plan.estimatedTokens,
-      basis: prepared.plan.basis,
-      concurrency: prepared.concurrency,
-      dryRun,
-    },
-    null,
-    2,
-  )
+  return JSON.stringify({
+    task: prepared.task,
+    build: prepared.buildId,
+    source: prepared.sourceLine,
+    runner: prepared.runner.name,
+    runnerSource: prepared.runner.source,
+    slices: prepared.plan.slices,
+    cached: prepared.plan.cached,
+    toRun: prepared.plan.toRun,
+    estimatedTokens: prepared.plan.estimatedTokens,
+    basis: prepared.plan.basis,
+    concurrency: prepared.concurrency,
+    dryRun,
+  })
 }
 
 async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
@@ -545,11 +541,8 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   try {
     const prepared = prepareRun(parsed, io, store)
     const dryRun = parsed.flags.get('dry-run') === true
-    // JSON mode prints one document: the preflight alone for a dry run, and
-    // the result (which carries the preflight facts) once a run has happened.
-    if (!parsed.json || dryRun) {
-      io.stdout(dryRun && parsed.json ? preflightJson(prepared, true) : preflightText(prepared))
-    }
+    // The preflight always comes first: as text, or as the first JSON document.
+    io.stdout(parsed.json ? preflightJson(prepared, dryRun) : preflightText(prepared))
     if (dryRun) return EXIT_OK
     const entry = selectRunner({
       override: stringFlag(parsed, 'runner'),
