@@ -266,7 +266,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       }
       // An edge to the losing raw id still points at the node that kept the id.
       const kept = byId.get(node.id)
-      if (importMode && kept !== undefined) byRawId.set(entry.id, kept)
+      if (kept !== undefined) byRawId.set(entry.id, kept)
       continue
     }
     indexById.set(node.id, nodes.length)
