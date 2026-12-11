@@ -636,8 +636,8 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
-        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.ts|shared:Decision/EX-3',
-        source: 'agent-desk:File/frontend/src/test/face-pass.test.ts',
+        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.tsx|shared:Decision/EX-3',
+        source: 'agent-desk:File/frontend/src/test/face-pass.test.tsx',
         target: 'shared:Decision/EX-3',
         relation: 'decided_by',
         props: {
@@ -989,8 +989,8 @@ describe('extractDecisions', () => {
 
     expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-3')).toEqual([
       {
-        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.ts|shared:Decision/EX-3',
-        source: 'agent-desk:File/frontend/src/test/face-pass.test.ts',
+        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.tsx|shared:Decision/EX-3',
+        source: 'agent-desk:File/frontend/src/test/face-pass.test.tsx',
         target: 'shared:Decision/EX-3',
         relation: 'decided_by',
         props: {
@@ -1209,6 +1209,23 @@ describe('extractDecisions', () => {
       message: `Could not list the files of commit ${sha}`,
     })
     expect(result.summary.failedCommitListings).toBe(1)
+  })
+
+  it('records an exception item file that is not in its location as an issue', () => {
+    const exportDir = copyGoldenExport()
+    appendFileSync(
+      join(exportDir, 'docs/engagement/face-port-exceptions.md'),
+      '| `gone.test.ts` | `frontend/src/test/` | not carried | gone |\n',
+    )
+
+    const result = extractDecisions({ exportDir, sourceExportDir: goldenSource(), commit: PIN })
+
+    expect(result.issues).toContainEqual({
+      path: 'docs/engagement/face-port-exceptions.md',
+      line: 10,
+      message: 'Exception item gone.test.ts is not in frontend/src/test',
+    })
+    expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-6')).toEqual([])
   })
 
   it('expands a merge commit against its first parent only', () => {

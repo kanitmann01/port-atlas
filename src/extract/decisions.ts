@@ -564,7 +564,16 @@ function exceptionCodeEdges(
           summary.unresolvedExceptionItems += 1
           continue
         }
-        for (const file of narrowToItem(resolution.files, String(node.props.item ?? ''))) {
+        const narrowed = narrowToItem(resolution.files, String(node.props.item ?? ''))
+        for (const name of narrowed.missing) {
+          issues.push({
+            path: EXCEPTIONS_DOC,
+            line: row.line,
+            message: `Exception item ${name} is not in ${candidate}`,
+          })
+          summary.unresolvedExceptionItems += 1
+        }
+        for (const file of narrowed.files) {
           const repo =
             roots.find((root) => root.files.includes(file)) === sourceTree
               ? 'agent-desk'
@@ -599,22 +608,45 @@ function exceptionCodeEdges(
 }
 
 /**
- * A row whose item names a file links only that file, even when the location
- * is a directory (`face-pass.test.ts` inside `frontend/src/test/`). When the
- * item names no file, a directory expands to every file under it: the
- * exception covers the directory.
+ * The files a name picks out of a directory: the exact name, or when the
+ * table's extension is stale (`.ts` for a `.tsx` on disk) the same stem.
  */
-function narrowToItem(files: readonly string[], item: string): string[] {
+function matchName(files: readonly string[], name: string): string[] {
+  const exact = files.filter((file) => file === name || file.endsWith(`/${name}`))
+  if (exact.length > 0) return exact
+  const stem = name.replace(/\.[^./]+$/, '')
+  return files.filter((file) => {
+    const base = file.slice(file.lastIndexOf('/') + 1)
+    return base.replace(/\.[^./]+$/, '') === stem
+  })
+}
+
+/**
+ * A row whose item names a file links only that file, even when the location
+ * is a directory (`face-pass.test.ts` inside `frontend/src/test/`). A named
+ * file that is nowhere in the location is reported, not silently widened.
+ * When the item names no file, a directory expands to every file under it:
+ * the exception covers the directory.
+ */
+function narrowToItem(
+  files: readonly string[],
+  item: string,
+): { files: string[]; missing: string[] } {
   const names: string[] = []
   for (const match of item.matchAll(BACKTICKED)) {
     const token = (match[1] ?? '').trim()
     if (/\.[A-Za-z0-9]+$/.test(token)) names.push(token)
   }
-  if (names.length === 0) return [...files]
-  const matched = files.filter((file) =>
-    names.some((name) => file === name || file.endsWith(`/${name}`)),
-  )
-  return matched.length > 0 ? matched : [...files]
+  if (names.length === 0 || files.length === 1) return { files: [...files], missing: [] }
+  const matched = new Set<string>()
+  const missing: string[] = []
+  for (const name of names) {
+    const found = matchName(files, name)
+    if (found.length === 0) missing.push(name)
+    for (const file of found) matched.add(file)
+  }
+  if (matched.size === 0) return { files: [], missing }
+  return { files: [...matched].sort(), missing }
 }
 
 function rootsFor(
