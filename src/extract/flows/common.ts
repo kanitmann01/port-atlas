@@ -29,6 +29,40 @@ export function documentLines(document: FlowDocument): NumberedLine[] {
   return numberedLines(document.text, document.firstLine ?? 1)
 }
 
+/** One data row of a markdown table, with the line it sits on. */
+export interface TableRow {
+  cells: string[]
+  line: number
+}
+
+/**
+ * Data rows of every markdown table in the lines, in document order. A table's
+ * header row and its separator row are not data; escaped pipes stay in cells.
+ */
+export function tableRows(lines: readonly NumberedLine[]): TableRow[] {
+  const rows: TableRow[] = []
+  let inTable = false
+  for (const line of lines) {
+    const trimmed = line.text.trim()
+    if (!trimmed.startsWith('|')) {
+      inTable = false
+      continue
+    }
+    const cells = trimmed
+      .replace(/^\|/, '')
+      .replace(/(?<!\\)\|$/, '')
+      .split(/(?<!\\)\|/)
+      .map((cell) => cell.trim().replace(/\\\|/g, '|'))
+    if (!inTable) {
+      inTable = true
+      continue
+    }
+    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue
+    rows.push({ cells, line: line.number })
+  }
+  return rows
+}
+
 /** An inclusive evidence pointer into one repository document. */
 export function pointer(
   repository: RepositoryName,
