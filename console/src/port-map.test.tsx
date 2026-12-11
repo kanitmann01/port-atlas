@@ -140,6 +140,14 @@ describe('the Port map list', () => {
     expect(rowsOf(list)[0]?.querySelector('svg')).toBeNull()
   })
 
+  it('loads the next page on scroll: 200 of 309 becomes 309 of 309', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    expect(await screen.findByText('200 of 309 loaded, more load on scroll')).toBeVisible()
+    fireEvent.scroll(list)
+    expect(await screen.findByText('309 of 309 loaded')).toBeVisible()
+  })
+
   it('virtualises: only the visible window is in the DOM', async () => {
     const list = await openMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(5))
