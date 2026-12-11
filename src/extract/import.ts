@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { DanglingEdgesError } from '../core/graph/errors.ts'
 import { relativeToWorkspace, repositoryPath, type Workspace } from '../core/workspace/config.ts'
 import type { BuildImport, Edge, Node } from '../shared/contracts.ts'
 import type { Provenance } from '../shared/vocab.ts'
@@ -285,6 +286,29 @@ function mapImport(
       (mapped.droppedEdges > 1 ? ` (and ${mapped.droppedEdges - 1} more dangling edges)` : ''),
     fix: 'Rebuild the import graph, or point --import at a complete graph.json',
     preserved: input.preserved,
+  })
+}
+
+/**
+ * The import's coded error for a dangling edge the import wrote, or null when
+ * the error is not a dangling edge or every dangling edge came from the base
+ * graph. The import step already checks its own edges, so this is the store's
+ * second line of defence.
+ */
+export function importDanglingError(
+  error: unknown,
+  importedEdgeIds: ReadonlySet<string>,
+  preserved: string,
+): AtlasError | null {
+  if (!(error instanceof DanglingEdgesError)) return null
+  const first = error.dangling.find((edge) => importedEdgeIds.has(edge.edgeId))
+  if (first === undefined) return null
+  return new AtlasError({
+    code: ATLAS_CODES.importDangling,
+    message: `The imported edge ${first.edgeId} points at a missing node`,
+    why: `Missing: ${first.missing.join(', ')}`,
+    fix: 'Rebuild the import graph, or point --import at a complete graph.json',
+    preserved,
   })
 }
 

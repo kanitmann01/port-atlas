@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { ExecutableNotFoundError } from '../core/exec/exec.ts'
-import { DanglingEdgesError } from '../core/graph/errors.ts'
 import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import {
@@ -33,7 +32,12 @@ import {
   isGitRepository,
   resolveCommit,
 } from './git.ts'
-import { applyImports, type ImportRequest, type ImportRunSummary } from './import.ts'
+import {
+  applyImports,
+  importDanglingError,
+  type ImportRequest,
+  type ImportRunSummary,
+} from './import.ts'
 import { agentDeskRegistry } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
@@ -532,19 +536,10 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       report('Loading the graph', BUILD_PROGRESS_TOTAL)
     } catch (error) {
       store.deleteBuild(build.id)
-      if (importRequests.length > 0 && error instanceof DanglingEdgesError) {
-        const first = error.dangling[0]
-        throw new AtlasError({
-          code: ATLAS_CODES.importDangling,
-          message:
-            first === undefined
-              ? 'An imported edge points at a missing node'
-              : `The imported edge ${first.edgeId} points at a missing node`,
-          why: first === undefined ? error.message : `Missing: ${first.missing.join(', ')}`,
-          fix: 'Rebuild the import graph, or point --import at a complete graph.json',
-          preserved,
-        })
-      }
+      // Only a dangling edge the import wrote gets the import's code; a base
+      // edge keeps the store's own error and message.
+      const importError = importDanglingError(error, importedEdgeIds, preserved)
+      if (importError !== null) throw importError
       throw new AtlasError({
         code: ATLAS_CODES.loadFailed,
         message: 'Loading the graph into the database failed',
