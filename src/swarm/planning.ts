@@ -19,6 +19,21 @@ export interface SliceFile {
   text: string
 }
 
+/** What a slice's excerpts kept and left out, for the dry run and the run report. */
+export interface SliceReport {
+  /** Files whose whole bounded excerpt fit in the slice. */
+  filesIncluded: number
+  /** Files partly or not at all included. */
+  filesCut: number
+  charsIncluded: number
+  /** Characters of the candidate files that were not sent: over both bounds. */
+  charsCut: number
+  /** Paths or node ids a slice wanted but the graph or the export does not have. */
+  missingPaths: string[]
+  /** Files whose citation is past their last line; the excerpt is clamped and said so. */
+  pastEndCitations: string[]
+}
+
 export interface PlannedSlice {
   key: string
   title: string
@@ -26,6 +41,9 @@ export interface PlannedSlice {
   nodeIds: string[]
   /** Bounded export excerpts, sorted by path. */
   files: SliceFile[]
+  report: SliceReport
+  /** Keys of slices served from this one: their bundles were identical. */
+  aliases: string[]
 }
 
 export interface PlanSlicesInput {
@@ -35,6 +53,17 @@ export interface PlanSlicesInput {
   sourceRepository: string
   /** The pinned export of the source repository for the current build. */
   sourceExportDir: string
+}
+
+function emptyReport(): SliceReport {
+  return {
+    filesIncluded: 0,
+    filesCut: 0,
+    charsIncluded: 0,
+    charsCut: 0,
+    missingPaths: [],
+    pastEndCitations: [],
+  }
 }
 
 /**
@@ -49,27 +78,86 @@ export function moduleArea(file: string): string {
   return directory.slice(0, 2).join('/')
 }
 
-/** Read a slice's excerpts from the export, sorted, bounded, never escaping it. */
-function readExcerpts(exportDir: string, files: readonly string[]): SliceFile[] {
+/**
+ * File path to the node the substrate made for it. A path can be a File node
+ * or, when the tool only saw a module, a Module node; File wins when both exist
+ * so the choice is deterministic. Other kinds (Symbols carry a file too) are
+ * not what a `contains` edge names, so they do not make a path resolvable.
+ */
+function pathIndex(nodes: readonly Node[]): Map<string, Node> {
+  const index = new Map<string, Node>()
+  for (const node of nodes) {
+    if (node.file === undefined) continue
+    if (node.kind !== 'File' && node.kind !== 'Module') continue
+    const current = index.get(node.file)
+    if (current === undefined || (current.kind !== 'File' && node.kind === 'File')) {
+      index.set(node.file, node)
+    }
+  }
+  return index
+}
+
+/**
+ * The files a Screen covers: its own cited file first, then every `contains`
+ * target resolved by path against the index, in target-id order. A target that
+ * names no path, or a path the graph does not have, is reported, never dropped
+ * silently.
+ */
+function screenPaths(
+  store: GraphStore,
+  screen: Node,
+  index: ReadonlyMap<string, Node>,
+): { paths: string[]; missing: string[] } {
+  const paths: string[] = screen.file === undefined ? [] : [screen.file]
+  const missing: string[] = []
+  const targets = store
+    .getEdgesOf(screen.id, 'out')
+    .filter((edge) => edge.relation === 'contains')
+    .map((edge) => edge.target)
+    .sort()
+  const nodes = new Map(store.getNodes(targets).map((node) => [node.id, node]))
+  for (const target of targets) {
+    const path = nodes.get(target)?.file
+    if (path === undefined) {
+      missing.push(target)
+    } else if (!index.has(path)) {
+      missing.push(path)
+    } else {
+      paths.push(path)
+    }
+  }
+  return { paths: [...new Set(paths)], missing }
+}
+
+/** Read excerpts from the export in the given order, bounded, never escaping it. */
+function readExcerpts(
+  exportDir: string,
+  paths: readonly string[],
+): { files: SliceFile[]; report: SliceReport } {
   const root = resolve(exportDir)
-  const excerpts: SliceFile[] = []
+  const files: SliceFile[] = []
+  const report = emptyReport()
   let budget = MAX_SLICE_CHARS
-  for (const file of [...new Set(files)].sort()) {
-    if (excerpts.length >= MAX_FILES_PER_SLICE || budget <= 0) break
+  for (const file of paths) {
+    if (files.length >= MAX_FILES_PER_SLICE || budget <= 0) break
     const full = resolve(join(root, file))
     const inside = relative(root, full)
-    if (inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).includes('..')) continue
+    if (inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).includes('..')) {
+      report.missingPaths.push(file)
+      continue
+    }
     let text: string
     try {
       text = readFileSync(full, 'utf8')
     } catch {
+      report.missingPaths.push(file)
       continue
     }
     const bounded = text.slice(0, Math.min(MAX_CHARS_PER_FILE, budget))
     budget -= bounded.length
-    excerpts.push({ path: file.split(sep).join('/'), text: bounded })
+    files.push({ path: file.split(sep).join('/'), text: bounded })
   }
-  return excerpts
+  return { files, report }
 }
 
 function screenName(node: Node): string {
@@ -93,13 +181,21 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
   const nodes = input.store.listNodes({ repo }).nodes
   const screens = nodes.filter((node) => node.kind === 'Screen')
   if (screens.length > 0) {
+    const index = pathIndex(nodes)
     return screens
-      .map((node) => ({
-        key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
-        title: node.label,
-        nodeIds: [node.id],
-        files: readExcerpts(input.sourceExportDir, node.file === undefined ? [] : [node.file]),
-      }))
+      .map((node) => {
+        const gathered = screenPaths(input.store, node, index)
+        const { files, report } = readExcerpts(input.sourceExportDir, gathered.paths)
+        report.missingPaths.push(...gathered.missing)
+        return {
+          key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
+          title: node.label,
+          nodeIds: [node.id],
+          files,
+          report,
+          aliases: [],
+        }
+      })
       .sort((a, b) => a.key.localeCompare(b.key))
   }
 
@@ -111,14 +207,17 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
     byArea.set(area, group)
   }
   return [...byArea.entries()]
-    .map(([area, group]) => ({
-      key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
-      title: area,
-      nodeIds: group.map((node) => node.id).sort(),
-      files: readExcerpts(
-        input.sourceExportDir,
-        group.flatMap((node) => (node.file === undefined ? [] : [node.file])),
-      ),
-    }))
+    .map(([area, group]) => {
+      const paths = group.flatMap((node) => (node.file === undefined ? [] : [node.file]))
+      const { files, report } = readExcerpts(input.sourceExportDir, [...new Set(paths)])
+      return {
+        key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
+        title: area,
+        nodeIds: group.map((node) => node.id).sort(),
+        files,
+        report,
+        aliases: [],
+      }
+    })
     .sort((a, b) => a.key.localeCompare(b.key))
 }
