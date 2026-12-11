@@ -246,6 +246,22 @@ describe('mapRawGraph', () => {
     expect(mapped.skippedNodes).toBe(1)
   })
 
+  it('remaps an edge to the kept node when two raw ids clean up to one', () => {
+    const mapped = map(
+      {
+        nodes: [
+          { id: 'agent-desk::a b', repo: 'agent-desk', label: 'first' },
+          { id: 'agent-desk::a_b', repo: 'agent-desk', label: 'second' },
+        ],
+        edges: [{ source: 'agent-desk::a_b', target: 'agent-desk::a b', relation: 'references' }],
+      },
+      ['agent-desk'],
+    )
+    expect(mapped.skippedNodes).toBe(1)
+    expect(mapped.droppedEdges).toBe(0)
+    expect(mapped.edges).toHaveLength(1)
+  })
+
   it('drops edges with an unmapped endpoint and dedupes parallel edges', () => {
     const mapped = map(
       {
