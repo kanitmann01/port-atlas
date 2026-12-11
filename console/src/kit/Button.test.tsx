@@ -134,4 +134,21 @@ describe('Button', () => {
     expect(size.height).toBeGreaterThanOrEqual(24)
     expect(size.width).toBeGreaterThanOrEqual(24)
   })
+
+  it('bare: is a chromeless status-line trigger with a 24 by 24 target', () => {
+    render(<Button variant="bare">agent-desk: extracting</Button>)
+    const button = screen.getByRole('button', { name: 'agent-desk: extracting' })
+    expect(button.className).toContain('min-h-6')
+    expect(button.className).toContain('text-text-2')
+    const size = minTarget(button.className)
+    expect(size.height).toBeGreaterThanOrEqual(24)
+    expect(size.width).toBeGreaterThanOrEqual(24)
+  })
+
+  it('bareMuted: is the same trigger in the muted tone', () => {
+    render(<Button variant="bareMuted">Keys</Button>)
+    const button = screen.getByRole('button', { name: 'Keys' })
+    expect(button).toHaveClass('text-muted')
+    expect(button.className).toContain('min-h-6')
+  })
 })

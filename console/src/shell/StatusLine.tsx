@@ -1,4 +1,5 @@
 import type { Job } from '../api/types.ts'
+import { Button } from '../kit/Button.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import { PendingDot } from './controls/PendingDot.tsx'
 import { Select } from '../kit/Select.tsx'
@@ -49,16 +50,12 @@ export function StatusLine({
       <span className="truncate">{summary}</span>
       <span className="grow" />
       {tray === null ? null : (
-        <button
-          type="button"
-          onClick={onOpenRuns}
-          className="inline-flex min-h-6 min-w-6 items-center gap-2 text-text-2 hover:text-text"
-        >
+        <Button variant="bare" onClick={onOpenRuns}>
           <PendingDot />
           <span className="max-w-[36ch] truncate">
             {tray.name}: {tray.phase ?? 'Waiting to start'}
           </span>
-        </button>
+        </Button>
       )}
       <Select
         label="Density"
@@ -66,14 +63,9 @@ export function StatusLine({
         options={DENSITIES.map((tier) => ({ value: tier, label: DENSITY_LABELS[tier] }))}
         onChange={(value) => onDensity(value as Density)}
       />
-      <button
-        type="button"
-        onClick={onHelp}
-        aria-haspopup="dialog"
-        className="inline-flex min-h-6 min-w-6 flex-none items-center gap-1.5 text-muted hover:text-text"
-      >
+      <Button variant="bareMuted" onClick={onHelp} aria-haspopup="dialog" className="flex-none">
         Keys <Kbd>?</Kbd>
-      </button>
+      </Button>
     </footer>
   )
 }
