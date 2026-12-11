@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -30,6 +30,17 @@ describe('the atomic JSON writer', () => {
 
     expect(readFileSync(path, 'utf8')).toBe('{"a":1,"b":2}\n')
     expect(readdirSync(join(dir, 'nested'))).toEqual(['P-001.json'])
+  })
+
+  it('removes its temporary file when the rename fails', () => {
+    const dir = tempDir()
+    const path = join(dir, 'taken')
+    // A directory in the target's place makes the rename fail.
+    mkdirSync(path)
+
+    expect(() => writeJsonAtomic(path, { a: 1 })).toThrow()
+
+    expect(readdirSync(dir)).toEqual(['taken'])
   })
 
   it('keeps both writes when two writers interleave before their rename', () => {

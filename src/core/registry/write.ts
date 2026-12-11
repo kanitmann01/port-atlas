@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { canonicalJson, type Json } from '../../shared/json.ts'
 
@@ -22,5 +22,11 @@ export function writeJsonAtomic(path: string, value: Json): void {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = temporaryPath(path)
   writeFileSync(temporary, `${canonicalJson(value)}\n`, 'utf8')
-  renameSync(temporary, path)
+  try {
+    renameSync(temporary, path)
+  } catch (error) {
+    // The target never changes on a failed rename; do not leave the temp behind.
+    rmSync(temporary, { force: true })
+    throw error
+  }
 }
