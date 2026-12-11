@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 /** Tracked workspace config at the workspace root. */
@@ -22,29 +23,28 @@ export const githubRepositorySchema = z.object({
 })
 export type GithubRepository = z.infer<typeof githubRepositorySchema>
 
-/**
- * A repository name becomes a folder name under the cache, so it must be one
- * safe path segment: letters, digits, dot, underscore or hyphen, starting with
- * a letter or digit.
- */
-export const REPOSITORY_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-export const REPOSITORY_NAME_MAX = 100
-export const repositoryNameSchema = z
-  .string()
-  .min(1)
-  .max(REPOSITORY_NAME_MAX)
-  .regex(
-    REPOSITORY_NAME_PATTERN,
-    'Repository names are letters, digits, dot, underscore or hyphen, starting with a letter or digit',
-  )
-
-export const repositoryConfigSchema = z.object({
-  name: repositoryNameSchema,
+const repositoryFields = {
   /** Local path, relative to the workspace root when on the same drive. */
   path: z.string().min(1),
-  role: repositoryRoleSchema,
   github: githubRepositorySchema,
-})
+}
+
+/**
+ * The two repositories, named by role. The names are constants of the
+ * product (src/shared/repos.ts), never derived from the folders.
+ */
+export const repositoryConfigSchema = z.discriminatedUnion('role', [
+  z.object({
+    ...repositoryFields,
+    role: z.literal('source'),
+    name: z.literal(SOURCE_REPOSITORY),
+  }),
+  z.object({
+    ...repositoryFields,
+    role: z.literal('target'),
+    name: z.literal(TARGET_REPOSITORY),
+  }),
+])
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>
 
 export const workspaceConfigSchema = z
@@ -64,14 +64,6 @@ export const workspaceConfigSchema = z
           path: ['repositories'],
         })
       }
-    }
-    const names = new Set(config.repositories.map((repository) => repository.name))
-    if (names.size !== config.repositories.length) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Repository names must be unique',
-        path: ['repositories'],
-      })
     }
   })
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>
@@ -211,7 +203,7 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
       code: ATLAS_CODES.configInvalid,
       message: 'The workspace configuration is not valid',
       why: issuesText(parsed.error),
-      fix: 'Check the repository paths: names must be unique and safe as folder names (letters, digits, dot, underscore or hyphen)',
+      fix: 'Check the repository paths, then run atlas init again',
     })
   }
   ensureWorkspaceFolders(root)
@@ -247,20 +239,19 @@ async function repositoryEntry(
     })
   }
   const origin = options.readOrigin === undefined ? null : await options.readOrigin(repositoryAbs)
-  const directoryName = basename(repositoryAbs)
+  const fixedName = role === 'source' ? SOURCE_REPOSITORY : TARGET_REPOSITORY
   const owner = options.owner ?? origin?.owner
   if (owner === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.configInvalid,
-      message: `Cannot determine the GitHub owner of ${directoryName}`,
+      message: `Cannot determine the GitHub owner of ${fixedName}`,
       why: `${repositoryAbs} has no GitHub origin remote and --owner was not given`,
       fix: 'Pass --owner <github-owner>',
     })
   }
-  return {
-    name: directoryName,
-    path: relativeToWorkspace(root, repositoryAbs),
-    role,
-    github: { owner, name: origin?.name ?? directoryName },
-  }
+  const github = { owner, name: origin?.name ?? fixedName }
+  const path = relativeToWorkspace(root, repositoryAbs)
+  return role === 'source'
+    ? { name: SOURCE_REPOSITORY, path, role: 'source', github }
+    : { name: TARGET_REPOSITORY, path, role: 'target', github }
 }

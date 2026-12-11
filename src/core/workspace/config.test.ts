@@ -11,7 +11,6 @@ import {
   REGISTRY_DIR,
   relativeToWorkspace,
   repositoryByRole,
-  repositoryNameSchema,
   repositoryPath,
   workspaceConfigSchema,
 } from './config.ts'
@@ -33,15 +32,15 @@ function makeRepo(name: string): string {
 }
 
 describe('workspaceConfigSchema', () => {
-  const repository = (role: string, name: string) => ({
-    name,
-    path: `../${name}`,
+  const repository = (role: 'source' | 'target') => ({
+    name: role === 'source' ? 'agent-desk' : 'nexuus-bot',
+    path: `../${role}`,
     role,
-    github: { owner: 'acme', name },
+    github: { owner: 'acme', name: role },
   })
   const valid = {
     schemaVersion: 1,
-    repositories: [repository('source', 'agent-desk'), repository('target', 'nexuus-bot')],
+    repositories: [repository('source'), repository('target')],
     adapters: { substrate: 'graphify' },
     runner: 'hermes',
   }
@@ -52,13 +51,20 @@ describe('workspaceConfigSchema', () => {
 
   it.each([
     ['no repositories', { ...valid, repositories: [] }],
+    ['two sources', { ...valid, repositories: [repository('source'), repository('source')] }],
     [
-      'two sources',
-      { ...valid, repositories: [repository('source', 'a'), repository('source', 'b')] },
+      'a source named like the target',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: 'nexuus-bot' }, repository('target')],
+      },
     ],
     [
-      'duplicate names',
-      { ...valid, repositories: [repository('source', 'x'), repository('target', 'x')] },
+      'a target named like the source',
+      {
+        ...valid,
+        repositories: [repository('source'), { ...repository('target'), name: 'agent-desk' }],
+      },
     ],
     ['an unknown substrate', { ...valid, adapters: { substrate: 'other' } }],
     ['an empty runner', { ...valid, runner: '' }],
@@ -66,17 +72,6 @@ describe('workspaceConfigSchema', () => {
   ])('rejects %s', (_name, value) => {
     expect(workspaceConfigSchema.safeParse(value).success).toBe(false)
   })
-
-  it.each(['agent-desk', 'nexus_bot.2', 'a', 'A-1'])('accepts the repository name %j', (name) => {
-    expect(repositoryNameSchema.safeParse(name).success).toBe(true)
-  })
-
-  it.each(['', '.hidden', 'a/b', 'a b', '..', '-flag', 'x'.repeat(101), 'a\\b'])(
-    'rejects the repository name %j',
-    (name) => {
-      expect(repositoryNameSchema.safeParse(name).success).toBe(false)
-    },
-  )
 })
 
 describe('workspace paths', () => {
@@ -176,6 +171,32 @@ describe('initWorkspace and loadWorkspace', () => {
     writeFileSync(join(dir, CONFIG_FILE), '{nope')
     expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
     writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ schemaVersion: 1 }))
+    expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
+  })
+
+  it('refuses a hand-edited config that renames a repository', () => {
+    writeFileSync(
+      join(dir, CONFIG_FILE),
+      JSON.stringify({
+        schemaVersion: 1,
+        repositories: [
+          {
+            name: 'my-source',
+            path: '../agent-desk',
+            role: 'source',
+            github: { owner: 'acme', name: 'agent-desk' },
+          },
+          {
+            name: 'nexuus-bot',
+            path: '../nexuus-bot',
+            role: 'target',
+            github: { owner: 'acme', name: 'nexuus-bot' },
+          },
+        ],
+        adapters: { substrate: 'graphify' },
+        runner: 'hermes',
+      }),
+    )
     expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
   })
 })

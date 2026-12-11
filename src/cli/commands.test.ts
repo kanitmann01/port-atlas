@@ -192,26 +192,37 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain('fix:')
   })
 
-  it('rejects two repositories with the same folder name before creating anything', async () => {
+  it('records the fixed names whatever the repository folders are called', async () => {
     const s = seam()
+    const sourceFolder = join(s.root, 'src-a')
+    const targetFolder = join(s.root, 'tgt-b')
+    mkdirSync(sourceFolder)
+    mkdirSync(targetFolder)
     const result = await runInProcess(s, [
       'init',
       '--source',
-      '.',
+      sourceFolder,
       '--target',
-      '.',
+      targetFolder,
       '--owner',
       'acme',
+      '--json',
     ])
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain('ATLAS_CONFIG_INVALID')
-    expect(result.stderr).toContain('unique')
-    expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(false)
-    expect(existsSync(join(s.workspace, REGISTRY_DIR))).toBe(false)
-    expect(existsSync(join(s.workspace, CACHE_DIR))).toBe(false)
+    expect(result.code).toBe(0)
+    const payload = parseJson<{
+      repositories: Array<{ name: string; role: string; github: { name: string } }>
+    }>(result)
+    expect(payload.repositories.map((repository) => repository.name)).toEqual([
+      'agent-desk',
+      'nexuus-bot',
+    ])
+    expect(payload.repositories.map((repository) => repository.github.name)).toEqual([
+      'agent-desk',
+      'nexuus-bot',
+    ])
   })
 
-  it('rejects a repository folder name that is not a safe path segment', async () => {
+  it('accepts a repository folder whose name is not a safe path segment', async () => {
     const s = seam()
     const unsafe = join(s.root, 'bad name')
     mkdirSync(unsafe)
@@ -223,10 +234,11 @@ describe('atlas init', { timeout: 30_000 }, () => {
       s.target,
       '--owner',
       'acme',
+      '--json',
     ])
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain('ATLAS_CONFIG_INVALID')
-    expect(result.stderr).toContain('Repository names')
+    expect(result.code).toBe(0)
+    const payload = parseJson<{ repositories: Array<{ name: string }> }>(result)
+    expect(payload.repositories[0]?.name).toBe('agent-desk')
   })
 
   it('asks for --owner when a repository has no GitHub remote', async () => {

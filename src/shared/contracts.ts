@@ -1,10 +1,11 @@
 import { z } from 'zod'
 import { itemIdSchema, nodeIdSchema, parseNodeId } from './ids.ts'
 import { jsonObjectSchema } from './json.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from './repos.ts'
 import { nodeKindSchema, provenanceSchema, relationSchema, statusSchema } from './vocab.ts'
 
 /** Shared evidence nodes live under `shared`, so nodes allow that source too. */
-export const nodeRepoSchema = z.enum(['agent-desk', 'nexuus-bot', 'shared'])
+export const nodeRepoSchema = z.enum([SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared'])
 export type NodeRepo = z.infer<typeof nodeRepoSchema>
 
 /**
@@ -74,8 +75,8 @@ export const buildMetadataSchema = z.object({
   /** Version the substrate tool reported, when it reports one. */
   substrateVersion: z.string().min(1).optional(),
   repos: z.strictObject({
-    'agent-desk': repoBuildSchema.optional(),
-    'nexuus-bot': repoBuildSchema.optional(),
+    [SOURCE_REPOSITORY]: repoBuildSchema.optional(),
+    [TARGET_REPOSITORY]: repoBuildSchema.optional(),
   }),
 })
 export type BuildMetadata = z.infer<typeof buildMetadataSchema>

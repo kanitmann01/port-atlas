@@ -27,6 +27,8 @@ build options:
 
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
+The source repository is always named agent-desk and the target nexuus-bot,
+whatever their folders are called.
 
 Exit codes: 0 success, 1 failure, 2 usage.`
 }

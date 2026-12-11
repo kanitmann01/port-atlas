@@ -77,9 +77,6 @@ interface Pin {
   commit: string
 }
 
-/** Repository names the shared build metadata contract is keyed by. */
-const CONTRACT_REPOSITORIES = ['agent-desk', 'nexuus-bot'] as const
-
 /** The commit a repository was pinned at, from a build's metadata. */
 export function pinnedCommit(metadata: BuildMetadata, repositoryName: string): string | null {
   const repos = metadata.repos as Record<string, { commit: string } | undefined>
@@ -303,19 +300,6 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         fix: 'Check that the export contains code, then run atlas build again',
         preserved,
       })
-    }
-
-    // The shared build contract names the two repositories of this port.
-    for (const pin of pins) {
-      if (!(CONTRACT_REPOSITORIES as readonly string[]).includes(pin.repository.name)) {
-        throw new AtlasError({
-          code: ATLAS_CODES.configInvalid,
-          message: `Repository name "${pin.repository.name}" is not part of the build contract`,
-          why: `Build metadata is keyed by ${CONTRACT_REPOSITORIES.join(' and ')}`,
-          fix: 'Name the repository folders agent-desk and nexuus-bot, then run atlas init again',
-          preserved,
-        })
-      }
     }
 
     const extractorRuns: ExtractorRunSummary[] = []

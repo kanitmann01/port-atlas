@@ -1,7 +1,8 @@
 import { z } from 'zod'
+import { REPOSITORY_NAMES, SOURCE_REPOSITORY, TARGET_REPOSITORY } from './repos.ts'
 
 /** The two codebases the graph covers. */
-export const REPOS = ['agent-desk', 'nexuus-bot'] as const
+export const REPOS = REPOSITORY_NAMES
 export const repoSchema = z.enum(REPOS)
 export type Repo = z.infer<typeof repoSchema>
 
@@ -9,7 +10,7 @@ export type Repo = z.infer<typeof repoSchema>
  * What a node id points at: one of the repos, shared evidence, or a
  * feature/port item. `item` ids identify port items and never graph nodes.
  */
-export const NODE_ID_SOURCES = ['agent-desk', 'nexuus-bot', 'shared', 'item'] as const
+export const NODE_ID_SOURCES = [SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared', 'item'] as const
 export type NodeIdSource = (typeof NODE_ID_SOURCES)[number]
 
 /** Feature and port item ids: `F-` plus at least three digits (`F-012`). */
