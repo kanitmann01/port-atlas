@@ -214,11 +214,9 @@ export function reviewQueue(options: ReviewQueueOptions): ReviewQueue {
   const items = orderProposals(pending).map((proposal) =>
     reviewItem(proposal, decisions.get(proposalKey(proposal.runId, proposal.id))),
   )
-  const remaining = Object.fromEntries(PROPOSAL_KINDS.map((kind) => [kind, 0])) as Record<
-    ProposalKind,
-    number
-  >
-  for (const item of items) remaining[item.kind] += 1
+  const remaining = Object.fromEntries(
+    PROPOSAL_KINDS.map((kind) => [kind, items.filter((item) => item.kind === kind).length]),
+  ) as Record<ProposalKind, number>
   return { items, next: items[0] ?? null, total: items.length, remaining }
 }
 

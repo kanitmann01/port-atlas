@@ -149,6 +149,32 @@ function approveOntology(registryDir: string, proposal: OntologyProposal, at: st
   return ontology
 }
 
+/** Check the duplicate request; returns the named proposal key, if any. */
+function resolveDuplicate(
+  options: ReviewDecisionOptions,
+  key: string,
+  request: DecisionRequest,
+): string | undefined {
+  if (request.action !== 'duplicate') {
+    if (request.duplicateOf !== undefined) {
+      throw duplicateInvalid(
+        key,
+        'Only a duplicate decision names another proposal',
+        'Drop duplicateOf, or decide the proposal as a duplicate',
+      )
+    }
+    return undefined
+  }
+  if (request.duplicateOf === undefined) {
+    throw duplicateInvalid(
+      key,
+      'A duplicate decision names the proposal it duplicates',
+      `Pass duplicateOf, for example ${key}`,
+    )
+  }
+  return duplicateTarget(options, key, request.duplicateOf)
+}
+
 /**
  * Record one decision: update the proposal, append the event (kind, subject,
  * actor, before, after, time) and, for an accepted ontology, write the
@@ -161,24 +187,7 @@ export function decideProposal(
 ): DecisionResult {
   const { stored, before } = pendingProposal(options, key)
   const decision = ACTION_DECISION[request.action]
-  let duplicateOf: string | undefined
-  if (request.action === 'duplicate') {
-    if (request.duplicateOf === undefined) {
-      throw duplicateInvalid(
-        key,
-        'A duplicate decision names the proposal it duplicates',
-        `Pass duplicateOf, for example ${key}`,
-      )
-    }
-    duplicateOf = duplicateTarget(options, key, request.duplicateOf)
-  } else if (request.duplicateOf !== undefined) {
-    throw duplicateInvalid(
-      key,
-      'Only a duplicate decision names another proposal',
-      'Drop duplicateOf, or decide the proposal as a duplicate',
-    )
-  }
-
+  const duplicateOf = resolveDuplicate(options, key, request)
   const time = clock(options)
   const ontology =
     request.action === 'accept' && before.kind === 'ontology'
@@ -234,6 +243,36 @@ function definedEntries(edit: ProposalEdit): Partial<ProposalEdit> {
   return Object.fromEntries(Object.entries(edit).filter(([, value]) => value !== undefined))
 }
 
+/** Refuse an edit of a field this proposal kind does not allow. */
+function assertEditable(kind: ProposalKind, edit: ProposalEdit): void {
+  const editable = EDITABLE_FIELDS[kind]
+  for (const field of Object.keys(edit) as EditableField[]) {
+    if (editable.includes(field)) continue
+    throw new AtlasError({
+      code: ATLAS_CODES.proposalNotEditable,
+      message: `A ${kind} proposal's ${field} cannot be edited`,
+      why: `Review edits ${editable.join(', ')} for this kind`,
+      fix: 'Edit one of those fields, or accept the proposal as it is',
+      preserved: 'the proposal is unchanged',
+    })
+  }
+}
+
+/** Apply the edit and validate the whole proposal again. */
+function editedProposal(before: ProposalRecord, edit: ProposalEdit): ProposalRecord {
+  const parsed = proposalRecordSchema.safeParse({ ...before, ...definedEntries(edit) })
+  if (!parsed.success) {
+    throw new AtlasError({
+      code: ATLAS_CODES.proposalInvalid,
+      message: 'The edited proposal is not valid',
+      why: issuesText(parsed.error),
+      fix: 'Fix the field, or cancel the edit',
+      preserved: 'the proposal on disk is unchanged',
+    })
+  }
+  return parsed.data
+}
+
 /**
  * Edit a pending proposal before accepting it: only the fields its kind
  * allows, validated as a whole, with the before and after in the event log.
@@ -245,38 +284,18 @@ export function editProposal(
   edit: ProposalEdit,
 ): ProposalRecord {
   const { stored, before } = pendingProposal(options, key)
-  const editable = EDITABLE_FIELDS[before.kind]
-  for (const field of Object.keys(edit) as EditableField[]) {
-    if (!editable.includes(field)) {
-      throw new AtlasError({
-        code: ATLAS_CODES.proposalNotEditable,
-        message: `A ${before.kind} proposal's ${field} cannot be edited`,
-        why: `Review edits ${editable.join(', ')} for this kind`,
-        fix: 'Edit one of those fields, or accept the proposal as it is',
-        preserved: 'the proposal is unchanged',
-      })
-    }
-  }
-  const parsed = proposalRecordSchema.safeParse({ ...before, ...definedEntries(edit) })
-  if (!parsed.success) {
-    throw new AtlasError({
-      code: ATLAS_CODES.proposalInvalid,
-      message: 'The edited proposal is not valid',
-      why: issuesText(parsed.error),
-      fix: 'Fix the field, or cancel the edit',
-      preserved: 'the proposal on disk is unchanged',
-    })
-  }
-  if (canonicalJson(asJson(parsed.data)) === canonicalJson(asJson(before))) return before
+  assertEditable(before.kind, edit)
+  const edited = editedProposal(before, edit)
+  if (canonicalJson(asJson(edited)) === canonicalJson(asJson(before))) return before
   const time = clock(options)
   options.eventLog.append({
     kind: EDIT_EVENT_KIND,
     subjectId: key,
     actor: REVIEW_ACTOR,
     before: asJson(before),
-    after: asJson(parsed.data),
+    after: asJson(edited),
     time,
   })
-  writeJsonAtomic(stored.path, asJson(parsed.data))
-  return parsed.data
+  writeJsonAtomic(stored.path, asJson(edited))
+  return edited
 }
