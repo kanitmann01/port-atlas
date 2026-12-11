@@ -462,4 +462,53 @@ describe('mapRawGraph for an import', () => {
       { source: 'a', target: 'gone', relation: 'calls', missing: ['gone'] },
     ])
   })
+
+  it('maps a trimmed sample of the real graphify artifact', () => {
+    const fixture = join(import.meta.dirname, '__fixtures__', 'import-rich.json')
+    const file = JSON.parse(readFileSync(fixture, 'utf8')) as unknown
+    const rawGraph = parseRawGraph(file, fixture)
+    const mapped = mapRawGraph(rawGraph, {
+      repos: REPOS,
+      extractor: 'graphify-import',
+      importRepo: 'agent-desk',
+    })
+
+    expect(rawGraph.hyperedges).toBe(2)
+    expect(mapped).toMatchObject({ droppedEdges: 0, skippedNodes: 0 })
+    expect(mapped.nodes).toHaveLength(16)
+    expect(mapped.edges).toHaveLength(10)
+    expect(mapped.nodes.filter((node) => node.provenance === 'parsed')).toHaveLength(6)
+    expect(mapped.nodes.filter((node) => node.provenance === 'proposed')).toHaveLength(10)
+    expect(mapped.edges.filter((edge) => edge.provenance === 'parsed')).toHaveLength(2)
+    expect(mapped.edges.filter((edge) => edge.provenance === 'proposed')).toHaveLength(8)
+
+    const byId = new Map(mapped.nodes.map((node) => [node.id, node]))
+    // The AST pass produced it: a code fact.
+    expect(
+      byId.get('agent-desk:Symbol/frontend_src_components_modalsheet_modalsheetprops'),
+    ).toMatchObject({
+      provenance: 'parsed',
+      file: 'frontend/src/components/ModalSheet.tsx',
+    })
+    // A rationale read from a docstring by the AST pass is still a code fact.
+    expect(
+      byId.get('agent-desk:Module/src_nexuusbot_marketplace_api_rationale_1')?.provenance,
+    ).toBe('parsed')
+    // Model-produced records say what they are.
+    expect(byId.get('agent-desk:Concept/design_coforge_theme')).toMatchObject({
+      provenance: 'proposed',
+    })
+    expect(byId.get('agent-desk:Doc/design')).toMatchObject({ provenance: 'proposed' })
+    expect(byId.get('agent-desk:Image/docs_readme_dashboard_ui')).toMatchObject({
+      provenance: 'proposed',
+    })
+    expect(
+      byId.get('agent-desk:Rationale/docs_readme_marketplace_declared_permissions'),
+    ).toMatchObject({ provenance: 'proposed' })
+    expect(byId.get('agent-desk:Concept/collections')).toMatchObject({ provenance: 'proposed' })
+    for (const node of mapped.nodes) {
+      expect(node.repo).toBe('agent-desk')
+      expect(nodeSchema.safeParse(node).success).toBe(true)
+    }
+  })
 })

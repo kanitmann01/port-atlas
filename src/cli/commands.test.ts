@@ -60,6 +60,8 @@ interface StatusJson {
     nodes: number
     edges: number
     byExtractor: Record<string, { nodes: number; edges: number }>
+    importedNodes: number
+    importedEdges: number
   }>
 }
 
@@ -719,6 +721,292 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     } finally {
       store.close()
     }
+  })
+
+  it('counts imported rows separately, and a build without the import drops them', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const sourceHead = head(s.source)
+
+    const plain = await build(s)
+    const plainNodes = plain.byRepo['agent-desk']?.nodes ?? 0
+    const plainEdges = plain.byRepo['agent-desk']?.edges ?? 0
+    const plainStatus = parseJson<StatusJson>(await runInProcess(s, ['status', '--json']))
+    expect(plainStatus.repositories[0]).toMatchObject({
+      nodes: plainNodes,
+      edges: plainEdges,
+      importedNodes: 0,
+      importedEdges: 0,
+    })
+
+    await build(s, [
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${sourceHead}`,
+    ])
+    const imported = parseJson<StatusJson>(await runInProcess(s, ['status', '--json']))
+    expect(imported.repositories[0]).toMatchObject({
+      nodes: plainNodes + 3,
+      edges: plainEdges + 2,
+      importedNodes: 3,
+      importedEdges: 2,
+    })
+    expect(imported.repositories[1]).toMatchObject({ importedNodes: 0, importedEdges: 0 })
+
+    const text = await runInProcess(s, ['status'])
+    expect(text.stdout).toContain(`nodes ${plainNodes + 3}`)
+    expect(text.stdout).toContain(`code ${plainNodes}`)
+    expect(text.stdout).toContain('imported 3/2')
+
+    // The same pin rebuilt without the import replaces the build, so the
+    // imported counts disappear and the code-only counts stay the same.
+    await build(s)
+    const after = parseJson<StatusJson>(await runInProcess(s, ['status', '--json']))
+    expect(after.repositories[0]).toMatchObject({
+      nodes: plainNodes,
+      edges: plainEdges,
+      importedNodes: 0,
+      importedEdges: 0,
+    })
+    const afterText = await runInProcess(s, ['status'])
+    expect(afterText.stdout).not.toContain('imported')
+  })
+
+  it('keeps the code-only record when both sides produce it', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    await build(s, [
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+
+    const store = openSeamStore(s)
+    try {
+      // The substrate stub writes this File as parsed code; the import also
+      // has it, as a model-written description. One row, and it is code-only.
+      const util = store.getNodes(['agent-desk:File/src_util_py'])
+      expect(util).toHaveLength(1)
+      expect(util[0]).toMatchObject({ provenance: 'parsed' })
+      expect(store.listNodes({ imported: true, q: 'src_util_py' }).total).toBe(0)
+
+      // The edge both sides produce is one code-only edge too.
+      const imports = store
+        .getEdgesOf('agent-desk:File/src_app_py', 'out')
+        .filter((edge) => edge.relation === 'imports')
+      expect(imports).toHaveLength(1)
+      expect(imports[0]?.provenance).toBe('parsed')
+      expect(store.importedCountsByRepo()).toEqual({
+        'agent-desk': { importedNodes: 3, importedEdges: 2 },
+      })
+    } finally {
+      store.close()
+    }
+  })
+
+  it('loads a model-produced record as a proposal with an honest kind', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    await build(s, [
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+
+    const store = openSeamStore(s)
+    try {
+      const concepts = store.listNodes({ imported: true, kind: 'Concept' }).nodes
+      expect(concepts).toHaveLength(1)
+      expect(concepts[0]).toMatchObject({
+        provenance: 'proposed',
+        extractor: 'graphify-import',
+        label: 'One idea the model found',
+      })
+      const docs = store.listNodes({ imported: true, kind: 'Doc' }).nodes
+      expect(docs).toHaveLength(1)
+      expect(docs[0]).toMatchObject({ provenance: 'proposed', file: 'README.md' })
+      const proposedEdges = store
+        .getEdgesOf('agent-desk:Concept/idea_1', 'out')
+        .filter((edge) => edge.provenance === 'proposed')
+      expect(proposedEdges).toHaveLength(1)
+      expect(proposedEdges[0]?.relation).toBe('documented_in')
+    } finally {
+      store.close()
+    }
+  })
+
+  it('requires --import-commit with every --import', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, ['build', '--import', 'agent-desk=graph.json'])
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('ATLAS_USAGE')
+    expect(result.stderr).toContain('--import-commit')
+  })
+
+  it('refuses the same repository twice for one flag', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, [
+      'build',
+      '--import',
+      'agent-desk=a.json',
+      '--import',
+      'agent-desk=b.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('ATLAS_USAGE')
+    expect(result.stderr).toContain('appears twice')
+  })
+
+  it('fails on an unknown import commit and keeps the previous build current', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const first = await build(s)
+
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      'agent-desk=deadbeef',
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_COMMIT_UNKNOWN')
+    expect(payload.error.message).toContain('deadbeef')
+    expect(payload.error.message).toContain('agent-desk')
+    expect(payload.error.preserved).toContain('is still current')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('fails on a missing import file and keeps the previous build current', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=missing.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_INVALID')
+    expect(payload.error.message).toContain('agent-desk')
+    expect(payload.error.why).toContain('missing.json')
+    expect(payload.error.preserved).toContain('is still current')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('fails on a dangling imported edge, naming the edge and endpoint', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    writeFileSync(
+      join(s.root, 'dangling.json'),
+      JSON.stringify({
+        nodes: [{ id: 'a', label: 'a()', _callable: true, _origin: 'ast' }],
+        links: [
+          {
+            source: 'a',
+            target: 'gone',
+            relation: 'calls',
+            confidence: 'EXTRACTED',
+            _origin: 'ast',
+          },
+        ],
+      }),
+    )
+
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=../dangling.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_DANGLING')
+    expect(payload.error.message).toContain('a -> gone')
+    expect(payload.error.message).toContain('calls')
+    expect(payload.error.why).toContain('gone')
+    expect(payload.error.preserved).toContain('is still current')
+
+    const store = openSeamStore(s)
+    try {
+      expect(store.currentBuild()?.id).toBe(first.buildId)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('gives identical counts for two builds of the same pin and import', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const args = [
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ]
+    const first = await build(s, args)
+    const second = await build(s, args)
+    expect(second.nodes).toBe(first.nodes)
+    expect(second.edges).toBe(first.edges)
+    expect(second.imports).toEqual(first.imports)
+  })
+
+  it('refuses an import when the substrate is graphify-ts', async () => {
+    const s = seam({ substrate: 'graphify-ts' })
+    await init(s, ['--substrate', 'graphify-ts'])
+    const relative = placeImport(s)
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; message: string } }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_UNSUPPORTED')
+    expect(payload.error.message).toContain('graphify-ts')
   })
 })
 

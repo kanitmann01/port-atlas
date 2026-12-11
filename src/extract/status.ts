@@ -27,6 +27,9 @@ export interface RepositoryStatus {
   edges: number
   /** Node and edge counts by extractor name for this repository. */
   byExtractor: Record<string, RepoCounts>
+  /** Of the counts above, the rows that came only from an import. */
+  importedNodes: number
+  importedEdges: number
 }
 
 /** The shared repository value: evidence about both sides of the port. */
@@ -96,6 +99,7 @@ export async function statusReport(
     const build = store?.currentBuild() ?? null
     const counts = store !== null && build !== null ? store.countsByRepo() : {}
     const extractorCounts = store !== null && build !== null ? store.countsByExtractor() : {}
+    const imported = store !== null && build !== null ? store.importedCountsByRepo() : {}
     const repositories: RepositoryStatus[] = []
     for (const repository of workspace.config.repositories) {
       const path = repositoryPath(workspace, repository)
@@ -107,6 +111,7 @@ export async function statusReport(
         head = null
       }
       const repoCounts = counts[repository.name] ?? { nodes: 0, edges: 0 }
+      const importCounts = imported[repository.name] ?? { importedNodes: 0, importedEdges: 0 }
       repositories.push({
         name: repository.name,
         role: repository.role,
@@ -117,6 +122,8 @@ export async function statusReport(
         nodes: repoCounts.nodes,
         edges: repoCounts.edges,
         byExtractor: extractorCounts[repository.name] ?? {},
+        importedNodes: importCounts.importedNodes,
+        importedEdges: importCounts.importedEdges,
       })
     }
     const buildSummary = statusBuild(build)

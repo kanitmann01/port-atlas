@@ -1,6 +1,9 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   createSeam,
+  git,
   parseJson,
   runAsProcess,
   type Seam,
@@ -62,5 +65,39 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
     const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
     expect(payload.error.code).toBe('ATLAS_SUBSTRATE_MISSING')
     expect(payload.error.fix).toContain('graphify')
+  })
+
+  it('imports a graph file and counts it in status', () => {
+    const s = seam()
+    expect(runAsProcess(s, ['init', '--owner', 'acme']).code).toBe(0)
+    const fixture = join(
+      import.meta.dirname,
+      '..',
+      'extract',
+      'substrate',
+      '__fixtures__',
+      'import-seam.json',
+    )
+    writeFileSync(join(s.root, 'import-seam.json'), readFileSync(fixture))
+
+    const build = runAsProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=../import-seam.json',
+      '--import-commit',
+      `agent-desk=${git(s.source, 'rev-parse', 'HEAD')}`,
+    ])
+    expect(build.code, build.stderr).toBe(0)
+    const built = parseJson<{ imports: Array<{ repository: string; nodes: number }> }>(build)
+    expect(built.imports).toEqual([expect.objectContaining({ repository: 'agent-desk', nodes: 3 })])
+
+    const status = runAsProcess(s, ['status', '--json'])
+    expect(status.code, status.stderr).toBe(0)
+    const report = parseJson<{
+      repositories: Array<{ name: string; importedNodes: number; importedEdges: number }>
+    }>(status)
+    expect(report.repositories[0]).toMatchObject({ importedNodes: 3, importedEdges: 2 })
+    expect(report.repositories[1]).toMatchObject({ importedNodes: 0, importedEdges: 0 })
   })
 })
