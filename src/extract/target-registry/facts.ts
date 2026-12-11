@@ -395,8 +395,10 @@ function readSettingEntry(element: unknown): SettingEntry | null {
 }
 
 /** Walk the export once and gather every registry fact, recording unreadable files. */
-export function collect(exportDir: string, issues: TargetRegistryIssue[]): { facts: Facts } {
-  const facts: Facts = {
+type Visitor = NonNullable<Parameters<typeof traverse>[1]>
+
+function emptyFacts(): Facts {
+  return {
     channels: [],
     preload: [],
     preloadApiNames: [],
@@ -409,262 +411,332 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
     paths: [],
     components: [],
   }
-  const sources = parseExport(exportDir, issues)
+}
 
-  for (const source of sources) {
-    traverse(source.ast, {
-      VariableDeclarator(path) {
-        const { id, init } = path.node
-        if (id.type !== 'Identifier' || !init) return
-        if (
-          /^[A-Z]/.test(id.name) &&
-          (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')
-        ) {
-          facts.components.push({ name: id.name, file: source.path })
-        }
-        if (id.name === 'SETTING_DEFINITIONS') {
-          const list = unwrapExpression(init)
-          if (list.type !== 'ArrayExpression') return
-          for (const element of list.elements) {
-            if (!element || element.type === 'SpreadElement') continue
-            const entry = readSettingEntry(element)
-            if (entry === null) continue
-            facts.settings.push({
-              ...entry,
-              file: source.path,
-              ...(element.loc ? { line: element.loc.start.line } : {}),
-            })
-          }
-          return
-        }
-        if (id.name === 'SETTINGS_IN_EFFECT') {
-          const setup = unwrapExpression(init)
-          const list =
-            setup.type === 'NewExpression' && setup.arguments[0]?.type === 'ArrayExpression'
-              ? setup.arguments[0]
-              : setup.type === 'ArrayExpression'
-                ? setup
-                : null
-          if (list === null) return
-          for (const element of list.elements) {
-            const key = literalValue(element)
-            if (typeof key !== 'string') continue
-            facts.settingsInEffect.push({
-              key,
-              file: source.path,
-              ...(element?.loc ? { line: element.loc.start.line } : {}),
-            })
-          }
-          return
-        }
-        if (id.name === 'VIEWS') {
-          const rail = unwrapExpression(init)
-          if (rail.type !== 'ObjectExpression') return
-          facts.viewsFile = source.path
-          rail.properties.forEach((property, order) => {
-            if (property.type !== 'ObjectProperty') return
-            const key = propertyName(property.key)
-            if (key === null) return
-            const value = unwrapExpression(property.value)
-            if (value.type !== 'ObjectExpression') return
-            let label: string | null = null
-            let hint: string | undefined
-            for (const viewField of value.properties) {
-              if (viewField.type !== 'ObjectProperty') continue
-              const name = propertyName(viewField.key)
-              const fieldValue = literalValue(viewField.value)
-              if (name === 'label' && typeof fieldValue === 'string') label = fieldValue
-              if (name === 'hint' && typeof fieldValue === 'string') hint = fieldValue
-            }
-            if (label === null) return
-            facts.screens.push({
-              key,
-              label,
-              ...(hint === undefined ? {} : { hint }),
-              order,
-              file: source.path,
-              ...(property.loc ? { line: property.loc.start.line } : {}),
-            })
-          })
-          return
-        }
-        if (id.name !== 'IPC_CHANNELS') return
-        const object = unwrapExpression(init)
-        if (object.type !== 'ObjectExpression') return
-        for (const property of object.properties) {
-          if (property.type !== 'ObjectProperty') continue
-          const key = propertyName(property.key)
-          if (key === null) continue
-          const value = unwrapExpression(property.value)
-          if (value.type !== 'StringLiteral') {
-            issues.push({
-              path: source.path,
-              ...(property.loc ? { line: property.loc.start.line } : {}),
-              message: `IPC_CHANNELS entry ${key} is not a string literal`,
-            })
-            continue
-          }
-          facts.channels.push({
-            key,
-            channel: value.value,
-            file: source.path,
+function componentVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    VariableDeclarator(path) {
+      const { id, init } = path.node
+      if (id.type !== 'Identifier' || !init) return
+      if (
+        /^[A-Z]/.test(id.name) &&
+        (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')
+      ) {
+        facts.components.push({ name: id.name, file: source.path })
+      }
+    },
+    FunctionDeclaration(path) {
+      const name = path.node.id?.name
+      if (name && /^[A-Z]/.test(name)) facts.components.push({ name, file: source.path })
+    },
+  }
+}
+
+function channelVisitor(facts: Facts, source: SourceFile, issues: TargetRegistryIssue[]): Visitor {
+  return {
+    VariableDeclarator(path) {
+      const { id, init } = path.node
+      if (id.type !== 'Identifier' || id.name !== 'IPC_CHANNELS' || !init) return
+      const object = unwrapExpression(init)
+      if (object.type !== 'ObjectExpression') return
+      for (const property of object.properties) {
+        if (property.type !== 'ObjectProperty') continue
+        const key = propertyName(property.key)
+        if (key === null) continue
+        const value = unwrapExpression(property.value)
+        if (value.type !== 'StringLiteral') {
+          issues.push({
+            path: source.path,
             ...(property.loc ? { line: property.loc.start.line } : {}),
+            message: `IPC_CHANNELS entry ${key} is not a string literal`,
           })
+          continue
         }
-      },
-      ObjectProperty(path) {
-        const method = propertyName(path.node.key)
-        if (method === null) return
-        const value = unwrapExpression(path.node.value)
-        if (value.type !== 'ArrowFunctionExpression' && value.type !== 'FunctionExpression') return
-        path.get('value').traverse({
-          CallExpression(inner) {
-            const { callee, arguments: args } = inner.node
-            if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return
-            if (callee.object.name !== 'ipcRenderer' || callee.property.type !== 'Identifier')
-              return
-            const ipcMethod = callee.property.name
-            if (ipcMethod !== 'invoke' && ipcMethod !== 'on') return
-            const channelKey = channelKeyOf(args[0])
-            if (channelKey === null) return
-            facts.preload.push({
-              method,
-              channelKey,
-              direction: ipcMethod === 'invoke' ? 'invoke' : 'listen',
-              file: source.path,
-              ...(inner.node.loc ? { line: inner.node.loc.start.line } : {}),
-            })
-          },
+        facts.channels.push({
+          key,
+          channel: value.value,
+          file: source.path,
+          ...(property.loc ? { line: property.loc.start.line } : {}),
         })
-      },
-      CallExpression(path) {
-        const { callee, arguments: args } = path.node
-        if (callee.type === 'Identifier' && callee.name === 'sqliteTable') {
-          const name = literalValue(args[0])
-          if (typeof name !== 'string') return
-          const columns: string[] = []
-          const definition = args[1]
-          if (definition?.type === 'ObjectExpression') {
-            for (const property of definition.properties) {
-              if (property.type !== 'ObjectProperty') continue
-              const column = columnName(property.value)
-              if (column !== null) columns.push(column)
-            }
-          }
-          facts.tables.push({
-            name,
-            columns,
-            file: source.path,
-            ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
-          })
-          return
+      }
+    },
+  }
+}
+
+function readSettingList(facts: Facts, source: SourceFile, init: { type: string }): void {
+  const list = unwrapExpression(init)
+  if (list.type !== 'ArrayExpression') return
+  const elements = (list as unknown as { elements?: (unknown | null)[] }).elements ?? []
+  for (const element of elements) {
+    if (!element || (element as { type?: string }).type === 'SpreadElement') continue
+    const entry = readSettingEntry(element)
+    if (entry === null) continue
+    const line = lineOf(element)
+    facts.settings.push({
+      ...entry,
+      file: source.path,
+      ...(line === undefined ? {} : { line }),
+    })
+  }
+}
+
+function readInEffectList(facts: Facts, source: SourceFile, init: { type: string }): void {
+  const setup = unwrapExpression(init) as unknown as { type: string; arguments?: unknown[] }
+  const first = setup.arguments?.[0] as { type?: string } | undefined
+  const list =
+    setup.type === 'NewExpression' && first?.type === 'ArrayExpression'
+      ? first
+      : setup.type === 'ArrayExpression'
+        ? setup
+        : null
+  if (list === null) return
+  const elements = (list as unknown as { elements?: (unknown | null)[] }).elements ?? []
+  for (const element of elements) {
+    const key = literalValue(element)
+    if (typeof key !== 'string') continue
+    const line = lineOf(element)
+    facts.settingsInEffect.push({
+      key,
+      file: source.path,
+      ...(line === undefined ? {} : { line }),
+    })
+  }
+}
+
+function settingsVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    VariableDeclarator(path) {
+      const { id, init } = path.node
+      if (id.type !== 'Identifier' || !init) return
+      if (id.name === 'SETTING_DEFINITIONS') readSettingList(facts, source, init)
+      if (id.name === 'SETTINGS_IN_EFFECT') readInEffectList(facts, source, init)
+    },
+  }
+}
+
+function viewsVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    VariableDeclarator(path) {
+      const { id, init } = path.node
+      if (id.type !== 'Identifier' || id.name !== 'VIEWS' || !init) return
+      const rail = unwrapExpression(init)
+      if (rail.type !== 'ObjectExpression') return
+      facts.viewsFile = source.path
+      rail.properties.forEach((property, order) => {
+        if (property.type !== 'ObjectProperty') return
+        const key = propertyName(property.key)
+        if (key === null) return
+        const value = unwrapExpression(property.value)
+        if (value.type !== 'ObjectExpression') return
+        let label: string | null = null
+        let hint: string | undefined
+        for (const viewField of value.properties) {
+          if (viewField.type !== 'ObjectProperty') continue
+          const viewName = propertyName(viewField.key)
+          const fieldValue = literalValue(viewField.value)
+          if (viewName === 'label' && typeof fieldValue === 'string') label = fieldValue
+          if (viewName === 'hint' && typeof fieldValue === 'string') hint = fieldValue
         }
-        const method = ipcMainMethod(callee)
-        if (method !== null) {
+        if (label === null) return
+        facts.screens.push({
+          key,
+          label,
+          ...(hint === undefined ? {} : { hint }),
+          order,
+          file: source.path,
+          ...(property.loc ? { line: property.loc.start.line } : {}),
+        })
+      })
+    },
+  }
+}
+
+function preloadVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    ObjectProperty(path) {
+      const method = propertyName(path.node.key)
+      if (method === null) return
+      const value = unwrapExpression(path.node.value)
+      if (value.type !== 'ArrowFunctionExpression' && value.type !== 'FunctionExpression') return
+      path.get('value').traverse({
+        CallExpression(inner) {
+          const { callee, arguments: args } = inner.node
+          if (callee.type !== 'MemberExpression' || callee.object.type !== 'Identifier') return
+          if (callee.object.name !== 'ipcRenderer' || callee.property.type !== 'Identifier') return
+          const ipcMethod = callee.property.name
+          if (ipcMethod !== 'invoke' && ipcMethod !== 'on') return
           const channelKey = channelKeyOf(args[0])
-          if (channelKey !== null) {
+          if (channelKey === null) return
+          facts.preload.push({
+            method,
+            channelKey,
+            direction: ipcMethod === 'invoke' ? 'invoke' : 'listen',
+            file: source.path,
+            ...(inner.node.loc ? { line: inner.node.loc.start.line } : {}),
+          })
+        },
+      })
+    },
+  }
+}
+
+function tableVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    CallExpression(path) {
+      const { callee, arguments: args } = path.node
+      if (callee.type !== 'Identifier' || callee.name !== 'sqliteTable') return
+      const tableName = literalValue(args[0])
+      if (typeof tableName !== 'string') return
+      const columns: string[] = []
+      const definition = args[1]
+      if (definition?.type === 'ObjectExpression') {
+        for (const property of definition.properties) {
+          if (property.type !== 'ObjectProperty') continue
+          const column = columnName(property.value)
+          if (column !== null) columns.push(column)
+        }
+      }
+      facts.tables.push({
+        name: tableName,
+        columns,
+        file: source.path,
+        ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
+      })
+    },
+  }
+}
+
+function handlerVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    CallExpression(path) {
+      const { callee, arguments: args } = path.node
+      const method = ipcMainMethod(callee)
+      if (method === null) return
+      const channelKey = channelKeyOf(args[0])
+      if (channelKey === null) return
+      facts.handlers.push({
+        channelKey,
+        method,
+        file: source.path,
+        ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
+      })
+    },
+    ForOfStatement(path) {
+      const channelVar = loopChannelVariable(path.node.left)
+      if (channelVar === null) return
+      const keys = loopChannelKeys(path.scope, path.node.right)
+      if (keys.length === 0) return
+      path.get('body').traverse({
+        CallExpression(inner) {
+          const { callee, arguments: args } = inner.node
+          const method = ipcMainMethod(callee)
+          if (method === null) return
+          const first = args[0]
+          if (first?.type !== 'Identifier' || first.name !== channelVar) return
+          for (const channelKey of keys) {
             facts.handlers.push({
               channelKey,
               method,
               file: source.path,
-              ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
+              ...(inner.node.loc ? { line: inner.node.loc.start.line } : {}),
             })
           }
-          return
-        }
-        if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier') return
-        if (callee.property.name === 'exposeInMainWorld') {
-          const first = args[0]
-          if (first?.type === 'StringLiteral') {
-            facts.preloadApiNames.push({
-              name: first.value,
-              file: source.path,
-              ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
-            })
-          }
-          return
-        }
-        recordCallSite(facts, callee, source.path, path.node.loc?.start.line)
-      },
-      OptionalCallExpression(path) {
-        recordCallSite(facts, path.node.callee, source.path, path.node.loc?.start.line)
-      },
-      ForOfStatement(path) {
-        const channelVar = loopChannelVariable(path.node.left)
-        if (channelVar === null) return
-        const keys = loopChannelKeys(path.scope, path.node.right)
-        if (keys.length === 0) return
-        path.get('body').traverse({
-          CallExpression(inner) {
-            const { callee, arguments: args } = inner.node
-            const method = ipcMainMethod(callee)
-            if (method === null) return
-            const first = args[0]
-            if (first?.type !== 'Identifier' || first.name !== channelVar) return
-            for (const channelKey of keys) {
-              facts.handlers.push({
-                channelKey,
-                method,
-                file: source.path,
-                ...(inner.node.loc ? { line: inner.node.loc.start.line } : {}),
-              })
-            }
-          },
-        })
-      },
-      ConditionalExpression(path) {
-        const parent = path.parentPath?.node
-        if (
-          isNode(parent) &&
-          parent.type === 'ConditionalExpression' &&
-          field(parent, 'alternate') === path.node
-        ) {
-          return
-        }
-        let current: unknown = path.node
-        let identifier: string | null = null
-        const chain: { view: string; predicate: string; elements: string[]; line?: number }[] = []
-        while (isNode(current) && current.type === 'ConditionalExpression') {
-          const test = field(current, 'test')
-          const branch = viewPredicate(test)
-          if (branch === null) break
-          if (identifier !== null && branch.identifier !== identifier) break
-          identifier = branch.identifier
-          const elements = jsxElementNames(field(current, 'consequent'))
-          if (elements.length === 0) break
-          const line = lineOf(test)
-          chain.push({ ...branch, elements, ...(line === undefined ? {} : { line }) })
-          current = field(current, 'alternate')
-        }
-        // An unfinished chain is not the view-selection chain: stop rather than guess.
-        if (chain.length === 0 || (isNode(current) && current.type === 'ConditionalExpression')) {
-          return
-        }
-        const fallbackElements = jsxElementNames(current)
-        if (fallbackElements.length === 0) return
-        for (const entry of chain) {
-          facts.paths.push({
-            view: entry.view,
-            predicate: entry.predicate,
-            elements: entry.elements,
+        },
+      })
+    },
+  }
+}
+
+function callSiteVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    CallExpression(path) {
+      const { callee, arguments: args } = path.node
+      if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier') return
+      if (callee.property.name === 'exposeInMainWorld') {
+        const first = args[0]
+        if (first?.type === 'StringLiteral') {
+          facts.preloadApiNames.push({
+            name: first.value,
             file: source.path,
-            ...(entry.line === undefined ? {} : { line: entry.line }),
+            ...(path.node.loc ? { line: path.node.loc.start.line } : {}),
           })
         }
-        const fallbackLine = lineOf(current)
+        return
+      }
+      recordCallSite(facts, callee, source.path, path.node.loc?.start.line)
+    },
+    OptionalCallExpression(path) {
+      recordCallSite(facts, path.node.callee, source.path, path.node.loc?.start.line)
+    },
+  }
+}
+
+function viewPathVisitor(facts: Facts, source: SourceFile): Visitor {
+  return {
+    ConditionalExpression(path) {
+      const parent = path.parentPath?.node
+      if (
+        isNode(parent) &&
+        parent.type === 'ConditionalExpression' &&
+        field(parent, 'alternate') === path.node
+      ) {
+        return
+      }
+      let current: unknown = path.node
+      let identifier: string | null = null
+      const chain: { view: string; predicate: string; elements: string[]; line?: number }[] = []
+      while (isNode(current) && current.type === 'ConditionalExpression') {
+        const test = field(current, 'test')
+        const branch = viewPredicate(test)
+        if (branch === null) break
+        if (identifier !== null && branch.identifier !== identifier) break
+        identifier = branch.identifier
+        const elements = jsxElementNames(field(current, 'consequent'))
+        if (elements.length === 0) break
+        const line = lineOf(test)
+        chain.push({ ...branch, elements, ...(line === undefined ? {} : { line }) })
+        current = field(current, 'alternate')
+      }
+      // An unfinished chain is not the view-selection chain: stop rather than guess.
+      if (chain.length === 0 || (isNode(current) && current.type === 'ConditionalExpression')) {
+        return
+      }
+      const fallbackElements = jsxElementNames(current)
+      if (fallbackElements.length === 0) return
+      for (const entry of chain) {
         facts.paths.push({
-          view: null,
-          predicate: 'else',
-          elements: fallbackElements,
+          view: entry.view,
+          predicate: entry.predicate,
+          elements: entry.elements,
           file: source.path,
-          ...(fallbackLine === undefined ? {} : { line: fallbackLine }),
+          ...(entry.line === undefined ? {} : { line: entry.line }),
         })
-      },
-      FunctionDeclaration(path) {
-        const name = path.node.id?.name
-        if (name && /^[A-Z]/.test(name)) facts.components.push({ name, file: source.path })
-      },
-    })
+      }
+      const fallbackLine = lineOf(current)
+      facts.paths.push({
+        view: null,
+        predicate: 'else',
+        elements: fallbackElements,
+        file: source.path,
+        ...(fallbackLine === undefined ? {} : { line: fallbackLine }),
+      })
+    },
+  }
+}
+
+/** Walk the export once and gather every registry fact, recording unreadable files. */
+export function collect(exportDir: string, issues: TargetRegistryIssue[]): { facts: Facts } {
+  const facts = emptyFacts()
+  for (const source of parseExport(exportDir, issues)) {
+    traverse(source.ast, componentVisitor(facts, source))
+    traverse(source.ast, channelVisitor(facts, source, issues))
+    traverse(source.ast, settingsVisitor(facts, source))
+    traverse(source.ast, viewsVisitor(facts, source))
+    traverse(source.ast, preloadVisitor(facts, source))
+    traverse(source.ast, tableVisitor(facts, source))
+    traverse(source.ast, handlerVisitor(facts, source))
+    traverse(source.ast, callSiteVisitor(facts, source))
+    traverse(source.ast, viewPathVisitor(facts, source))
   }
   return { facts }
 }
