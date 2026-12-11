@@ -7,7 +7,7 @@ import {
   git,
   openSeamStore,
   parseJson,
-  runInProcess,
+  runAsProcess,
   type Seam,
 } from '../../cli/seam.test-utils.ts'
 import type { StatusReport } from '../status.ts'
@@ -37,21 +37,21 @@ function copyTree(from: string, to: string): void {
 }
 
 /** A workspace whose target repository holds the registered-build fixture. */
-async function builtSeam(): Promise<Seam> {
+function builtSeam(): Seam {
   const seam = createSeam()
   seams.push(seam)
   copyTree(REGISTERED_FIXTURE, seam.target)
   git(seam.target, 'add', '-A')
   git(seam.target, 'commit', '-q', '-m', 'registries')
-  expect((await runInProcess(seam, ['init', '--owner', 'acme'])).code).toBe(0)
-  expect((await runInProcess(seam, ['build'])).code).toBe(0)
+  expect(runAsProcess(seam, ['init', '--owner', 'acme']).code).toBe(0)
+  expect(runAsProcess(seam, ['build']).code).toBe(0)
   return seam
 }
 
 describe('registered target registry extractor', () => {
-  it('loads its facts into the build and reports them by extractor', async () => {
-    const seam = await builtSeam()
-    const status = await runInProcess(seam, ['status', '--json'])
+  it('loads its facts into the build and reports them by extractor', () => {
+    const seam = builtSeam()
+    const status = runAsProcess(seam, ['status', '--json'])
     expect(status.code).toBe(0)
 
     const report = parseJson<StatusReport>(status)
@@ -79,8 +79,8 @@ describe('registered target registry extractor', () => {
     }
   })
 
-  it('serves its kinds through the store queries the map will use', async () => {
-    const seam = await builtSeam()
+  it('serves its kinds through the store queries the map will use', () => {
+    const seam = builtSeam()
     const store = openSeamStore(seam)
     try {
       const ipcChannels = store.listNodes({ repo: 'nexuus-bot', kind: 'IpcChannel' })
