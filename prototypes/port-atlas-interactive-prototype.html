@@ -1,0 +1,1973 @@
+<!doctype html>
+<html lang="en" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Port Atlas: interactive prototype</title>
+<style>
+/* Tunables. Token names and Unkey values come from nexuus-bot src/renderer/src/index.css. */
+:root {
+  color-scheme: dark;
+  --canvas: #060609;
+  --surface: #0c0c0f;
+  --surface-2: #101014;
+  --surface-3: #16161a;
+  --rule: #26272a;
+  --rule-strong: #3a3b3f;
+  --text: #fbfbfb;
+  --text-2: #c8c8cc;
+  --muted: #8e8e93;
+  --accent: #e1f56a;
+  --on-accent: #060609;
+  --focus: #e1f56a;
+  --bad: #e5484d;
+  --scrim: rgb(0 0 0 / 0.72);
+
+  --r-card: 8px;
+  --r-field: 10px;
+  --r-panel: 14px;
+  --r-modal: 18px;
+  --r-control: 6px;
+  --r-inner: 4px;
+  --r-pill: 6px;
+  --dur: 120ms;
+  --dur-enter: 200ms;
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, Menlo, monospace;
+
+  --fs-caption: 12px;
+  --fs-small: 12px;
+  --fs-body: 13px;
+  --fs-lead: 15px;
+  --fs-h2: 18px;
+  --fs-h1: 20px;
+  --fs-metric: 32px;
+
+  --rail-w: 232px;
+  --peek-w: 420px;
+  --top-h: 56px;
+  --status-h: 32px;
+
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+  --gap-6: 32px;
+
+  --row-h: 40px;
+  --cell-x: 12px;
+  --hit: 24px;
+}
+/* Density tiers: three named options, persisted per view in the app. */
+[data-density="compact"] { --row-h: 32px; --cell-x: 8px; --fs-body: 12px; }
+[data-density="comfortable"] { --row-h: 48px; --cell-x: 16px; --fs-body: 14px; }
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text-2);
+  font: 400 var(--fs-body) / 1.5 var(--font-ui);
+  overflow: hidden;
+}
+h1, h2, h3, p, ul, ol { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+h1 { font-size: var(--fs-h1); font-weight: 600; line-height: 1.3; color: var(--text); letter-spacing: -0.005em; }
+h2 { font-size: var(--fs-h2); font-weight: 600; line-height: 1.35; color: var(--text); }
+h3 { font-size: var(--fs-body); font-weight: 600; color: var(--text); }
+button { font: inherit; letter-spacing: 0.02em; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; color: var(--muted); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.mono { font-family: var(--font-mono); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; }
+.caps { font-size: var(--fs-caption); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrap-any { overflow-wrap: anywhere; }
+
+/* Shell: rail, top bar, work area, peek, status line. */
+.shell {
+  display: grid;
+  height: 100vh;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--top-h) minmax(0, 1fr) var(--status-h);
+}
+.rail {
+  grid-row: 1 / 4;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-5);
+  padding: 18px 16px 12px;
+  background: var(--surface);
+  border-right: 1px solid var(--rule);
+  min-height: 0;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; color: var(--text); font-weight: 600; font-size: var(--fs-lead); }
+.brand svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.port-line { padding: 0 8px; margin-top: -14px; font-family: var(--font-mono); font-size: var(--fs-small); color: var(--muted); }
+.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav button {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px;
+  padding: 0 8px; border-radius: var(--r-control); color: var(--text-2); text-align: left;
+  transition: background-color var(--dur), color var(--dur);
+}
+.nav button:hover { background: var(--surface-2); color: var(--text); }
+.nav button[aria-current="page"] { background: var(--surface-3); color: var(--text); font-weight: 500; }
+.nav .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nav .badge {
+  margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--rule-strong); border-radius: 10px; font-size: var(--fs-small); color: var(--text);
+}
+.rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: var(--gap-2); padding: 0 4px; font-size: var(--fs-small); color: var(--muted); }
+.rail-foot .demo { border: 1px dashed var(--rule-strong); border-radius: var(--r-control); padding: 6px 8px; line-height: 1.5; }
+
+.main { grid-column: 2; grid-row: 1 / 4; display: grid; grid-template-rows: var(--top-h) minmax(0, 1fr) var(--status-h); min-width: 0; min-height: 0; }
+.top { display: flex; align-items: center; gap: var(--gap-4); padding: 0 var(--gap-5); border-bottom: 1px solid var(--rule); min-width: 0; }
+.top .titles { min-width: 0; }
+.top .ctx { font-size: var(--fs-small); color: var(--muted); }
+.top .grow { flex: 1; }
+.tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--r-control); }
+.tabs[hidden] { display: none; }
+.tabs button { min-height: 24px; padding: 0 10px; border-radius: var(--r-inner); color: var(--muted); }
+.tabs button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); }
+
+.work-wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-height: 0; min-width: 0; position: relative; }
+.work { min-width: 0; min-height: 0; overflow: hidden; }
+.work-scroll { height: 100%; overflow: auto; padding: var(--gap-5); container-type: inline-size; }
+.peek {
+  width: var(--peek-w); min-height: 0; overflow: hidden; background: var(--surface);
+  border-left: 1px solid var(--rule); animation: peek-in var(--dur-enter) ease-out;
+}
+.peek-inner { height: 100%; overflow: auto; }
+@keyframes peek-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
+.peek-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: flex-start; gap: var(--gap-2); padding: 14px 24px 12px; background: var(--surface); border-bottom: 1px solid var(--rule); }
+.peek-head .id { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--muted); }
+.peek section { padding: 14px 24px; border-bottom: 1px solid var(--rule); }
+.peek .sec-title { margin-bottom: 8px; }
+.row { display: flex; align-items: center; gap: var(--gap-2); min-height: 28px; }
+.row.between { justify-content: space-between; }
+.stack { display: flex; flex-direction: column; gap: 6px; }
+.note { font-size: var(--fs-small); color: var(--muted); line-height: 1.5; }
+.lead-text { font-size: var(--fs-lead); line-height: 1.55; color: var(--text-2); }
+
+.statusline { display: flex; align-items: center; gap: var(--gap-4); padding: 0 var(--gap-5); border-top: 1px solid var(--rule); font-size: var(--fs-small); color: var(--muted); min-width: 0; overflow: hidden; }
+.statusline .grow { flex: 1; }
+.tray { display: inline-flex; align-items: center; gap: var(--gap-2); min-width: 0; color: var(--text-2); }
+
+/* Controls. */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
+  border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--surface-2); color: var(--text);
+  transition: background-color var(--dur), border-color var(--dur);
+}
+.btn:hover { background: var(--surface-3); border-color: var(--muted); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn-primary:hover { background: var(--accent); border-color: var(--text); }
+.btn-primary kbd { color: var(--on-accent); border-color: var(--on-accent); }
+.btn-quiet { border-color: transparent; background: none; color: var(--muted); }
+.btn-quiet:hover { background: var(--surface-2); color: var(--text); }
+.btn-sm { min-height: 24px; padding: 0 8px; font-size: var(--fs-small); }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--r-control); color: var(--muted); transition: background-color var(--dur), color var(--dur); }
+.icon-btn:hover { background: var(--surface-3); color: var(--text); }
+.info { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: 4px; border-radius: 50%; border: 1px solid var(--rule-strong); color: var(--muted); font-size: var(--fs-caption); vertical-align: 1px; }
+.info:hover { color: var(--text); border-color: var(--muted); }
+kbd { font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.3; color: var(--text-2); border: 1px solid var(--rule-strong); border-radius: var(--r-inner); padding: 1px 5px; }
+.field { display: inline-flex; align-items: center; gap: var(--gap-2); min-height: 32px; padding: 0 4px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--surface-2); color: var(--muted); transition: border-color var(--dur); }
+.field:focus-within { border-color: var(--muted); }
+.field input { min-width: 0; width: 180px; height: 30px; border: 0; background: none; color: var(--text); font: inherit; }
+::placeholder { color: var(--muted); opacity: 1; }
+.filter { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 2px; color: var(--muted); font-size: var(--fs-small); }
+.select { position: relative; display: inline-flex; align-items: center; }
+.select select {
+  appearance: none; min-height: 32px; padding: 0 28px 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-control);
+  background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer;
+}
+.select svg { position: absolute; right: 6px; width: 16px; height: 16px; pointer-events: none; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.check { display: inline-flex; align-items: center; justify-content: center; width: var(--hit); height: var(--hit); cursor: pointer; }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--text); cursor: pointer; }
+
+.chip { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 6px; border: 1px solid var(--rule-strong); border-radius: var(--r-pill); font-size: var(--fs-caption); letter-spacing: 0.02em; color: var(--text-2); white-space: nowrap; }
+.chip-dash { border-style: dashed; color: var(--muted); }
+.chip-muted { border-color: var(--rule); color: var(--muted); }
+.status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap; }
+.status svg.i { width: 14px; height: 14px; color: var(--muted); }
+.status.g-done svg.i { color: var(--text); }
+.status.g-skip svg.i { color: var(--bad); }
+.dot-pending { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--text-2); margin-left: 4px; }
+
+/* Surfaces. */
+.panel { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); padding: var(--gap-4); }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap-3); margin-bottom: var(--gap-3); }
+.hint { font-size: var(--fs-small); color: var(--muted); }
+.banner { display: flex; align-items: center; gap: var(--gap-3); min-height: 44px; padding: var(--gap-2) var(--gap-3) var(--gap-2) 14px; margin-bottom: var(--gap-4); border: 1px solid var(--rule-strong); border-radius: var(--r-card); background: var(--surface-2); }
+.banner .lead { display: flex; align-items: center; gap: var(--gap-2); color: var(--text); min-width: 0; }
+.banner .grow { flex: 1; }
+
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap-3); margin-bottom: var(--gap-4); }
+.tile { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); padding: 14px 16px; }
+.tile .lbl { display: flex; align-items: center; font-size: var(--fs-small); color: var(--muted); letter-spacing: 0.02em; }
+.tile .metric { margin-top: 2px; font-family: var(--font-mono); font-size: var(--fs-metric); font-weight: 500; line-height: 1.1; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+.tile .sub { margin-top: 4px; font-size: var(--fs-small); color: var(--muted); }
+.tile .def { margin-top: var(--gap-2); font-size: var(--fs-small); line-height: 1.5; color: var(--text-2); }
+
+.ov-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--gap-4); align-items: start; }
+.ov-grid .wide { grid-column: 1 / -1; }
+.bar-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) 128px; align-items: center; gap: var(--gap-3); min-height: 32px; }
+.bar { display: flex; height: 10px; border-radius: var(--r-pill); overflow: hidden; background: var(--surface-3); border: 1px solid var(--rule); }
+.bar i { display: block; height: 100%; }
+.seg-ported { background: var(--accent); }
+.seg-progress { background: var(--text-2); }
+.seg-left { background: var(--rule-strong); }
+.seg-skip { background: var(--bad); }
+.bar-row .fig { display: flex; justify-content: space-between; gap: var(--gap-2); font-size: var(--fs-small); color: var(--muted); font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--gap-3); margin-top: var(--gap-3); font-size: var(--fs-small); color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.list-rows { display: flex; flex-direction: column; }
+.list-rows > div { display: flex; align-items: center; gap: var(--gap-3); min-height: 40px; border-top: 1px solid var(--rule); }
+.list-rows > div:first-child { border-top: 0; }
+.list-rows .grow { flex: 1; min-width: 0; }
+
+.table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.table th {
+  height: calc(var(--row-h) + 4px); padding: 0 var(--cell-x);
+  text-align: left; font-weight: 500; font-size: var(--fs-small); letter-spacing: 0.02em; color: var(--muted);
+  background: var(--canvas); border-bottom: 1px solid var(--rule); white-space: nowrap; overflow: hidden;
+}
+.table.stick th { position: sticky; top: calc(var(--gap-5) * -1); z-index: 1; }
+.table td { height: var(--row-h); padding: 0 var(--cell-x); border-bottom: 1px solid var(--rule); vertical-align: middle; overflow: hidden; }
+.table tbody tr { cursor: pointer; transition: background-color var(--dur); }
+.table tbody tr:hover { background: var(--surface); }
+.table tbody tr.is-active { background: var(--surface-2); }
+.table tbody tr.is-selected { background: var(--surface-3); }
+.table td.r, .table th.r { text-align: right; }
+.linkish { color: var(--text); text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+.linkish:hover { text-decoration-color: var(--muted); }
+.items-table .c-check { width: 36px; }
+.items-table .c-id { width: 68px; }
+.items-table .c-id button { white-space: nowrap; }
+.items-table .c-area { width: 92px; }
+.items-table .c-status { width: 112px; }
+.items-table .c-parity { width: 68px; }
+.items-table .c-checks { width: 70px; }
+.tickets-table .c-ticket { width: 72px; }
+.tickets-table .c-state { width: 96px; }
+.tickets-table .c-labels { width: 120px; }
+.tickets-table .c-item { width: 108px; }
+.overview-table .c-ticket { width: 64px; }
+.overview-table .c-item { width: 104px; white-space: nowrap; }
+.overview-table .c-status { width: 116px; }
+@container (max-width: 620px) {
+  .items-table .c-tickets, .items-table .c-checks { display: none; }
+}
+@container (max-width: 560px) {
+  .tickets-table .c-labels { display: none; }
+}
+@container (max-width: 500px) {
+  .items-table .c-area, .items-table .c-parity { display: none; }
+}
+@container (max-width: 460px) {
+  .tickets-table .c-state { display: none; }
+}
+
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-3); margin-bottom: var(--gap-4); }
+.toolbar .grow { flex: 1; }
+.bulk { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--gap-3); min-height: 48px; margin-top: var(--gap-3); padding: 0 var(--gap-3) 0 14px; border: 1px solid var(--rule-strong); border-radius: var(--r-card); background: var(--surface-3); color: var(--text); }
+.bulk .grow { flex: 1; }
+.tree .twist { display: inline-flex; align-items: center; justify-content: center; width: var(--hit); height: var(--hit); color: var(--muted); }
+.tree .twist svg { transition: transform var(--dur); }
+.tree .twist[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+.board { display: grid; grid-auto-flow: column; grid-auto-columns: 236px; gap: var(--gap-3); align-items: start; overflow-x: auto; padding-bottom: var(--gap-2); }
+.col { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); min-height: 120px; }
+.col-head { display: flex; align-items: center; gap: var(--gap-2); min-height: 40px; padding: 0 10px; border-bottom: 1px solid var(--rule); }
+.col-head .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.card { margin: var(--gap-2); padding: 10px; border: 1px solid var(--rule); border-radius: var(--r-control); background: var(--surface-2); cursor: pointer; text-align: left; width: calc(100% - 16px); transition: border-color var(--dur); }
+.card:hover { border-color: var(--rule-strong); }
+.card.is-active { border-color: var(--text); }
+.card .ttl { display: block; color: var(--text); line-height: 1.4; margin-bottom: 6px; }
+.card .meta { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-2); font-size: var(--fs-small); color: var(--muted); }
+.col-empty { padding: var(--gap-3) 10px; font-size: var(--fs-small); color: var(--muted); }
+
+.map { position: relative; overflow: auto; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--canvas); }
+.map-inner { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 168px; row-gap: var(--gap-3); padding: 52px var(--gap-5) var(--gap-5); min-width: 720px; min-height: 480px; }
+.map-inner h2 { position: absolute; top: 14px; font-size: var(--fs-body); font-weight: 500; color: var(--muted); letter-spacing: 0.02em; }
+.map-inner h2.t { right: var(--gap-5); }
+.map-inner h2.s { left: var(--gap-5); }
+svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.node { position: relative; z-index: 1; display: block; width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--surface); color: var(--text-2); text-align: left; transition: border-color var(--dur); }
+.node:hover { border-color: var(--muted); }
+.node.is-active { border-color: var(--text); }
+.node .n-t { display: block; color: var(--text); line-height: 1.4; }
+.node .n-m { display: block; font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--muted); overflow-wrap: anywhere; }
+.node-none { border-style: dashed; color: var(--muted); }
+.node[hidden] { display: none; }
+.edge { fill: none; stroke: var(--rule-strong); stroke-width: 1.4; }
+.edge.accepted { stroke: var(--text-2); }
+.edge.proposed { stroke: var(--muted); stroke-dasharray: 4 4; }
+.edge.is-active { stroke: var(--accent); stroke-width: 2; }
+.edge-label { font: 500 11px var(--font-mono); fill: var(--muted); }
+.edge-label-bg { fill: var(--canvas); }
+.edge-label.is-active { fill: var(--accent); }
+
+.flow { margin-bottom: var(--gap-5); }
+.flow-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap-3); margin-bottom: var(--gap-3); }
+.steps { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding-bottom: 4px; }
+.step { position: relative; flex: 1 0 150px; min-height: 88px; padding: 10px 12px 10px 14px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); text-align: left; margin-right: 20px; transition: border-color var(--dur); }
+.step:last-child { margin-right: 0; }
+.step::after { content: ""; position: absolute; right: -17px; top: 50%; width: 14px; height: 1.4px; background: var(--rule-strong); }
+.step:last-child::after { display: none; }
+.step:hover { border-color: var(--rule-strong); }
+.step.is-active { border-color: var(--text); }
+.step .n { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--muted); }
+.step .t { display: block; margin: 2px 0 6px; color: var(--text); line-height: 1.4; }
+
+.ck-group { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); margin-bottom: var(--gap-3); }
+.ck-group > summary { display: flex; align-items: center; gap: var(--gap-3); min-height: 44px; padding: 0 var(--gap-4); cursor: pointer; color: var(--text); list-style: none; }
+.ck-group > summary::-webkit-details-marker { display: none; }
+.ck-group > summary .grow { flex: 1; }
+.ck-group > summary .tw { color: var(--muted); transition: transform var(--dur); }
+.ck-group[open] > summary .tw { transform: rotate(90deg); }
+.ck-item { display: flex; align-items: flex-start; gap: var(--gap-3); min-height: var(--row-h); padding: var(--gap-1) var(--gap-4); border-top: 1px solid var(--rule); }
+.ck-item .grow { flex: 1; min-width: 0; align-self: center; }
+.ck-item.is-done .tk { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--rule-strong); }
+.ck-item .ev { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--muted); }
+.mini { width: 96px; }
+.mini .progress { margin-top: 4px; }
+
+.review { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: var(--gap-4); align-items: start; }
+.queue button { display: block; width: 100%; min-height: 48px; padding: 8px 10px; border-radius: var(--r-control); text-align: left; color: var(--text-2); transition: background-color var(--dur); }
+.queue button:hover { background: var(--surface-2); }
+.queue button[aria-current="true"] { background: var(--surface-3); color: var(--text); }
+.queue .q-t { display: block; line-height: 1.4; }
+.queue .q-m { display: block; font-size: var(--fs-small); color: var(--muted); }
+.diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap-3); margin-top: var(--gap-2); }
+.code { margin: 0; max-height: 240px; overflow: auto; padding: var(--gap-3); border: 1px solid var(--rule); border-radius: var(--r-control); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-small); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.conf { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+
+.jobs { display: flex; flex-direction: column; }
+.job { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--surface); margin-bottom: var(--gap-2); }
+.job-row { display: flex; align-items: center; gap: var(--gap-3); width: 100%; min-height: var(--row-h); padding: 0 var(--gap-3); text-align: left; }
+.job-row .tw { color: var(--muted); transition: transform var(--dur); }
+.job-row[aria-expanded="true"] .tw { transform: rotate(90deg); }
+.job-row .j-n { flex: 2 1 0; min-width: 0; color: var(--text); }
+.job-row .j-t { flex: 0 0 96px; }
+.job-row .j-p { flex: 3 1 0; min-width: 0; display: flex; align-items: center; gap: var(--gap-2); }
+.job-row .j-p .progress { flex: 0 0 120px; }
+.job-row .j-s { flex: 0 0 104px; }
+.job-row .j-d { flex: 0 0 64px; text-align: right; }
+.progress { display: block; height: 8px; border-radius: var(--r-pill); overflow: hidden; background: var(--surface-3); border: 1px solid var(--rule); }
+.progress i { display: block; width: 100%; height: 100%; background: var(--text-2); transform-origin: left center; transition: transform 400ms linear; }
+.progress.live i { background: var(--accent); }
+.progress.indet i { width: 38%; }
+.job-detail { padding: var(--gap-2) var(--gap-3) var(--gap-3) 40px; border-top: 1px solid var(--rule); }
+.fail-list { margin: 4px 0 0; padding-left: 18px; list-style: disc; font-family: var(--font-mono); font-size: var(--fs-small); color: var(--muted); }
+.fail-list li { margin: 2px 0; }
+
+/* States: first run, loading, no results, error. */
+.state { display: grid; justify-items: center; align-content: center; gap: var(--gap-2); min-height: min(56vh, 440px); padding: var(--gap-6); text-align: center; border: 1px dashed var(--rule-strong); border-radius: var(--r-card); }
+.state h2 { font-size: var(--fs-lead); font-weight: 600; }
+.state p { max-width: 46ch; color: var(--muted); line-height: 1.55; }
+.state .acts { margin-top: var(--gap-2); display: flex; gap: var(--gap-2); }
+.state.error { border-style: solid; border-color: var(--bad); }
+.state.error svg.i { width: 24px; height: 24px; color: var(--bad); }
+.code-err { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--text); }
+.skel { display: block; background: var(--surface-3); border-radius: var(--r-inner); animation: pulse 1.6s linear infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+.still { margin-top: var(--gap-3); font-size: var(--fs-small); color: var(--text-2); }
+
+/* Overlays. */
+.scrim { position: fixed; inset: 0; z-index: 20; display: grid; justify-items: center; align-items: start; padding: 12vh var(--gap-4) var(--gap-4); background: var(--scrim); }
+.dialog { width: min(640px, 100%); max-height: 72vh; overflow: auto; border: 1px solid var(--rule-strong); border-radius: var(--r-modal); background: var(--surface); animation: enter var(--dur-enter) ease-out; }
+@keyframes enter { from { opacity: 0; } to { opacity: 1; } }
+.dialog-head { display: flex; align-items: center; gap: var(--gap-3); padding: var(--gap-2) var(--gap-2) var(--gap-2) var(--gap-5); border-bottom: 1px solid var(--rule); }
+.dialog-head input { flex: 1; height: 48px; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--fs-lead); }
+.dialog-body { padding: var(--gap-3) var(--gap-2) var(--gap-3) var(--gap-2); }
+.dialog-body h3 { padding: 0 var(--gap-3) var(--gap-2); font-size: var(--fs-small); font-weight: 500; letter-spacing: 0.02em; color: var(--muted); }
+.opt { display: flex; align-items: center; gap: var(--gap-3); width: 100%; min-height: 40px; padding: 0 var(--gap-3); border-radius: var(--r-control); text-align: left; color: var(--text-2); }
+.opt:hover, .opt:focus-visible { background: var(--surface-3); color: var(--text); }
+.opt[aria-current="true"] { background: var(--surface-3); color: var(--text); }
+.opt[aria-selected="true"] { background: var(--surface-3); color: var(--text); }
+.opt .grow { flex: 1; min-width: 0; }
+.keys { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: var(--gap-2) var(--gap-4); padding: var(--gap-4) var(--gap-5); font-size: var(--fs-body); }
+.menu { position: fixed; z-index: 25; min-width: 184px; padding: 4px; border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--surface-3); animation: enter var(--dur-enter) ease-out; }
+.menu button { display: flex; align-items: center; gap: var(--gap-2); width: 100%; min-height: 32px; padding: 0 8px; border-radius: var(--r-inner); text-align: left; }
+.menu button:hover, .menu button[aria-checked="true"] { background: var(--surface-2); color: var(--text); }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); padding: var(--gap-2) var(--gap-3); border: 1px solid var(--rule-strong); border-radius: var(--r-card); background: var(--surface-2); color: var(--text); }
+.ask input { height: 30px; min-width: 220px; padding: 0 8px; border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--canvas); color: var(--text); font: inherit; }
+.ask textarea { width: 100%; min-height: 120px; padding: var(--gap-2); border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--canvas); color: var(--text); font: 13px / 1.55 var(--font-mono); resize: vertical; }
+.dialog .lbl { display: block; margin-bottom: 6px; font-size: var(--fs-small); color: var(--muted); }
+.toast { position: fixed; left: 50%; bottom: calc(var(--status-h) + var(--gap-3)); z-index: 30; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: var(--gap-2) var(--gap-3); border: 1px solid var(--rule-strong); border-radius: var(--r-control); background: var(--surface-3); color: var(--text); font-size: var(--fs-body); animation: enter var(--dur-enter) ease-out; }
+
+/* Narrow widths: icon rail, peek overlays the work area. */
+@media (max-width: 1240px) { :root { --peek-w: 360px; } .job-row .j-d { display: none; } }
+@media (max-width: 1000px) {
+  :root { --rail-w: 64px; --peek-w: 320px; }
+  .rail { align-items: center; padding: 18px 16px 12px; }
+  .brand { padding: 0; }
+  .brand span, .port-line, .nav .count, .nav .badge, .nav .label, .rail-foot .demo, .rail-foot .build { display: none; }
+  .nav { width: 100%; }
+  .nav button { justify-content: center; padding: 0; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-grid { grid-template-columns: minmax(0, 1fr); }
+  .review { grid-template-columns: minmax(0, 1fr); }
+  .diff { grid-template-columns: minmax(0, 1fr); }
+  .top { gap: var(--gap-3); padding: 0 24px; }
+  .top .hide-narrow { display: none; }
+  .job-row .j-t { display: none; }
+  .bar-row { grid-template-columns: 88px minmax(0, 1fr) 112px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+<div class="shell" data-od-id="shell">
+  <nav class="rail" aria-label="Port Atlas">
+    <div class="brand" aria-label="Port Atlas">
+      <svg viewBox="0 0 22 22" aria-hidden="true"><rect x="2" y="4" width="6" height="14" rx="1.5"/><rect x="14" y="4" width="6" height="14" rx="1.5"/><path d="M8 8.5h3.5a1.5 1.5 0 0 1 1.5 1.5v0M8 13.5h3.5a1.5 1.5 0 0 0 1.5-1.5v0"/></svg>
+      <span>Port Atlas</span>
+    </div>
+    <p class="port-line">agent-desk to nexuus-bot</p>
+    <div class="nav" id="nav"></div>
+    <div class="rail-foot">
+      <div class="build" id="build-card"></div>
+      <p class="demo">Prototype. Names and paths are real; counts, statuses and tickets are demo.</p>
+    </div>
+  </nav>
+
+  <div class="main">
+    <header class="top" data-od-id="top-bar">
+      <div class="titles">
+        <h1 id="title">Items</h1>
+        <p class="ctx" id="title-ctx"></p>
+      </div>
+      <div class="tabs" id="tabs" role="group" aria-label="View"></div>
+      <div class="grow"></div>
+      <button class="btn btn-quiet" data-act="palette" aria-haspopup="dialog"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>Search<kbd>Ctrl K</kbd></button>
+      <span class="filter"><label for="preview">Preview state</label>
+        <span class="select"><select id="preview" data-bind="preview">
+          <option value="populated">Populated</option>
+          <option value="first">First run</option>
+          <option value="loading">Loading</option>
+          <option value="empty">No results</option>
+          <option value="error">Error</option>
+          <option value="stale">Stale</option>
+        </select><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></span>
+      </span>
+    </header>
+
+    <div class="work-wrap">
+      <main class="work" id="work" tabindex="-1"><div class="work-scroll" id="work-scroll"></div></main>
+      <aside class="peek" id="peek" aria-label="Details" hidden><div class="peek-inner" id="peek-inner"></div></aside>
+    </div>
+
+    <footer class="statusline" data-od-id="status-line">
+      <span id="status-counts"></span>
+      <span class="grow"></span>
+      <span class="tray" id="tray"></span>
+      <span class="filter"><label for="density">Density</label>
+        <span class="select"><select id="density" data-bind="density">
+          <option value="compact">Compact</option>
+          <option value="default" selected>Default</option>
+          <option value="comfortable">Comfortable</option>
+        </select><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></span>
+      </span>
+      <button class="btn-quiet" data-act="help" aria-haspopup="dialog">Keys <kbd>?</kbd></button>
+    </footer>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="overlay-root"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- vocabulary ---------- */
+  var STATUS = {
+    unassessed: { label: 'Unassessed', cat: 'Backlog' },
+    missing: { label: 'Missing', cat: 'Backlog' },
+    planned: { label: 'Planned', cat: 'Backlog' },
+    inport: { label: 'In port', cat: 'In progress' },
+    inreview: { label: 'In review', cat: 'In progress' },
+    ported: { label: 'Ported', cat: 'Done' },
+    verified: { label: 'Verified', cat: 'Done' },
+    skipped: { label: 'Skipped', cat: 'Skipped' }
+  };
+  var ORDER = ['unassessed', 'missing', 'planned', 'inport', 'inreview', 'ported', 'verified', 'skipped'];
+  var CATS = ['Backlog', 'In progress', 'Done', 'Skipped'];
+  var AREAS = ['Assistant', 'Agents', 'Mail', 'Activity', 'Settings', 'Marketplace', 'Memory', 'Inbox', 'Calendar', 'Dashboard', 'Shell', 'Non-UI'];
+  var PARITY = { full: 'full', partial: 'partial', replaced: 'replaced', none: 'none' };
+  var BUILT_AT = '9ac561b8';
+  var REPO_AT = '3ceb16c';
+
+  /* ---------- demo items (leaf port items) ---------- */
+  function I(id, title, area, status, parity, extra) {
+    return Object.assign({ id: id, title: title, area: area, status: status, parity: parity, override: false,
+      tickets: [], src: [], tgt: [], ev: [], checks: [0, 0], dec: [] }, extra || {});
+  }
+  function T(n, state, kind) { return { n: n, state: state, kind: kind || 'issue' }; }
+  var ITEMS = [
+    I('F-001', 'Conversation history, rename and delete', 'Assistant', 'missing', 'none', { src: ['frontend/src/assistant/'] }),
+    I('F-002', 'Deep link to a conversation', 'Assistant', 'unassessed', 'none', { src: ['frontend/src/assistant/'] }),
+    I('F-003', 'Streamed answers with source names', 'Assistant', 'verified', 'full', { who: 'you',
+      tickets: [T(40, 'closed'), T(41, 'closed')], src: ['frontend/src/assistant/Conversation.tsx', 'frontend/src/assistant/AssistantApp.tsx'],
+      tgt: [{ path: 'src/renderer/src/ask-view.tsx', parity: 'full', conf: 0.96, prov: 'confirmed' }],
+      ev: ['e2e/ask.spec.ts (three platforms)', 'D78 source names'], checks: [4, 4], dec: ['D78'] }),
+    I('F-004', 'Approval card: accept, dismiss, commitment', 'Assistant', 'ported', 'full',
+      { tickets: [T(41, 'closed'), T(47, 'closed')], src: ['frontend/src/assistant/Conversation.tsx'],
+        tgt: [{ path: 'src/renderer/src/ask-approval-card.tsx', parity: 'full', conf: 0.93, prov: 'confirmed' }, { path: 'src/main/action/', parity: 'full', conf: 0.9, prov: 'confirmed' }],
+        ev: ['e2e/ask.spec.ts', 'ask-approval-card.states.test.tsx'], checks: [5, 5] }),
+    I('F-005', 'Agents page: roster brief', 'Agents', 'missing', 'none', { src: ['frontend/src/agents/', 'src/nexuusbot/agents/'] }),
+    I('F-006', 'Agents page: presentation pipeline', 'Agents', 'missing', 'none', { src: ['src/nexuusbot/presentations/'] }),
+    I('F-007', 'Agents page: run history', 'Agents', 'missing', 'none', { src: ['src/nexuusbot/agents/'] }),
+    I('F-008', 'Mail page: digest', 'Mail', 'inport', 'partial', { who: 'agent',
+      tickets: [T(75, 'open')], src: ['src/nexuusbot/mail/', 'frontend/src/mail/'],
+      tgt: [{ path: 'src/renderer/src/mail-settings.tsx', parity: 'partial', conf: 0.72, prov: 'confirmed' }, { path: 'src/main/mail/', parity: 'partial', conf: 0.81, prov: 'confirmed' }],
+      checks: [1, 4] }),
+    I('F-009', 'Mail page: waiting on you', 'Mail', 'planned', 'partial', { tickets: [T(51, 'closed'), T(77, 'open')],
+      src: ['frontend/src/mail/'], tgt: [{ path: 'src/main/mail/mail-core.ts', parity: 'partial', conf: 0.64, prov: 'confirmed' }], checks: [0, 3] }),
+    I('F-010', 'Mail page: draft reply', 'Mail', 'missing', 'none', { src: ['frontend/src/mail/'] }),
+    I('F-011', 'Action ledger with undo and latches', 'Activity', 'inreview', 'partial', { who: 'agent',
+      tickets: [T(77, 'open'), T(258, 'open', 'pr')], src: ['src/nexuusbot/server/app.py', 'src/nexuusbot/ledger/'],
+      tgt: [{ path: 'src/main/action/', parity: 'partial', conf: 0.58, prov: 'proposed' }], checks: [2, 6] }),
+    I('F-012', 'Audit trail and CSV export', 'Activity', 'missing', 'none', { src: ['src/nexuusbot/server/'] }),
+    I('F-013', 'Your AI: endpoint and key', 'Settings', 'verified', 'full', { who: 'you',
+      tickets: [T(199, 'closed'), T(216, 'closed')], src: ['src/nexuusbot/settings.py'],
+      tgt: [{ path: 'src/renderer/src/endpoint-view.tsx', parity: 'full', conf: 0.95, prov: 'confirmed' }],
+      ev: ['e2e/key-persistence.spec.ts', 'e2e/settings.spec.ts'], checks: [3, 3], dec: ['D56'] }),
+    I('F-014', 'Your AI: several connections and job bindings', 'Settings', 'missing', 'partial', { src: ['src/nexuusbot/settings.py'],
+      tgt: [{ path: 'src/shared/settings.ts', parity: 'partial', conf: 0.7, prov: 'confirmed' }] }),
+    I('F-015', 'Preferences', 'Settings', 'inport', 'partial', { who: 'agent', tickets: [T(44, 'open')],
+      src: ['src/nexuusbot/settings.py'], tgt: [{ path: 'src/shared/settings.ts', parity: 'partial', conf: 0.77, prov: 'confirmed' }], checks: [2, 5] }),
+    I('F-016', 'Your tools', 'Settings', 'missing', 'none', { src: ['src/nexuusbot/server/app.py'] }),
+    I('F-017', 'Memory and Diagnostics sections', 'Settings', 'unassessed', 'none', { src: ['src/nexuusbot/server/app.py'] }),
+    I('F-018', 'Test the connection', 'Settings', 'ported', 'full', { tickets: [T(216, 'closed')],
+      tgt: [{ path: 'src/renderer/src/readiness.tsx', parity: 'full', conf: 0.91, prov: 'confirmed' }], ev: ['readiness.test.tsx'], checks: [2, 2] }),
+    I('F-019', 'Marketplace: catalog and search', 'Marketplace', 'missing', 'none', { src: ['frontend/src/marketplace/', 'src/nexuusbot/marketplace/'] }),
+    I('F-020', 'Marketplace: install, run, enable', 'Marketplace', 'ported', 'full',
+      { tickets: [T(69, 'closed'), T(70, 'closed'), T(71, 'closed')], src: ['src/nexuusbot/plugins/', 'frontend/src/marketplace/'],
+        tgt: [{ path: 'src/renderer/src/marketplace-view.tsx', parity: 'full', conf: 0.9, prov: 'confirmed' }, { path: 'src/main/plugins/', parity: 'full', conf: 0.92, prov: 'confirmed' }],
+        ev: ['e2e/marketplace.spec.ts'], checks: [4, 4] }),
+    I('F-021', 'Studio: plugin editor screen', 'Marketplace', 'inport', 'none', { who: 'agent',
+      tickets: [T(72, 'closed'), T(73, 'open')], src: ['frontend/src/marketplace/'],
+      tgt: [{ path: 'src/main/studio/', parity: 'none', conf: 0.88, prov: 'confirmed' }, { path: 'src/shared/studio.ts', parity: 'none', conf: 0.88, prov: 'confirmed' }],
+      ev: ['e2e/studio.spec.ts drives window.desk directly; no renderer surface'], checks: [1, 5] }),
+    I('F-022', 'Marketplace: consent sheet and lifecycle', 'Marketplace', 'missing', 'none', { src: ['frontend/src/marketplace/InstanceWalk.tsx', 'src/nexuusbot/plugins/'] }),
+    I('F-023', 'Describe-a-plugin wizard', 'Marketplace', 'missing', 'none', { src: ['frontend/src/marketplace/DescribePlugin.tsx', 'src/nexuusbot/wizard/'] }),
+    I('F-024', 'Trust center and publishers', 'Marketplace', 'unassessed', 'none', { src: ['src/nexuusbot/trust/', 'src/nexuusbot/registry/'],
+      tgt: [{ path: 'src/main/plugins/trust.ts', parity: 'partial', conf: 0.66, prov: 'proposed' }] }),
+    I('F-025', 'Memory: list, correct, forget', 'Memory', 'ported', 'full',
+      { tickets: [T(43, 'closed'), T(45, 'closed')], src: ['frontend/src/memory/MemoryGraph.tsx', 'src/nexuusbot/memory/'],
+        tgt: [{ path: 'src/renderer/src/memory-view.tsx', parity: 'full', conf: 0.94, prov: 'confirmed' }, { path: 'src/main/memory/', parity: 'full', conf: 0.9, prov: 'confirmed' }],
+        ev: ['e2e/memory-learning.spec.ts (stubbed endpoint)'], checks: [3, 3] }),
+    I('F-026', 'Memory: candidates review', 'Memory', 'missing', 'none', { src: ['src/nexuusbot/memory/'] }),
+    I('F-027', 'Memory: entities and graph', 'Memory', 'missing', 'none', { src: ['frontend/src/memory/MemoryGraph.tsx', 'src/nexuusbot/memory/'] }),
+    I('F-028', 'Memory: add a fact and observations', 'Memory', 'missing', 'none', { src: ['src/nexuusbot/memory/'] }),
+    I('F-029', 'Inbox cards: accept and dismiss', 'Inbox', 'ported', 'full', { tickets: [T(47, 'closed')],
+      src: ['frontend/src/inbox/'], tgt: [{ path: 'src/renderer/src/inbox-view.tsx', parity: 'full', conf: 0.92, prov: 'confirmed' }],
+      ev: ['inbox-view.actions.test.tsx'], checks: [3, 3] }),
+    I('F-030', 'Inbox cards: dismiss with a reason', 'Inbox', 'missing', 'none', { src: ['frontend/src/inbox/'] }),
+    I('F-031', 'Inbox cards: snooze, more info, draft reply', 'Inbox', 'unassessed', 'none', { src: ['frontend/src/inbox/'] }),
+    I('F-032', 'Inbox feeder', 'Inbox', 'ported', 'full', { tickets: [T(74, 'closed')], src: ['src/nexuusbot/feeder/'],
+      tgt: [{ path: 'src/main/mail/', parity: 'full', conf: 0.87, prov: 'confirmed' }], checks: [2, 2] }),
+    I('F-033', 'Calendar: read-only day list', 'Calendar', 'ported', 'full', { tickets: [T(50, 'closed')],
+      src: ['frontend/src/calendar/', 'src/nexuusbot/calendar/'],
+      tgt: [{ path: 'src/renderer/src/calendar-view.tsx', parity: 'full', conf: 0.93, prov: 'confirmed' }, { path: 'src/main/calendar/calendar-store.ts', parity: 'full', conf: 0.9, prov: 'confirmed' }],
+      ev: ['e2e/statement-6.spec.ts (calendar file placed by the test)'], checks: [2, 2] }),
+    I('F-034', 'Calendar: connect Outlook and re-test', 'Calendar', 'missing', 'none', { src: ['src/nexuusbot/microsoft/', 'frontend/src/calendar/'] }),
+    I('F-035', 'Calendar: fetch reminders, upload, walkthrough', 'Calendar', 'missing', 'none', { src: ['frontend/src/calendar/', 'src/nexuusbot/calendar/'] }),
+    I('F-036', 'Opening brief', 'Dashboard', 'inreview', 'partial', { who: 'agent',
+      tickets: [T(203, 'closed'), T(217, 'closed'), T(260, 'open', 'pr')], src: ['frontend/src/dashboard/', 'src/nexuusbot/briefs.py'],
+      tgt: [{ path: 'src/renderer/src/desk-view.tsx', parity: 'partial', conf: 0.84, prov: 'confirmed' }, { path: 'src/main/brief/', parity: 'partial', conf: 0.8, prov: 'confirmed' }, { path: 'src/renderer/src/work-view.tsx', parity: 'partial', conf: 0.41, prov: 'proposed' }],
+      ev: ['e2e/brief.spec.ts (no configured model)', 'evals/brief.eval.ts (not run in CI)'], checks: [3, 5], dec: ['D78'] }),
+    I('F-037', 'Workbook 24-hour delta', 'Dashboard', 'ported', 'full', { tickets: [T(35, 'closed'), T(76, 'closed')], src: ['src/nexuusbot/excel/'],
+      tgt: [{ path: 'src/main/workbook/xlsx-workbook.ts', parity: 'full', conf: 0.91, prov: 'confirmed' }], ev: ['e2e/brief.spec.ts'], checks: [4, 4] }),
+    I('F-038', "Today's commitment", 'Dashboard', 'ported', 'full', { src: ['frontend/src/dashboard/'],
+      tgt: [{ path: 'src/renderer/src/work-view.tsx', parity: 'full', conf: 0.88, prov: 'confirmed' }, { path: 'src/main/commitment/', parity: 'full', conf: 0.88, prov: 'confirmed' }],
+      ev: ['e2e/commitment.spec.ts'], checks: [2, 2] }),
+    I('F-039', 'Saved asks and KPI tiles', 'Dashboard', 'missing', 'none', { src: ['frontend/src/dashboard/'] }),
+    I('F-040', 'What changed: undo, copy, manual metric', 'Dashboard', 'missing', 'none', { src: ['frontend/src/dashboard/pending.tsx'] }),
+    I('F-041', 'Agent face and icon', 'Dashboard', 'verified', 'full', { who: 'you', tickets: [T(106, 'closed')], src: ['frontend/src/face/'],
+      tgt: [{ path: 'src/renderer/src/face/', parity: 'full', conf: 0.98, prov: 'confirmed' }],
+      ev: ['e2e/face-rail.spec.ts', '479,282-byte brain-trace golden'], checks: [6, 6], dec: ['D27', 'D28', 'D60'] }),
+    I('F-042', 'Desk health: blocked at rest', 'Dashboard', 'verified', 'full', { who: 'you', tickets: [T(113, 'closed'), T(252, 'closed')],
+      tgt: [{ path: 'src/renderer/src/desk-health-status.tsx', parity: 'full', conf: 0.95, prov: 'confirmed' }, { path: 'src/shared/desk-health.ts', parity: 'full', conf: 0.95, prov: 'confirmed' }],
+      ev: ['desk-view.degraded.test.tsx'], checks: [3, 3], dec: ['D34'] }),
+    I('F-043', 'Shell: rail and views', 'Shell', 'ported', 'full', { src: ['frontend/src/shell/Shell.tsx', 'src/nexuusbot/server/static/navigation.json'],
+      tgt: [{ path: 'src/renderer/src/App.tsx', parity: 'full', conf: 0.86, prov: 'confirmed' }], ev: ['app-rail.test.tsx'], checks: [2, 2] }),
+    I('F-044', 'Shell: collapsible rail', 'Shell', 'skipped', 'none', { dec: ['face-port-exceptions.md: collapsed-rail rules, not carried'] }),
+    I('F-045', 'Agent loop and its 11 steps', 'Non-UI', 'missing', 'none', { src: ['src/nexuusbot/agentloop/loop.py'] }),
+    I('F-046', 'Updater with rollback', 'Non-UI', 'ported', 'full', { tickets: [T(59, 'closed'), T(61, 'closed'), T(62, 'closed')], src: ['src/nexuusbot/update/'],
+      tgt: [{ path: 'src/main/updater/', parity: 'full', conf: 0.9, prov: 'confirmed' }, { path: 'src/renderer/src/update-panel.tsx', parity: 'full', conf: 0.9, prov: 'confirmed' }],
+      ev: ['e2e/update-statement-8.spec.ts (Windows only, not a shipped-build proof)'], checks: [4, 4] }),
+    I('F-047', 'Recommendations and insight', 'Non-UI', 'missing', 'none', { src: ['src/nexuusbot/recommend/', 'src/nexuusbot/insight/'] }),
+    I('F-048', 'Wizard compiler and validator', 'Non-UI', 'missing', 'none', { src: ['src/nexuusbot/wizard/', 'src/nexuusbot/validator/'] }),
+    I('F-049', 'Loopback token auth and session bootstrap', 'Non-UI', 'skipped', 'replaced', { src: ['src/nexuusbot/server/app.py'], dec: ['AGENTS.md: typed IPC only, no localhost HTTP'] }),
+    I('F-050', 'Consents and Microsoft Graph', 'Non-UI', 'unassessed', 'none', { src: ['src/nexuusbot/consents.py', 'src/nexuusbot/microsoft/'] })
+  ];
+
+  /* ---------- flows, map, review queue, checklist, jobs, tickets ---------- */
+  var FLOWS = [
+    { name: 'MVP walk', source: 'agent-desk/MVP.md', steps: [
+      { t: 'Fresh desk', item: 'F-043' }, { t: 'Sample data', item: 'F-037' }, { t: 'Add the AI', item: 'F-013' },
+      { t: 'Connect the workbook', item: 'F-037' }, { t: 'See the 24-hour delta', item: 'F-036' },
+      { t: "Today's commitment", item: 'F-038' }, { t: 'Ask one question', item: 'F-003' }, { t: 'Dismiss and close the loop', item: 'F-029' } ] },
+    { name: 'Install a plugin', source: 'agent-desk/docs/PRD.md', steps: [
+      { t: 'Browse the catalog', item: 'F-019' }, { t: 'Search', item: 'F-019' }, { t: 'Consent sheet', item: 'F-022' },
+      { t: 'Install', item: 'F-020' }, { t: 'Run', item: 'F-020' }, { t: 'Disable', item: 'F-020' } ] }
+  ];
+  var MAP = {
+    source: [
+      { n: 's1', t: 'Memory page', m: 'frontend/src/memory' }, { n: 's2', t: 'Inbox', m: 'frontend/src/inbox' },
+      { n: 's3', t: 'Assistant', m: 'frontend/src/assistant' }, { n: 's4', t: 'Updater', m: 'src/nexuusbot/update' },
+      { n: 's5', t: 'Marketplace', m: 'frontend/src/marketplace' }, { n: 's6', t: 'Shell', m: 'frontend/src/shell' },
+      { n: 's7', t: 'Dashboard', m: 'frontend/src/dashboard' }, { n: 's8', t: 'Agent loop', m: 'src/nexuusbot/agentloop' } ],
+    target: [
+      { n: 't1', t: 'MemoryView', m: 'src/renderer/src/memory-view.tsx', item: 'F-025', area: 'Memory' },
+      { n: 't2', t: 'InboxView', m: 'src/renderer/src/inbox-view.tsx', item: 'F-029', area: 'Inbox' },
+      { n: 't3', t: 'AskView', m: 'src/renderer/src/ask-view.tsx', item: 'F-003', area: 'Assistant' },
+      { n: 't4', t: 'Updater', m: 'src/main/updater/', item: 'F-046', area: 'Non-UI' },
+      { n: 't5', t: 'MarketplaceView', m: 'src/renderer/src/marketplace-view.tsx', item: 'F-020', area: 'Marketplace' },
+      { n: 't6', t: 'App rail', m: 'src/renderer/src/App.tsx', item: 'F-043', area: 'Shell' },
+      { n: 't7', t: 'DeskView', m: 'src/renderer/src/desk-view.tsx', item: 'F-036', area: 'Dashboard' },
+      { n: 't8', t: 'WorkView', m: 'src/renderer/src/work-view.tsx', item: 'F-036', area: 'Dashboard' },
+      { n: 't9', t: 'No counterpart', m: '', item: 'F-045', area: 'Non-UI', none: true } ],
+    edges: [
+      { s: 's1', t: 't1', p: 'partial', prov: 'accepted', item: 'F-025' }, { s: 's1', t: 't9', p: 'none', prov: 'proposed', item: 'F-027', conf: 0.22 },
+      { s: 's2', t: 't2', p: 'partial', prov: 'accepted', item: 'F-029' }, { s: 's3', t: 't3', p: 'full', prov: 'accepted', item: 'F-003' },
+      { s: 's4', t: 't4', p: 'full', prov: 'accepted', item: 'F-046' }, { s: 's5', t: 't5', p: 'partial', prov: 'accepted', item: 'F-020' },
+      { s: 's6', t: 't6', p: 'partial', prov: 'accepted', item: 'F-043' }, { s: 's7', t: 't7', p: 'partial', prov: 'accepted', item: 'F-036' },
+      { s: 's7', t: 't8', p: 'partial', prov: 'proposed', item: 'F-036', conf: 0.41 }, { s: 's8', t: 't9', p: 'none', prov: 'accepted', item: 'F-045' } ]
+  };
+  var QUEUE = [
+    { id: 'P-101', item: 'F-036', kind: 'ports_to', what: 'Opening brief to work-view.tsx', conf: 0.41,
+      src: 'frontend/src/dashboard/brief.ts:112', tgt: 'src/renderer/src/work-view.tsx:40', ticket: '#203',
+      a: 'export function useBrief() {\n  const delta = useWorkbookDelta()\n  return narrate(delta, { hours: 24 })\n}',
+      b: 'export function WorkView() {\n  const view = useIpcResult(() => window.desk.getWorkView())\n  return <Section title="Work">{view.data?.items}</Section>\n}',
+      why: 'Both read the workbook delta, but the target has no narrative step.' },
+    { id: 'P-102', item: 'F-009', kind: 'tracked_by', what: 'Mail: waiting on you to ticket #77', conf: 0.88,
+      src: 'docs/engagement/todos.md: "#77 activity ledger"', tgt: 'docs/engagement/spec-77 (not in repo)', ticket: '#77',
+      a: '#51 mail store -> #75 digest surface -> #77 activity ledger', b: 'Branch ticket/77-activity-ledger exists; spec file not found.',
+      why: 'The branch name matches the area; the ticket body was not read.' },
+    { id: 'P-103', item: 'F-027', kind: 'ports_to', what: 'Memory: entities and graph to memory-view.tsx', conf: 0.22,
+      src: 'frontend/src/memory/MemoryGraph.tsx:59', tgt: 'src/renderer/src/memory-view.tsx:22', ticket: '',
+      a: 'export function MemoryGraph({ entities }: Props) {\n  const nodes = useEntityGraph(entities)', b: 'export function MemoryView(): JSX.Element {\n  const memories = useIpcResult(() => window.desk.listMemories())',
+      why: 'Shared vocabulary only. The target lists facts and draws no graph.' },
+    { id: 'P-104', item: 'F-015', kind: 'ports_to', what: 'Preferences to SETTING_DEFINITIONS', conf: 0.77,
+      src: 'src/nexuusbot/settings.py:27 (TOGGLES)', tgt: 'src/shared/settings.ts:50', ticket: '#44',
+      a: 'TOGGLES: dict[str, bool] = {\n    "morning_brief": True,\n    "interrupt_budget": False,', b: 'export const SETTING_DEFINITIONS = [\n  toggle("morning_brief", "Morning brief"),\n  choice("digest_time", "Digest time", ...),',
+      why: 'The 47 keys match by name; only 5 are in effect in the target.' },
+    { id: 'P-105', item: 'F-021', kind: 'tracked_by', what: 'Studio screen to ticket #73', conf: 0.9,
+      src: 'frontend/src/marketplace/ (authoring)', tgt: 'e2e/studio.spec.ts', ticket: '#73',
+      a: 'Branch ticket/73-authoring-e2e; #72 studio stores closed', b: 'test("creates and publishes a plugin", () => { window.desk.createStudioPlugin(',
+      why: 'Backend and IPC exist. The spec drives window.desk, not a screen.' },
+    { id: 'P-106', item: 'F-034', kind: 'ports_to', what: 'Calendar: connect Outlook to mail connect flow', conf: 0.35,
+      src: 'src/nexuusbot/microsoft/graph.py', tgt: 'src/main/mail/', ticket: '',
+      a: 'def connect(account: str) -> Consent:\n    return graph_client(account).consent()', b: 'export async function connectMail(): Promise<MailState> {\n  return pollFolder(await pickFolder())',
+      why: 'Both are "connect" flows to a Microsoft account. Different data source.' },
+    { id: 'P-107', item: 'F-024', kind: 'ports_to', what: 'Trust center to plugins/trust.ts', conf: 0.66,
+      src: 'src/nexuusbot/trust/signing.py', tgt: 'src/main/plugins/trust.ts:14', ticket: '',
+      a: 'def verify(manifest, keyring) -> Trust:\n    return check_signature(manifest, keyring)', b: '// Ported from src/nexuusbot/trust/signing.py\nexport function verifyTrust(input: TrustInput): Trust {',
+      why: 'The target file cites this source in a provenance comment. No UI.' }
+  ];
+  var CHECKS = [
+    { g: 'Every port', scope: 'repo', items: [
+      { id: 'PC-001', t: 'Anything dropped is listed in an owner-approved exception file', w: 'docs/engagement/face-port-exceptions.md has a row with a decision', done: true, ev: 'PR #124 review' },
+      { id: 'PC-002', t: 'A provenance comment cites the Python source file', w: 'The first comment of each ported module names the source path', done: true, ev: '12 files checked' },
+      { id: 'PC-003', t: 'Parity level is recorded for data-layer modules', w: 'The module reaches P5 and the level is in docs/engagement/decisions.md', done: false, ev: '' },
+      { id: 'PC-004', t: 'An e2e spec names the behaviour', w: 'A spec in e2e/ exercises the surface in the packaged app', done: false, ev: '' },
+      { id: 'PC-005', t: 'North Star status is updated', w: 'docs/north-star-path.md and north-star-evidence.md name the spec', done: false, ev: '' } ] },
+    { g: 'Opening brief', scope: 'F-036', items: [
+      { id: 'PC-010', t: 'Workbook delta read', w: 'workbook:delta returns rows changed in 24 hours', done: true, ev: 'e2e/brief.spec.ts' },
+      { id: 'PC-011', t: 'Narrative generated with source names', w: 'brief:narrative names each source', done: true, ev: 'D78' },
+      { id: 'PC-012', t: 'Provenance shown on the card', w: 'The brief says which sources it read', done: true, ev: '#217' },
+      { id: 'PC-013', t: 'Degraded state when no model is configured', w: 'The card shows a named cause and a recovery action', done: false, ev: '' },
+      { id: 'PC-014', t: 'Real-model eval recorded', w: 'evals/brief.eval.ts run on three platforms', done: false, ev: '' } ] },
+    { g: 'Mail page', scope: 'F-008', items: [
+      { id: 'PC-020', t: 'Mail store reads a local folder', w: 'mail:poll fills inbox_items from .eml files', done: true, ev: '#51' },
+      { id: 'PC-021', t: 'Digest view lists waiting threads', w: 'A Mail view renders the digest', done: false, ev: '' },
+      { id: 'PC-022', t: 'Draft reply', w: 'A thread opens a draft with quoted context', done: false, ev: '' },
+      { id: 'PC-023', t: 'Handled state persists across relaunch', w: 'mail_handled_threads survives a restart', done: false, ev: '' } ] }
+  ];
+  var JOBS = [
+    { id: 'job_01', name: 'Build graph', type: 'Shape', status: 'succeeded', done: 1, total: 1, phase: 'Merged 9,412 nodes and 21,688 edges', started: '11:02', dur: '2m 14s' },
+    { id: 'job_02', name: 'Propose ontology', type: 'Swarm', status: 'succeeded', done: 1, total: 1, phase: 'Wrote registry/ontology.json', started: '11:05', dur: '38s' },
+    { id: 'job_03', name: 'Feature mining', type: 'Swarm', status: 'partial', done: 46, total: 48, phase: '2 slices failed schema validation twice', started: '11:06', dur: '6m 52s', fails: ['marketplace/registry', 'server/app.py:2400-3200'] },
+    { id: 'job_04', name: 'Cross-mapping', type: 'Swarm', status: 'running', done: 12, total: 48, phase: 'Mapping slice 12 of 48', started: '11:14', dur: '2m 08s' },
+    { id: 'job_05', name: 'GitHub sync', type: 'Tracker', status: 'failed', done: 0, total: 0, phase: 'gh could not reach github.com', started: '11:13', dur: '4s', code: 'GH_EXIT_1' },
+    { id: 'job_06', name: 'Publish checklist', type: 'Checklist', status: 'succeeded', done: 1, total: 1, phase: 'Wrote nexuus-bot/docs/port-checklist.md', started: '10:40', dur: '1s' },
+    { id: 'job_07', name: 'Import desk graph', type: 'Shape', status: 'cancelled', done: 0, total: 1, phase: 'Cancelled by you', started: '10:31', dur: '9s' }
+  ];
+  var TICKETS = [
+    { n: 77, t: 'Activity ledger with undo and latches', state: 'open', labels: ['ready-for-agent'], item: 'F-011' },
+    { n: 258, t: 'feat(action): action ledger and latches', state: 'open', kind: 'pr', labels: [], item: 'F-011' },
+    { n: 260, t: 'feat(desk): opening brief with provenance', state: 'open', kind: 'pr', labels: [], item: 'F-036' },
+    { n: 75, t: 'Digest surface', state: 'open', labels: ['needs-triage'], item: 'F-008' },
+    { n: 73, t: 'Authoring e2e', state: 'open', labels: ['ready-for-agent'], item: 'F-021' },
+    { n: 44, t: 'Stated preferences', state: 'open', labels: ['ready-for-human'], item: 'F-015' },
+    { n: 204, t: 'Ctrl+K opens the ask drawer', state: 'open', labels: ['needs-triage'], item: '' },
+    { n: 205, t: 'Readiness pill', state: 'open', labels: [], item: '' },
+    { n: 206, t: 'Places', state: 'open', labels: [], item: '' },
+    { n: 218, t: 'Ask retry', state: 'open', labels: [], item: '' },
+    { n: 219, t: 'Starter questions', state: 'open', labels: [], item: '' },
+    { n: 252, t: 'Show blocked at rest from a desk health signal', state: 'closed', reason: 'completed', labels: [], item: 'F-042' },
+    { n: 253, t: 'Record the local setup funnel and export it from settings', state: 'closed', reason: 'completed', labels: [], item: '' },
+    { n: 217, t: 'Brief provenance', state: 'closed', reason: 'completed', labels: [], item: 'F-036' },
+    { n: 203, t: 'Desk brief', state: 'closed', reason: 'completed', labels: [], item: 'F-036' },
+    { n: 106, t: 'Keep the agent face and icon (v0.1.2 parity)', state: 'closed', reason: 'completed', labels: [], item: 'F-041' },
+    { n: 113, t: 'Desk health signal', state: 'closed', reason: 'completed', labels: [], item: 'F-042' },
+    { n: 109, t: 'Accent repaint of the existing UI', state: 'open', labels: ['ready-for-human'], item: '' },
+    { n: 124, t: 'Split brain.ts into seven modules', state: 'closed', reason: 'not planned', kind: 'pr', labels: [], item: 'F-041' }
+  ];
+
+  /* ---------- state ---------- */
+  var state = {
+    screen: 'items', preview: 'populated', density: 'default',
+    filters: { q: '', status: 'all', area: 'all', parity: 'all', prov: 'all' },
+    tab: 'list', mapTab: 'map', boardArea: 'all', mapArea: 'all', mapHideProposed: false, mapHideLow: false,
+    ticketTab: 'all', reviewPick: 0,
+    active: 'F-036', selected: [], peek: 'F-036',
+    queue: QUEUE.slice(), openJob: 'job_04',
+    openGroups: { 'Every port': true, 'Opening brief': true, 'Mail page': true },
+    askReason: null, askEvidence: null, chord: false, defOpen: {}, palette: false, help: false, menu: null,
+    link: null, copy: false, paste: false, editProposal: false, linkQ: '',
+    lastMove: null, pendingStatus: null, evidence: {},
+    checks: {}, statuses: {}, ticketItem: {}, prompt: ''
+  };
+  CHECKS.forEach(function (g) { g.items.forEach(function (c) { state.checks[c.id] = !!c.done; }); });
+  ITEMS.forEach(function (it) { state.statuses[it.id] = it.status; });
+  TICKETS.forEach(function (t) { state.ticketItem[t.n] = t.item || ''; });
+
+  /* ---------- helpers ---------- */
+  function $(s, r) { return (r || document).querySelector(s); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function byId(id) { for (var i = 0; i < ITEMS.length; i++) { if (ITEMS[i].id === id) return ITEMS[i]; } return null; }
+  function stOf(it) { return state.statuses[it.id]; }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  var ICONS = {
+    grid: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>',
+    list: '<path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>',
+    columns: '<rect x="2.5" y="3" width="4.4" height="10" rx="1"/><rect x="9.1" y="3" width="4.4" height="10" rx="1"/>',
+    map: '<rect x="2" y="2.5" width="4.6" height="4" rx="1"/><rect x="9.4" y="9.5" width="4.6" height="4" rx="1"/><path d="M6.6 4.5h2.2a1.5 1.5 0 0 1 1.5 1.5v2.3"/>',
+    steps: '<circle cx="3.5" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="12.5" cy="8" r="1.6"/><path d="M5.1 8h1.3M9.6 8h1.3"/>',
+    check: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 8l2 2 3.2-3.6"/>',
+    ticket: '<path d="M2.5 6.5v-2a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v2a1.8 1.8 0 0 0 0 3.5v2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2a1.8 1.8 0 0 0 0-3.5z"/><path d="M9.5 3.5v9" stroke-dasharray="2 2"/>',
+    eye: '<path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z"/><circle cx="8" cy="8" r="1.8"/>',
+    pulse: '<path d="M2.5 8h2.5l1.6-4 2.4 8 1.8-4h3.2"/>',
+    close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+    alert: '<path d="M8 2.5l6 11H2z"/><path d="M8 6.5v3M8 11.5h.01"/>',
+    chev: '<path d="M6 4l4 4-4 4"/>',
+    search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
+    twist: '<path d="M6 4l4 4-4 4"/>'
+  };
+  function icon(n, cls) { return '<svg class="i' + (cls ? ' ' + cls : '') + '" viewBox="0 0 16 16" aria-hidden="true">' + ICONS[n] + '</svg>'; }
+  var GLYPHS = {
+    unassessed: '<circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.4"/>',
+    missing: '<circle cx="8" cy="8" r="6"/>',
+    planned: '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none"/>',
+    inport: '<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 5.2 9L8 8z" fill="currentColor" stroke="none"/>',
+    inreview: '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.4"/>',
+    ported: '<circle cx="8" cy="8" r="6" fill="currentColor" stroke="none"/><path d="M5.2 8.1l1.9 1.9 3.7-3.9" stroke="var(--on-accent)"/>',
+    verified: '<circle cx="8" cy="8" r="6" fill="currentColor" stroke="none"/><path d="M5.2 8.1l1.9 1.9 3.7-3.9" stroke="var(--on-accent)"/><circle cx="12.6" cy="3.4" r="2.1" fill="var(--text)" stroke="var(--canvas)" stroke-width="1"/>',
+    skipped: '<circle cx="8" cy="8" r="6"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/>'
+  };
+  function glyph(s) { return '<svg class="i" viewBox="0 0 16 16" aria-hidden="true" focusable="false">' + GLYPHS[s] + '</svg>'; }
+  function gClass(s) { return s === 'ported' || s === 'verified' ? 'g-done' : s === 'skipped' ? 'g-skip' : 'g-open'; }
+  function statusTag(s, pending) {
+    return '<span class="status ' + gClass(s) + '">' + glyph(s) + STATUS[s].label + (pending ? '<span class="dot-pending" aria-hidden="true"></span><span class="sr-only"> (saving)</span>' : '') + '</span>';
+  }
+  function chipParity(p) { return '<span class="chip' + (p === 'none' ? ' chip-muted' : '') + '">' + PARITY[p] + '</span>'; }
+  function chipProv(p) {
+    var t = p === 'confirmed' ? 'Confirmed by you' : p === 'accepted' ? 'Accepted' : p === 'proposed' ? 'AI proposed' : p === 'override' ? 'Override' : 'Parsed';
+    return '<span class="chip' + (p === 'proposed' ? ' chip-dash' : '') + '">' + t + '</span>';
+  }
+  function statusCounts() { var c = {}; ORDER.forEach(function (s) { c[s] = 0; }); ITEMS.forEach(function (it) { c[stOf(it)]++; }); return c; }
+  function headline() {
+    var c = statusCounts();
+    return { total: ITEMS.length, ported: c.ported + c.verified, progress: c.inport + c.inreview, left: c.unassessed + c.missing + c.planned, skipped: c.skipped };
+  }
+  function areaCounts(area) {
+    var r = { total: 0, ported: 0, progress: 0, left: 0, skipped: 0 };
+    ITEMS.forEach(function (it) {
+      if (it.area !== area) return;
+      var c = STATUS[stOf(it)].cat; r.total++;
+      if (c === 'Done') r.ported++; else if (c === 'In progress') r.progress++; else if (c === 'Skipped') r.skipped++; else r.left++;
+    });
+    return r;
+  }
+  function allChecks() { var n = 0, d = 0; CHECKS.forEach(function (g) { g.items.forEach(function (c) { n++; if (state.checks[c.id]) d++; }); }); return { total: n, done: d }; }
+  function groupChecks(g) { var d = 0; g.items.forEach(function (c) { if (state.checks[c.id]) d++; }); return { total: g.items.length, done: d }; }
+  function progress(d, t, cls) {
+    var pct = t ? Math.round(d / t * 100) : 0;
+    return '<span class="progress' + (t ? '' : ' indet') + (cls ? ' ' + cls : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (t ? pct : 0) + '" aria-label="' + d + ' of ' + t + '"><i style="transform:scaleX(' + (pct / 100) + ')"></i></span>';
+  }
+  function ticketChips(it) {
+    if (!it.tickets.length) return '<span class="note">No ticket</span>';
+    return it.tickets.map(function (t) {
+      return '<span class="chip' + (t.state === 'closed' ? ' chip-muted' : '') + '">' + (t.kind === 'pr' ? 'PR ' : '#') + t.n + ' ' + t.state + '</span>';
+    }).join(' ');
+  }
+
+  /* ---------- screen copy ---------- */
+  var SCREENS = {
+    overview: { title: 'Overview', ctx: 'How far along the port is, and what needs you', chord: 'o' },
+    items: { title: 'Port items', ctx: 'What exists in agent-desk, and what to do next', chord: 'i' },
+    board: { title: 'Board', ctx: 'Where work is stuck', chord: 'b' },
+    map: { title: 'Port map', ctx: 'What ports to what', chord: 'm' },
+    flows: { title: 'Flows', ctx: 'How a user journey survives the port, step by step', chord: 'f' },
+    checklist: { title: 'Checklist', ctx: 'What every port must satisfy, readable by agents', chord: 'c' },
+    tickets: { title: 'Tickets', ctx: 'GitHub issues and PRs in kanitmann01/nexuus-bot', chord: 't' },
+    review: { title: 'Review', ctx: 'Decide which proposed mappings are right', chord: 'r' },
+    runs: { title: 'Runs', ctx: 'What the machine did, and whether the data on screen can be trusted', chord: 'n' }
+  };
+  var ORDER_SCREENS = ['overview', 'items', 'board', 'map', 'flows', 'checklist', 'tickets', 'review', 'runs'];
+  var ICON_OF = { overview: 'grid', items: 'list', board: 'columns', map: 'map', flows: 'steps', checklist: 'check', tickets: 'ticket', review: 'eye', runs: 'pulse' };
+  var FIRST = {
+    overview: ['No port data yet.', 'Build the graph from both repos to see what is ported and what is left.', 'Build graph', 'job'],
+    items: ['No port items yet.', 'Items appear after feature mining, or add the first one by hand.', 'Mine features', 'job'],
+    board: ['No cards yet.', 'Cards appear when port items exist. Build the graph to mine them.', 'Build graph', 'job'],
+    map: ['No mappings yet.', 'The map draws from accepted source-to-target links. Mine features first.', 'Mine features', 'job'],
+    flows: ['No flows recorded.', 'Flows appear when steps link to port items.', 'Mine features', 'job'],
+    checklist: ['No checklist yet.', 'Add the first item, or paste a list.', 'Paste a list', 'paste'],
+    tickets: ['No tickets linked.', 'Sync GitHub once to bring in the issues and PRs of nexuus-bot.', 'Sync GitHub', 'job'],
+    review: ['Nothing to review.', 'Proposed mappings appear here after a swarm run.', 'Start cross-mapping', 'job'],
+    runs: ['No runs yet.', 'A run starts when you build, sync or map.', 'Build graph', 'job']
+  };
+  var EMPTY = {
+    overview: ['No items in this view.', 'Nothing matches the selected areas.', 'Show all areas', 'noop'],
+    items: ['No items match these filters.', 'Nothing has status Verified in area Marketplace.', 'Clear filters', 'clear'],
+    board: ['This column is empty.', 'No item is Verified in area Marketplace.', 'Show all areas', 'clear-board'],
+    map: ['No links to draw.', 'No accepted or proposed link has parity full in area Marketplace.', 'Show all areas', 'clear-map'],
+    flows: ['No steps match.', 'No step links to an item with these filters.', 'Show all flows', 'noop'],
+    checklist: ['Every item is done.', 'Nothing is left to tick in this view.', 'Show done items', 'noop'],
+    tickets: ['No tickets match.', 'No closed ticket is unlinked.', 'Show all tickets', 'clear-tickets'],
+    review: ['Nothing to review.', 'Every proposal has a decision. New ones appear after the next run.', 'Go to Runs', 'nav-runs'],
+    runs: ['No runs match.', 'No run has status Failed.', 'Show all runs', 'noop']
+  };
+  var ERR = {
+    overview: ['OVERVIEW_FAILED', 'The status query did not finish. Your registry files are unchanged.', 'Retry'],
+    items: ['REGISTRY_UNREADABLE', 'One item file is not valid JSON. The other items are still listed below.', 'Retry'],
+    board: ['STATUS_QUERY_FAILED', 'Ticket state could not be joined to items. Nothing was written.', 'Retry'],
+    map: ['GRAPH_UNREADABLE', 'The built graph is incomplete. The last good build from 11:02 is still shown below.', 'Retry'],
+    flows: ['GRAPH_UNREADABLE', 'Step links could not be read. The last good build from 11:02 is still shown below.', 'Retry'],
+    checklist: ['CHECKLIST_STALE_REV', 'One item changed while the page was open. Your tick was not saved. Reload the list and tick again.', 'Reload list'],
+    tickets: ['GH_EXIT_1', 'gh could not reach github.com. Tickets from the last sync at 11:02 are still shown below.', 'Retry sync'],
+    review: ['PROPOSAL_UNREADABLE', 'One proposal failed validation. The rest of the queue is intact.', 'Retry'],
+    runs: ['RUN_LOG_UNREADABLE', 'The log of one run could not be read. The run itself is unaffected.', 'Retry']
+  };
+  var LOADING = {
+    overview: ['metrics', 'area bars'], items: ['rows', 'items'], board: ['cards', 'columns'], map: ['the map', 'nodes'],
+    flows: ['step strips', 'flows'], checklist: ['groups', 'items'], tickets: ['rows', 'tickets'], review: ['proposals', 'proposals'], runs: ['rows', 'runs']
+  };
+
+  /* ---------- shell ---------- */
+  function navCount(k) {
+    if (state.preview !== 'populated' && state.preview !== 'stale') return '';
+    if (k === 'items') return ITEMS.length;
+    if (k === 'flows') return FLOWS.length;
+    if (k === 'checklist') { var c = allChecks(); return c.done + '/' + c.total; }
+    if (k === 'tickets') return TICKETS.filter(function (t) { return t.state === 'open'; }).length;
+    if (k === 'review') return state.queue.length || '';
+    return '';
+  }
+  function renderNav() {
+    $('#nav').innerHTML = ORDER_SCREENS.map(function (k) {
+      var c = navCount(k), cur = state.screen === k;
+      return '<button type="button" data-act="nav" data-screen="' + k + '" aria-label="' + SCREENS[k].title + (c !== '' ? ', ' + c : '') + '"' + (cur ? ' aria-current="page"' : '') + '>' +
+        icon(ICON_OF[k]) + '<span class="label">' + SCREENS[k].title + '</span>' +
+        (k === 'review' && c ? '<span class="badge">' + c + '</span>' : c !== '' ? '<span class="count">' + c + '</span>' : '') + '</button>';
+    }).join('');
+    $('#build-card').innerHTML = '<span class="build">Graph built at <span class="mono">' + BUILT_AT + '</span><br>Tickets synced 11:02</span>';
+  }
+  function renderTop() {
+    $('#title').textContent = SCREENS[state.screen].title;
+    $('#title-ctx').textContent = SCREENS[state.screen].ctx;
+    var t = $('#tabs'), html = '';
+    if (state.screen === 'items') { html = tabBtn('list', 'List', state.tab) + tabBtn('tree', 'Tree', state.tab); }
+    if (state.screen === 'map') { html = tabBtn('map', 'Map', state.mapTab) + tabBtn('tree', 'Tree', state.mapTab); }
+    t.innerHTML = html; t.hidden = !html;
+  }
+  function tabBtn(v, label, cur) { return '<button type="button" data-act="tab" data-tab="' + v + '" aria-pressed="' + (cur === v) + '">' + label + '</button>'; }
+  function staleBanner() {
+    return '<div class="banner" role="status" data-od-id="stale-banner"><span class="lead">' + icon('alert') +
+      '<span>Graph built at <span class="mono">' + BUILT_AT + '</span>. nexuus-bot is now at <span class="mono">' + REPO_AT + '</span>, 18 commits later.</span></span><span class="grow"></span>' +
+      '<button class="btn" data-act="job" data-job="Rebuild graph">Rebuild graph</button></div>';
+  }
+  function renderStatus() {
+    var h = headline();
+    var showCounts = state.preview === 'populated' || state.preview === 'stale';
+    $('#status-counts').textContent = showCounts ? h.total + ' items: ' + h.ported + ' ported, ' + h.progress + ' in progress, ' + h.left + ' left, ' + h.skipped + ' skipped' : '';
+    var run = JOBS.filter(function (j) { return j.status === 'running'; })[0];
+    $('#tray').innerHTML = run ? '<button class="btn-quiet" data-act="nav" data-screen="runs">' + icon('pulse') + '<span class="clip">' + run.name + ': ' + run.phase + '</span></button>' : '';
+  }
+
+  /* ---------- views ---------- */
+  function tile(key, label, n, def, total) {
+    return '<div class="tile" data-od-id="tile-' + key + '"><div class="lbl">' + label +
+      '<button class="info" data-act="def" data-k="' + key + '" aria-expanded="' + (!!state.defOpen[key]) + '" aria-label="Definition of ' + label + '">i</button></div>' +
+      '<div class="metric">' + n + '</div><div class="sub">of ' + total + ' leaf items</div>' +
+      (state.defOpen[key] ? '<p class="def">' + def + ' Population: leaf items only. As of the last sync, 11:02.</p>' : '') + '</div>';
+  }
+  function barRow(area) {
+    var c = areaCounts(area), p = function (n) { return c.total ? n / c.total * 100 : 0; };
+    return '<div class="bar-row"><span class="clip" title="' + esc(area) + '">' + esc(area) + '</span>' +
+      '<div class="bar" role="img" aria-label="' + area + ': ' + c.ported + ' ported, ' + c.progress + ' in progress, ' + c.left + ' left, ' + c.skipped + ' skipped of ' + c.total + '">' +
+      '<i class="seg-ported" style="width:' + p(c.ported) + '%"></i><i class="seg-progress" style="width:' + p(c.progress) + '%"></i><i class="seg-left" style="width:' + p(c.left) + '%"></i><i class="seg-skip" style="width:' + p(c.skipped) + '%"></i></div>' +
+      '<span class="fig"><span>' + c.left + ' left</span><span>of ' + c.total + '</span></span></div>';
+  }
+  var DEFS = {
+    ported: 'Ported = leaf items with confirmed full target links and every linked ticket closed as completed. Verified items count here too.',
+    progress: 'In progress = leaf items with a ticket being ported or in review.',
+    left: 'Left = leaf items not started: unassessed, missing or planned.',
+    skipped: 'Skipped = leaf items not carried, each with a recorded decision.'
+  };
+  function needsRows() {
+    var queueN = state.queue.length;
+    var unlinked = TICKETS.filter(function (t) { return !state.ticketItem[t.n]; }).length;
+    var unverified = ITEMS.filter(function (it) {
+      var closed = it.tickets.length > 0 && it.tickets.every(function (t) { return t.state === 'closed'; });
+      return closed && !it.ev.length && !state.evidence[it.id];
+    }).length;
+    return [
+      { label: 'Open review', text: queueN + ' proposed mapping' + (queueN === 1 ? '' : 's') + (queueN === 1 ? ' waits' : ' wait') + ' for your decision', act: 'nav', screen: 'review' },
+      { label: 'Open tickets', text: unlinked + ' ticket' + (unlinked === 1 ? ' is' : 's are') + ' not linked to a port item', act: 'nav', screen: 'tickets' },
+      { label: 'Show items', text: unverified + ' item' + (unverified === 1 ? ' has' : 's have') + ' closed tickets but no verification evidence', act: 'nav', screen: 'items' },
+      { label: 'Rebuild graph', text: 'The graph is 18 commits behind nexuus-bot', act: 'job', job: 'Rebuild graph' }
+    ];
+  }
+  function viewOverview() {
+    var h = headline();
+    var rows = AREAS.map(areaCounts).map(function (c, i) { c.area = AREAS[i]; return c; }).filter(function (r) { return r.total; }).sort(function (a, b) { return b.left - a.left || a.area.localeCompare(b.area); });
+    var closed = TICKETS.filter(function (t) { return t.state === 'closed'; }).slice(0, 5);
+    return '<section class="tiles" aria-label="Port status">' +
+      tile('ported', 'Ported', h.ported, DEFS.ported, h.total) + tile('progress', 'In progress', h.progress, DEFS.progress, h.total) +
+      tile('left', 'Left', h.left, DEFS.left, h.total) + tile('skipped', 'Skipped', h.skipped, DEFS.skipped, h.total) + '</section>' +
+      '<div class="ov-grid"><section class="panel" aria-labelledby="h-areas" data-od-id="overview-areas"><div class="panel-head"><h2 id="h-areas">By area</h2><span class="hint">Sorted by what is left</span></div>' +
+      rows.map(function (r) { return barRow(r.area); }).join('') +
+      '<div class="legend"><span><i class="seg-ported"></i>Ported</span><span><i class="seg-progress"></i>In progress</span><span><i class="seg-left"></i>Left</span><span><i class="seg-skip"></i>Skipped</span></div></section>' +
+      '<section class="panel" aria-labelledby="h-needs" data-od-id="overview-needs"><div class="panel-head"><h2 id="h-needs">Needs you</h2></div><div class="list-rows">' +
+      needsRows().map(function (n) { return '<div><span class="grow">' + n.text + '</span><button class="btn btn-sm" data-act="' + n.act + '"' + (n.act === 'job' ? ' data-job="' + esc(n.job) + '"' : n.act === 'nav' ? ' data-screen="' + n.screen + '"' : '') + '>' + n.label + '</button></div>'; }).join('') +
+      '</div></section>' +
+      '<section class="panel wide" aria-labelledby="h-closed"><div class="panel-head"><h2 id="h-closed">Recently closed</h2><span class="hint">Closed does not mean verified</span></div>' +
+      '<table class="table overview-table"><caption class="sr-only">Recently closed tickets</caption><thead><tr><th class="c-ticket" scope="col">Ticket</th><th scope="col">Title</th><th class="c-item" scope="col">Item</th><th class="c-status" scope="col">Item status</th></tr></thead><tbody>' +
+      closed.map(function (t) { var it = byId(state.ticketItem[t.n]); return '<tr><td class="c-ticket mono"><button type="button" class="btn-quiet mono linkish" data-act="open-ticket" data-id="T' + t.n + '">#' + t.n + (t.kind === 'pr' ? ' PR' : '') + '</button></td><td class="clip" title="' + esc(t.t) + '">' + esc(t.t) + '</td><td class="c-item mono">' + (it ? it.id : 'not linked') + '</td><td class="c-status">' + (it ? statusTag(stOf(it)) : '<span class="note">No item</span>') + '</td></tr>'; }).join('') +
+      '</tbody></table></section></div>';
+  }
+
+  function filtered() {
+    var f = state.filters, q = f.q.toLowerCase();
+    return ITEMS.filter(function (it) {
+      var s = stOf(it);
+      if (f.status === 'left') { if (STATUS[s].cat !== 'Backlog') return false; }
+      else if (f.status !== 'all' && s !== f.status) return false;
+      if (f.area !== 'all' && it.area !== f.area) return false;
+      if (f.parity !== 'all' && it.parity !== f.parity) return false;
+      var hasProp = it.tgt.some(function (t) { return t.prov === 'proposed'; });
+      if (f.prov === 'proposed' ? !hasProp : f.prov === 'clean' && hasProp) return false;
+      return !q || (it.id + ' ' + it.title + ' ' + it.area).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  function opt(v, label, cur) { return '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + label + '</option>'; }
+  function filtersToolbar() {
+    var f = state.filters;
+    return '<div class="toolbar"><label class="field">' + icon('search') + '<input type="search" data-bind="q" aria-label="Search items" placeholder="Search items" value="' + esc(f.q) + '"></label>' +
+      '<span class="filter"><label for="f-status">Status</label><span class="select"><select id="f-status" data-bind="f-status">' + opt('all', 'All', f.status) + opt('left', 'Left (backlog)', f.status) + ORDER.map(function (s) { return opt(s, STATUS[s].label, f.status); }).join('') + '</select>' + icon('chev') + '</span></span>' +
+      '<span class="filter"><label for="f-area">Area</label><span class="select"><select id="f-area" data-bind="f-area">' + opt('all', 'All', f.area) + AREAS.map(function (a) { return opt(a, a, f.area); }).join('') + '</select>' + icon('chev') + '</span></span>' +
+      '<span class="filter"><label for="f-parity">Parity</label><span class="select"><select id="f-parity" data-bind="f-parity">' + opt('all', 'All', f.parity) + ['full', 'partial', 'replaced', 'none'].map(function (p) { return opt(p, PARITY[p], f.parity); }).join('') + '</select>' + icon('chev') + '</span></span>' +
+      '<span class="filter"><label for="f-prov">Links</label><span class="select"><select id="f-prov" data-bind="f-prov">' + opt('all', 'All', f.prov) + opt('proposed', 'With a proposed link', f.prov) + opt('clean', 'Confirmed only', f.prov) + '</select>' + icon('chev') + '</span></span>' +
+      '<span class="grow"></span><span class="hint num">' + filtered().length + ' of ' + ITEMS.length + '</span></div>';
+  }
+  function rowClasses(it) {
+    var c = (state.active === it.id ? 'is-active ' : '') + (state.selected.indexOf(it.id) >= 0 ? 'is-selected' : '');
+    return c.trim() ? ' class="' + c.trim() + '"' : '';
+  }
+  function noResults(title, hint, act, label) {
+    return '<div class="state" data-od-id="state-no-results"><h2>' + title + '</h2><p>' + hint + '</p><div class="acts"><button class="btn" data-act="' + act + '">' + label + '</button></div></div>';
+  }
+  function itemsNoResults() {
+    var f = state.filters, bits = [];
+    if (f.q) bits.push('"' + esc(f.q) + '"');
+    if (f.status !== 'all') bits.push('status ' + (f.status === 'left' ? 'Left (backlog)' : STATUS[f.status].label));
+    if (f.area !== 'all') bits.push('area ' + esc(f.area));
+    if (f.parity !== 'all') bits.push('parity ' + PARITY[f.parity]);
+    if (f.prov !== 'all') bits.push(f.prov === 'proposed' ? 'with a proposed link' : 'confirmed links only');
+    return noResults('No items match these filters', 'Nothing matches ' + (bits.join(', ') || 'the current filters') + '. Clear the filters to see all ' + ITEMS.length + ' items.', 'clear', 'Clear filters');
+  }
+  function viewItems() {
+    var rows = filtered();
+    if (state.tab === 'tree') return filtersToolbar() + (rows.length ? itemsTree(rows) : itemsNoResults());
+    if (!rows.length) return filtersToolbar() + itemsNoResults();
+    return filtersToolbar() +
+      '<table class="table stick items-table"><caption class="sr-only">Port items</caption><thead><tr><th class="c-check" scope="col"><span class="check"><input type="checkbox" data-bind="sel-all" aria-label="Select all shown items"></span></th>' +
+      '<th class="c-id" scope="col">ID</th><th scope="col">Title</th><th class="c-area" scope="col">Area</th><th class="c-status" scope="col">Status</th><th class="c-parity" scope="col">Parity</th><th class="c-tickets" scope="col">Tickets</th><th class="c-checks" scope="col">Checklist</th></tr></thead><tbody>' +
+      rows.map(function (it) {
+        var tk = it.tickets.length ? it.tickets.map(function (t) { return (t.kind === 'pr' ? 'PR ' : '#') + t.n + ' ' + t.state; }).join(', ') : 'No ticket';
+        return '<tr data-act="row" data-id="' + it.id + '"' + rowClasses(it) + (state.peek === it.id ? ' aria-current="true"' : '') + ' aria-label="' + esc(it.id + ', ' + it.title) + '">' +
+          '<td class="c-check"><span class="check"><input type="checkbox" data-bind="sel" data-id="' + it.id + '" aria-label="Select ' + it.id + '"' + (state.selected.indexOf(it.id) >= 0 ? ' checked' : '') + '></span></td>' +
+          '<td class="c-id mono"><button type="button" class="btn-quiet mono linkish" data-act="open" data-id="' + it.id + '">' + it.id + '</button></td><td class="clip" title="' + esc(it.title) + '">' + esc(it.title) + '</td><td class="c-area clip" title="' + esc(it.area) + '">' + esc(it.area) + '</td>' +
+          '<td class="c-status">' + statusTag(stOf(it), state.pendingStatus === it.id) + (it.override ? ' ' + chipProv('override') : '') + '</td><td class="c-parity">' + chipParity(it.parity) + '</td><td class="c-tickets clip" title="' + esc(tk) + '">' + ticketChips(it) + '</td>' +
+          '<td class="c-checks num">' + it.checks[0] + ' of ' + it.checks[1] + '</td></tr>';
+      }).join('') + '</tbody></table>' + (state.selected.length ? bulkBar() : '');
+  }
+  function itemsTree(rows) {
+    return '<div class="panel tree" aria-label="Port items by area">' + AREAS.map(function (a) {
+      var list = rows.filter(function (it) { return it.area === a; });
+      if (!list.length) return '';
+      var open = !!state.openGroups[a];
+      return '<div data-area="' + a + '"><div class="row"><button type="button" class="twist" data-act="twist" data-group="' + esc(a) + '" aria-expanded="' + open + '" aria-label="' + (open ? 'Collapse ' : 'Expand ') + esc(a) + '">' + icon('twist') + '</button>' +
+        '<button type="button" class="btn-quiet" data-act="twist" data-group="' + esc(a) + '" aria-expanded="' + open + '">' + esc(a) + '</button><span class="hint">' + list.length + '</span></div>' +
+        (open ? '<ul style="margin-left:24px">' + list.map(function (it) {
+          return '<li><button type="button" class="opt" data-act="open" data-id="' + it.id + '"' + (state.peek === it.id ? ' aria-current="true"' : '') + '><span class="mono">' + it.id + '</span><span class="grow clip" title="' + esc(it.title) + '">' + esc(it.title) + '</span>' + statusTag(stOf(it)) + '</button></li>';
+        }).join('') + '</ul>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
+  function bulkBar() {
+    return '<div class="bulk" data-od-id="bulk-bar"><span class="num">' + state.selected.length + ' selected of ' + ITEMS.length + '</span><span class="grow"></span>' +
+      '<button class="btn" data-act="job" data-job="Set status">Set status</button><button class="btn" data-act="job" data-job="Add to port queue">Add to port queue</button>' +
+      '<button class="btn" data-act="job" data-job="Link ticket">Link ticket</button><button class="btn btn-quiet" data-act="clear-sel">Clear</button></div>';
+  }
+
+  function viewBoard() {
+    var area = state.boardArea;
+    var list = ITEMS.filter(function (it) { return area === 'all' || it.area === area; });
+    var it = byId(state.active);
+    return '<div class="toolbar"><span class="filter"><label for="board-area">Swimlane</label><span class="select"><select id="board-area" data-bind="board-area">' + opt('all', 'All areas', area) + AREAS.map(function (a) { return opt(a, a, area); }).join('') + '</select>' + icon('chev') + '</span></span>' +
+      '<span class="hint">A move sets the status by hand and asks for a reason</span></div>' +
+      (it && state.peek === it.id ? '<p class="note" style="margin-bottom:8px">Move <span class="mono">' + it.id + '</span> to: ' + ORDER.map(function (s) { return '<button class="btn btn-sm" data-act="move" data-status="' + s + '"' + (stOf(it) === s ? ' disabled' : '') + '>' + STATUS[s].label + '</button>'; }).join(' ') + '</p>' : '') +
+      '<div class="board" data-od-id="board">' + ORDER.map(function (s) {
+        var cards = list.filter(function (x) { return stOf(x) === s; });
+        return '<section class="col" aria-label="' + STATUS[s].label + '"><div class="col-head">' + glyph(s) + '<span>' + STATUS[s].label + '</span><span class="count">' + cards.length + '</span></div>' +
+          (cards.length ? cards.map(function (c) {
+            return '<button class="card' + (state.peek === c.id ? ' is-active' : '') + '" data-act="open" data-id="' + c.id + '"><span class="ttl clip" title="' + esc(c.title) + '">' + esc(c.title) + '</span><span class="meta"><span class="mono">' + c.id + '</span>' + chipParity(c.parity) + '</span></button>';
+          }).join('') : '<p class="col-empty">No item here</p>') + '</section>';
+      }).join('') + '</div>';
+  }
+  function askReason() {
+    var it = byId(state.askReason);
+    return '<form class="ask" data-form="reason" style="margin-bottom:8px" aria-label="Reason for the manual status"><span>Status of <span class="mono">' + it.id + '</span> is now set by you. Tickets no longer decide it.</span>' +
+      '<label>Reason <input name="reason" required maxlength="160" placeholder="Why ' + STATUS[stOf(it)].label.toLowerCase() + ' by hand?"></label><button class="btn" type="submit">Save reason</button><button class="btn btn-quiet" data-act="undo-move" type="button">Undo</button></form>';
+  }
+
+  function edgeVisible(e) { return !(state.mapHideProposed && e.prov === 'proposed') && !(state.mapHideLow && e.conf !== undefined && e.conf < 0.6); }
+  function nodeFor(n) { return MAP.source.concat(MAP.target).filter(function (x) { return x.n === n; })[0]; }
+  function itemForSource(n) { var e = MAP.edges.filter(function (x) { return x.s === n; })[0]; return e ? e.item : ''; }
+  function nodeArea(n) {
+    if (n.area) return n.area;
+    var e = MAP.edges.filter(function (x) { return x.s === n.n; })[0];
+    var it = e ? byId(e.item) : null;
+    return it ? it.area : '';
+  }
+  function viewMap() {
+    if (state.mapTab === 'tree') return mapTree();
+    var src = MAP.source.filter(function (n) { return state.mapArea === 'all' || nodeArea(n) === state.mapArea; });
+    var tgt = MAP.target.filter(function (n) { return state.mapArea === 'all' || nodeArea(n) === state.mapArea; });
+    var toolbar = '<div class="toolbar"><span class="filter"><label for="map-area">Area</label><span class="select"><select id="map-area" data-bind="map-area">' + opt('all', 'All areas', state.mapArea) + AREAS.map(function (a) { return opt(a, a, state.mapArea); }).join('') + '</select>' + icon('chev') + '</span></span>' +
+      '<label class="filter"><span class="check"><input type="checkbox" data-bind="map-proposed"' + (state.mapHideProposed ? ' checked' : '') + '></span>Hide proposed</label>' +
+      '<label class="filter"><span class="check"><input type="checkbox" data-bind="map-low"' + (state.mapHideLow ? ' checked' : '') + '></span>Hide confidence below 0.6</label>' +
+      '<span class="grow"></span><span class="hint">Accepted links are solid, proposed links dashed</span></div>';
+    if (!src.length && !tgt.length) return toolbar + noResults('No nodes in this area', 'No source or target node maps to an item in ' + esc(state.mapArea) + '.', 'clear-map', 'Show all areas');
+    return toolbar +
+      '<div class="map" data-od-id="port-map"><div class="map-inner" id="map-inner"><svg class="edges" id="edges" aria-hidden="true"></svg><h2 class="s">agent-desk (source)</h2><h2 class="t">nexuus-bot (target)</h2>' +
+      src.map(function (n, i) { return nodeBtn(n, 1, i + 1, itemForSource(n.n)); }).join('') +
+      tgt.map(function (n, i) { return nodeBtn(n, 2, i + 1, n.item); }).join('') +
+      '</div></div>';
+  }
+  function nodeBtn(n, col, row, item) {
+    var it = item ? byId(item) : null;
+    var cls = 'node' + (n.none ? ' node-none' : '') + (it && state.peek === it.id ? ' is-active' : '');
+    var label = n.t + (n.none ? ', no counterpart' : it ? ', status ' + STATUS[stOf(it)].label : '');
+    return '<button type="button" class="' + cls + '" style="grid-column:' + col + ';grid-row:' + row + '" data-node="' + n.n + '" data-act="' + (it ? 'open' : 'none') + '" data-id="' + (item || '') + '" aria-label="' + esc(label) + '">' +
+      '<span class="n-t">' + esc(n.t) + '</span>' + (n.m ? '<span class="n-m">' + esc(n.m) + '</span>' : '') + (it && !n.none ? '<span class="n-m">' + STATUS[stOf(it)].label + '</span>' : '') + '</button>';
+  }
+  function mapTree() {
+    return '<div class="toolbar"><span class="filter"><label for="map-area-tree">Area</label><span class="select"><select id="map-area-tree" data-bind="map-area">' + opt('all', 'All areas', state.mapArea) + AREAS.map(function (a) { return opt(a, a, state.mapArea); }).join('') + '</select>' + icon('chev') + '</span></span><span class="hint">The same links as a list, for keyboard and screen readers</span></div>' +
+      '<div class="panel">' + MAP.source.map(function (s) {
+        var es = MAP.edges.filter(function (e) { return e.s === s.n && edgeVisible(e); });
+        return es.map(function (e) { var t = nodeFor(e.t), it = byId(e.item); return '<div class="row" style="min-height:40px;border-top:1px solid var(--rule)"><span class="grow clip" title="' + esc(s.t) + '">' + esc(s.t) + '</span><span aria-hidden="true">to</span>' +
+          '<button class="btn-quiet clip" data-act="open" data-id="' + e.item + '" style="max-width:34%">' + esc(t.t) + '</button>' + chipParity(e.p) + chipProv(e.prov) + (e.conf !== undefined ? '<span class="conf">' + e.conf.toFixed(2) + '</span>' : '') + '</div>'; }).join('');
+      }).join('') + '</div>';
+  }
+
+  function viewFlows() {
+    return FLOWS.map(function (f, i) {
+      var st = f.steps.map(function (s) { return stOf(byId(s.item)); });
+      var n = function (cat) { return st.filter(function (s) { return STATUS[s].cat === cat; }).length; };
+      return '<section class="flow" aria-labelledby="flow-' + i + '" data-od-id="flow-' + i + '"><div class="flow-head"><h2 id="flow-' + i + '">' + f.name + '</h2><span class="hint num">' + f.steps.length + ' steps: ' + n('Done') + ' ported, ' + n('In progress') + ' in progress, ' + n('Backlog') + ' left. From <span class="mono">' + f.source + '</span></span></div>' +
+        '<div class="steps">' + f.steps.map(function (s, k) { var it = byId(s.item); return '<button class="step' + (state.peek === it.id ? ' is-active' : '') + '" data-act="open" data-id="' + it.id + '" aria-label="Step ' + (k + 1) + ', ' + esc(s.t) + ', ' + STATUS[stOf(it)].label + '"><span class="n">' + pad2(k + 1) + '</span><span class="t">' + esc(s.t) + '</span>' + statusTag(stOf(it)) + '</button>'; }).join('') + '</div></section>';
+    }).join('');
+  }
+
+  function viewChecklist() {
+    var all = allChecks();
+    return '<div class="toolbar"><span class="hint num">' + all.done + ' of ' + all.total + ' done</span><span class="grow"></span>' +
+      '<button class="btn" data-act="paste">Paste a list</button><button class="btn" data-act="copy">Copy as prompt</button><button class="btn" data-act="job" data-job="Publish checklist">Publish to nexuus-bot</button></div>' +
+      CHECKS.map(function (g) {
+        var c = groupChecks(g);
+        return '<details class="ck-group" data-group="' + esc(g.g) + '" data-od-id="check-group"' + (state.openGroups[g.g] ? ' open' : '') + '><summary>' + icon('twist', 'tw') + '<span class="grow"><span>' + esc(g.g) + '</span> <span class="note">' + (g.scope === 'repo' ? 'every item' : 'item ' + g.scope) + '</span></span>' +
+          '<span class="hint num">' + c.done + ' of ' + c.total + '</span><span class="mini">' + progress(c.done, c.total) + '</span></summary>' +
+          g.items.map(function (k) {
+            var done = !!state.checks[k.id];
+            return '<div class="ck-item' + (done ? ' is-done' : '') + '"><label class="check"><input type="checkbox" data-bind="check" data-id="' + k.id + '"' + (done ? ' checked' : '') + ' aria-label="' + esc(k.t) + '"></label>' +
+              '<div class="grow"><span class="tk">' + esc(k.t) + '</span><br><span class="note">Done when ' + esc(k.w) + '</span>' +
+              (state.askEvidence === k.id ? '<form class="ask" data-form="evidence" data-id="' + k.id + '" style="margin-top:8px"><label>Evidence <input name="evidence" required maxlength="200" placeholder="Spec path, PR number or command output"></label><button class="btn btn-sm" type="submit">Save tick</button><button class="btn btn-quiet btn-sm" data-act="cancel-evidence" type="button">Cancel</button></form>' : '') + '</div>' +
+              '<span class="ev">' + esc(state.checks[k.id] && k.ev ? k.ev : '') + '</span></div>';
+          }).join('') + '</details>';
+      }).join('');
+  }
+
+  function ticketsShown() {
+    return TICKETS.filter(function (t) {
+      var linked = !!state.ticketItem[t.n];
+      if (state.ticketTab === 'open') return t.state === 'open';
+      if (state.ticketTab === 'closed') return t.state === 'closed';
+      if (state.ticketTab === 'unlinked') return !linked;
+      return true;
+    });
+  }
+  function viewTickets() {
+    var shown = ticketsShown();
+    var tab = function (k, label, n) { return '<button type="button" data-act="ttab" data-tab="' + k + '" aria-pressed="' + (state.ticketTab === k) + '">' + label + ' <span class="num">' + n + '</span></button>'; };
+    var unlinked = TICKETS.filter(function (t) { return !state.ticketItem[t.n]; }).length;
+    return '<div class="toolbar"><div class="tabs" role="group" aria-label="Ticket state">' + tab('all', 'All', TICKETS.length) + tab('open', 'Open', TICKETS.filter(function (t) { return t.state === 'open'; }).length) +
+      tab('closed', 'Closed', TICKETS.filter(function (t) { return t.state === 'closed'; }).length) + tab('unlinked', 'Not linked', unlinked) + '</div><span class="grow"></span><button class="btn" data-act="job" data-job="Sync GitHub">Sync GitHub</button></div>' +
+      (shown.length ? '<table class="table stick tickets-table"><caption class="sr-only">Tickets</caption><thead><tr><th class="c-ticket" scope="col">Ticket</th><th scope="col">Title</th><th class="c-state" scope="col">State</th><th class="c-labels" scope="col">Labels</th><th class="c-item" scope="col">Item</th></tr></thead><tbody>' +
+      shown.map(function (t) {
+        var it = byId(state.ticketItem[t.n]);
+        return '<tr data-act="open-ticket" data-id="T' + t.n + '"' + (state.peek === 'T' + t.n ? ' aria-current="true"' : '') + ' aria-label="' + esc('#' + t.n + ', ' + t.t) + '"><td class="c-ticket mono">' + (t.kind === 'pr' ? 'PR ' : '#') + t.n + '</td><td class="clip" title="' + esc(t.t) + '">' + esc(t.t) + '</td>' +
+          '<td class="c-state">' + (t.state === 'open' ? '<span class="chip">Open</span>' : t.reason === 'not planned' ? '<span class="chip chip-dash" title="Closed, not planned">Not planned</span>' : '<span class="chip chip-muted">Closed</span>') + '</td>' +
+          '<td class="c-labels">' + (t.labels.length ? t.labels.map(function (l) { return '<span class="chip chip-muted">' + esc(l) + '</span>'; }).join(' ') : '<span class="note">None</span>') + '</td>' +
+          '<td class="c-item">' + (it ? '<button type="button" class="btn-quiet mono linkish" data-act="open" data-id="' + it.id + '">' + it.id + '</button>' : '<button type="button" class="btn btn-sm" data-act="link" data-id="T' + t.n + '">Link item</button>') + '</td></tr>';
+      }).join('') + '</tbody></table>' : noResults('No tickets match this tab', 'No ' + (state.ticketTab === 'open' ? 'open' : state.ticketTab === 'closed' ? 'closed' : 'unlinked') + ' ticket is in the last sync from 11:02.', 'ttab-all', 'Show all tickets'));
+  }
+
+  function viewReview() {
+    if (!state.queue.length) return '<div class="state"><h2>Nothing to review</h2><p>Every proposal has a decision. New ones appear after the next run.</p><div class="acts"><button class="btn" data-act="nav" data-screen="runs">Go to Runs</button></div></div>';
+    var pick = Math.min(Math.max(state.reviewPick || 0, 0), state.queue.length - 1);
+    var p = state.queue[pick], it = byId(p.item);
+    return '<div class="review" data-od-id="review"><section class="panel queue" aria-labelledby="h-queue"><div class="panel-head"><h2 id="h-queue" class="hint" style="font-size:12px;font-weight:500">Queue, ' + state.queue.length + ' left</h2></div>' +
+      state.queue.map(function (q, i) { return '<button type="button" data-act="pick" data-i="' + i + '"' + (i === pick ? ' aria-current="true"' : '') + '><span class="q-t clip">' + esc(q.what) + '</span><span class="q-m"><span class="mono">' + q.item + '</span> · ' + (q.kind === 'ports_to' ? 'ports to' : 'tracked by') + ' · ' + q.conf.toFixed(2) + '</span></button>'; }).join('') + '</section>' +
+      '<section class="panel" aria-labelledby="h-prop"><div class="panel-head"><div><p class="caps">' + (p.kind === 'ports_to' ? 'Proposed port link' : 'Proposed ticket link') + '</p><h2 id="h-prop" style="margin-top:2px">' + esc(p.what) + '</h2></div><span class="conf" title="Confidence of the proposing run">' + p.conf.toFixed(2) + '</span></div>' +
+      '<p class="note" style="margin-bottom:8px">Confidence 0 to 1 as reported by cross-mapping run <span class="mono">job_04</span>. Excerpts are abridged.</p>' +
+      '<div class="diff"><div><p class="caps" style="margin-bottom:6px">Source, agent-desk</p><p class="mono" style="margin-bottom:6px">' + esc(p.src) + '</p><pre class="code">' + esc(p.a) + '</pre></div>' +
+      '<div><p class="caps" style="margin-bottom:6px">Target, nexuus-bot</p><p class="mono" style="margin-bottom:6px">' + esc(p.tgt) + '</p><pre class="code">' + esc(p.b) + '</pre></div></div>' +
+      '<p class="lead-text" style="margin-top:12px">' + esc(p.why) + '</p>' +
+      (state.editProposal ? '<form class="ask" data-form="edit-proposal" style="margin-top:10px;align-items:flex-start"><label style="flex:1">Proposal note<textarea name="why" required maxlength="240" style="min-height:64px">' + esc(p.why) + '</textarea></label><div class="row"><button class="btn btn-sm" type="submit">Save note</button><button class="btn btn-quiet btn-sm" data-act="cancel-edit" type="button">Cancel</button></div></form>' : '') +
+      '<div class="row between" style="margin-top:14px"><span class="hint">Affects <button class="btn-quiet mono linkish" data-act="open" data-id="' + it.id + '">' + it.id + '</button>' + (p.ticket ? ' · Ticket <span class="mono">' + p.ticket + '</span>' : '') + '</span>' +
+      '<span class="stack" style="flex-direction:row"><button class="btn btn-primary" data-act="decide" data-d="accept">Accept <kbd>1</kbd></button><button class="btn" data-act="decide" data-d="reject">Reject <kbd>2</kbd></button><button class="btn" data-act="decide" data-d="dup">Duplicate <kbd>3</kbd></button><button class="btn" data-act="decide" data-d="snooze">Snooze <kbd>H</kbd></button><button class="btn btn-quiet" data-act="decide" data-d="edit">Edit <kbd>E</kbd></button></span></div></section></div>';
+  }
+
+  function jobPct(j) { return j.total ? Math.min(95, Math.round(j.done / j.total * 100)) : 0; }
+  function viewRuns() {
+    return '<div class="jobs" data-od-id="runs">' + JOBS.map(function (j) {
+      var open = state.openJob === j.id, lbl = j.status[0].toUpperCase() + j.status.slice(1);
+      var pct = j.total ? jobPct(j) : 0;
+      return '<section class="job"><button class="job-row" data-act="job-open" data-id="' + j.id + '" aria-expanded="' + open + '"><span class="twist" aria-hidden="true">' + icon('chev') + '</span>' +
+        '<span class="j-n clip" title="' + esc(j.name) + '">' + esc(j.name) + '</span><span class="hint j-t">' + j.type + '</span>' +
+      '<span class="row j-p" style="min-height:0;gap:8px">' + (j.status === 'running' ? progress(j.done, j.total, 'live') : j.status === 'queued' ? progress(0, 0) : '') + '<span class="clip note j-phase" title="' + esc(j.phase) + '">' + esc(j.phase) + '</span></span>' +
+        '<span class="j-s"><span class="status ' + (j.status === 'succeeded' ? 'g-done' : j.status === 'failed' ? 'g-skip' : 'g-open') + '">' + (j.status === 'running' ? '<span class="dot-pending" aria-hidden="true"></span>' : '') + lbl + '</span></span><span class="hint num j-d">' + j.dur + '</span></button>' +
+        (open ? '<div class="job-detail"><dl class="row between" style="flex-wrap:wrap"><dt class="hint">Started</dt><dd class="num">' + j.started + ' · <span class="mono">' + j.id + '</span></dd>' +
+          (j.total ? '<dt class="hint">Progress</dt><dd class="num">' + j.done + ' of ' + j.total + ' slices' : '') + '</dl>' +
+          (j.fails ? '<p class="note" style="margin-top:6px">Failed slices, each retried once:</p><ul class="fail-list">' + j.fails.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ul>' : '') +
+          (j.status === 'failed' ? '<p class="note" style="margin-top:6px">Error <span class="code-err">' + j.code + '</span>. Nothing was written. Tickets from the last sync at 11:02 are still shown.</p>' : '') +
+          '<div class="row" style="margin-top:8px">' +
+          (j.status === 'running' ? '<button class="btn btn-sm" data-act="job-cancel" data-id="' + j.id + '">Cancel run</button><span class="note">You can leave this page. The run continues and the result lands in Review.</span>' : '') +
+          (j.status === 'failed' || j.status === 'partial' ? '<button class="btn btn-sm" data-act="job-retry" data-id="' + j.id + '">Retry failed slices</button>' : '') +
+          (j.status === 'succeeded' ? '<button class="btn btn-sm" data-act="job" data-job="Open result of ' + j.name + '">Open result</button>' : '') +
+          (j.status === 'cancelled' ? '<span class="note">Cancelled by you. Nothing was written.</span>' : '') + '</div></div>' : '') + '</section>';
+    }).join('') + '</div>';
+  }
+
+  /* ---------- peek ---------- */
+  function viewPeekItem(it) {
+    var s = stOf(it), prop = it.tgt.filter(function (t) { return t.prov === 'proposed'; });
+    return '<div class="peek-head"><div class="grow" style="min-width:0"><p class="id">' + it.id + ' · ' + esc(it.area) + '</p><h2 class="wrap-any">' + esc(it.title) + '</h2>' +
+      '<div class="row" style="margin-top:6px">' + statusTag(s, state.pendingStatus === it.id) + chipParity(it.parity) + (it.override ? chipProv('override') : '<span class="chip chip-muted">Ticket-derived</span>') + '</div></div>' +
+      '<button class="icon-btn" data-act="status-menu" aria-haspopup="menu" aria-label="Change status">' + glyph(s) + '</button><button class="icon-btn" data-act="close-peek" aria-label="Close details">' + icon('close') + '</button></div>' +
+      (state.askReason === it.id ? '<section>' + askReason() + '</section>' : '') +
+      '<section><div class="row between"><h3>Source, agent-desk</h3><span class="hint">Parsed</span></div><div class="stack" style="margin-top:6px">' +
+      (it.src.length ? it.src.map(function (p) { return '<span class="mono wrap-any">' + esc(p) + '</span>'; }).join('') : '<span class="note">Not yet grounded in code</span>') + '</div></section>' +
+      (it.dec.length ? '<section><h3 class="sec-title">Decision reference</h3><div class="stack">' + it.dec.map(function (d) { return '<span class="wrap-any">' + esc(d) + '</span>'; }).join('') + '</div></section>' : '') +
+      '<section><div class="row between"><h3>Target links, nexuus-bot</h3><span class="hint">' + it.tgt.length + '</span></div>' +
+      (it.tgt.length ? it.tgt.map(function (t) {
+        return '<div class="stack" style="padding:8px 0;border-top:1px solid var(--rule)"><span class="mono wrap-any">' + esc(t.path) + '</span><div class="row between"><span>' + chipParity(t.parity) + ' <span class="hint num">' + t.conf.toFixed(2) + '</span></span>' + chipProv(t.prov) + '</div>' +
+          (t.prov === 'proposed' ? '<div class="row"><button class="btn btn-sm" data-act="link-accept" data-id="' + it.id + '" data-path="' + esc(t.path) + '">Accept link</button><button class="btn btn-sm btn-quiet" data-act="link-reject" data-id="' + it.id + '" data-path="' + esc(t.path) + '">Reject</button></div>' : '') + '</div>';
+      }).join('') : '<p class="note" style="margin-top:6px">No counterpart in the target.</p>') + '</section>' +
+      '<section><h3 class="sec-title">Tickets</h3><div class="row" style="flex-wrap:wrap">' + ticketChips(it) + '</div></section>' +
+      '<section><div class="row between"><h3>Checklist</h3><span class="hint num">' + it.checks[0] + ' of ' + it.checks[1] + '</span></div>' +
+      (it.checks[1] ? '<div style="margin-top:6px">' + progress(it.checks[0], it.checks[1]) + '</div>' : '<p class="note" style="margin-top:6px">No checklist items are recorded for this item.</p>') + '</section>' +
+      '<section><h3 class="sec-title">Verification evidence</h3><div class="stack">' + (it.ev.length ? it.ev.map(function (e) { return '<span class="note wrap-any">' + esc(e) + '</span>'; }).join('') : '<span class="note">None recorded</span>') +
+      '<span class="note">Status comes from tickets. Verified needs your evidence.</span></div></section>' +
+      '<section><div class="row" style="flex-wrap:wrap"><button class="btn" data-act="job" data-job="Add to port queue">Add to port queue</button><button class="btn" data-act="job" data-job="Create GitHub issue">Create issue</button><button class="btn btn-quiet" data-act="job" data-job="Explain this gap">Explain this gap</button></div></section>';
+  }
+  function viewPeekTicket(t) {
+    var it = byId(state.ticketItem[t.n]);
+    return '<div class="peek-head"><div class="grow" style="min-width:0"><p class="id">' + (t.kind === 'pr' ? 'Pull request' : 'Issue') + ' · nexuus-bot</p><h2 class="wrap-any">#' + t.n + ' ' + esc(t.t) + '</h2>' +
+      '<div class="row" style="margin-top:6px"><span class="chip' + (t.state === 'open' ? '' : ' chip-muted') + '">' + (t.state === 'open' ? 'Open' : 'Closed' + (t.reason === 'not planned' ? ', not planned' : ', completed')) + '</span>' +
+      t.labels.map(function (l) { return '<span class="chip chip-muted">' + esc(l) + '</span>'; }).join('') + '</div></div><button class="icon-btn" data-act="close-peek" aria-label="Close details">' + icon('close') + '</button></div>' +
+      '<section><h3 class="sec-title">Port item</h3>' + (it ? '<div class="row"><button class="btn-quiet mono linkish" data-act="open" data-id="' + it.id + '">' + it.id + '</button>' + statusTag(stOf(it)) + '</div>' :
+      '<p class="note">Not linked. Link it so the tracker can follow this ticket.</p><button class="btn btn-sm" data-act="link" data-id="T' + t.n + '">Link item</button>') + '</section>' +
+      '<section><h3 class="sec-title">Spec, from the issue body</h3><p class="note">The issue body is not shown in this prototype.</p></section>' +
+      '<section><div class="row"><a class="btn" href="https://github.com/kanitmann01/nexuus-bot/' + (t.kind === 'pr' ? 'pull' : 'issues') + '/' + t.n + '" target="_blank" rel="noopener">Open on GitHub</a></div></section>';
+  }
+  function renderPeek() {
+    var p = $('#peek'), inner = $('#peek-inner');
+    if (state.preview !== 'populated' && state.preview !== 'stale') { p.hidden = true; inner.innerHTML = ''; return; }
+    var it = byId(state.peek), t = null;
+    if (!it && state.peek && state.peek[0] === 'T') { t = TICKETS.filter(function (x) { return 'T' + x.n === state.peek; })[0]; }
+    if (!it && !t) { p.hidden = true; inner.innerHTML = ''; return; }
+    p.hidden = false;
+    inner.innerHTML = it ? viewPeekItem(it) : viewPeekTicket(t);
+  }
+
+  /* ---------- non-populated states ---------- */
+  function stateView(kind) {
+    var k = state.screen, c;
+    if (kind === 'first') {
+      c = FIRST[k];
+      var act = c[3] === 'paste' ? ' data-act="paste"' : ' data-act="job" data-job="' + esc(c[2]) + '"';
+      return '<div class="state" data-od-id="state-first"><h2>' + c[0] + '</h2><p>' + c[1] + '</p><div class="acts"><button class="btn btn-primary"' + act + '>' + c[2] + '</button></div></div>';
+    }
+    if (kind === 'empty') {
+      c = EMPTY[k];
+      return '<div class="state" data-od-id="state-empty"><h2>' + c[0] + '</h2><p>' + c[1] + '</p><div class="acts"><button class="btn" data-act="' + c[3] + '">' + c[2] + '</button></div></div>';
+    }
+    if (kind === 'error') {
+      c = ERR[k];
+      return '<div class="state error" role="alert" data-od-id="state-error">' + icon('alert') + '<h2>' + SCREENS[k].title + ' did not load</h2><p>' + c[1] + '</p><p class="code-err">' + c[0] + '</p><div class="acts"><button class="btn btn-primary" data-act="retry">' + c[2] + '</button></div></div>';
+    }
+    var L = LOADING[k], tall = k === 'items' || k === 'tickets' || k === 'runs';
+    var rows = '';
+    for (var i = 0; i < 7; i++) { rows += '<span class="skel" style="display:block;height:' + (tall ? 'var(--row-h)' : '48px') + ';margin-bottom:8px"></span>'; }
+    return '<div data-od-id="state-loading" role="status" aria-label="Loading ' + L[1] + '"><div style="display:grid;grid-template-columns:repeat(' + (tall ? 1 : 3) + ',minmax(0,1fr));gap:12px;margin-bottom:16px">' +
+      '<span class="skel" style="height:32px"></span>'.repeat(tall ? 1 : 3) + '</div>' + rows + '<p class="still">Still loading ' + L[0] + '. This is taking longer than usual. You can leave this page.</p></div>';
+  }
+
+  /* ---------- overlays ---------- */
+  function paletteView() {
+    var q = state.prompt.trim().toLowerCase();
+    var jump = ORDER_SCREENS.filter(function (k) { return !q || SCREENS[k].title.toLowerCase().indexOf(q) >= 0; });
+    var cmds = [
+      { label: 'Rebuild graph', act: 'job' }, { label: 'Sync GitHub', act: 'job' }, { label: 'Start cross-mapping', act: 'job' },
+      { label: 'Publish checklist', act: 'job' }, { label: 'Set status of ' + state.active, act: 'status-menu', id: state.active }
+    ].filter(function (c) { return !q || c.label.toLowerCase().indexOf(q) >= 0; });
+    var its = ITEMS.filter(function (it) { return q && (it.id + ' ' + it.title).toLowerCase().indexOf(q) >= 0; }).slice(0, 5);
+    var any = jump.length || cmds.length || its.length;
+    return '<div class="scrim" data-act="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="Command palette" data-od-id="palette"><div class="dialog-head">' + icon('search') +
+      '<input id="palette-q" data-bind="palette-q" aria-label="Type a command or search" placeholder="Search items, tickets and commands" value="' + esc(state.prompt) + '" autocomplete="off"><button class="icon-btn" data-act="palette" aria-label="Close command palette">' + icon('close') + '</button></div><div class="dialog-body" id="palette-list">' +
+      (its.length ? '<h3>Items</h3>' + its.map(function (it) { return optBtn('open', it.id, it.title, STATUS[stOf(it)].label); }).join('') : '') +
+      (jump.length ? '<h3>Go to</h3>' + jump.map(function (k) { return optBtn('nav', k, SCREENS[k].title, SCREENS[k].ctx, 'g ' + SCREENS[k].chord); }).join('') : '') +
+      (cmds.length ? '<h3>Commands</h3>' + cmds.map(function (c) { return optBtn(c.act, c.id || c.label, c.label, ''); }).join('') : '') +
+      (!any ? '<p class="note" style="padding:8px 12px">No command or item matches. Try an ID such as F-036 or a ticket number.</p>' : '') + '</div></div></div>';
+  }
+  function optBtn(act, id, t, sub, kbd) {
+    return '<button type="button" class="opt" data-act="' + act + '"' + (act === 'nav' ? ' data-screen="' + id + '"' : ' data-id="' + esc(id) + '"') + (act === 'job' ? ' data-job="' + esc(t) + '"' : '') + '><span class="grow clip">' + esc(t) + (sub ? ' <span class="note">' + esc(sub) + '</span>' : '') + '</span>' + (kbd ? '<kbd>' + kbd + '</kbd>' : '') + '</button>';
+  }
+  function helpView() {
+    var K = [['g then a letter', 'Go to a screen: o Overview, i Items, b Board, m Port map, f Flows, c Checklist, t Tickets, r Review, n Runs'], ['Ctrl K', 'Command palette'], ['/', 'Search in the current view'], ['j, k or arrows', 'Move up and down'], ['Space', 'Peek at the row, press again to close'], ['Enter', 'Open the full page'], ['x', 'Select or clear the row'], ['s', 'Change status'], ['1, 2, 3, h, e', 'In Review: accept, reject, duplicate, snooze, edit'], ['Esc', 'Close a panel, menu or dialog'], ['?', 'Show these keys']];
+    return '<div class="scrim" data-act="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="h-keys" data-od-id="help"><div class="dialog-head"><h2 id="h-keys" style="flex:1;padding-left:16px">Keyboard</h2><button class="icon-btn" data-act="help" aria-label="Close keyboard help">' + icon('close') + '</button></div><div class="keys">' +
+      K.map(function (k) { return '<kbd>' + esc(k[0]) + '</kbd><span>' + esc(k[1]) + '</span>'; }).join('') + '</div></div></div>';
+  }
+  function pasteView() {
+    return '<div class="scrim" data-act="scrim"><form class="dialog" role="dialog" aria-modal="true" aria-labelledby="h-paste" data-form="paste" data-od-id="paste"><div class="dialog-head"><h2 id="h-paste" style="flex:1;padding-left:16px">Paste a list</h2><button class="icon-btn" data-act="close-overlay" type="button" aria-label="Close">' + icon('close') + '</button></div>' +
+      '<div style="padding:0 16px 16px"><label class="lbl" for="paste-t">One item per line, added to the group Every port</label><textarea id="paste-t" name="list" required placeholder="Record the parity level in decisions.md&#10;Add an e2e spec for the mail digest"></textarea>' +
+      '<div class="row between" style="margin-top:12px"><span class="note">Each line becomes an item with a stable ID.</span><button class="btn btn-primary" type="submit">Add items</button></div></div></form></div>';
+  }
+  function copyView() {
+    var lines = [];
+    CHECKS.forEach(function (g) { g.items.forEach(function (c) { if (!state.checks[c.id]) lines.push('- [ ] ' + c.id + ' **' + c.t + '**' + (g.scope === 'repo' ? '' : ' (' + g.scope + ')') + '. Done when ' + c.w); }); });
+    return '<div class="scrim" data-act="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="h-copy" data-od-id="copy"><div class="dialog-head"><h2 id="h-copy" style="flex:1;padding-left:16px">Checklist as a prompt</h2><button class="icon-btn" data-act="close-overlay" aria-label="Close">' + icon('close') + '</button></div>' +
+      '<div style="padding:0 16px 16px"><label class="lbl" for="copy-t">' + lines.length + ' open items as Markdown. The same file is published to nexuus-bot/docs/port-checklist.md.</label><textarea id="copy-t" readonly>' + esc(lines.join('\n')) + '</textarea>' +
+      '<div class="row" style="margin-top:12px"><button class="btn btn-primary" data-act="clipboard">Copy Markdown</button><span class="note">Hand it to any agent, or let one tick items through the port-atlas MCP tools.</span></div></div></div></div>';
+  }
+  function linkView(tn) {
+    var t = TICKETS.filter(function (x) { return 'T' + x.n === tn; })[0];
+    var q = state.linkQ.toLowerCase();
+    var list = ITEMS.filter(function (it) { return !q || (it.id + ' ' + it.title + ' ' + it.area).toLowerCase().indexOf(q) >= 0; }).slice(0, 8);
+    return '<div class="scrim" data-act="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="h-link" data-od-id="link"><div class="dialog-head"><h2 id="h-link" style="flex:1;padding-left:16px">Link #' + t.n + ' to a port item</h2><button class="icon-btn" data-act="close-overlay" aria-label="Close">' + icon('close') + '</button></div><div class="dialog-body">' +
+      '<label class="field" style="width:100%;margin-bottom:8px">' + icon('search') + '<input data-bind="link-q" aria-label="Find a port item" placeholder="Find a port item" value="' + esc(state.linkQ) + '"></label><ul id="link-list">' +
+      (list.length ? list.map(function (it) { return '<li><button type="button" class="opt" data-act="link-pick" data-ticket="' + t.n + '" data-id="' + it.id + '"><span class="mono">' + it.id + '</span><span class="grow clip">' + esc(it.title) + '</span>' + chipParity(it.parity) + '</button></li>'; }).join('') : '<li><p class="note" style="padding:8px 12px">No port item matches. Try an ID such as F-036 or an area name.</p></li>') +
+      '</ul><p class="note" style="padding:8px 12px">The app writes a marker into the issue body so the link survives title and label edits.</p></div></div></div>';
+  }
+  function renderOverlays() {
+    var r = $('#overlay-root'), html = '';
+    if (state.link) html = linkView(state.link);
+    else if (state.copy) html = copyView();
+    else if (state.paste) html = pasteView();
+    else if (state.help) html = helpView();
+    else if (state.palette) html = paletteView();
+    else if (state.menu) {
+      var it = byId(state.menu);
+      if (it) html = '<div class="menu" role="menu" aria-label="Status for ' + it.id + '" style="right:12px;top:120px">' + ORDER.map(function (s) {
+        return '<button type="button" role="menuitemradio" data-act="move" data-id="' + it.id + '" data-status="' + s + '" aria-checked="' + (stOf(it) === s) + '">' + glyph(s) + STATUS[s].label + '</button>';
+      }).join('') + '<p class="note" style="padding:6px 8px">Choosing sets the status by hand and asks for a reason.</p></div>';
+    }
+    r.innerHTML = html;
+  }
+
+  /* ---------- render ---------- */
+  function viewFor(k) {
+    if (k === 'overview') return viewOverview();
+    if (k === 'items') return viewItems();
+    if (k === 'board') return viewBoard();
+    if (k === 'map') return viewMap();
+    if (k === 'flows') return viewFlows();
+    if (k === 'checklist') return viewChecklist();
+    if (k === 'tickets') return viewTickets();
+    if (k === 'review') return viewReview();
+    return viewRuns();
+  }
+  function captureFocus() {
+    var el = document.activeElement;
+    if (!el || !el.getAttribute) return null;
+    var bind = el.getAttribute('data-bind');
+    if (!bind) return null;
+    var f = { bind: bind };
+    try { f.start = el.selectionStart; f.end = el.selectionEnd; } catch (e) { f.start = null; }
+    return f;
+  }
+  function restoreFocus(f) {
+    if (!f) return;
+    var el = document.querySelector('[data-bind="' + f.bind + '"]');
+    if (!el) return;
+    el.focus();
+    if (f.start != null && el.setSelectionRange) { try { el.setSelectionRange(f.start, f.end); } catch (e) {} }
+  }
+  function overlayOpen() {
+    if (state.link) return 'link';
+    if (state.copy) return 'copy';
+    if (state.paste) return 'paste';
+    if (state.help) return 'help';
+    if (state.palette) return 'palette';
+    if (state.menu) return 'menu';
+    return null;
+  }
+  var lastOverlay = null, returnFocusSel = null;
+  function focusKey(el) {
+    if (!el || !el.getAttribute) return null;
+    var act = el.getAttribute('data-act');
+    if (!act) return null;
+    var id = el.getAttribute('data-id');
+    return '[data-act="' + act + '"]' + (id ? '[data-id="' + id + '"]' : '');
+  }
+  function syncOverlayFocus() {
+    var key = overlayOpen();
+    if (key && key !== lastOverlay) {
+      if (!lastOverlay) returnFocusSel = focusKey(document.activeElement);
+      var target = document.querySelector('#overlay-root input, #overlay-root textarea, #overlay-root [role="dialog"] button, #overlay-root .menu button');
+      if (target) target.focus();
+    } else if (!key && lastOverlay) {
+      var back = returnFocusSel && document.querySelector(returnFocusSel);
+      if (back) back.focus();
+      returnFocusSel = null;
+    }
+    lastOverlay = key;
+  }
+  function render() {
+    var f = captureFocus();
+    renderNav();
+    renderTop();
+    var html = (state.preview === 'first' || state.preview === 'loading' || state.preview === 'empty' || state.preview === 'error') ? stateView(state.preview) : viewFor(state.screen);
+    if (state.preview === 'stale') html = staleBanner() + html;
+    $('#work-scroll').innerHTML = html;
+    renderPeek();
+    renderStatus();
+    renderOverlays();
+    var shell = $('.shell');
+    if (state.density === 'default') shell.removeAttribute('data-density');
+    else shell.setAttribute('data-density', state.density);
+    afterRender();
+    restoreFocus(f);
+  }
+  function afterRender() {
+    if (state.scrollActive) {
+      state.scrollActive = false;
+      var row = document.querySelector('#work .is-active');
+      if (row) row.scrollIntoView({ block: 'nearest' });
+    }
+    if (state.screen === 'map' && state.mapTab === 'map' && (state.preview === 'populated' || state.preview === 'stale')) drawEdges();
+    syncOverlayFocus();
+  }
+
+  /* ---------- port map edges ---------- */
+  function drawEdges() {
+    var svg = document.getElementById('edges'), inner = document.getElementById('map-inner');
+    if (!svg || !inner) return;
+    var ir = inner.getBoundingClientRect();
+    svg.setAttribute('viewBox', '0 0 ' + inner.offsetWidth + ' ' + inner.offsetHeight);
+    var out = [], labels = [], placed = [];
+    MAP.edges.forEach(function (e) {
+      if (!edgeVisible(e)) return;
+      var s = inner.querySelector('[data-node="' + e.s + '"]'), t = inner.querySelector('[data-node="' + e.t + '"]');
+      if (!s || !t) return;
+      var sr = s.getBoundingClientRect(), tr = t.getBoundingClientRect();
+      var x1 = sr.right - ir.left, y1 = sr.top + sr.height / 2 - ir.top;
+      var x2 = tr.left - ir.left, y2 = tr.top + tr.height / 2 - ir.top;
+      var dx = Math.max(40, (x2 - x1) / 2);
+      var active = state.peek === e.item;
+      out.push('<path class="edge ' + e.prov + (active ? ' is-active' : '') + '" d="M' + x1 + ' ' + y1 + ' C' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2 + '"/>');
+      var lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 5;
+      for (var guard = 0; guard < 12; guard++) {
+        var clash = placed.some(function (q) { return Math.abs(q.x - lx) < 34 && Math.abs(q.y - ly) < 16; });
+        if (!clash) break;
+        ly += 15;
+      }
+      placed.push({ x: lx, y: ly });
+      labels.push({ x: lx, y: ly, t: e.p, active: active });
+    });
+    svg.innerHTML = out.join('');
+    var NS = 'http://www.w3.org/2000/svg';
+    labels.forEach(function (l) {
+      var g = document.createElementNS(NS, 'g');
+      var tx = document.createElementNS(NS, 'text');
+      tx.setAttribute('class', 'edge-label' + (l.active ? ' is-active' : ''));
+      tx.setAttribute('x', l.x);
+      tx.setAttribute('y', l.y);
+      tx.setAttribute('text-anchor', 'middle');
+      tx.textContent = l.t;
+      g.appendChild(tx);
+      svg.appendChild(g);
+      var w = tx.getComputedTextLength ? tx.getComputedTextLength() : l.t.length * 6.6;
+      var pad = 4;
+      var bg = document.createElementNS(NS, 'rect');
+      bg.setAttribute('class', 'edge-label-bg');
+      bg.setAttribute('x', l.x - w / 2 - pad);
+      bg.setAttribute('y', l.y - 10);
+      bg.setAttribute('width', w + pad * 2);
+      bg.setAttribute('height', 14);
+      g.insertBefore(bg, tx);
+    });
+  }
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () { if (state.screen === 'map' && state.mapTab === 'map') drawEdges(); }, 120);
+  });
+
+  /* ---------- toast ---------- */
+  var toastState = { timer: null, left: 6000, start: 0, paused: false };
+  function startToastTimer() {
+    clearTimeout(toastState.timer);
+    toastState.start = Date.now();
+    toastState.timer = setTimeout(hideToast, toastState.left);
+  }
+  function toast(msg) {
+    var el = $('#toast');
+    el.className = 'toast';
+    el.textContent = msg;
+    toastState.left = 6000;
+    toastState.paused = false;
+    startToastTimer();
+  }
+  function pauseToast() {
+    if (toastState.paused) return;
+    clearTimeout(toastState.timer);
+    toastState.left = Math.max(0, toastState.left - (Date.now() - toastState.start));
+    toastState.paused = true;
+  }
+  function resumeToast() {
+    if (!toastState.paused) return;
+    toastState.paused = false;
+    if (toastState.left <= 0) hideToast();
+    else startToastTimer();
+  }
+  function hideToast() {
+    clearTimeout(toastState.timer);
+    var el = $('#toast');
+    el.textContent = '';
+    el.className = '';
+  }
+  $('#toast').addEventListener('mouseenter', pauseToast);
+  $('#toast').addEventListener('mouseleave', resumeToast);
+  $('#toast').addEventListener('focusin', pauseToast);
+  $('#toast').addEventListener('focusout', resumeToast);
+
+  /* ---------- navigation and selection ---------- */
+  function go(k) {
+    if (!SCREENS[k]) return;
+    state.screen = k;
+    state.peek = null;
+    state.menu = null;
+    state.palette = false;
+    state.help = false;
+    state.editProposal = false;
+    render();
+  }
+  function goKeyboard(k) { go(k); $('#work').focus(); }
+  function openItem(id) {
+    if (!byId(id)) return;
+    state.peek = id;
+    state.active = id;
+    state.palette = false;
+    state.help = false;
+    render();
+  }
+  function openTicket(id) {
+    state.peek = id;
+    state.active = id;
+    render();
+  }
+  function toggleSel(id) {
+    var i = state.selected.indexOf(id);
+    if (i >= 0) state.selected.splice(i, 1); else state.selected.push(id);
+    render();
+  }
+
+  /* ---------- status changes ---------- */
+  function setStatus(id, status) {
+    var it = byId(id);
+    if (!it || !STATUS[status] || stOf(it) === status) return;
+    state.lastMove = { id: id, from: stOf(it), override: it.override, reason: it.reason || '' };
+    state.statuses[id] = status;
+    it.override = true;
+    state.pendingStatus = id;
+    state.menu = null;
+    state.peek = id;
+    render();
+    toast('Status of ' + id + ' set to ' + STATUS[status].label + '.');
+    setTimeout(function () {
+      if (state.pendingStatus !== id) return;
+      state.pendingStatus = null;
+      state.askReason = id;
+      render();
+      var inp = document.querySelector('.peek [data-form="reason"] input');
+      if (inp) inp.focus();
+    }, 600);
+  }
+  function undoMove() {
+    var m = state.lastMove;
+    if (!m) return;
+    state.statuses[m.id] = m.from;
+    var it = byId(m.id);
+    if (it) { it.override = m.override; it.reason = m.reason; }
+    state.askReason = null;
+    state.pendingStatus = null;
+    render();
+    toast('Undid the status change on ' + m.id + '.');
+  }
+  function saveReason(form) {
+    var id = state.askReason, it = byId(id);
+    var input = form.querySelector('[name="reason"]');
+    var val = input ? input.value.trim() : '';
+    if (it) it.reason = val;
+    state.askReason = null;
+    state.pendingStatus = null;
+    render();
+    toast('Saved ' + id + ' as ' + (it ? STATUS[stOf(it)].label : 'changed') + ' with your reason.');
+  }
+
+  /* ---------- review decisions ---------- */
+  function decide(kind) {
+    if (!state.queue.length) return;
+    var pick = Math.min(Math.max(state.reviewPick, 0), state.queue.length - 1);
+    var p = state.queue[pick];
+    var it = byId(p.item);
+    if (kind === 'edit') {
+      state.editProposal = true;
+      render();
+      var ta = document.querySelector('[data-form="edit-proposal"] textarea');
+      if (ta) ta.focus();
+      return;
+    }
+    var where = p.kind === 'ports_to' ? p.tgt.split(':')[0].split('/').pop() : (p.ticket || 'the tracker');
+    if (kind === 'accept' && p.kind === 'ports_to' && it) {
+      var path = p.tgt.split(':')[0], found = false;
+      it.tgt.forEach(function (t) { if (t.path === path) { t.prov = 'confirmed'; found = true; } });
+      if (!found) it.tgt.push({ path: path, parity: 'partial', conf: p.conf, prov: 'confirmed' });
+      MAP.edges.forEach(function (e) { if (e.item === p.item && e.prov === 'proposed') e.prov = 'accepted'; });
+    }
+    var msg = kind === 'accept' ? 'Accepted ' + p.item + ' to ' + where
+      : kind === 'reject' ? 'Rejected ' + p.item + ' to ' + where
+      : kind === 'dup' ? 'Marked ' + p.item + ' as a duplicate'
+      : 'Snoozed ' + p.item + ' for later';
+    state.queue.splice(pick, 1);
+    state.reviewPick = Math.max(0, Math.min(pick, state.queue.length - 1));
+    state.editProposal = false;
+    render();
+    toast(msg);
+  }
+  function saveProposal(form) {
+    var p = state.queue[Math.min(state.reviewPick, state.queue.length - 1)];
+    var ta = form.querySelector('[name="why"]');
+    if (p && ta) p.why = ta.value.trim();
+    state.editProposal = false;
+    render();
+    toast('Updated the note on ' + (p ? p.id : 'the proposal') + '.');
+  }
+
+  /* ---------- checklist ---------- */
+  function findCheck(id) {
+    var found = null;
+    CHECKS.forEach(function (g) { g.items.forEach(function (c) { if (c.id === id) found = c; }); });
+    return found;
+  }
+  function onCheck(id, on) {
+    var k = findCheck(id);
+    var ev = (k && k.ev) || state.evidence[id] || '';
+    if (!on) {
+      state.checks[id] = false;
+      render();
+      toast('Unticked ' + id + '.');
+      return;
+    }
+    if (ev) {
+      state.checks[id] = true;
+      render();
+      toast('Ticked ' + id + '.');
+      return;
+    }
+    state.askEvidence = id;
+    render();
+    var inp = document.querySelector('[data-form="evidence"] input');
+    if (inp) inp.focus();
+  }
+  function saveEvidence(form) {
+    var id = form.getAttribute('data-id');
+    var input = form.querySelector('[name="evidence"]');
+    state.evidence[id] = input ? input.value.trim() : '';
+    state.checks[id] = true;
+    state.askEvidence = null;
+    render();
+    toast('Ticked ' + id + ' with evidence.');
+  }
+  var pasteSeq = 0;
+  function savePaste(form) {
+    var ta = form.querySelector('[name="list"]');
+    var lines = (ta ? ta.value : '').split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!lines.length) return;
+    var g = CHECKS[0];
+    lines.forEach(function (line) {
+      var id = 'PC-' + ('00' + (300 + pasteSeq++)).slice(-3);
+      g.items.push({ id: id, t: line, w: 'You added it from a pasted list', done: false, ev: '' });
+      state.checks[id] = false;
+    });
+    state.openGroups['Every port'] = true;
+    state.paste = false;
+    render();
+    toast('Added ' + lines.length + ' checklist item' + (lines.length === 1 ? '' : 's') + ' to Every port.');
+  }
+  function copyMarkdown() {
+    var ta = document.getElementById('copy-t');
+    if (!ta) return;
+    ta.focus();
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    toast(ok ? 'Copied the checklist as Markdown.' : 'Could not copy automatically. The text is selected: press Ctrl+C.');
+  }
+
+  /* ---------- tickets ---------- */
+  function linkTicket(n, itemId) {
+    var t = TICKETS.filter(function (x) { return String(x.n) === String(n); })[0], it = byId(itemId);
+    if (!t || !it) return;
+    state.ticketItem[t.n] = itemId;
+    if (!it.tickets.some(function (x) { return x.n === t.n; })) it.tickets.push({ n: t.n, state: t.state === 'closed' ? 'closed' : 'open', kind: t.kind || 'issue' });
+    state.link = null;
+    render();
+    toast('Linked #' + t.n + ' to ' + itemId + '.');
+  }
+
+  /* ---------- jobs ---------- */
+  var jobSeq = 0;
+  function startJob(name) {
+    var busy = JOBS.filter(function (j) { return j.name === name && (j.status === 'running' || j.status === 'queued'); })[0];
+    if (busy) { toast(name + ' is already running.'); return; }
+    var j = { id: 'job_new_' + (++jobSeq), name: name, type: 'Swarm', status: 'queued', done: 0, total: 20, phase: 'Queued', started: 'now', dur: '0s' };
+    JOBS.unshift(j);
+    state.openJob = j.id;
+    toast('Started ' + name + '.');
+    setTimeout(function () {
+      if (j.status !== 'queued') return;
+      j.status = 'running';
+      j.phase = 'Starting';
+      renderStatus();
+      if (state.screen === 'runs') render();
+    }, 800);
+    renderStatus();
+    if (state.screen === 'runs') render();
+  }
+  function cancelJob(id) {
+    var j = JOBS.filter(function (x) { return x.id === id; })[0];
+    if (!j || j.status !== 'running') return;
+    j.status = 'cancelled';
+    j.phase = 'Cancelled by you';
+    render();
+    toast('Cancelled ' + j.name + '.');
+  }
+  function retryJob(id) {
+    var j = JOBS.filter(function (x) { return x.id === id; })[0];
+    if (!j || (j.status !== 'failed' && j.status !== 'partial')) return;
+    if (!j.total) { j.total = 20; j.done = 0; }
+    j.status = 'queued';
+    j.phase = 'Queued for retry';
+    render();
+    toast('Retrying ' + j.name + '.');
+    setTimeout(function () {
+      if (j.status !== 'queued') return;
+      j.status = 'running';
+      j.phase = 'Retrying failed slices';
+      renderStatus();
+      if (state.screen === 'runs') render();
+    }, 800);
+  }
+  setInterval(function () {
+    var changed = false;
+    JOBS.forEach(function (j) {
+      if (j.status !== 'running') return;
+      changed = true;
+      var cap = Math.max(0, Math.floor(j.total * 0.95));
+      if (j.done < cap) {
+        j.done++;
+        j.phase = 'Slice ' + j.done + ' of ' + j.total;
+      } else {
+        j.status = 'succeeded';
+        j.done = j.total;
+        j.phase = 'Finished';
+        toast(j.name + ' finished.');
+      }
+    });
+    if (!changed) return;
+    var el = document.activeElement;
+    var busy = !!(el && el.tagName && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) || !!(state.askReason || state.askEvidence);
+    if (state.screen === 'runs' && !busy) render();
+    else renderStatus();
+  }, 2500);
+
+  /* ---------- events ---------- */
+  function closeOverlay() {
+    state.link = null;
+    state.copy = false;
+    state.paste = false;
+    state.help = false;
+    state.palette = false;
+    state.menu = null;
+    render();
+  }
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest('input, select, textarea, a[href]')) return;
+    var el = t.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act === 'scrim') {
+      if (ev.target === el) closeOverlay();
+      return;
+    }
+    if (state.menu && !t.closest('.menu') && act !== 'status-menu') { state.menu = null; }
+    if (act === 'nav') { go(el.getAttribute('data-screen')); return; }
+    if (act === 'open') { openItem(el.getAttribute('data-id')); return; }
+    if (act === 'row') { openItem(el.getAttribute('data-id')); return; }
+    if (act === 'open-ticket') { openTicket(el.getAttribute('data-id')); return; }
+    if (act === 'close-peek') { state.peek = null; render(); return; }
+    if (act === 'status-menu') {
+      state.palette = false;
+      state.help = false;
+      var sid = el.getAttribute('data-id') || (state.peek && byId(state.peek) ? state.peek : state.active);
+      if (byId(sid)) { state.menu = state.menu === sid ? null : sid; render(); }
+      return;
+    }
+    if (act === 'move') {
+      var mid = el.getAttribute('data-id') || state.peek || state.active;
+      setStatus(mid, el.getAttribute('data-status'));
+      return;
+    }
+    if (act === 'undo-move') { undoMove(); return; }
+    if (act === 'decide') { decide(el.getAttribute('data-d')); return; }
+    if (act === 'pick') { state.reviewPick = parseInt(el.getAttribute('data-i'), 10) || 0; state.editProposal = false; render(); return; }
+    if (act === 'tab') {
+      var tb = el.getAttribute('data-tab');
+      if (state.screen === 'map') state.mapTab = tb; else state.tab = tb;
+      render();
+      return;
+    }
+    if (act === 'ttab') { state.ticketTab = el.getAttribute('data-tab'); render(); return; }
+    if (act === 'ttab-all') { state.ticketTab = 'all'; render(); return; }
+    if (act === 'twist') {
+      var g = el.getAttribute('data-group');
+      state.openGroups[g] = !state.openGroups[g];
+      render();
+      return;
+    }
+    if (act === 'def') { var dk = el.getAttribute('data-k'); state.defOpen[dk] = !state.defOpen[dk]; render(); return; }
+    if (act === 'job') { state.palette = false; state.help = false; startJob(el.getAttribute('data-job')); return; }
+    if (act === 'job-open') { state.openJob = state.openJob === el.getAttribute('data-id') ? null : el.getAttribute('data-id'); render(); return; }
+    if (act === 'job-cancel') { cancelJob(el.getAttribute('data-id')); return; }
+    if (act === 'job-retry') { retryJob(el.getAttribute('data-id')); return; }
+    if (act === 'palette') { state.palette = !state.palette; state.help = false; render(); return; }
+    if (act === 'help') { state.help = !state.help; state.palette = false; render(); return; }
+    if (act === 'paste') { state.paste = true; render(); return; }
+    if (act === 'copy') { state.copy = true; render(); return; }
+    if (act === 'close-overlay') { closeOverlay(); return; }
+    if (act === 'clipboard') { copyMarkdown(); return; }
+    if (act === 'link') { state.link = el.getAttribute('data-id'); state.linkQ = ''; render(); return; }
+    if (act === 'link-pick') { linkTicket(el.getAttribute('data-ticket'), el.getAttribute('data-id')); return; }
+    if (act === 'link-accept' || act === 'link-reject') {
+      var lit = byId(el.getAttribute('data-id')), path = el.getAttribute('data-path');
+      if (!lit) return;
+      if (act === 'link-accept') {
+        lit.tgt.forEach(function (x) { if (x.path === path) x.prov = 'confirmed'; });
+        toast('Accepted ' + lit.id + ' to ' + path.split('/').pop() + '.');
+      } else {
+        lit.tgt = lit.tgt.filter(function (x) { return x.path !== path; });
+        toast('Rejected the link from ' + lit.id + ' to ' + path.split('/').pop() + '.');
+      }
+      render();
+      return;
+    }
+    if (act === 'clear-sel') { state.selected = []; render(); return; }
+    if (act === 'cancel-evidence') { state.askEvidence = null; render(); return; }
+    if (act === 'cancel-edit') { state.editProposal = false; render(); return; }
+    if (act === 'retry') { state.preview = 'populated'; render(); toast('Retried. Showing the last good data from 11:02.'); return; }
+    if (act === 'clear') { state.filters = { q: '', status: 'all', area: 'all', parity: 'all', prov: 'all' }; state.preview = 'populated'; render(); return; }
+    if (act === 'clear-board') { state.boardArea = 'all'; state.preview = 'populated'; render(); return; }
+    if (act === 'clear-map') { state.mapArea = 'all'; state.mapHideProposed = false; state.mapHideLow = false; state.preview = 'populated'; render(); return; }
+    if (act === 'clear-tickets') { state.ticketTab = 'all'; state.preview = 'populated'; render(); return; }
+    if (act === 'nav-runs') { go('runs'); return; }
+    if (act === 'noop') { state.preview = 'populated'; render(); toast('Showing everything.'); return; }
+    if (act === 'none') { toast('This node has no port item to open.'); return; }
+  });
+  document.addEventListener('change', function (ev) {
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    var bind = el.getAttribute('data-bind');
+    if (!bind) return;
+    if (bind === 'preview') state.preview = el.value;
+    else if (bind === 'density') state.density = el.value;
+    else if (bind === 'f-status') state.filters.status = el.value;
+    else if (bind === 'f-area') state.filters.area = el.value;
+    else if (bind === 'f-parity') state.filters.parity = el.value;
+    else if (bind === 'f-prov') state.filters.prov = el.value;
+    else if (bind === 'board-area') state.boardArea = el.value;
+    else if (bind === 'map-area') state.mapArea = el.value;
+    else if (bind === 'map-proposed') state.mapHideProposed = el.checked;
+    else if (bind === 'map-low') state.mapHideLow = el.checked;
+    else if (bind === 'sel') { var id = el.getAttribute('data-id'), i = state.selected.indexOf(id); if (el.checked && i < 0) state.selected.push(id); if (!el.checked && i >= 0) state.selected.splice(i, 1); }
+    else if (bind === 'sel-all') { var ids = filtered().map(function (it) { return it.id; }); state.selected = el.checked ? ids : []; }
+    else if (bind === 'check') { onCheck(el.getAttribute('data-id'), el.checked); return; }
+    else return;
+    render();
+  });
+  document.addEventListener('input', function (ev) {
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    var bind = el.getAttribute('data-bind');
+    if (bind === 'q') { state.filters.q = el.value; render(); }
+    else if (bind === 'palette-q') { state.prompt = el.value; render(); }
+    else if (bind === 'link-q') { state.linkQ = el.value; render(); }
+  });
+  document.addEventListener('submit', function (ev) {
+    var form = ev.target;
+    if (!form || !form.getAttribute || !form.getAttribute('data-form')) return;
+    ev.preventDefault();
+    var kind = form.getAttribute('data-form');
+    if (kind === 'reason') saveReason(form);
+    else if (kind === 'evidence') saveEvidence(form);
+    else if (kind === 'paste') savePaste(form);
+    else if (kind === 'edit-proposal') saveProposal(form);
+  });
+  document.addEventListener('toggle', function (ev) {
+    var d = ev.target;
+    if (!d || !d.classList || !d.classList.contains('ck-group')) return;
+    var g = d.getAttribute('data-group');
+    if (g) state.openGroups[g] = d.open;
+  }, true);
+
+  /* ---------- keyboard ---------- */
+  function rowIds() {
+    if (state.screen === 'items') return filtered().map(function (it) { return it.id; });
+    if (state.screen === 'tickets') return ticketsShown().map(function (t) { return 'T' + t.n; });
+    return [];
+  }
+  function moveActive(dir) {
+    if (state.screen === 'review') {
+      if (!state.queue.length) return;
+      state.reviewPick = Math.max(0, Math.min(state.queue.length - 1, state.reviewPick + dir));
+      render();
+      return;
+    }
+    var list = rowIds();
+    if (!list.length) return;
+    var i = list.indexOf(state.active);
+    if (i < 0) i = dir > 0 ? -1 : 0;
+    i = Math.max(0, Math.min(list.length - 1, i + dir));
+    state.active = list[i];
+    state.scrollActive = true;
+    render();
+  }
+  function togglePeek() {
+    if (!state.active) return;
+    state.peek = state.peek === state.active ? null : state.active;
+    render();
+  }
+  function openStatusMenu() {
+    var id = state.peek && byId(state.peek) ? state.peek : state.active;
+    if (!byId(id)) return;
+    state.menu = state.menu === id ? null : id;
+    render();
+  }
+  function escapeTop() {
+    if (overlayOpen()) { closeOverlay(); return; }
+    if (state.editProposal) { state.editProposal = false; render(); return; }
+    if (state.askEvidence) { state.askEvidence = null; render(); return; }
+    if (state.askReason) { state.askReason = null; state.pendingStatus = null; render(); return; }
+    if (state.peek) { state.peek = null; render(); }
+  }
+  document.addEventListener('keydown', function (ev) {
+    var t = ev.target;
+    var typing = !!(t && t.tagName && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) || !!(t && t.isContentEditable);
+    var mod = ev.ctrlKey || ev.metaKey;
+    if (mod && (ev.key === 'k' || ev.key === 'K')) {
+      ev.preventDefault();
+      state.palette = !state.palette;
+      state.help = false;
+      render();
+      return;
+    }
+    if (ev.key === 'Escape') { ev.preventDefault(); escapeTop(); return; }
+    if (typing) return;
+    if (t && t.closest && t.closest('button, a[href], summary') && (ev.key === 'Enter' || ev.key === ' ')) return;
+    if (ev.key === '?') { ev.preventDefault(); state.help = !state.help; state.palette = false; render(); return; }
+    if (ev.key === '/') { ev.preventDefault(); var s = document.querySelector('#work [data-bind="q"]'); if (s) s.focus(); else { state.palette = true; render(); } return; }
+    if (ev.key === 'g') {
+      ev.preventDefault();
+      state.chord = true;
+      setTimeout(function () { state.chord = false; }, 1500);
+      return;
+    }
+    if (state.chord) {
+      state.chord = false;
+      var k = ORDER_SCREENS.filter(function (x) { return SCREENS[x].chord === ev.key; })[0];
+      if (k) { ev.preventDefault(); goKeyboard(k); }
+      return;
+    }
+    if (ev.key === 'j' || ev.key === 'ArrowDown') { ev.preventDefault(); moveActive(1); return; }
+    if (ev.key === 'k' || ev.key === 'ArrowUp') { ev.preventDefault(); moveActive(-1); return; }
+    if (ev.key === ' ') { ev.preventDefault(); togglePeek(); return; }
+    if (ev.key === 'Enter') { ev.preventDefault(); toast('Full page opens in the app.'); return; }
+    if (ev.key === 'x') {
+      ev.preventDefault();
+      if (state.screen === 'items' && byId(state.active)) toggleSel(state.active);
+      return;
+    }
+    if (ev.key === 's') { ev.preventDefault(); openStatusMenu(); return; }
+    if (state.screen === 'review') {
+      if (ev.key === '1') { ev.preventDefault(); decide('accept'); return; }
+      if (ev.key === '2') { ev.preventDefault(); decide('reject'); return; }
+      if (ev.key === '3') { ev.preventDefault(); decide('dup'); return; }
+      if (ev.key === 'h' || ev.key === 'H') { ev.preventDefault(); decide('snooze'); return; }
+      if (ev.key === 'e' || ev.key === 'E') { ev.preventDefault(); decide('edit'); return; }
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
