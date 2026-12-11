@@ -11,11 +11,27 @@ export interface ExtractorIssue {
   message: string
 }
 
+/**
+ * Read-only git plumbing for one repository. It only ever reads: every method
+ * runs a fixed read-only command on a revision passed as a value, never an
+ * option, so no argument can make it write.
+ */
+export interface GitCapability {
+  /** The full id of the commit `rev` names, or null when it does not exist. */
+  resolveCommit(rev: string): Promise<string | null>
+  /** The files a commit changed, measured against its first parent. */
+  touchedFiles(commit: string): Promise<string[]>
+}
+
 export interface ExtractorInput {
   /** The exported tree of the pinned commit, never the live repository. */
   exportDir: string
   /** The pinned commit the export came from. */
   commit: string
+  /** Every export of the build, by repository name. */
+  exports?: Readonly<Record<string, string>> | undefined
+  /** Read-only git plumbing, by repository name. It never writes. */
+  git?: Readonly<Record<string, GitCapability>> | undefined
 }
 
 export interface ExtractorResult {

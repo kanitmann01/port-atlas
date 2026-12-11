@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { ExecutableNotFoundError, runCommand } from '../core/exec/exec.ts'
+import type { GitCapability } from './extractor.ts'
 
 /** A git command that exited non-zero. */
 export class GitError extends Error {
@@ -146,5 +147,66 @@ export async function exportCommit(
     }
   } finally {
     rmSync(tarPath, { force: true })
+  }
+}
+
+/** Files a commit changed, measured against its first parent. Read-only. */
+export async function touchedFiles(
+  repoPath: string,
+  commit: string,
+  options: GitOptions = {},
+): Promise<string[]> {
+  // `--diff-merges=first-parent`: a merge shows what it brought in, not the
+  // union of both parents. `--root` covers a repository's first commit.
+  const output = await git(
+    [
+      'diff-tree',
+      '--no-commit-id',
+      '--name-only',
+      '-r',
+      '--root',
+      '--diff-merges=first-parent',
+      '-z',
+      commit,
+    ],
+    repoPath,
+    options,
+  )
+  return output.split('\0').filter((path) => path !== '')
+}
+
+/** A revision is passed as a value, never read as an option. */
+function isSafeRevision(rev: string): boolean {
+  return rev !== '' && !rev.startsWith('-') && !/\s/.test(rev)
+}
+
+/**
+ * The read-only plumbing extractors receive for one repository. Both methods
+ * run fixed read-only commands on a checked revision, so no argument can make
+ * them write; a revision that does not exist resolves to null or no files.
+ */
+export function gitCapability(repoPath: string, options: GitOptions = {}): GitCapability {
+  const resolveRevision = (rev: string): Promise<string> => resolveCommit(repoPath, rev, options)
+  const listTouched = (commit: string): Promise<string[]> =>
+    touchedFiles(repoPath, commit, options)
+  return {
+    async resolveCommit(rev: string): Promise<string | null> {
+      if (!isSafeRevision(rev)) return null
+      try {
+        return await resolveRevision(rev)
+      } catch (error) {
+        if (error instanceof GitError) return null
+        throw error
+      }
+    },
+    async touchedFiles(commit: string): Promise<string[]> {
+      if (!isSafeRevision(commit)) return []
+      try {
+        return await listTouched(commit)
+      } catch (error) {
+        if (error instanceof GitError) return []
+        throw error
+      }
+    },
   }
 }

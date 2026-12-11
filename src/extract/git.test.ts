@@ -1,10 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git, initRepo } from '../cli/seam.test-utils.ts'
 import {
   exportCommit,
+  gitCapability,
   gitHead,
   isGitRepository,
   originRepository,
@@ -95,5 +103,41 @@ describe('exportCommit', () => {
     await expect(exportCommit(repo, 'deadbeef', join(dir, 'export2'))).rejects.toMatchObject({
       name: 'GitError',
     })
+  })
+})
+
+describe('gitCapability', () => {
+  it('resolves a commit and lists a merge against its first parent only', async () => {
+    const capability = gitCapability(repo)
+    const trunk = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+    git(repo, 'checkout', '-q', '-b', 'side')
+    writeFileSync(join(repo, 'src/side.py'), 'side\n')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'side')
+    git(repo, 'checkout', '-q', trunk)
+    writeFileSync(join(repo, 'src/trunk.py'), 'trunk\n')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'trunk')
+    git(repo, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side')
+    const merge = git(repo, 'rev-parse', 'HEAD')
+
+    expect(await capability.resolveCommit('HEAD')).toBe(merge)
+    expect(await capability.touchedFiles(merge)).toEqual(['src/side.py'])
+  })
+
+  it('resolves an unknown revision to null and lists no files', async () => {
+    const capability = gitCapability(repo)
+
+    expect(await capability.resolveCommit('deadbeef')).toBeNull()
+    expect(await capability.touchedFiles('deadbeef')).toEqual([])
+  })
+
+  it('refuses an argument that reads as an option, so nothing can write', async () => {
+    const capability = gitCapability(repo)
+    const output = join(dir, 'written.txt')
+
+    expect(await capability.resolveCommit(`--output=${output}`)).toBeNull()
+    expect(await capability.touchedFiles(`--output=${output}`)).toEqual([])
+    expect(existsSync(output)).toBe(false)
   })
 })

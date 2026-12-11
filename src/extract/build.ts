@@ -16,8 +16,21 @@ import {
 import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
 import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
-import type { Extractor, ExtractorIssue, ExtractorKind, ExtractorResult } from './extractor.ts'
-import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from './git.ts'
+import type {
+  Extractor,
+  ExtractorIssue,
+  ExtractorKind,
+  ExtractorResult,
+  GitCapability,
+} from './extractor.ts'
+import {
+  ExportError,
+  exportCommit,
+  GitError,
+  gitCapability,
+  isGitRepository,
+  resolveCommit,
+} from './git.ts'
 import { agentDeskRegistry } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
@@ -340,6 +353,19 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
+    // Every extractor sees the whole build: each export by repository name,
+    // and read-only git plumbing bound to each live repository.
+    const exportsByRepository: Record<string, string> = {}
+    const gitByRepository: Record<string, GitCapability> = {}
+    for (const pin of pins) {
+      exportsByRepository[pin.repository.name] = exportDirOf(
+        workspace,
+        pin.repository.name,
+        pin.commit,
+      )
+      gitByRepository[pin.repository.name] = gitCapability(pin.path, { env: options.env })
+    }
+
     const extractorRuns: ExtractorRunSummary[] = []
     const extractorNodes: Node[] = []
     const extractorEdges: Edge[] = []
@@ -359,6 +385,8 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         result = await extractor.run({
           exportDir: exportDirOf(workspace, pin.repository.name, pin.commit),
           commit: pin.commit,
+          exports: exportsByRepository,
+          git: gitByRepository,
         })
       } catch (error) {
         throw new AtlasError({
