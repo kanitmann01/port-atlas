@@ -679,8 +679,8 @@ describe('target registry adapter', () => {
         .filter((node) => node.id.startsWith('nexuus-bot:Action/view/'))
         .map((node) => [node.id, node.line]),
     ).toEqual([
-      ['nexuus-bot:Action/view/desk', 20],
-      ['nexuus-bot:Action/view/settings', 20],
+      ['nexuus-bot:Action/view/desk', 22],
+      ['nexuus-bot:Action/view/settings', 22],
     ])
   })
 

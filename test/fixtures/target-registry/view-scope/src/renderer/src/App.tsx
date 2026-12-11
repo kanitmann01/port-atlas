@@ -13,10 +13,12 @@ const SettingsView = (): JSX.Element => <section>Settings</section>
 export function App(): JSX.Element {
   const [active] = useState<ViewId>('desk')
   const [layout] = useState('desk')
-  const badge = layout === 'desk' ? 'compact' : 'wide'
+  const view = VIEWS[active]
+  const panel = layout === 'desk' ? <DeskView /> : <SettingsView />
   return (
     <main>
-      <span>{badge}</span>
+      <h1>{view.label}</h1>
+      {panel}
       {active === 'desk' ? <DeskView /> : <SettingsView />}
     </main>
   )

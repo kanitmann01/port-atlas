@@ -87,6 +87,8 @@ interface PathFact {
   predicate: string
   /** The JSX element names the selected branch renders. */
   elements: string[]
+  /** The state identifier the chain tests, which must also index VIEWS. */
+  identifier?: string
   file: string
   line?: number
 }
@@ -114,6 +116,8 @@ export interface Facts {
   handlers: HandlerFact[]
   paths: PathFact[]
   components: ComponentFact[]
+  /** Identifiers used to index VIEWS, i.e. the ones that select a rail view. */
+  viewSelectorNames: string[]
   /** The file that declares the rail VIEWS, where the view chain lives. */
   viewsFile?: string
 }
@@ -410,6 +414,7 @@ function emptyFacts(): Facts {
     handlers: [],
     paths: [],
     components: [],
+    viewSelectorNames: [],
   }
 }
 
@@ -547,6 +552,14 @@ function viewsVisitor(facts: Facts, source: SourceFile): Visitor {
           ...(property.loc ? { line: property.loc.start.line } : {}),
         })
       })
+    },
+    MemberExpression(path) {
+      const { object, property } = path.node
+      if (object.type !== 'Identifier' || object.name !== 'VIEWS') return
+      if (property.type !== 'Identifier') return
+      if (!facts.viewSelectorNames.includes(property.name)) {
+        facts.viewSelectorNames.push(property.name)
+      }
     },
   }
 }
@@ -708,6 +721,7 @@ function viewPathVisitor(facts: Facts, source: SourceFile): Visitor {
           view: entry.view,
           predicate: entry.predicate,
           elements: entry.elements,
+          ...(identifier === null ? {} : { identifier }),
           file: source.path,
           ...(entry.line === undefined ? {} : { line: entry.line }),
         })
@@ -717,6 +731,7 @@ function viewPathVisitor(facts: Facts, source: SourceFile): Visitor {
         view: null,
         predicate: 'else',
         elements: fallbackElements,
+        ...(identifier === null ? {} : { identifier }),
         file: source.path,
         ...(fallbackLine === undefined ? {} : { line: fallbackLine }),
       })

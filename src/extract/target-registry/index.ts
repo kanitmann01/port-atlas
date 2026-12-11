@@ -377,6 +377,9 @@ function emitViewPaths(
 
   for (const entry of facts.paths) {
     if (facts.viewsFile !== undefined && entry.file !== facts.viewsFile) continue
+    if (entry.identifier === undefined || !facts.viewSelectorNames.includes(entry.identifier)) {
+      continue
+    }
     const derived = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
     const view = derived !== null && screenKeys.has(derived) ? derived : null
     if (view !== null) {

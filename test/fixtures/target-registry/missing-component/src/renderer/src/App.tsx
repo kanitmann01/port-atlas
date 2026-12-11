@@ -14,6 +14,7 @@ export function App(): JSX.Element {
   return (
     <main>
       {active === 'desk' ? <DeskView /> : <GhostView />}
+      <h1>{VIEWS[active].label}</h1>
     </main>
   )
 }
