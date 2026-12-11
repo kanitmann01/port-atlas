@@ -710,6 +710,8 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
         proposedNodes: 2,
         proposedEdges: 1,
         hyperedges: 1,
+        skippedNodes: 0,
+        skippedEdges: 0,
       },
     ])
 
@@ -789,14 +791,14 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     try {
       // The substrate stub writes this File as parsed code; the import also
       // has it, as a model-written description. One row, and it is code-only.
-      const util = store.getNodes(['agent-desk:File/src_util_py'])
+      const util = store.getNodes(['agent-desk:File/src/util.py'])
       expect(util).toHaveLength(1)
       expect(util[0]).toMatchObject({ provenance: 'parsed' })
       expect(store.listNodes({ imported: true, q: 'src_util_py' }).total).toBe(0)
 
       // The edge both sides produce is one code-only edge too.
       const imports = store
-        .getEdgesOf('agent-desk:File/src_app_py', 'out')
+        .getEdgesOf('agent-desk:File/src/app.py', 'out')
         .filter((edge) => edge.relation === 'imports')
       expect(imports).toHaveLength(1)
       expect(imports[0]?.provenance).toBe('parsed')
@@ -896,6 +898,28 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     } finally {
       store.close()
     }
+  })
+
+  it('fails on an import file that is not JSON', async () => {
+    const s = seam()
+    await init(s)
+    writeFileSync(join(s.root, 'broken.json'), '{not json')
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=../broken.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_INVALID')
+    expect(payload.error.message).toContain('not valid JSON')
+    expect(payload.error.why).toContain('broken.json')
+    expect(payload.error.preserved).toContain('nothing: there was no previous build')
   })
 
   it('fails on a missing import file and keeps the previous build current', async () => {

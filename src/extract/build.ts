@@ -12,7 +12,6 @@ import {
   type RepositoryConfig,
   type RepositoryRole,
   relativeToWorkspace,
-  repositoryByName,
   repositoryByRole,
   repositoryPath,
   type Workspace,
@@ -38,7 +37,7 @@ import {
   resolveCommit,
 } from './git.ts'
 import { agentDeskRegistry } from './registries/agent-desk/index.ts'
-import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
+import { createSubstrateAdapter, type SubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
 import { targetRegistry } from './target-registry/index.ts'
 
@@ -132,6 +131,9 @@ export interface ImportRunSummary {
   proposedEdges: number
   /** n-ary records skipped: they have no binary edge form. */
   hyperedges: number
+  /** Records of the import file that a same-id record displaced or repeated. */
+  skippedNodes: number
+  skippedEdges: number
 }
 
 export interface BuildSummary {
@@ -264,21 +266,17 @@ function extractionDirOf(workspace: Workspace, repositoryName: string): string {
 }
 
 interface ImportFile {
-  request: ImportRequest
   path: string
   sha256: string
-  commit: string
   raw: ReturnType<typeof parseRawGraph>
 }
 
-/** Read and validate one import file, and resolve the commit it was made at. */
-async function readImport(
+/** Read one import file: its bytes, digest and the parsed raw graph. */
+function readImportFile(
   request: ImportRequest,
-  pin: Pin,
   workspace: Workspace,
-  env: NodeJS.ProcessEnv | undefined,
   preserved: string,
-): Promise<ImportFile> {
+): ImportFile {
   const importPath = resolve(workspace.root, request.path)
   let content: Buffer
   try {
@@ -305,24 +303,29 @@ async function readImport(
       preserved,
     })
   }
-  let raw: ImportFile['raw']
   try {
-    raw = parseRawGraph(json, importPath)
+    return { path: importPath, sha256, raw: parseRawGraph(json, importPath) }
   } catch (error) {
-    if (error instanceof AtlasError) {
-      throw new AtlasError({
-        code: ATLAS_CODES.importInvalid,
-        message: `The import graph for ${request.repository} is not readable`,
-        why: `${importPath}: ${error.why ?? error.message}`,
-        fix: 'Point --import at the graph.json the substrate tool wrote',
-        preserved,
-      })
-    }
-    throw error
+    if (!(error instanceof AtlasError)) throw error
+    throw new AtlasError({
+      code: ATLAS_CODES.importInvalid,
+      message: `The import graph for ${request.repository} is not readable`,
+      why: `${importPath}: ${error.why ?? error.message}`,
+      fix: 'Point --import at the graph.json the substrate tool wrote',
+      preserved,
+    })
   }
-  let commit: string
+}
+
+/** Resolve the commit an import was made at in its repository, read-only. */
+async function resolveImportCommit(
+  request: ImportRequest,
+  pin: Pin,
+  env: NodeJS.ProcessEnv | undefined,
+  preserved: string,
+): Promise<string> {
   try {
-    commit = await resolveCommit(pin.path, request.commit, { env })
+    return await resolveCommit(pin.path, request.commit, { env })
   } catch (error) {
     if (error instanceof GitError) {
       throw new AtlasError({
@@ -335,21 +338,25 @@ async function readImport(
     }
     throw error
   }
-  return { request, path: importPath, sha256, commit, raw }
 }
 
-interface MergeResult<T> {
+export interface MergeResult<T> {
   records: T[]
   /** Ids of the records that came only from the import. */
   importedIds: Set<string>
+  /** Base ids two different records claimed; a build reports them as an error. */
+  duplicateBaseIds: string[]
 }
 
 /**
- * Merge imported records into the build's: one record per id, a parsed fact
- * wins over a proposal, and an existing record wins a tie. A record that both
- * sides produce keeps its code-only row.
+ * Merge imported records into the build's own, one record per id. A parsed
+ * fact wins over a proposal whichever side it is on; otherwise the record
+ * already present wins, so a model-produced import never overwrites anything
+ * and a shared id stays code-only. A row counts as imported only when no base
+ * record had its id. Base ids are kept unique like the store used to require:
+ * a tie is reported in duplicateBaseIds instead of silently dropped.
  */
-function mergeImported<T extends { id: string; provenance: Provenance }>(
+export function mergeImported<T extends { id: string; provenance: Provenance }>(
   base: readonly T[],
   incoming: readonly T[],
 ): MergeResult<T> {
@@ -358,13 +365,27 @@ function mergeImported<T extends { id: string; provenance: Provenance }>(
     imported: boolean
   }
   const byId = new Map<string, Entry>()
-  for (const record of base) byId.set(record.id, { record, imported: false })
+  const duplicateBaseIds: string[] = []
+  for (const record of base) {
+    const existing = byId.get(record.id)
+    if (existing === undefined) {
+      byId.set(record.id, { record, imported: false })
+    } else if (existing.record.provenance !== 'parsed' && record.provenance === 'parsed') {
+      existing.record = record
+    } else if (existing.record.provenance === record.provenance) {
+      // Provenance cannot decide: report the tie rather than drop a record silently.
+      duplicateBaseIds.push(record.id)
+    }
+  }
   for (const record of incoming) {
     const existing = byId.get(record.id)
-    const replace =
-      existing === undefined ||
-      (existing.record.provenance !== 'parsed' && record.provenance === 'parsed')
-    if (replace) byId.set(record.id, { record, imported: true })
+    if (existing === undefined) {
+      byId.set(record.id, { record, imported: true })
+    } else if (existing.record.provenance !== 'parsed' && record.provenance === 'parsed') {
+      existing.record = record
+      // The id already existed in the base, so the row stays code-only.
+      existing.imported = false
+    }
   }
   const records: T[] = []
   const importedIds = new Set<string>()
@@ -372,7 +393,115 @@ function mergeImported<T extends { id: string; provenance: Provenance }>(
     records.push(entry.record)
     if (entry.imported) importedIds.add(id)
   }
-  return { records, importedIds }
+  return { records, importedIds, duplicateBaseIds }
+}
+
+/** What one run of the import step contributes to a build. */
+export interface ImportOutcome {
+  nodes: Node[]
+  edges: Edge[]
+  importedNodeIds: Set<string>
+  importedEdgeIds: Set<string>
+  summaries: ImportRunSummary[]
+  metadata: BuildImport[]
+}
+
+/** Fail as the store used to when two base records claim one id. */
+function assertUniqueBaseIds(ids: readonly string[], what: string, preserved: string): void {
+  if (ids.length === 0) return
+  throw new AtlasError({
+    code: ATLAS_CODES.loadFailed,
+    message: `The graph has duplicate ${what} ids`,
+    why: ids.slice(0, 5).join(', ') + (ids.length > 5 ? ` (and ${ids.length - 5} more)` : ''),
+    fix: 'Fix the extractor that emits them, then run atlas build again',
+    preserved,
+  })
+}
+
+/** Read, map and merge every requested import into the build's records. */
+async function applyImports(input: {
+  requests: readonly ImportRequest[]
+  pins: readonly Pin[]
+  workspace: Workspace
+  adapter: SubstrateAdapter
+  env: NodeJS.ProcessEnv | undefined
+  preserved: string
+  baseNodes: readonly Node[]
+  baseEdges: readonly Edge[]
+}): Promise<ImportOutcome> {
+  let nodes: Node[] = [...input.baseNodes]
+  let edges: Edge[] = [...input.baseEdges]
+  const importedNodeIds = new Set<string>()
+  const importedEdgeIds = new Set<string>()
+  const summaries: ImportRunSummary[] = []
+  const metadata: BuildImport[] = []
+  for (const request of input.requests) {
+    const pin = input.pins.find((candidate) => candidate.repository.name === request.repository)
+    if (pin === undefined) {
+      throw new AtlasError({
+        code: ATLAS_CODES.configInvalid,
+        message: `The import names ${request.repository}, which is not one of this workspace's repositories`,
+        why: `Configured repositories: ${input.pins.map((candidate) => candidate.repository.name).join(', ')}`,
+        fix: 'Run atlas init with both repositories, or fix the --import flag',
+        preserved: input.preserved,
+      })
+    }
+    const file = readImportFile(request, input.workspace, input.preserved)
+    const commit = await resolveImportCommit(request, pin, input.env, input.preserved)
+    const mapped = mapRawGraph(file.raw, {
+      repos: input.workspace.config.repositories.map((repository) => repository.name),
+      extractor: `${input.adapter.extractor}-import`,
+      importRepo: request.repository,
+    })
+    if (mapped.dropped.length > 0) {
+      const first = mapped.dropped[0]
+      const edge =
+        first === undefined
+          ? 'an edge'
+          : `${first.source} -> ${first.target}${first.relation === null ? '' : ` (${first.relation})`}`
+      const missing = first === undefined ? [] : first.missing
+      throw new AtlasError({
+        code: ATLAS_CODES.importDangling,
+        message: `The imported edge ${edge} points at a missing node`,
+        why:
+          `${missing.join(', ')} is not a node of ${file.path}` +
+          (mapped.droppedEdges > 1 ? ` (and ${mapped.droppedEdges - 1} more dangling edges)` : ''),
+        fix: 'Rebuild the import graph, or point --import at a complete graph.json',
+        preserved: input.preserved,
+      })
+    }
+    const nodeMerge = mergeImported(nodes, mapped.nodes)
+    assertUniqueBaseIds(nodeMerge.duplicateBaseIds, 'node', input.preserved)
+    nodes = nodeMerge.records
+    const edgeMerge = mergeImported(edges, mapped.edges)
+    assertUniqueBaseIds(edgeMerge.duplicateBaseIds, 'edge', input.preserved)
+    edges = edgeMerge.records
+    for (const id of nodeMerge.importedIds) importedNodeIds.add(id)
+    for (const id of edgeMerge.importedIds) importedEdgeIds.add(id)
+    const keptNodes = mapped.nodes.filter((node) => nodeMerge.importedIds.has(node.id))
+    const keptEdges = mapped.edges.filter((edge) => edgeMerge.importedIds.has(edge.id))
+    const relativePath = relativeToWorkspace(input.workspace.root, file.path)
+    summaries.push({
+      repository: request.repository,
+      path: relativePath,
+      sha256: file.sha256,
+      commit,
+      nodes: keptNodes.length,
+      edges: keptEdges.length,
+      proposedNodes: keptNodes.filter((node) => node.provenance === 'proposed').length,
+      proposedEdges: keptEdges.filter((edge) => edge.provenance === 'proposed').length,
+      hyperedges: file.raw.hyperedges,
+      skippedNodes: mapped.skippedNodes,
+      skippedEdges: mapped.skippedEdges,
+    })
+    metadata.push({
+      repository: request.repository,
+      path: relativePath,
+      sha256: file.sha256,
+      commit,
+    })
+  }
+  return { nodes, edges, importedNodeIds, importedEdgeIds, summaries, metadata }
 }
 
 /**
@@ -609,78 +738,22 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
 
     // The import adds to the code-only extraction; a parsed fact that both
     // sides produce stays one code-only record.
-    let mergedNodes: Node[] = [...mapped.nodes, ...extractorNodes]
-    let mergedEdges: Edge[] = [...mapped.edges, ...keptEdges]
-    const importedNodeIds = new Set<string>()
-    const importedEdgeIds = new Set<string>()
-    const importSummaries: ImportRunSummary[] = []
-    const importMetadata: BuildImport[] = []
-    for (const request of importRequests) {
-      const pin = pins.find((candidate) => candidate.repository.name === request.repository)
-      if (
-        pin === undefined ||
-        repositoryByName(workspace.config, request.repository) === undefined
-      ) {
-        throw new AtlasError({
-          code: ATLAS_CODES.configInvalid,
-          message: `The import names ${request.repository}, which is not in this workspace`,
-          why: `Configured repositories: ${workspace.config.repositories.map((repository) => repository.name).join(', ')}`,
-          fix: 'Run atlas init with both repositories, or fix the --import flag',
-          preserved,
-        })
-      }
-      const file = await readImport(request, pin, workspace, options.env, preserved)
-      const mappedImport = mapRawGraph(file.raw, {
-        repos: workspace.config.repositories.map((repository) => repository.name),
-        extractor: `${adapter.extractor}-import`,
-        importRepo: request.repository,
-      })
-      if (mappedImport.dropped.length > 0) {
-        const first = mappedImport.dropped[0]
-        const edge =
-          first === undefined
-            ? 'an edge'
-            : `${first.source} -> ${first.target}${first.relation === null ? '' : ` (${first.relation})`}`
-        const missing = first === undefined ? [] : first.missing
-        throw new AtlasError({
-          code: ATLAS_CODES.importDangling,
-          message: `The imported edge ${edge} points at a missing node`,
-          why:
-            `${missing.join(', ')} is not a node of ${file.path}` +
-            (mappedImport.droppedEdges > 1
-              ? ` (and ${mappedImport.droppedEdges - 1} more dangling edges)`
-              : ''),
-          fix: 'Rebuild the import graph, or point --import at a complete graph.json',
-          preserved,
-        })
-      }
-      const nodes = mergeImported(mergedNodes, mappedImport.nodes)
-      mergedNodes = nodes.records
-      const edges = mergeImported(mergedEdges, mappedImport.edges)
-      mergedEdges = edges.records
-      for (const id of nodes.importedIds) importedNodeIds.add(id)
-      for (const id of edges.importedIds) importedEdgeIds.add(id)
-      const keptNodes = mappedImport.nodes.filter((node) => nodes.importedIds.has(node.id))
-      const keptImportEdges = mappedImport.edges.filter((edge) => edges.importedIds.has(edge.id))
-      const relativePath = relativeToWorkspace(workspace.root, file.path)
-      importSummaries.push({
-        repository: request.repository,
-        path: relativePath,
-        sha256: file.sha256,
-        commit: file.commit,
-        nodes: keptNodes.length,
-        edges: keptImportEdges.length,
-        proposedNodes: keptNodes.filter((node) => node.provenance === 'proposed').length,
-        proposedEdges: keptImportEdges.filter((edge) => edge.provenance === 'proposed').length,
-        hyperedges: file.raw.hyperedges,
-      })
-      importMetadata.push({
-        repository: request.repository,
-        path: relativePath,
-        sha256: file.sha256,
-        commit: file.commit,
-      })
-    }
+    const importOutcome = await applyImports({
+      requests: importRequests,
+      pins,
+      workspace,
+      adapter,
+      env: options.env,
+      preserved,
+      baseNodes: [...mapped.nodes, ...extractorNodes],
+      baseEdges: [...mapped.edges, ...keptEdges],
+    })
+    const mergedNodes = importOutcome.nodes
+    const mergedEdges = importOutcome.edges
+    const importedNodeIds = importOutcome.importedNodeIds
+    const importedEdgeIds = importOutcome.importedEdgeIds
+    const importSummaries = importOutcome.summaries
+    const importMetadata = importOutcome.metadata
 
     let metadata: BuildMetadata
     try {

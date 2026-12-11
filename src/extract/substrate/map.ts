@@ -70,6 +70,8 @@ export interface MappedGraph {
   dropped: DroppedEdge[]
   /** Nodes left out because no repository matched their tag or their id was taken. */
   skippedNodes: number
+  /** Edges left out because the same id was already mapped. */
+  skippedEdges: number
   /** File nodes with no usable source path, which kept the tool's key. */
   fileNodesWithoutPath: number
 }
@@ -180,6 +182,11 @@ function provenanceOf(confidence: unknown): Provenance {
  * that marker (model-written summaries, concepts, cluster material) is a
  * proposal, and an edge the tool marks INFERRED or AMBIGUOUS is too. When a
  * record cannot be shown to be a code fact, it is proposed.
+ *
+ * `_origin` is graphify's internal marker for its AST pass, not part of its
+ * published extraction spec (docs/decisions.md, D3); the fallback is
+ * deliberately conservative, so an unpublished change to the marker can only
+ * move records from parsed to proposed, never the other way.
  */
 export function importProvenance(
   record: Record<string, unknown>,
@@ -202,7 +209,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   const nodes: Node[] = []
   const byRawId = new Map<string, Node>()
   const byId = new Map<string, Node>()
-  const takenIds = new Set<string>()
+  const indexById = new Map<string, number>()
   const importMode = options.importRepo !== undefined
   let skippedNodes = 0
   let fileNodesWithoutPath = 0
@@ -228,40 +235,40 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       if (file.trim() !== '') local = sanitizeLocal(file, entry.id)
       else fileNodesWithoutPath += 1
     }
-    const label = typeof entry.label === 'string' && entry.label !== '' ? entry.label : local
-    const id = `${tag}:${kind}/${local}`
-    // Two raw nodes can clean up to one id; the first wins and the rest are counted.
-    if (takenIds.has(id)) {
+    const provenance = importMode ? importProvenance(entry, 'node') : 'parsed'
+    const node = mappedNode(entry, {
+      tag,
+      kind,
+      local,
+      provenance,
+      extractor: options.extractor,
+    })
+    // Two raw nodes can clean up to one id; a parsed record wins over a
+    // proposal and the first wins a tie, and every loser is counted.
+    const existingIndex = indexById.get(node.id)
+    if (existingIndex !== undefined) {
       skippedNodes += 1
-      // An edge to the losing raw id still points at the node that kept the id.
-      if (importMode) {
-        const kept = byId.get(id)
-        if (kept !== undefined) byRawId.set(entry.id, kept)
+      const existing = nodes[existingIndex]
+      if (existing !== undefined && existing.provenance !== 'parsed' && provenance === 'parsed') {
+        nodes[existingIndex] = node
+        byId.set(node.id, node)
       }
+      // An edge to the losing raw id still points at the node that kept the id.
+      const kept = byId.get(node.id)
+      if (importMode && kept !== undefined) byRawId.set(entry.id, kept)
       continue
     }
-    takenIds.add(id)
-    const node: Node = {
-      id,
-      repo: parsedRepo.data,
-      kind,
-      label,
-      props: propsOf(entry, ['id', 'label']),
-      provenance: importMode ? importProvenance(entry, 'node') : 'parsed',
-      extractor: options.extractor,
-    }
-    if (file !== '') node.file = file
-    const line = lineOf(entry)
-    if (line !== undefined) node.line = line
+    indexById.set(node.id, nodes.length)
     byRawId.set(entry.id, node)
-    byId.set(id, node)
+    byId.set(node.id, node)
     nodes.push(node)
   }
 
   const edges: Edge[] = []
-  const seen = new Set<string>()
+  const indexByEdgeId = new Map<string, number>()
   const dropped: DroppedEdge[] = []
   let droppedEdges = 0
+  let skippedEdges = 0
   for (const entry of raw.edges) {
     const source = byRawId.get(entry.source)
     const target = byRawId.get(entry.target)
@@ -282,13 +289,10 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     }
     const toolRelation = typeof entry.relation === 'string' ? entry.relation : 'references'
     const relation = sanitizeRelation(toolRelation)
-    const id = `${source.id}|${relation}|${target.id}`
-    if (seen.has(id)) continue
-    seen.add(id)
     const props = propsOf(entry, ['source', 'target', 'relation'])
     if (relation !== toolRelation) props.toolRelation = toolRelation
     const edge: Edge = {
-      id,
+      id: `${source.id}|${relation}|${target.id}`,
       source: source.id,
       target: target.id,
       relation,
@@ -298,10 +302,58 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     if (typeof entry.source_file === 'string' && entry.source_file !== '') {
       edge.evidence = [entry.source_file]
     }
+    const existingIndex = indexByEdgeId.get(edge.id)
+    if (existingIndex !== undefined) {
+      skippedEdges += 1
+      const existing = edges[existingIndex]
+      if (
+        existing !== undefined &&
+        existing.provenance !== 'parsed' &&
+        edge.provenance === 'parsed'
+      ) {
+        edges[existingIndex] = edge
+      }
+      continue
+    }
+    indexByEdgeId.set(edge.id, edges.length)
     edges.push(edge)
   }
 
   nodes.sort((a, b) => a.id.localeCompare(b.id))
   edges.sort((a, b) => a.id.localeCompare(b.id))
-  return { nodes, edges, droppedEdges, dropped, skippedNodes, fileNodesWithoutPath }
+  return {
+    nodes,
+    edges,
+    droppedEdges,
+    dropped,
+    skippedNodes,
+    skippedEdges,
+    fileNodesWithoutPath,
+  }
+}
+
+interface NodeParts {
+  tag: string
+  kind: string
+  local: string
+  provenance: Provenance
+  extractor: string
+}
+
+/** One mapped node: contract fields from the raw record's attributes. */
+function mappedNode(entry: RawNode, parts: NodeParts): Node {
+  const node: Node = {
+    id: `${parts.tag}:${parts.kind}/${parts.local}`,
+    repo: parts.tag as Node['repo'],
+    kind: parts.kind,
+    label: typeof entry.label === 'string' && entry.label !== '' ? entry.label : parts.local,
+    props: propsOf(entry, ['id', 'label']),
+    provenance: parts.provenance,
+    extractor: parts.extractor,
+  }
+  const file = typeof entry.source_file === 'string' ? entry.source_file : ''
+  if (file !== '') node.file = file
+  const line = lineOf(entry)
+  if (line !== undefined) node.line = line
+  return node
 }

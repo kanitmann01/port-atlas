@@ -283,11 +283,17 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       io.stderr(`warning    ${warning.extractor} ${where}: ${warning.message}`)
     }
     for (const imported of summary.imports) {
-      if (imported.hyperedges === 0) continue
-      const plural = imported.hyperedges === 1 ? '' : 's'
-      io.stderr(
-        `warning    import ${imported.repository}: ${imported.hyperedges} hyperedge${plural} skipped (n-ary records have no binary edge form)`,
-      )
+      if (imported.hyperedges > 0) {
+        const plural = imported.hyperedges === 1 ? '' : 's'
+        io.stderr(
+          `warning    import ${imported.repository}: ${imported.hyperedges} hyperedge${plural} skipped (n-ary records have no binary edge form)`,
+        )
+      }
+      if (imported.skippedNodes > 0 || imported.skippedEdges > 0) {
+        io.stderr(
+          `warning    import ${imported.repository}: ${imported.skippedNodes} node(s) and ${imported.skippedEdges} edge(s) skipped (the same id mapped twice)`,
+        )
+      }
     }
   }
   return EXIT_OK

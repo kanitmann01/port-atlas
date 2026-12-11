@@ -411,7 +411,7 @@ describe('mapRawGraph for an import', () => {
     expect(mapped.nodes.map((node) => node.id)).toEqual([
       'agent-desk:Concept/idea_1',
       'agent-desk:Doc/doc_1',
-      'agent-desk:File/app_py',
+      'agent-desk:File/src/app.py',
       'agent-desk:Module/page_1',
       'agent-desk:Module/why_1',
       'agent-desk:Symbol/app_py_hello',
@@ -424,7 +424,7 @@ describe('mapRawGraph for an import', () => {
   it('keeps parsed code facts and proposes model-produced records', () => {
     const mapped = mapImport(GRAPH)
     const byId = new Map(mapped.nodes.map((node) => [node.id, node]))
-    expect(byId.get('agent-desk:File/app_py')).toMatchObject({
+    expect(byId.get('agent-desk:File/src/app.py')).toMatchObject({
       kind: 'File',
       provenance: 'parsed',
       file: 'src/app.py',
@@ -445,8 +445,8 @@ describe('mapRawGraph for an import', () => {
     }
     expect(mapped.edges.map((edge) => [edge.id, edge.provenance])).toEqual([
       ['agent-desk:Concept/idea_1|documented_in|agent-desk:Doc/doc_1', 'proposed'],
-      ['agent-desk:File/app_py|contains|agent-desk:Symbol/app_py_hello', 'parsed'],
-      ['agent-desk:File/app_py|references|agent-desk:Concept/idea_1', 'proposed'],
+      ['agent-desk:File/src/app.py|contains|agent-desk:Symbol/app_py_hello', 'parsed'],
+      ['agent-desk:File/src/app.py|references|agent-desk:Concept/idea_1', 'proposed'],
     ])
   })
 
@@ -461,6 +461,31 @@ describe('mapRawGraph for an import', () => {
     expect(mapped.dropped).toEqual([
       { source: 'a', target: 'gone', relation: 'calls', missing: ['gone'] },
     ])
+  })
+
+  it('keeps the parsed record when two raw records collide', () => {
+    const mapped = mapImport({
+      nodes: [
+        { id: 'x', label: 'x.py', source_file: 'x.py', file_type: 'code' },
+        { id: 'x', label: 'x.py', source_file: 'x.py', _origin: 'ast' },
+      ],
+      edges: [
+        { source: 'x', target: 'x', relation: 'references' },
+        {
+          source: 'x',
+          target: 'x',
+          relation: 'references',
+          confidence: 'EXTRACTED',
+          _origin: 'ast',
+        },
+      ],
+    })
+    expect(mapped.nodes).toHaveLength(1)
+    expect(mapped.nodes[0]).toMatchObject({ id: 'agent-desk:File/x.py', provenance: 'parsed' })
+    expect(mapped.skippedNodes).toBe(1)
+    expect(mapped.edges).toHaveLength(1)
+    expect(mapped.edges[0]?.provenance).toBe('parsed')
+    expect(mapped.skippedEdges).toBe(1)
   })
 
   it('maps a trimmed sample of the real graphify artifact', () => {
