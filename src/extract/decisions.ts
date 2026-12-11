@@ -1,26 +1,13 @@
-import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Edge, Node } from '../shared/contracts.ts'
+import type { Repo } from '../shared/ids.ts'
 import { nodeIdSchema } from '../shared/ids.ts'
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../shared/repos.ts'
+import type { ExtractorInput, GitCapability } from './extractor.ts'
 
-/** What the decisions parser reads: exports only, plus read-only git plumbing. */
-export interface DecisionsInput {
-  /** Root of the target repository export (nexuus-bot). */
-  exportDir: string
-  /** The pinned target commit the export was made from. */
-  commit: string
-  /** Root of the source repository export (agent-desk); resolves citations. */
-  sourceExportDir?: string
-  /** Live target repository, read only through git plumbing for commit ids. */
-  repoDir?: string
-  /**
-   * Live source repository, read only through git plumbing. A cited commit is
-   * resolved against the target first, then here; used with the source export,
-   * which names the files the commit may have touched.
-   */
-  sourceRepoDir?: string
-}
+/** What the decisions parser reads: the shared extractor contract. */
+export type DecisionsInput = ExtractorInput
 
 /** One input the parser could not use, with the file (and line) it came from. */
 export interface DecisionsIssue {
@@ -92,16 +79,17 @@ function emptySummary(): DecisionsSummary {
  * and the provenance comments in target files into graph nodes and edges.
  *
  * File content is read only from the export directories. Commit ids are read
- * only through read-only git plumbing on `repoDir`. One bad input becomes an
- * issue; it never throws.
+ * only through the read-only git capability of the input. One bad input
+ * becomes an issue; it never throws.
  */
-export function extractDecisions(input: DecisionsInput): DecisionsResult {
+export async function extractDecisions(input: DecisionsInput): Promise<DecisionsResult> {
   const issues: DecisionsIssue[] = []
   const nodes: Node[] = []
   const edges: Edge[] = []
   const summary = emptySummary()
   const targetTree = listTree(input.exportDir)
-  const sourceTree = input.sourceExportDir === undefined ? null : listTree(input.sourceExportDir)
+  const sourceExportDir = input.exports?.[SOURCE_REPOSITORY]
+  const sourceTree = sourceExportDir === undefined ? null : listTree(sourceExportDir)
 
   const decisionsLog = readDocument(input.exportDir, DECISIONS_DOC, 'Decisions log', issues)
   if (decisionsLog !== null) {
@@ -112,7 +100,7 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
     summary.decisionsLogNodes = logNodes.length
     summary.documentedInEdges += logNodes.length
     const commits = dedupeById(
-      commitEdges(logNodes, commitRepos(input, targetTree, sourceTree), issues, summary),
+      await commitEdges(logNodes, commitSources(input, targetTree, sourceTree), issues, summary),
     )
     edges.push(...commits)
     summary.commitEdges = commits.length
@@ -198,52 +186,37 @@ function documentedInEdges(decisions: readonly Node[], docPath: string): Edge[] 
   }))
 }
 
-/**
- * Read-only git plumbing. The repository is only ever read: no command here
- * writes, checks out or scans the working tree. Returns null on any failure
- * (an unknown commit, a shallow clone, no git), which the caller counts.
- */
-function gitOutput(repoDir: string, args: readonly string[]): string | null {
-  try {
-    return execFileSync('git', ['-C', repoDir, ...args], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: 64 * 1024 * 1024,
-    })
-  } catch {
-    return null
-  }
-}
-
-interface CommitRepo {
-  dir: string
-  repo: 'nexuus-bot' | 'agent-desk'
+interface CommitSource {
+  repo: Repo
   files: readonly string[]
+  git: GitCapability
 }
 
-/** The live repositories a cited commit may belong to, target first. */
-function commitRepos(
+/** The repositories a cited commit may belong to, target first. */
+function commitSources(
   input: DecisionsInput,
   targetTree: ExportTree,
   sourceTree: ExportTree | null,
-): CommitRepo[] {
-  const repos: CommitRepo[] = []
-  if (input.repoDir !== undefined) {
-    repos.push({ dir: input.repoDir, repo: 'nexuus-bot', files: targetTree.files })
+): CommitSource[] {
+  const sources: CommitSource[] = []
+  const targetGit = input.git?.[TARGET_REPOSITORY]
+  if (targetGit !== undefined) {
+    sources.push({ repo: TARGET_REPOSITORY, files: targetTree.files, git: targetGit })
   }
-  if (input.sourceRepoDir !== undefined && sourceTree !== null) {
-    repos.push({ dir: input.sourceRepoDir, repo: 'agent-desk', files: sourceTree.files })
+  const sourceGit = input.git?.[SOURCE_REPOSITORY]
+  if (sourceGit !== undefined && sourceTree !== null) {
+    sources.push({ repo: SOURCE_REPOSITORY, files: sourceTree.files, git: sourceGit })
   }
-  return repos
+  return sources
 }
 
-function resolveCommit(
+async function resolveCommitRef(
   ref: string,
-  repos: readonly CommitRepo[],
-): { sha: string; repo: CommitRepo } | null {
-  for (const repo of repos) {
-    const resolved = gitOutput(repo.dir, ['rev-parse', '--verify', `${ref}^{commit}`])
-    if (resolved !== null) return { sha: resolved.trim(), repo }
+  sources: readonly CommitSource[],
+): Promise<{ sha: string; source: CommitSource } | null> {
+  for (const source of sources) {
+    const sha = await source.git.resolveCommit(ref)
+    if (sha !== null) return { sha, source }
   }
   return null
 }
@@ -253,24 +226,24 @@ function resolveCommit(
  * decision. Commit ids are resolved and expanded through git plumbing; a file
  * the commit touched but the export no longer has is an issue, never an edge.
  */
-function commitEdges(
+async function commitEdges(
   decisions: readonly Node[],
-  repos: readonly CommitRepo[],
+  sources: readonly CommitSource[],
   issues: DecisionsIssue[],
   summary: DecisionsSummary,
-): Edge[] {
-  if (repos.length === 0) return []
+): Promise<Edge[]> {
+  if (sources.length === 0) return []
   const perFile = new Map<string, CommitTarget>()
   for (const decision of decisions) {
     for (const ref of commitRefsOf(decision)) {
-      const resolved = resolveCommit(ref, repos)
+      const resolved = await resolveCommitRef(ref, sources)
       if (resolved === null) {
         recordCommitIssue(decision, `Unresolved commit id: ${ref}`, issues)
         summary.unresolvedCommits += 1
         continue
       }
       summary.resolvedCommits += 1
-      for (const path of touchedFiles(resolved, decision, issues, summary)) {
+      for (const path of await touchedFiles(resolved, decision, issues, summary)) {
         addTouchedFile(perFile, path, decision, resolved)
       }
     }
@@ -280,13 +253,13 @@ function commitEdges(
 
 interface CommitTarget {
   decision: Node
-  repo: 'nexuus-bot' | 'agent-desk'
+  repo: Repo
   commits: string[]
 }
 
 interface ResolvedCommit {
   sha: string
-  repo: CommitRepo
+  source: CommitSource
 }
 
 function commitRefsOf(decision: Node): string[] {
@@ -300,32 +273,23 @@ function recordCommitIssue(decision: Node, message: string, issues: DecisionsIss
 }
 
 /** Files a resolved commit touched that the export still has. */
-function touchedFiles(
+async function touchedFiles(
   resolved: ResolvedCommit,
   decision: Node,
   issues: DecisionsIssue[],
   summary: DecisionsSummary,
-): string[] {
-  // A merge shows the change it brought in, against its first parent
-  // only: `-m --first-parent` would return the union of both parents.
-  const listing = gitOutput(resolved.repo.dir, [
-    'diff-tree',
-    '--no-commit-id',
-    '--name-only',
-    '-r',
-    '--root',
-    '--diff-merges=first-parent',
-    '-z',
-    resolved.sha,
-  ])
-  if (listing === null) {
+): Promise<string[]> {
+  let listing: string[]
+  try {
+    listing = await resolved.source.git.touchedFiles(resolved.sha)
+  } catch {
     recordCommitIssue(decision, `Could not list the files of commit ${resolved.sha}`, issues)
     summary.failedCommitListings += 1
     return []
   }
-  const known = new Set(resolved.repo.files)
+  const known = new Set(resolved.source.files)
   const files: string[] = []
-  for (const path of listing.split('\0').filter(Boolean)) {
+  for (const path of listing) {
     if (!known.has(path)) {
       recordCommitIssue(
         decision,
@@ -349,7 +313,7 @@ function addTouchedFile(
   const key = `${path}\u0000${decision.id}`
   const entry = perFile.get(key)
   if (entry === undefined) {
-    perFile.set(key, { decision, repo: resolved.repo.repo, commits: [resolved.sha] })
+    perFile.set(key, { decision, repo: resolved.source.repo, commits: [resolved.sha] })
   } else if (!entry.commits.includes(resolved.sha)) {
     entry.commits.push(resolved.sha)
   }

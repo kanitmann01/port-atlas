@@ -118,11 +118,11 @@ describe('gitCapability', () => {
     expect(await capability.touchedFiles(merge)).toEqual(['src/side.py'])
   })
 
-  it('resolves an unknown revision to null and lists no files', async () => {
+  it('resolves an unknown revision to null and cannot list its files', async () => {
     const capability = gitCapability(repo)
 
     expect(await capability.resolveCommit('deadbeef')).toBeNull()
-    expect(await capability.touchedFiles('deadbeef')).toEqual([])
+    await expect(capability.touchedFiles('deadbeef')).rejects.toMatchObject({ name: 'GitError' })
   })
 
   it('refuses an argument that reads as an option, so nothing can write', async () => {

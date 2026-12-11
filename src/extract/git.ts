@@ -183,7 +183,8 @@ function isSafeRevision(rev: string): boolean {
 /**
  * The read-only plumbing extractors receive for one repository. Both methods
  * run fixed read-only commands on a checked revision, so no argument can make
- * them write; a revision that does not exist resolves to null or no files.
+ * them write. An unknown revision resolves to null; a commit that resolved but
+ * cannot be listed throws a GitError, which the extractor reports.
  */
 export function gitCapability(repoPath: string, options: GitOptions = {}): GitCapability {
   const resolveRevision = (rev: string): Promise<string> => resolveCommit(repoPath, rev, options)
@@ -200,12 +201,7 @@ export function gitCapability(repoPath: string, options: GitOptions = {}): GitCa
     },
     async touchedFiles(commit: string): Promise<string[]> {
       if (!isSafeRevision(commit)) return []
-      try {
-        return await listTouched(commit)
-      } catch (error) {
-        if (error instanceof GitError) return []
-        throw error
-      }
+      return listTouched(commit)
     },
   }
 }

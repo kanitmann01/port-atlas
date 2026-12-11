@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Edge, Node } from '../shared/contracts.ts'
 import { extractDecisions } from './decisions.ts'
+import type { GitCapability } from './extractor.ts'
+import { gitCapability } from './git.ts'
 
 const PIN = 'a'.repeat(40)
 const FIXTURES = join(import.meta.dirname, '..', '..', 'test', 'fixtures', 'decisions')
@@ -16,6 +18,14 @@ function goldenExport(): string {
 
 function goldenSource(): string {
   return join(FIXTURES, 'golden', 'source')
+}
+
+function exportsOf(): Record<string, string> {
+  return { 'agent-desk': goldenSource(), 'nexuus-bot': goldenExport() }
+}
+
+function gitOf(repos: Record<string, string>): Record<string, GitCapability> {
+  return Object.fromEntries(Object.entries(repos).map(([name, dir]) => [name, gitCapability(dir)]))
 }
 
 function copyGoldenExport(): string {
@@ -95,8 +105,8 @@ afterEach(() => {
 })
 
 describe('extractDecisions', () => {
-  it('records an issue for each missing document instead of throwing', () => {
-    const result = extractDecisions({ exportDir: tempDir(), commit: PIN })
+  it('records an issue for each missing document instead of throwing', async () => {
+    const result = await extractDecisions({ exportDir: tempDir(), commit: PIN })
 
     expect(result.issues).toEqual([
       { path: 'docs/engagement/decisions.md', message: 'Decisions log not found in the export' },
@@ -109,14 +119,14 @@ describe('extractDecisions', () => {
     expect(result.edges).toEqual([])
   })
 
-  it('turns a decisions log row into a Decision node with its citation', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('turns a decisions log row into a Decision node with its citation', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.nodes).toContainEqual(d1)
   })
 
-  it('links a decision to the document that records it', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('links a decision to the document that records it', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.edges).toContainEqual({
       id: 'documented_in|shared:Decision/D1|nexuus-bot:Doc/docs/engagement/decisions.md',
@@ -128,14 +138,14 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('records a malformed decisions row as an issue and keeps the other rows', () => {
+  it('records a malformed decisions row as an issue and keeps the other rows', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/decisions.md'),
       '| D3 | 2026-12-08 | only three cells |\n',
     )
 
-    const result = extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({ exportDir, commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -145,8 +155,8 @@ describe('extractDecisions', () => {
     expect(result.nodes).toContainEqual(d1)
   })
 
-  it('turns an exception-table row into a Decision node naming its source', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('turns an exception-table row into a Decision node naming its source', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.nodes).toContainEqual({
       id: 'shared:Decision/EX-1',
@@ -169,8 +179,8 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('links an exception decision to the exception table', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('links an exception decision to the exception table', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.edges).toContainEqual({
       id: 'documented_in|shared:Decision/EX-1|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
@@ -182,10 +192,10 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('turns a provenance comment into a references edge to the cited file', () => {
-    const result = extractDecisions({
+  it('turns a provenance comment into a references edge to the cited file', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -202,10 +212,10 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('records a citation whose target is missing as an issue and emits no edge for it', () => {
-    const result = extractDecisions({
+  it('records a citation whose target is missing as an issue and emits no edge for it', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -220,10 +230,10 @@ describe('extractDecisions', () => {
     expect(result.summary.unresolvedCitations).toBe(1)
   })
 
-  it('records an ambiguous citation as an issue instead of guessing a target', () => {
-    const result = extractDecisions({
+  it('records an ambiguous citation as an issue instead of guessing a target', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -237,10 +247,10 @@ describe('extractDecisions', () => {
     ).toBe(false)
   })
 
-  it('resolves a cited package to every file under its directory', () => {
-    const result = extractDecisions({
+  it('resolves a cited package to every file under its directory', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -266,8 +276,8 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('records a citation as unchecked when no source export is given', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('records a citation as unchecked when no source export is given', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'src/main/plugins/render.ts',
@@ -277,10 +287,10 @@ describe('extractDecisions', () => {
     expect(result.edges.some((edge) => edge.relation === 'references')).toBe(false)
   })
 
-  it('does not read a provenance citation out of a string literal', () => {
-    const result = extractDecisions({
+  it('does not read a provenance citation out of a string literal', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -289,7 +299,7 @@ describe('extractDecisions', () => {
     ).toEqual([])
   })
 
-  it('expands a cited commit into decided_by edges for the files it touched', () => {
+  it('expands a cited commit into decided_by edges for the files it touched', async () => {
     const file = 'src/main/plugins/render.ts'
     const { repoDir, sha } = commitRepo(file)
     const exportDir = copyGoldenExport()
@@ -303,7 +313,11 @@ describe('extractDecisions', () => {
       ].join('\n'),
     )
 
-    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir,
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(result.edges).toContainEqual({
       id: `decided_by|nexuus-bot:File/${file}|shared:Decision/D9`,
@@ -316,7 +330,7 @@ describe('extractDecisions', () => {
     expect(result.summary.resolvedCommits).toBe(1)
   })
 
-  it('records a commit-touched file missing from the export as an issue', () => {
+  it('records a commit-touched file missing from the export as an issue', async () => {
     const { repoDir, sha } = commitRepo('src/removed/gone.ts')
     const exportDir = copyGoldenExport()
     writeFileSync(
@@ -329,7 +343,11 @@ describe('extractDecisions', () => {
       ].join('\n'),
     )
 
-    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir,
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -340,10 +358,10 @@ describe('extractDecisions', () => {
     expect(result.summary.missingCommitFiles).toBe(1)
   })
 
-  it('links the source files an exception names to its Decision', () => {
-    const result = extractDecisions({
+  it('links the source files an exception names to its Decision', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -373,10 +391,10 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('emits one edge when a comment cites the same file twice', () => {
-    const result = extractDecisions({
+  it('emits one edge when a comment cites the same file twice', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -399,10 +417,10 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('emits exactly the expected nodes for the golden fixture', () => {
-    const result = extractDecisions({
+  it('emits exactly the expected nodes for the golden fixture', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -571,10 +589,10 @@ describe('extractDecisions', () => {
     expect(result.nodes).toEqual(expected)
   })
 
-  it('emits exactly the expected edges and summary for the golden fixture', () => {
-    const result = extractDecisions({
+  it('emits exactly the expected edges and summary for the golden fixture', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -835,14 +853,14 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('records a malformed exception row as an issue and keeps the other rows', () => {
+  it('records a malformed exception row as an issue and keeps the other rows', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/face-port-exceptions.md'),
       '| Broken | only two |\n',
     )
 
-    const result = extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({ exportDir, commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
@@ -852,11 +870,11 @@ describe('extractDecisions', () => {
     expect(result.nodes.some((node) => node.id === 'shared:Decision/EX-1')).toBe(true)
   })
 
-  it('keeps parsing the decisions log when the exception table is missing', () => {
+  it('keeps parsing the decisions log when the exception table is missing', async () => {
     const exportDir = copyGoldenExport()
     rmSync(join(exportDir, 'docs/engagement/face-port-exceptions.md'))
 
-    const result = extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({ exportDir, commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
@@ -865,10 +883,10 @@ describe('extractDecisions', () => {
     expect(result.nodes).toContainEqual(d1)
   })
 
-  it('emits no edge for a ported comment that names no path', () => {
-    const result = extractDecisions({
+  it('emits no edge for a ported comment that names no path', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -877,7 +895,7 @@ describe('extractDecisions', () => {
     ).toEqual([])
   })
 
-  it('reads document content from the export, never from the live repository', () => {
+  it('reads document content from the export, never from the live repository', async () => {
     const { repoDir } = commitRepo('src/main/plugins/render.ts')
     mkdirSync(join(repoDir, 'docs/engagement'), { recursive: true })
     writeFileSync(
@@ -885,18 +903,26 @@ describe('extractDecisions', () => {
       '| # | Date | Decision | Why |\n|---|---|---|---|\n| D99 | 2026-12-08 | trap | trap |\n',
     )
 
-    const result = extractDecisions({ exportDir: copyGoldenExport(), repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir: copyGoldenExport(),
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(result.nodes.some((node) => node.id === 'shared:Decision/D99')).toBe(false)
     expect(result.nodes.some((node) => node.id === 'shared:Decision/D1')).toBe(true)
   })
 
-  it('records a commit id that neither repository can resolve as an issue', () => {
+  it('records a commit id that neither repository can resolve as an issue', async () => {
     const { repoDir } = commitRepo('src/main/plugins/render.ts')
     const exportDir = copyGoldenExport()
     writeDecisionsLog(exportDir, ['| D9 | 2026-12-08 | Fixed in deadbee. | why |'])
 
-    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir,
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(result.summary.unresolvedCommits).toBe(1)
     expect(result.issues).toContainEqual({
@@ -907,17 +933,16 @@ describe('extractDecisions', () => {
     expect(result.edges.some((edge) => edge.relation === 'decided_by')).toBe(false)
   })
 
-  it('resolves a cited commit in the source repository when the target lacks it', () => {
+  it('resolves a cited commit in the source repository when the target lacks it', async () => {
     const target = commitRepo('src/main/plugins/render.ts')
     const source = commitRepo('frontend/src/face/sheet.tsx')
     const exportDir = copyGoldenExport()
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${source.sha}. | why |`])
 
-    const result = extractDecisions({
+    const result = await extractDecisions({
       exportDir,
-      repoDir: target.repoDir,
-      sourceRepoDir: source.repoDir,
-      sourceExportDir: goldenSource(),
+      git: gitOf({ 'nexuus-bot': target.repoDir, 'agent-desk': source.repoDir }),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -932,18 +957,17 @@ describe('extractDecisions', () => {
     expect(result.summary.resolvedCommits).toBe(1)
   })
 
-  it('prefers the target repository when a commit is in both', () => {
+  it('prefers the target repository when a commit is in both', async () => {
     const target = commitRepo('src/main/plugins/render.ts')
     const sourceDir = tempDir()
     git(sourceDir, 'clone', '-q', target.repoDir, '.')
     const exportDir = copyGoldenExport()
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${target.sha}. | why |`])
 
-    const result = extractDecisions({
+    const result = await extractDecisions({
       exportDir,
-      repoDir: target.repoDir,
-      sourceRepoDir: sourceDir,
-      sourceExportDir: goldenSource(),
+      git: gitOf({ 'nexuus-bot': target.repoDir, 'agent-desk': sourceDir }),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -954,8 +978,8 @@ describe('extractDecisions', () => {
     ).toEqual(['nexuus-bot:File/src/main/plugins/render.ts'])
   })
 
-  it('parses a decisions row whose cells contain escaped pipes', () => {
-    const result = extractDecisions({ exportDir: goldenExport(), commit: PIN })
+  it('parses a decisions row whose cells contain escaped pipes', async () => {
+    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
 
     expect(result.nodes).toContainEqual({
       id: 'shared:Decision/D70',
@@ -980,10 +1004,10 @@ describe('extractDecisions', () => {
     })
   })
 
-  it('narrows a directory exception to the file its item names', () => {
-    const result = extractDecisions({
+  it('narrows a directory exception to the file its item names', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1002,10 +1026,10 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('expands brace alternatives in an exception location', () => {
-    const result = extractDecisions({
+  it('expands brace alternatives in an exception location', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1017,10 +1041,10 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('records an exception location that resolves to nothing as an issue', () => {
-    const result = extractDecisions({
+  it('records an exception location that resolves to nothing as an issue', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1032,10 +1056,10 @@ describe('extractDecisions', () => {
     expect(result.summary.unresolvedExceptionItems).toBe(1)
   })
 
-  it('does not pair backticks across lines or accept tokens with whitespace', () => {
-    const result = extractDecisions({
+  it('does not pair backticks across lines or accept tokens with whitespace', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1061,10 +1085,10 @@ describe('extractDecisions', () => {
     ).toEqual([])
   })
 
-  it('counts summary edges from the deduplicated output', () => {
-    const result = extractDecisions({
+  it('counts summary edges from the deduplicated output', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1072,10 +1096,10 @@ describe('extractDecisions', () => {
     expect(result.summary.provenanceEdges).toBe(7)
   })
 
-  it('does not treat "exported from" as a port provenance comment', () => {
-    const result = extractDecisions({
+  it('does not treat "exported from" as a port provenance comment', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1084,10 +1108,10 @@ describe('extractDecisions', () => {
     ).toEqual([])
   })
 
-  it('accepts a path-like provenance citation without backticks', () => {
-    const result = extractDecisions({
+  it('accepts a path-like provenance citation without backticks', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1110,10 +1134,10 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('records a ported comment that cites no path as an issue', () => {
-    const result = extractDecisions({
+  it('records a ported comment that cites no path as an issue', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1125,10 +1149,10 @@ describe('extractDecisions', () => {
     expect(result.summary.proseOnlyComments).toBe(2)
   })
 
-  it('records a file path that cannot form a node id as an issue', () => {
-    const result = extractDecisions({
+  it('records a file path that cannot form a node id as an issue', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1142,10 +1166,10 @@ describe('extractDecisions', () => {
     ).toEqual([])
   })
 
-  it('matches a citation written with backslashes', () => {
-    const result = extractDecisions({
+  it('matches a citation written with backslashes', async () => {
+    const result = await extractDecisions({
       exportDir: goldenExport(),
-      sourceExportDir: goldenSource(),
+      exports: exportsOf(),
       commit: PIN,
     })
 
@@ -1168,14 +1192,14 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('keeps a multi-part line suffix from an exception location in the edge', () => {
+  it('keeps a multi-part line suffix from an exception location in the edge', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/face-port-exceptions.md'),
       '| Doc anchor | `docs/adr/0001.md:12:5` | kept | the anchor matters |\n',
     )
 
-    const result = extractDecisions({ exportDir, sourceExportDir: goldenSource(), commit: PIN })
+    const result = await extractDecisions({ exportDir, exports: exportsOf(), commit: PIN })
 
     expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-6')).toEqual([
       {
@@ -1193,7 +1217,7 @@ describe('extractDecisions', () => {
     ])
   })
 
-  it('records a diff-tree failure after a resolved commit as an issue', () => {
+  it('records a diff-tree failure after a resolved commit as an issue', async () => {
     const { repoDir, sha } = commitRepo('src/main/plugins/render.ts')
     // Remove the commit's tree object: the commit still resolves, listing fails.
     const tree = git(repoDir, 'cat-file', '-p', sha).split('\n')[0]?.split(' ')[1] ?? ''
@@ -1201,7 +1225,11 @@ describe('extractDecisions', () => {
     const exportDir = copyGoldenExport()
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${sha}. | why |`])
 
-    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir,
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -1211,14 +1239,14 @@ describe('extractDecisions', () => {
     expect(result.summary.failedCommitListings).toBe(1)
   })
 
-  it('records an exception item file that is not in its location as an issue', () => {
+  it('records an exception item file that is not in its location as an issue', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/face-port-exceptions.md'),
       '| `gone.test.ts` | `frontend/src/test/` | not carried | gone |\n',
     )
 
-    const result = extractDecisions({ exportDir, sourceExportDir: goldenSource(), commit: PIN })
+    const result = await extractDecisions({ exportDir, exports: exportsOf(), commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
@@ -1228,7 +1256,7 @@ describe('extractDecisions', () => {
     expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-6')).toEqual([])
   })
 
-  it('expands a merge commit against its first parent only', () => {
+  it('expands a merge commit against its first parent only', async () => {
     const repoDir = tempDir()
     git(repoDir, 'init', '-q', '-b', 'main')
     mkdirSync(join(repoDir, 'src'), { recursive: true })
@@ -1261,21 +1289,25 @@ describe('extractDecisions', () => {
     writeFileSync(join(exportDir, 'src/main.ts'), 'main\n')
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Merged in ${merge}. | why |`])
 
-    const result = extractDecisions({ exportDir, repoDir, commit: PIN })
+    const result = await extractDecisions({
+      exportDir,
+      git: gitOf({ 'nexuus-bot': repoDir }),
+      commit: PIN,
+    })
 
     expect(
       result.edges.filter((edge) => edge.relation === 'decided_by').map((edge) => edge.source),
     ).toEqual(['nexuus-bot:File/src/side.ts'])
   })
 
-  it('records a decision id that cannot form a node id as an issue', () => {
+  it('records a decision id that cannot form a node id as an issue', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/decisions.md'),
       '| D 3 | 2026-12-08 | spaced id | why |\n',
     )
 
-    const result = extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({ exportDir, commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -1285,14 +1317,14 @@ describe('extractDecisions', () => {
     expect(result.nodes.some((node) => node.label === 'D 3')).toBe(false)
   })
 
-  it('records a decisions row without an id as an issue', () => {
+  it('records a decisions row without an id as an issue', async () => {
     const exportDir = copyGoldenExport()
     appendFileSync(
       join(exportDir, 'docs/engagement/decisions.md'),
       '|  | 2026-12-08 | no id | why |\n',
     )
 
-    const result = extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({ exportDir, commit: PIN })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
