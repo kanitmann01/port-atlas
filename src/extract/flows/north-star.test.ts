@@ -72,7 +72,14 @@ describe('parseNorthStar', () => {
       undefined,
     )
     expect(result.flows).toEqual([])
-    expect(result.issues).toEqual([{ line: 3, message: 'Statement 1 has no wording' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'nexuus-bot',
+        path: 'docs/north-star-path.md',
+        line: 3,
+        message: 'Statement 1 has no wording',
+      },
+    ])
   })
 
   it('reports a repeated statement number and keeps the first', () => {
@@ -86,7 +93,14 @@ describe('parseNorthStar', () => {
     )
     expect(result.flows).toHaveLength(1)
     expect(result.flows[0]?.steps[0]?.text).toBe('First.')
-    expect(result.issues).toEqual([{ line: 4, message: 'Statement 1 appears more than once' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'nexuus-bot',
+        path: 'docs/north-star-path.md',
+        line: 4,
+        message: 'Statement 1 appears more than once',
+      },
+    ])
   })
 
   it('uses the evidence item with the matching number, whatever its order', () => {

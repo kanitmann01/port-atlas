@@ -2,6 +2,7 @@ import {
   documentLines,
   extendStep,
   type FlowDocument,
+  issue,
   type MentionVocabulary,
   NO_VOCABULARY,
   type NumberedLine,
@@ -90,7 +91,7 @@ function surfaceFlow(
   issues: ParseIssue[],
 ): DocumentedFlow | null {
   if (surface.steps.length === 0) {
-    issues.push({ line: surface.line, message: `Surface ${surface.id} has no requirements` })
+    issues.push(issue(document, surface.line, `Surface ${surface.id} has no requirements`))
     return null
   }
   const last = surface.steps.at(-1)?.evidence.endLine ?? surface.line
@@ -135,7 +136,7 @@ function actionFlow(
     if (!ACTION_ROW.test(id)) continue
     const action = plainText(row.cells[1] ?? '')
     if (action === '') {
-      issues.push({ line: row.line, message: `Action ${id} has no name` })
+      issues.push(issue(document, row.line, `Action ${id} has no name`))
       continue
     }
     steps.push({
@@ -146,7 +147,7 @@ function actionFlow(
     })
   }
   if (steps.length === 0) {
-    issues.push({ line: lines[start]?.number ?? 1, message: 'The action inventory has no rows' })
+    issues.push(issue(document, lines[start]?.number, 'The action inventory has no rows'))
     return []
   }
   return [

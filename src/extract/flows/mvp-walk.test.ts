@@ -88,7 +88,14 @@ describe('parseMvpWalk', () => {
       text: '## The eight steps\n\nNothing yet.\n',
     })
     expect(result.flows).toEqual([])
-    expect(result.issues).toEqual([{ line: 1, message: 'The eight steps section has no steps' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'agent-desk',
+        path: 'MVP.md',
+        line: 1,
+        message: 'The eight steps section has no steps',
+      },
+    ])
   })
 
   it('reports an empty step and keeps reading the rest', () => {
@@ -97,7 +104,9 @@ describe('parseMvpWalk', () => {
       path: 'MVP.md',
       text: '## The eight steps\n\n1. \n2. Open Settings.\n',
     })
-    expect(result.issues).toEqual([{ line: 3, message: 'Step 1 has no text' }])
+    expect(result.issues).toEqual([
+      { repository: 'agent-desk', path: 'MVP.md', line: 3, message: 'Step 1 has no text' },
+    ])
     expect(result.flows[0]?.steps).toHaveLength(1)
     expect(result.flows[0]?.steps[0]?.text).toBe('Open Settings.')
   })

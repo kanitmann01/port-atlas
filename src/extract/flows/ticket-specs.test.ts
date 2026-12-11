@@ -74,7 +74,14 @@ describe('parseTicketSpecs', () => {
       path: 'docs/tickets/x/01-y.md',
       text: '# 01: Y\n\n- [ ] \n- [ ] Real criterion.\n',
     })
-    expect(result.issues).toEqual([{ line: 3, message: 'Criterion 1 has no text' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'agent-desk',
+        path: 'docs/tickets/x/01-y.md',
+        line: 3,
+        message: 'Criterion 1 has no text',
+      },
+    ])
     expect(result.flows[0]?.steps.map((step) => step.text)).toEqual(['Real criterion.'])
   })
 

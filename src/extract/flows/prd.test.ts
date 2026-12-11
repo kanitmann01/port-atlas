@@ -77,7 +77,14 @@ describe('parsePrd', () => {
       text: '### S9. Empty surface\n\nJust prose.\n',
     })
     expect(result.flows).toEqual([])
-    expect(result.issues).toEqual([{ line: 1, message: 'Surface S9 has no requirements' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'agent-desk',
+        path: 'docs/PRD.md',
+        line: 1,
+        message: 'Surface S9 has no requirements',
+      },
+    ])
   })
 
   it('reports an action row without an action and keeps the other rows', () => {
@@ -86,7 +93,9 @@ describe('parsePrd', () => {
       path: 'docs/PRD.md',
       text: '## 5. Action inventory\n\n| # | Action |\n| --- | --- |\n| A1 |  |\n| A2 | Remove widget |\n',
     })
-    expect(result.issues).toEqual([{ line: 5, message: 'Action A1 has no name' }])
+    expect(result.issues).toEqual([
+      { repository: 'agent-desk', path: 'docs/PRD.md', line: 5, message: 'Action A1 has no name' },
+    ])
     expect(result.flows[0]?.steps.map((step) => step.text)).toEqual(['A2 Remove widget'])
   })
 

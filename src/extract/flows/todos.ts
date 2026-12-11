@@ -1,6 +1,7 @@
 import {
   documentLines,
   type FlowDocument,
+  issue,
   type MentionVocabulary,
   NO_VOCABULARY,
   pointer,
@@ -38,7 +39,7 @@ export function parseTodos(
       run.push(anchor)
     }
     if (runs.length === 0) {
-      issues.push({ line: line.number, message: 'Chain has no run of two steps' })
+      issues.push(issue(document, line.number, 'Chain has no run of two steps'))
       continue
     }
     for (const steps of runs) {
