@@ -180,6 +180,17 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     const seen = JSON.stringify({ argv: call?.argv, env: call?.env })
     for (const path of [workspace, source, target]) expect(seen).not.toContain(path)
     expect(seen).not.toContain('shh')
+
+    // Tools are disabled through the CLI's own permission config.
+    const config = JSON.parse(call?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
+      permissions: Array<{ action: string; effect: string }>
+    }
+    expect(config.permissions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'edit', effect: 'deny' }),
+        expect.objectContaining({ action: 'shell', effect: 'deny' }),
+      ]),
+    )
   })
 
   it('cancel stops a running CLI', async () => {
