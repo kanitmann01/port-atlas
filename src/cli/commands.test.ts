@@ -112,10 +112,11 @@ describe('atlas usage', () => {
     const result = await runInProcess(s, ['nope', '--json'])
     expect(result.code).toBe(2)
     const payload = JSON.parse(result.stderr) as {
-      error: { code: string; message: string; preserved: string }
+      error: { code: string; message: string; why: string; preserved: string }
     }
     expect(payload.error.code).toBe('ATLAS_USAGE')
     expect(payload.error.message).toContain('nope')
+    expect(payload.error.why).toContain('command line')
     expect(payload.error.preserved).toContain('nothing was changed')
   })
 })

@@ -78,6 +78,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         new AtlasError({
           code: ATLAS_CODES.usage,
           message: error.message,
+          why: 'The command line did not match any command or option atlas knows',
           fix: 'Run atlas --help for usage',
           preserved: 'nothing was changed: the command did not run',
         }),
