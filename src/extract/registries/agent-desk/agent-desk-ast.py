@@ -189,9 +189,17 @@ def step_rows(statement, constants):
 
 
 def file_facts(path, root):
-    """The registry facts of one Python file, or None when it holds none."""
+    """The registry facts of one Python file and its definition lines.
+
+    Returns (facts, defs): facts is None when the file holds no registry,
+    defs maps each function name to its first line in the file.
+    """
     with open(path, 'rb') as handle:
         tree = ast.parse(handle.read(), filename=path)
+    defs = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs.setdefault(node.name, node.lineno)
     constants = module_constants(tree)
     routes = []
     toggles = []
@@ -222,7 +230,7 @@ def file_facts(path, root):
         facts['textKeys'] = text_keys
     if steps:
         facts['steps'] = steps
-    return facts if len(facts) > 1 else None
+    return (facts if len(facts) > 1 else None), defs
 
 
 def main(argv):
@@ -232,10 +240,12 @@ def main(argv):
         return 2
     root = argv[1]
     files = []
+    definitions = {}
+    handler_names = set()
     for path in iter_python_files(root):
         name = relative(path, root)
         try:
-            facts = file_facts(path, root)
+            facts, defs = file_facts(path, root)
         except SyntaxError as error:
             # error.msg, not str(error): the latter embeds the checkout path.
             files.append({'path': name, 'error': error.msg, 'line': error.lineno})
@@ -246,9 +256,18 @@ def main(argv):
         except ValueError as error:
             files.append({'path': name, 'error': str(error)})
             continue
+        for def_name, line in defs.items():
+            definitions.setdefault(def_name, (name, line))
         if facts is not None:
             files.append(facts)
-    json.dump({'files': files}, sys.stdout)
+            for route in facts.get('routes', []):
+                handler_names.add(route['handler'])
+    handlers = [
+        {'name': handler, 'path': definitions[handler][0], 'line': definitions[handler][1]}
+        for handler in sorted(handler_names)
+        if handler in definitions
+    ]
+    json.dump({'files': files, 'handlers': handlers}, sys.stdout)
     return 0
 
 

@@ -267,4 +267,29 @@ describe('the route table', () => {
       ],
     ])
   })
+
+  it('cites the handler definition on the Action and the route row on its edge', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/handlers.py',
+      ['class DashboardHandler:', '    def _send_inbox(self):', '        return None', ''].join(
+        '\n',
+      ),
+    )
+    writeFile(
+      exportDir,
+      'src/app/server/routes.py',
+      ['GET_ROUTES = (', '    Route("GET", "/inbox", "_send_inbox"),', ')', ''].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(
+      result.nodes.filter((n) => n.kind === 'Action').map((n) => [n.id, n.file, n.line]),
+    ).toEqual([['agent-desk:Action/_send_inbox', 'src/app/handlers.py', 2]])
+    expect(result.edges.filter((e) => e.relation === 'triggers').map((e) => e.evidence)).toEqual([
+      ['agent-desk:src/app/server/routes.py:2'],
+    ])
+  })
 })

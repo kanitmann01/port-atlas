@@ -36,7 +36,7 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
     ...preferenceNodes(python.astFiles),
     ...loop.nodes,
   ]
-  const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes)].sort(byId)
+  const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes, python.handlers)].sort(byId)
   const edges: Edge[] = [
     ...rendersEdges(nodes),
     ...triggerEdges(nodes),

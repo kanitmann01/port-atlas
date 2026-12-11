@@ -1,7 +1,7 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
 import { byId, citation, idKey, keyOf, labelOf, normalizePath } from './support.ts'
-import { type AstFile, type AstRoute, NAME, REPO } from './types.ts'
+import { type AstFile, type AstHandler, type AstRoute, NAME, REPO } from './types.ts'
 
 /**
  * The id key of one table row: method and path plus every dispatch field that
@@ -42,20 +42,24 @@ export function routeNodes(astFiles: readonly AstFile[]): Node[] {
   return [...nodes.values()]
 }
 
-/** One Action per route handler, cited where the handler is first named. */
-export function actionNodes(nodes: readonly Node[]): Node[] {
+/** One Action per route handler, cited at its definition when the export defines it. */
+export function actionNodes(nodes: readonly Node[], handlers: readonly AstHandler[] = []): Node[] {
+  const definitions = new Map(handlers.map((handler) => [handler.name, handler]))
   const actions = new Map<string, Node>()
   for (const route of nodes) {
     if (route.kind !== 'Route') continue
     const handler = String(route.props.handler)
     if (actions.has(handler)) continue
+    const definition = definitions.get(handler)
+    const file = definition?.path ?? route.file
+    const line = definition?.line ?? route.line
     actions.set(handler, {
       id: `${REPO}:Action/${keyOf(handler, 'unknown')}`,
       repo: REPO,
       kind: 'Action',
       label: labelOf(handler, 'unknown'),
-      ...(route.file === undefined ? {} : { file: route.file }),
-      ...(route.line === undefined ? {} : { line: route.line }),
+      ...(file === undefined ? {} : { file }),
+      ...(line === undefined ? {} : { line }),
       props: {},
       provenance: 'parsed',
       extractor: NAME,
