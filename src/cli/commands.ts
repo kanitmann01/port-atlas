@@ -16,8 +16,8 @@ import {
   type Workspace,
 } from '../core/workspace/config.ts'
 import {
-  buildGraph,
   type BuildSummary,
+  buildGraph,
   exportDirOf,
   type ImportRequest,
   openWorkspaceStore,
