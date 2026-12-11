@@ -30,8 +30,8 @@ function withRunner(seam: Seam, stub: RunnerStub): NodeJS.ProcessEnv {
 }
 
 /** init and build the graph in the seam workspace. */
-function prepare(s: Seam, env: NodeJS.ProcessEnv = s.env): void {
-  expect(runAsProcess(s, ['init', '--owner', 'acme'], env).code).toBe(0)
+function prepare(s: Seam, env: NodeJS.ProcessEnv = s.env, runner = 'opencode'): void {
+  expect(runAsProcess(s, ['init', '--owner', 'acme', '--runner', runner], env).code).toBe(0)
   const build = runAsProcess(s, ['build'], env)
   expect(build.code, build.stderr).toBe(0)
 }
@@ -130,14 +130,10 @@ describe('atlas run', { timeout: 60_000 }, () => {
     expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
   })
 
-  it('answers the coded errors: no runner, an unknown override, no build', () => {
+  it('answers the coded errors: an unknown override and no build', () => {
     const s = seam()
     prepare(s)
     const stub = createRunnerStub()
-
-    const noRunner = runAsProcess(s, ['run', 'ontology', '--dry-run', '--json'], withoutRunners(s))
-    expect(noRunner.code).toBe(1)
-    expect(errorCode(noRunner)).toBe('ATLAS_RUNNER_MISSING')
 
     const unknown = runAsProcess(
       s,
@@ -157,6 +153,32 @@ describe('atlas run', { timeout: 60_000 }, () => {
     )
     expect(noBuild.code).toBe(1)
     expect(errorCode(noBuild)).toBe('ATLAS_NO_BUILD')
+  })
+
+  it('needs no runner for --dry-run, and says which runner a real run would use', () => {
+    const s = seam()
+    prepare(s, s.env, 'hermes')
+    const result = runAsProcess(s, ['run', 'ontology', '--dry-run'], withoutRunners(s))
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('runner      hermes (preferred, not installed)')
+  })
+
+  it('uses the workspace preferred runner and fails naming it when it is not installed', () => {
+    const s = seam()
+    prepare(s, s.env, 'hermes')
+    // The workspace prefers hermes; only OpenCode is stubbed.
+    const stub = createRunnerStub()
+    const env = withoutRunner(withRunner(s, stub), 'hermes')
+    const result = runAsProcess(s, ['run', 'ontology', '--yes', '--json'], env)
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; fix: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_RUNNER_UNAVAILABLE')
+    expect(payload.error.message).toContain('hermes')
+    expect(payload.error.message).toContain('preferred')
+    expect(payload.error.fix).toContain('--runner opencode')
+    expect(payload.error.fix).toContain('preference')
   })
 })
 
@@ -213,12 +235,20 @@ function errorCode(result: { stderr: string }): string {
 
 /** The seam environment without any runner CLI: the real machine's ones are dropped too. */
 function withoutRunners(s: Seam): NodeJS.ProcessEnv {
-  const dirs = (s.env.PATH ?? '')
-    .split(delimiter)
-    .filter((entry) =>
-      RUNNER_ORDER.every(
-        (runner) => resolveExecutable(runner.executable, { path: entry }) === null,
-      ),
-    )
-  return { ...s.env, PATH: dirs.join(delimiter) }
+  return withoutPathEntries(s.env, (entry) =>
+    RUNNER_ORDER.every((runner) => resolveExecutable(runner.executable, { path: entry }) === null),
+  )
+}
+
+/** The environment without the PATH entries that hold one named executable. */
+function withoutRunner(env: NodeJS.ProcessEnv, name: string): NodeJS.ProcessEnv {
+  return withoutPathEntries(env, (entry) => resolveExecutable(name, { path: entry }) === null)
+}
+
+function withoutPathEntries(
+  env: NodeJS.ProcessEnv,
+  keep: (entry: string) => boolean,
+): NodeJS.ProcessEnv {
+  const dirs = (env.PATH ?? '').split(delimiter).filter(keep)
+  return { ...env, PATH: dirs.join(delimiter) }
 }

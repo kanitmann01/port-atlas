@@ -22,7 +22,14 @@ import { startServer } from '../server/serve.ts'
 import { createRunner } from '../swarm/adapters.ts'
 import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
 import { SliceCache } from '../swarm/cache.ts'
-import { selectRunner } from '../swarm/detect.ts'
+import {
+  chooseRunner,
+  describeRunner,
+  type RunnerChoice,
+  runnerEntry,
+  selectRunner,
+  unknownRunnerError,
+} from '../swarm/detect.ts'
 import { planOntologySlices, sliceContent } from '../swarm/planning.ts'
 import { type Preflight, preflight, sliceInputDigest } from '../swarm/rules.ts'
 import {
@@ -411,7 +418,8 @@ function runTask(parsed: ParsedArgs): 'ontology' {
 interface PreparedRun {
   workspace: ReturnType<typeof loadWorkspace>
   task: 'ontology'
-  runnerName: string
+  runner: RunnerChoice
+  runnerLabel: string
   concurrency: number
   slices: ReturnType<typeof planOntologySlices>
   plan: Preflight
@@ -430,7 +438,14 @@ function prepareRun(
   const task = runTask(parsed)
   const concurrency = parseConcurrency(parsed)
   const workspace = loadWorkspace(io.cwd)
-  const runner = selectRunner({ override: stringFlag(parsed, 'runner'), env: io.env })
+  const override = stringFlag(parsed, 'runner')
+  // A dry run needs no installed runner, but a misspelled name is still a mistake.
+  if (override !== undefined && runnerEntry(override) === null) throw unknownRunnerError(override)
+  const runner = chooseRunner({
+    override,
+    preferred: workspace.config.runner,
+    env: io.env,
+  })
   const build = store.currentBuild()
   if (build === null) {
     throw new AtlasError({
@@ -477,7 +492,8 @@ function prepareRun(
   return {
     workspace,
     task,
-    runnerName: runner.name,
+    runner,
+    runnerLabel: describeRunner(runner),
     concurrency,
     slices,
     plan: preflight({ sliceCount: slices.length, cached }),
@@ -491,7 +507,7 @@ function preflightText(prepared: PreparedRun): string {
   return [
     `run         ${prepared.task}`,
     `build       ${prepared.buildId.slice(0, 8)}  ${prepared.sourceLine}`,
-    `runner      ${prepared.runnerName}`,
+    `runner      ${prepared.runnerLabel}`,
     `slices      ${prepared.plan.slices}`,
     `cached      ${prepared.plan.cached} (skipped on this run)`,
     `estimate    ${prepared.plan.estimatedTokens.toLocaleString('en-US')} tokens (${prepared.plan.basis})`,
@@ -505,7 +521,8 @@ function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       task: prepared.task,
       build: prepared.buildId,
       source: prepared.sourceLine,
-      runner: prepared.runnerName,
+      runner: prepared.runner.name,
+      runnerSource: prepared.runner.source,
       slices: prepared.plan.slices,
       cached: prepared.plan.cached,
       toRun: prepared.plan.toRun,
@@ -534,6 +551,11 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       io.stdout(dryRun && parsed.json ? preflightJson(prepared, true) : preflightText(prepared))
     }
     if (dryRun) return EXIT_OK
+    const entry = selectRunner({
+      override: stringFlag(parsed, 'runner'),
+      preferred: prepared.workspace.config.runner,
+      env: io.env,
+    })
 
     const confirmed =
       parsed.flags.get('yes') === true ||
@@ -561,13 +583,13 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         runId,
         task: prepared.task,
         slices: prepared.slices,
-        createRunner: () => createRunner(prepared.runnerName, { env: io.env }),
+        createRunner: () => createRunner(entry.name, { env: io.env }),
         concurrency: prepared.concurrency,
         runFolder,
         cacheDir: prepared.workspace.cacheDir,
         cache,
         eventLog,
-        runnerName: prepared.runnerName,
+        runnerName: entry.name,
         onProgress: (progress: RunProgress) => {
           if (parsed.json) return
           for (const [index, slice] of progress.slices.entries()) {
@@ -623,7 +645,7 @@ function runText(prepared: PreparedRun, result: RunResult, runId: string): strin
   )
   const lines = [
     `run         ${runId}  ${prepared.task}`,
-    `runner      ${prepared.runnerName}`,
+    `runner      ${prepared.runnerLabel}`,
     `slices      ${result.slices.length} (${cached} cached)`,
     `tokens      ${result.tokensUsed.toLocaleString('en-US')} used, about ${prepared.plan.estimatedTokens.toLocaleString('en-US')} estimated`,
     `outcome     ${result.outcome}`,
@@ -641,7 +663,7 @@ function runJson(prepared: PreparedRun, result: RunResult, runId: string): strin
     {
       runId,
       task: prepared.task,
-      runner: prepared.runnerName,
+      runner: prepared.runner.name,
       outcome: result.outcome,
       build: prepared.buildId,
       source: prepared.sourceLine,
