@@ -23,7 +23,7 @@ export function Palette({
           autoFocus
           aria-label="Go to a destination"
           placeholder="Go to a destination"
-          className="h-12 w-full border-b border-rule bg-transparent px-5 text-title text-text outline-none placeholder:text-muted"
+          className="h-12 w-full border-b border-rule bg-transparent px-5 text-title text-text outline-none placeholder:text-muted focus-visible:-outline-offset-2!"
         />
         <PaletteList onNavigate={onNavigate} onClose={onClose} />
       </Command>
