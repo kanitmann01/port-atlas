@@ -80,20 +80,27 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 /**
  * Quote one argument for cmd.exe. Windows `.cmd` and `.bat` stubs can only run
  * through the command interpreter; plain executables are spawned directly.
+ * `%` is escaped with `^` where cmd allows it (an unquoted argument); inside
+ * quotes cmd offers no escape, so a `%NAME%` pattern in a quoted path is a
+ * known residual limitation.
  */
 function quoteForCmd(value: string): string {
   if (value === '') return '""'
-  if (!/[\s"&|<>^()]/.test(value)) return value
-  return `"${value.replace(/"/g, '""')}"`
+  if (/[\s"&|<>^()]/.test(value)) return `"${value.replace(/"/g, '""')}"`
+  return value.replace(/%/g, '^%')
 }
 
-/** Run a program and collect its output, bounded to keep a runaway child in check. */
+/** How long a child may run before it is killed, unless a caller asks otherwise. */
+export const DEFAULT_TIMEOUT_MS = 120_000
+
+/** Run a program and collect its output, bounded and time-limited so a runaway child is killed. */
 export function runProcess(
   executable: string,
   args: readonly string[],
-  options: { env?: NodeJS.ProcessEnv | undefined } = {},
+  options: { env?: NodeJS.ProcessEnv | undefined; timeoutMs?: number | undefined } = {},
 ): Promise<ProcessResult> {
   const env = options.env ?? process.env
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
   const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
   const commandArgs = isCmdShim
@@ -108,25 +115,41 @@ export function runProcess(
     })
     let stdout = ''
     let stderr = ''
-    let overflow = false
+    let settled = false
+    let timer: NodeJS.Timeout | undefined
+
+    const finish = (error: Error | null, result?: ProcessResult): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (error !== null) {
+        child.kill()
+        reject(error)
+      } else if (result !== undefined) {
+        resolve(result)
+      }
+    }
+
+    timer = setTimeout(
+      () => finish(new Error(`Process timed out after ${timeoutMs} ms`)),
+      timeoutMs,
+    )
+    timer.unref()
+
+    const collect = (target: 'stdout' | 'stderr') => (chunk: string) => {
+      if (settled) return
+      if (target === 'stdout') stdout += chunk
+      else stderr += chunk
+      if (stdout.length + stderr.length > MAX_OUTPUT_BYTES) {
+        finish(new Error(`Output exceeded ${MAX_OUTPUT_BYTES} bytes`))
+      }
+    }
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => {
-      stdout += chunk
-      if (stdout.length > MAX_OUTPUT_BYTES) overflow = true
-    })
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk
-      if (stderr.length > MAX_OUTPUT_BYTES) overflow = true
-    })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      if (overflow) {
-        reject(new Error(`Output exceeded ${MAX_OUTPUT_BYTES} bytes`))
-        return
-      }
-      resolve({ code: code ?? 1, stdout, stderr })
-    })
+    child.stdout.on('data', collect('stdout'))
+    child.stderr.on('data', collect('stderr'))
+    child.on('error', (error) => finish(error))
+    child.on('close', (code) => finish(null, { code: code ?? 1, stdout, stderr }))
   })
 }
 
@@ -150,7 +173,17 @@ export async function readPythonFacts(
       ],
     }
   }
-  const result = await runProcess(interpreter, ['-I', SCRIPT_PATH, exportDir])
+  let result: ProcessResult
+  try {
+    result = await runProcess(interpreter, ['-I', SCRIPT_PATH, exportDir])
+  } catch (error) {
+    return {
+      ...empty,
+      issues: [
+        { path: 'agent-desk-ast.py', message: `The AST script failed: ${errorMessage(error)}` },
+      ],
+    }
+  }
   if (result.code !== 0) {
     const detail = result.stderr.trim()
     return {

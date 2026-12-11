@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { run } from './index.ts'
+import { findPython, runProcess } from './python.ts'
 import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
 const dirs: string[] = []
@@ -21,12 +22,15 @@ afterEach(cleanupDirs)
 afterEach(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
   dirs.length = 0
-  if (originalPath === undefined) delete process.env.PATH
-  else process.env.PATH = originalPath
-  originalPath = undefined
+  if (originalPath !== undefined) {
+    process.env.PATH = originalPath
+    originalPath = undefined
+  }
   delete process.env.AGENT_DESK_STUB_LOG
   delete process.env.AGENT_DESK_STUB_OUTPUT
   delete process.env.AGENT_DESK_STUB_EXIT
+  delete process.env.AGENT_DESK_STUB_BIG
+  delete process.env.AGENT_DESK_STUB_HANG
 })
 
 function tempDir(prefix: string): string {
@@ -58,8 +62,16 @@ function useStub(output: string, exitCode = 0): Stub {
       "const { appendFileSync } = require('node:fs')",
       'const argv = process.argv.slice(2)',
       "appendFileSync(process.env.AGENT_DESK_STUB_LOG, JSON.stringify(argv) + '\\n')",
-      "process.stdout.write(process.env.AGENT_DESK_STUB_OUTPUT ?? '{}')",
-      'process.exit(Number(process.env.AGENT_DESK_STUB_EXIT ?? 0))',
+      'if (process.env.AGENT_DESK_STUB_HANG) {',
+      '  setInterval(() => {}, 1000)',
+      '} else if (process.env.AGENT_DESK_STUB_BIG) {',
+      "  const chunk = 'x'.repeat(1024 * 1024)",
+      '  for (let i = 0; i < Number(process.env.AGENT_DESK_STUB_BIG); i += 1) process.stdout.write(chunk)',
+      '  process.exit(0)',
+      '} else {',
+      "  process.stdout.write(process.env.AGENT_DESK_STUB_OUTPUT ?? '{}')",
+      '  process.exit(Number(process.env.AGENT_DESK_STUB_EXIT ?? 0))',
+      '}',
       '',
     ].join('\n'),
   )
@@ -168,5 +180,41 @@ describe('the Python interpreter boundary', () => {
       if (originalPath === undefined) delete process.env.PATH
       else process.env.PATH = originalPath
     }
+  })
+
+  it('stops reading and kills an interpreter that floods its output', async () => {
+    const stub = useStub('{}')
+    process.env.AGENT_DESK_STUB_BIG = '20'
+
+    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+
+    expect(result.issues).toHaveLength(1)
+    expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
+    expect(result.issues[0]?.message).toMatch(
+      /^The AST script failed: Output exceeded 16777216 bytes/,
+    )
+    expect(result.nodes).toEqual([])
+  })
+
+  it('kills an interpreter that runs past its timeout', async () => {
+    useStub('{}')
+    process.env.AGENT_DESK_STUB_HANG = '1'
+    const interpreter = findPython()
+    expect(interpreter).not.toBeNull()
+
+    await expect(
+      runProcess(interpreter ?? 'python3', ['-I', 'script.py'], { timeoutMs: 200 }),
+    ).rejects.toThrow(/timed out after 200 ms/)
+  })
+
+  it('passes a percent sign in the export path through the command interpreter', async () => {
+    const stub = useStub('{}')
+    const percentDir = join(stub.exportDir, '%TEMP%')
+    writeFile(percentDir, 'app.py', 'TOGGLES = {}\n')
+
+    await run({ exportDir: percentDir, commit: 'abc1234' })
+
+    const calls = recordedCalls(stub.logFile)
+    expect(calls[0]?.[2]).toBe(percentDir)
   })
 })
