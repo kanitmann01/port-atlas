@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest'
+import { mapQueryString } from './query.ts'
+
+describe('the Port map filter tuple to query', () => {
+  it('sends only limit and offset when nothing is filtered', () => {
+    expect(mapQueryString({ repo: '', kind: '', q: '', limit: 200, offset: 0 })).toBe(
+      'limit=200&offset=0',
+    )
+  })
+
+  it('sends each filter that is set, encoded, in a fixed order', () => {
+    expect(
+      mapQueryString({ repo: 'nexuus-bot', kind: 'File', q: 'app ts', limit: 50, offset: 100 }),
+    ).toBe('repo=nexuus-bot&kind=File&q=app+ts&limit=50&offset=100')
+  })
+
+  it('keeps a paging request stable for the second page', () => {
+    expect(mapQueryString({ repo: 'agent-desk', kind: '', q: '', limit: 200, offset: 200 })).toBe(
+      'repo=agent-desk&limit=200&offset=200',
+    )
+  })
+})
