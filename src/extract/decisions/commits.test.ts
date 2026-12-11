@@ -98,7 +98,10 @@ describe('commit expansion', () => {
   it('records a commit id that neither repository can resolve as an issue', async () => {
     const { repoDir } = commitRepo('src/main/plugins/render.ts')
     const exportDir = copyGoldenExport()
-    writeDecisionsLog(exportDir, ['| D9 | 2026-12-08 | Fixed in deadbee. | why |'])
+    writeDecisionsLog(exportDir, [
+      '| D9 | 2026-12-08 | Fixed in deadbee. | why |',
+      '| D10 | 2026-12-08 | Also deadbee. | why |',
+    ])
 
     const result = await extractDecisions({
       exportDir,
@@ -106,11 +109,14 @@ describe('commit expansion', () => {
       commit: PIN,
     })
 
-    expect(result.summary.unresolvedCommits).toBe(1)
+    // Two mentions of one id: both counts are reported, neither is guessed.
+    expect(result.summary.unresolvedCommits).toBe(2)
+    expect(result.summary.unresolvedCommitIds).toBe(1)
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
       line: 3,
-      message: 'Unresolved commit id: deadbee',
+      message:
+        'Unresolved commit id: deadbee (not found in the local clone of nexuus-bot; it may exist on GitHub)',
     })
     expect(result.edges.some((edge) => edge.relation === 'decided_by')).toBe(false)
   })

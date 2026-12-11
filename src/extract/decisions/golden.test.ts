@@ -460,6 +460,7 @@ describe('golden fixture', () => {
       uncheckedCitations: 0,
       resolvedCommits: 0,
       unresolvedCommits: 0,
+      unresolvedCommitIds: 0,
       missingCommitFiles: 0,
       failedCommitListings: 0,
       unresolvedExceptionItems: 1,

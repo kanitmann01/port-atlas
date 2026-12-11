@@ -12,7 +12,10 @@ export interface DecisionsSummary extends Record<string, number> {
   uncheckedCitations: number
   proseOnlyComments: number
   resolvedCommits: number
+  /** Every mention of an unresolved commit id. */
   unresolvedCommits: number
+  /** The distinct unresolved commit ids among those mentions. */
+  unresolvedCommitIds: number
   missingCommitFiles: number
   failedCommitListings: number
   unresolvedExceptionItems: number
@@ -35,6 +38,7 @@ export function emptySummary(): DecisionsSummary {
     proseOnlyComments: 0,
     resolvedCommits: 0,
     unresolvedCommits: 0,
+    unresolvedCommitIds: 0,
     missingCommitFiles: 0,
     failedCommitListings: 0,
     unresolvedExceptionItems: 0,

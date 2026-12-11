@@ -79,13 +79,21 @@ export async function commitEdges(
 ): Promise<Edge[]> {
   const sources = commitSources(input, targetTree, sourceTree)
   if (sources.length === 0) return []
+  const names = sources.map((source) => source.repo)
+  const clones = `the local ${names.length === 1 ? 'clone' : 'clones'} of ${names.join(' and ')}`
+  const unresolved = new Set<string>()
   const perFile = new Map<string, CommitTarget>()
   for (const decision of decisions) {
     for (const ref of commitRefsOf(decision)) {
       const resolved = await resolveCommitRef(ref, sources)
       if (resolved === null) {
-        recordCommitIssue(decision, `Unresolved commit id: ${ref}`, issues)
+        recordCommitIssue(
+          decision,
+          `Unresolved commit id: ${ref} (not found in ${clones}; it may exist on GitHub)`,
+          issues,
+        )
         summary.unresolvedCommits += 1
+        unresolved.add(ref)
         continue
       }
       summary.resolvedCommits += 1
@@ -94,6 +102,9 @@ export async function commitEdges(
       }
     }
   }
+  // Mentions and distinct ids are different facts: one id cited twice is two
+  // mentions but one id.
+  summary.unresolvedCommitIds = unresolved.size
   return commitEdgeList(perFile, issues, summary)
 }
 

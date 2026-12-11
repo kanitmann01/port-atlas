@@ -174,7 +174,7 @@ describe('the registered decisions extractor', { timeout: 60_000 }, () => {
     const payload = await build(s)
 
     expect(payload.warnings.map((warning) => warning.message)).toContain(
-      'Unresolved commit id: deadbee',
+      'Unresolved commit id: deadbee (not found in the local clones of nexuus-bot and agent-desk; it may exist on GitHub)',
     )
     const store = openSeamStore(s)
     try {
