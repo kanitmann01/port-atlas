@@ -8,16 +8,27 @@ import { run } from './index.ts'
  * thing mocked anywhere: a system boundary, never a module of the project).
  */
 const opened = vi.hoisted(() => [] as string[])
+/** A path fragment the mocked fs fails on, to exercise the adapter's error paths. */
+const failing = vi.hoisted(() => ({ path: null as string | null }))
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
+  const failIfAsked = (target: unknown): void => {
+    if (failing.path !== null && String(target).includes(failing.path)) {
+      throw Object.assign(new Error(`EACCES: permission denied, open '${String(target)}'`), {
+        code: 'EACCES',
+      })
+    }
+  }
   return {
     ...actual,
     readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+      failIfAsked(args[0])
       opened.push(resolve(String(args[0])))
       return actual.readFileSync(...args)
     }) as typeof actual.readFileSync,
     readdirSync: ((...args: Parameters<typeof actual.readdirSync>) => {
+      failIfAsked(args[0])
       opened.push(resolve(String(args[0])))
       return actual.readdirSync(...args)
     }) as typeof actual.readdirSync,
@@ -133,6 +144,38 @@ describe('target registry adapter on malformed input', () => {
       ],
     ])
     expect(output.issues).toEqual([])
+  })
+
+  it('records an issue when a file cannot be read and keeps the rest', async () => {
+    failing.path = 'unreadable.ts'
+    try {
+      const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
+
+      expect(output.nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:IpcChannel/app:get-version',
+      ])
+      expect(output.issues).toHaveLength(1)
+      expect(output.issues[0]).toMatchObject({ path: 'src/shared/unreadable.ts' })
+      expect(output.issues[0]?.message).toMatch(/^could not read: /)
+    } finally {
+      failing.path = null
+    }
+  })
+
+  it('records an issue when a directory cannot be listed and keeps the rest', async () => {
+    failing.path = 'locked'
+    try {
+      const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
+
+      expect(output.nodes.map((node) => node.id)).toEqual([
+        'nexuus-bot:IpcChannel/app:get-version',
+      ])
+      expect(output.issues).toHaveLength(1)
+      expect(output.issues[0]).toMatchObject({ path: 'src/shared/locked' })
+      expect(output.issues[0]?.message).toMatch(/^could not read directory: /)
+    } finally {
+      failing.path = null
+    }
   })
 
   describe('file access', () => {

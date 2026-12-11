@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { type Dirent, readdirSync, readFileSync } from 'node:fs'
 import { extname, join, relative, sep } from 'node:path'
 import { parse } from '@babel/parser'
 import traverse from '@babel/traverse'
@@ -114,16 +114,39 @@ export interface Facts {
   handlers: HandlerFact[]
   paths: PathFact[]
   components: ComponentFact[]
+  /** The file that declares the rail VIEWS, where the view chain lives. */
+  viewsFile?: string
 }
 
-function listSourceFiles(dir: string): string[] {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Path relative to the export root, with forward slashes, `.` for the root itself. */
+function exportPath(exportDir: string, full: string): string {
+  return relative(exportDir, full).split(sep).join('/') || '.'
+}
+
+function listSourceFiles(
+  dir: string,
+  exportDir: string,
+  issues: TargetRegistryIssue[],
+): string[] {
   const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-  )) {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    issues.push({
+      path: exportPath(exportDir, dir),
+      message: `could not read directory: ${errorMessage(error)}`,
+    })
+    return files
+  }
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      files.push(...listSourceFiles(full))
+      files.push(...listSourceFiles(full, exportDir, issues))
     } else if (
       entry.isFile() &&
       (extname(entry.name) === '.ts' || extname(entry.name) === '.tsx')
@@ -136,11 +159,18 @@ function listSourceFiles(dir: string): string[] {
 
 function parseExport(exportDir: string, issues: TargetRegistryIssue[]): SourceFile[] {
   const sources: SourceFile[] = []
-  for (const full of listSourceFiles(exportDir)) {
-    const path = relative(exportDir, full).split(sep).join('/')
+  for (const full of listSourceFiles(exportDir, exportDir, issues)) {
+    const path = exportPath(exportDir, full)
     const isTsx = extname(full) === '.tsx'
+    let text: string
     try {
-      const ast = parse(readFileSync(full, 'utf8'), {
+      text = readFileSync(full, 'utf8')
+    } catch (error) {
+      issues.push({ path, message: `could not read: ${errorMessage(error)}` })
+      continue
+    }
+    try {
+      const ast = parse(text, {
         sourceType: 'module',
         plugins: isTsx ? ['typescript', 'jsx'] : ['typescript'],
       })
@@ -182,6 +212,37 @@ function channelKeyOf(node: unknown): string | null {
   if (member.property?.type !== 'Identifier' || typeof member.property.name !== 'string')
     return null
   return member.property.name
+}
+
+/** The `window.<api>.<method>` a call expression calls, optional chaining included. */
+function callSiteOf(callee: unknown): { api: string; method: string } | null {
+  if (!isNode(callee)) return null
+  if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return null
+  const object = field(callee, 'object')
+  const method = field(callee, 'property')
+  if (!isNode(object)) return null
+  if (object.type !== 'MemberExpression' && object.type !== 'OptionalMemberExpression') return null
+  const root = field(object, 'object')
+  const api = field(object, 'property')
+  if (!isNode(root) || root.type !== 'Identifier' || field(root, 'name') !== 'window') return null
+  if (!isNode(api) || api.type !== 'Identifier') return null
+  if (!isNode(method) || method.type !== 'Identifier') return null
+  const apiName = field(api, 'name')
+  const methodName = field(method, 'name')
+  if (typeof apiName !== 'string' || typeof methodName !== 'string') return null
+  return { api: apiName, method: methodName }
+}
+
+function recordCallSite(
+  facts: Facts,
+  callee: unknown,
+  file: string,
+  line: number | undefined,
+): void {
+  if (line === undefined) return
+  const site = callSiteOf(callee)
+  if (site === null) return
+  facts.callSites.push({ ...site, file, line })
 }
 
 /** The method a callee names on `ipcMain`, or null for anything else. */
@@ -245,17 +306,19 @@ function loopChannelKeys(
 }
 
 /** `active === 'desk'` as a view predicate, or null for any other test. */
-function viewPredicate(test: unknown): { view: string; predicate: string } | null {
+function viewPredicate(
+  test: unknown,
+): { view: string; predicate: string; identifier: string } | null {
   if (!isNode(test) || test.type !== 'BinaryExpression') return null
   if (field(test, 'operator') !== '===') return null
   const left = field(test, 'left')
   const right = field(test, 'right')
   if (!isNode(left) || left.type !== 'Identifier') return null
   if (!isNode(right) || right.type !== 'StringLiteral') return null
-  const leftName = field(left, 'name')
+  const identifier = field(left, 'name')
   const view = field(right, 'value')
-  if (typeof leftName !== 'string' || typeof view !== 'string') return null
-  return { view, predicate: `${leftName} === '${view}'` }
+  if (typeof identifier !== 'string' || typeof view !== 'string') return null
+  return { view, predicate: `${identifier} === '${view}'`, identifier }
 }
 
 type SettingEntry = Omit<SettingFact, 'file' | 'line'>
@@ -401,6 +464,7 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
         if (id.name === 'VIEWS') {
           const rail = unwrapExpression(init)
           if (rail.type !== 'ObjectExpression') return
+          facts.viewsFile = source.path
           rail.properties.forEach((property, order) => {
             if (property.type !== 'ObjectProperty') return
             const key = propertyName(property.key)
@@ -524,22 +588,10 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
           }
           return
         }
-        if (
-          callee.object.type === 'MemberExpression' &&
-          callee.object.object.type === 'Identifier' &&
-          callee.object.object.name === 'window' &&
-          callee.object.property.type === 'Identifier' &&
-          callee.object.property.name === 'desk'
-        ) {
-          const line = path.node.loc?.start.line
-          if (line === undefined) return
-          facts.callSites.push({
-            api: 'desk',
-            method: callee.property.name,
-            file: source.path,
-            line,
-          })
-        }
+        recordCallSite(facts, callee, source.path, path.node.loc?.start.line)
+      },
+      OptionalCallExpression(path) {
+        recordCallSite(facts, path.node.callee, source.path, path.node.loc?.start.line)
       },
       ForOfStatement(path) {
         const channelVar = loopChannelVariable(path.node.left)
@@ -565,21 +617,31 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
         })
       },
       ConditionalExpression(path) {
+        const parent = path.parentPath?.node
+        if (isNode(parent) && parent.type === 'ConditionalExpression' && field(parent, 'alternate') === path.node) {
+          return
+        }
         let current: unknown = path.node
+        let identifier: string | null = null
         const chain: { view: string; predicate: string; elements: string[]; line?: number }[] = []
         while (isNode(current) && current.type === 'ConditionalExpression') {
           const test = field(current, 'test')
           const branch = viewPredicate(test)
           if (branch === null) break
+          if (identifier !== null && branch.identifier !== identifier) break
+          identifier = branch.identifier
+          const elements = jsxElementNames(field(current, 'consequent'))
+          if (elements.length === 0) break
           const line = lineOf(test)
-          chain.push({
-            ...branch,
-            elements: jsxElementNames(field(current, 'consequent')),
-            ...(line === undefined ? {} : { line }),
-          })
+          chain.push({ ...branch, elements, ...(line === undefined ? {} : { line }) })
           current = field(current, 'alternate')
         }
-        if (chain.length === 0) return
+        // An unfinished chain is not the view-selection chain: stop rather than guess.
+        if (chain.length === 0 || (isNode(current) && current.type === 'ConditionalExpression')) {
+          return
+        }
+        const fallbackElements = jsxElementNames(current)
+        if (fallbackElements.length === 0) return
         for (const entry of chain) {
           facts.paths.push({
             view: entry.view,
@@ -593,7 +655,7 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
         facts.paths.push({
           view: null,
           predicate: 'else',
-          elements: jsxElementNames(current),
+          elements: fallbackElements,
           file: source.path,
           ...(fallbackLine === undefined ? {} : { line: fallbackLine }),
         })

@@ -623,4 +623,49 @@ describe('target registry adapter', () => {
       expect(nodeIds.has(edge.target)).toBe(true)
     }
   })
+
+  it('ignores ternaries that are not the view-selection chain', async () => {
+    const output = await run({ exportDir: fixture('view-scope'), commit: COMMIT })
+
+    expect(
+      output.nodes
+        .filter((node) => node.id.startsWith('nexuus-bot:Action/view/'))
+        .map((node) => [node.id, node.line]),
+    ).toEqual([
+      ['nexuus-bot:Action/view/desk', 20],
+      ['nexuus-bot:Action/view/settings', 20],
+    ])
+  })
+
+  it('links an event channel to an ipcMain.on handler', async () => {
+    const output = await run({ exportDir: fixture('handler-on'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => [node.id, node.kind, node.props])).toEqual([
+      [
+        'nexuus-bot:Action/handler/ask:event',
+        'Action',
+        { channel: 'ask:event', method: 'on', role: 'handler' },
+      ],
+      ['nexuus-bot:IpcChannel/ask:event', 'IpcChannel', { key: 'askEvent', channel: 'ask:event' }],
+    ])
+    expect(output.edges.map((edge) => [edge.source, edge.relation, edge.target])).toEqual([
+      ['nexuus-bot:IpcChannel/ask:event', 'handles', 'nexuus-bot:Action/handler/ask:event'],
+    ])
+  })
+
+  it('records an optional-chained call site as an Action', async () => {
+    const output = await run({ exportDir: fixture('optional-call'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => node.id)).toEqual([
+      'nexuus-bot:Action/call/desk.onMailChanged@src/renderer/src/ask-starters.tsx:2',
+      'nexuus-bot:IpcChannel/mail:changed',
+    ])
+    expect(output.edges.map((edge) => [edge.source, edge.relation, edge.target])).toEqual([
+      [
+        'nexuus-bot:Action/call/desk.onMailChanged@src/renderer/src/ask-starters.tsx:2',
+        'invokes',
+        'nexuus-bot:IpcChannel/mail:changed',
+      ],
+    ])
+  })
 })

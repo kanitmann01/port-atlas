@@ -237,16 +237,53 @@ function emitHandlers(
   }
 }
 
-function emitViewPaths(graph: Graph, facts: Facts, channelByMethod: Map<string, string>): void {
+function isTestFile(file: string): boolean {
+  return /(^|\/)(e2e|__tests__)\//.test(file) || /\.(test|spec)\./.test(file)
+}
+
+/** The view an `else` branch belongs to: an explicit branch's view, or the rendered component's name. */
+function fallbackView(
+  elements: string[],
+  elementView: Map<string, string>,
+  screenKeys: Set<string>,
+): string | null {
+  for (const element of elements) {
+    const explicit = elementView.get(element)
+    if (explicit !== undefined) return explicit
+  }
+  const first = elements.find((element) => /^[A-Z]/.test(element))
+  if (first === undefined) return null
+  const normalized = first.replace(/View$/, '').toLowerCase()
+  return screenKeys.has(normalized) ? normalized : null
+}
+
+function emitViewPaths(
+  graph: Graph,
+  facts: Facts,
+  channelByMethod: Map<string, string>,
+  issues: TargetRegistryIssue[],
+): void {
+  const screenKeys = new Set(facts.screens.map((screen) => screen.key))
   const componentFile = new Map<string, string>()
   for (const component of facts.components) {
-    if (!componentFile.has(component.name)) componentFile.set(component.name, component.file)
+    const existing = componentFile.get(component.name)
+    if (existing === undefined || (isTestFile(existing) && !isTestFile(component.file))) {
+      componentFile.set(component.name, component.file)
+    }
   }
-  const lastScreen = [...facts.screens].sort((a, b) => a.order - b.order).at(-1)
+
+  const elementView = new Map<string, string>()
   for (const entry of facts.paths) {
-    const view = entry.view ?? lastScreen?.key
-    if (view === undefined) continue
-    if (!facts.screens.some((screen) => screen.key === view)) continue
+    if (entry.view === null || !screenKeys.has(entry.view)) continue
+    for (const element of entry.elements) {
+      if (!elementView.has(element)) elementView.set(element, entry.view)
+    }
+  }
+
+  for (const entry of facts.paths) {
+    if (facts.viewsFile !== undefined && entry.file !== facts.viewsFile) continue
+    const view = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
+    if (view === null || !screenKeys.has(view)) continue
     const id = nodeId('Action', `view/${view}`)
     if (!graph.nodes.has(id)) {
       graph.nodes.set(id, {
@@ -264,7 +301,16 @@ function emitViewPaths(graph: Graph, facts: Facts, channelByMethod: Map<string, 
     addEdge(graph, id, 'triggers', nodeId('Screen', view))
     for (const element of entry.elements) {
       const file = componentFile.get(element)
-      if (file === undefined) continue
+      if (file === undefined) {
+        if (/^[A-Z]/.test(element)) {
+          issues.push({
+            path: entry.file,
+            ...(entry.line === undefined ? {} : { line: entry.line }),
+            message: `no component file for ${element}`,
+          })
+        }
+        continue
+      }
       for (const call of facts.callSites) {
         if (call.file !== file) continue
         const channel = channelByMethod.get(call.method)
@@ -327,7 +373,7 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
   emitScreens(graph, facts)
   emitTables(graph, facts)
   emitHandlers(graph, facts, channelByKey, issues)
-  emitViewPaths(graph, facts, channelByMethod)
+  emitViewPaths(graph, facts, channelByMethod, issues)
   emitCallSites(graph, facts, apiName, channelByMethod, issues)
 
   const nodeList = [...graph.nodes.values()].sort((a, b) =>
