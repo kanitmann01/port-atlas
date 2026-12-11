@@ -255,7 +255,10 @@ export class OpenCodeRunner implements Runner {
 
     let text = ''
     let usage: TokenUsage | undefined
-    let invalid: string | null = null
+    let failure: { code: string; message: string } | null = null
+    const fail = (code: string, message: string): void => {
+      failure ??= { code, message }
+    }
 
     if (child.stdout !== null) {
       const lines = createInterface({ input: child.stdout })
@@ -266,24 +269,30 @@ export class OpenCodeRunner implements Runner {
         try {
           parsed = JSON.parse(trimmed)
         } catch {
-          invalid ??= `a line of output is not JSON: ${trimmed.slice(0, 200)}`
+          fail('invalid_event', `a line of output is not JSON: ${trimmed.slice(0, 200)}`)
           continue
         }
         const envelope = openCodeEnvelopeSchema.safeParse(parsed)
         if (!envelope.success) {
-          invalid ??= `a line of output is not an OpenCode event: ${trimmed.slice(0, 200)}`
+          fail(
+            'invalid_event',
+            `a line of output is not an OpenCode event: ${trimmed.slice(0, 200)}`,
+          )
           continue
         }
         const kind = envelope.data.type
-        const fail = (issues: z.ZodError['issues']): void => {
-          invalid ??= `a line of output does not match OpenCode's event shape (${kind}): ${issues
-            .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-            .join('; ')}`
+        const failShape = (issues: z.ZodError['issues']): void => {
+          fail(
+            'invalid_event',
+            `a line of output does not match OpenCode's event shape (${kind}): ${issues
+              .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+              .join('; ')}`,
+          )
         }
         if (kind === 'text') {
           const result = textLineSchema.safeParse(parsed)
           if (!result.success) {
-            fail(result.error.issues)
+            failShape(result.error.issues)
             continue
           }
           text += result.data.part.text
@@ -291,7 +300,7 @@ export class OpenCodeRunner implements Runner {
         } else if (kind === 'step_finish') {
           const result = stepFinishLineSchema.safeParse(parsed)
           if (!result.success) {
-            fail(result.error.issues)
+            failShape(result.error.issues)
             continue
           }
           if (result.data.part.tokens !== undefined) {
@@ -302,13 +311,15 @@ export class OpenCodeRunner implements Runner {
         } else if (kind === 'error') {
           const result = errorLineSchema.safeParse(parsed)
           if (!result.success) {
-            fail(result.error.issues)
+            failShape(result.error.issues)
             continue
           }
-          invalid ??=
+          fail(
+            'cli',
             result.data.error?.message ??
-            result.data.part?.error?.message ??
-            'OpenCode reported an error'
+              result.data.part?.error?.message ??
+              'OpenCode reported an error',
+          )
         }
       }
     }
@@ -328,8 +339,10 @@ export class OpenCodeRunner implements Runner {
       }
       return
     }
-    if (invalid !== null) {
-      yield { type: 'error', code: 'invalid_event', message: invalid }
+    // The closure writes `failure`, which TS's flow analysis cannot see.
+    const recorded = failure as { code: string; message: string } | null
+    if (recorded !== null) {
+      yield { type: 'error', code: recorded.code, message: recorded.message }
       return
     }
     if (exitCode !== 0) {
