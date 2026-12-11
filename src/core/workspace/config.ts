@@ -22,8 +22,24 @@ export const githubRepositorySchema = z.object({
 })
 export type GithubRepository = z.infer<typeof githubRepositorySchema>
 
+/**
+ * A repository name becomes a folder name under the cache, so it must be one
+ * safe path segment: letters, digits, dot, underscore or hyphen, starting with
+ * a letter or digit.
+ */
+export const REPOSITORY_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const REPOSITORY_NAME_MAX = 100
+export const repositoryNameSchema = z
+  .string()
+  .min(1)
+  .max(REPOSITORY_NAME_MAX)
+  .regex(
+    REPOSITORY_NAME_PATTERN,
+    'Repository names are letters, digits, dot, underscore or hyphen, starting with a letter or digit',
+  )
+
 export const repositoryConfigSchema = z.object({
-  name: z.string().min(1),
+  name: repositoryNameSchema,
   /** Local path, relative to the workspace root when on the same drive. */
   path: z.string().min(1),
   role: repositoryRoleSchema,
@@ -174,22 +190,33 @@ export interface InitResult {
  */
 export async function initWorkspace(options: InitOptions): Promise<InitResult> {
   const root = resolve(options.root)
-  ensureWorkspaceFolders(root)
   if (existsSync(join(root, CONFIG_FILE))) {
-    return { workspace: loadWorkspace(root), created: false }
+    const workspace = loadWorkspace(root)
+    ensureWorkspaceFolders(root)
+    return { workspace, created: false }
   }
   const repositories = [
     await repositoryEntry(root, 'source', options.source ?? '../agent-desk', options),
     await repositoryEntry(root, 'target', options.target ?? '../nexuus-bot', options),
   ]
-  const config = workspaceConfigSchema.parse({
+  // Validate before creating any folder, so a bad configuration leaves nothing behind.
+  const parsed = workspaceConfigSchema.safeParse({
     schemaVersion: 1,
     repositories,
     adapters: { substrate: options.substrate ?? 'graphify' },
     runner: options.runner ?? 'hermes',
   })
-  writeFileSync(join(root, CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`, 'utf8')
-  return { workspace: workspaceFrom(root, config), created: true }
+  if (!parsed.success) {
+    throw new AtlasError({
+      code: ATLAS_CODES.configInvalid,
+      message: 'The workspace configuration is not valid',
+      why: issuesText(parsed.error),
+      fix: 'Check the repository paths: names must be unique and safe as folder names (letters, digits, dot, underscore or hyphen)',
+    })
+  }
+  ensureWorkspaceFolders(root)
+  writeFileSync(join(root, CONFIG_FILE), `${JSON.stringify(parsed.data, null, 2)}\n`, 'utf8')
+  return { workspace: workspaceFrom(root, parsed.data), created: true }
 }
 
 function ensureWorkspaceFolders(root: string): void {

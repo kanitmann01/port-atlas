@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, CONFIG_FILE, REGISTRY_DIR } from '../core/workspace/config.ts'
@@ -187,6 +187,43 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain('error ATLAS_REPO_MISSING')
     expect(result.stderr).toContain('missing-repo')
     expect(result.stderr).toContain('fix:')
+  })
+
+  it('rejects two repositories with the same folder name before creating anything', async () => {
+    const s = seam()
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      '.',
+      '--target',
+      '.',
+      '--owner',
+      'acme',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_CONFIG_INVALID')
+    expect(result.stderr).toContain('unique')
+    expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(false)
+    expect(existsSync(join(s.workspace, REGISTRY_DIR))).toBe(false)
+    expect(existsSync(join(s.workspace, CACHE_DIR))).toBe(false)
+  })
+
+  it('rejects a repository folder name that is not a safe path segment', async () => {
+    const s = seam()
+    const unsafe = join(s.root, 'bad name')
+    mkdirSync(unsafe)
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      unsafe,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_CONFIG_INVALID')
+    expect(result.stderr).toContain('Repository names')
   })
 
   it('asks for --owner when a repository has no GitHub remote', async () => {

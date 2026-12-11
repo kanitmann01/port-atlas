@@ -11,6 +11,7 @@ import {
   REGISTRY_DIR,
   relativeToWorkspace,
   repositoryByRole,
+  repositoryNameSchema,
   repositoryPath,
   workspaceConfigSchema,
 } from './config.ts'
@@ -65,6 +66,17 @@ describe('workspaceConfigSchema', () => {
   ])('rejects %s', (_name, value) => {
     expect(workspaceConfigSchema.safeParse(value).success).toBe(false)
   })
+
+  it.each(['agent-desk', 'nexus_bot.2', 'a', 'A-1'])('accepts the repository name %j', (name) => {
+    expect(repositoryNameSchema.safeParse(name).success).toBe(true)
+  })
+
+  it.each(['', '.hidden', 'a/b', 'a b', '..', '-flag', 'x'.repeat(101), 'a\\b'])(
+    'rejects the repository name %j',
+    (name) => {
+      expect(repositoryNameSchema.safeParse(name).success).toBe(false)
+    },
+  )
 })
 
 describe('workspace paths', () => {
