@@ -821,6 +821,7 @@ describe('extractDecisions', () => {
       resolvedCommits: 0,
       unresolvedCommits: 0,
       missingCommitFiles: 0,
+      failedCommitListings: 0,
       unresolvedExceptionItems: 1,
       invalidFileIds: 1,
       proseOnlyComments: 2,
