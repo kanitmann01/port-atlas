@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ATLAS_CODES } from '../errors.ts'
 import { ontologyPath, ontologySchema, readOntology, writeOntology } from './ontology.ts'
@@ -38,6 +38,18 @@ function sourceFiles(dir: string): string[] {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) return sourceFiles(full)
     return entry.isFile() ? [full] : []
+  })
+}
+
+/** True when any import, dynamic import or re-export specifier reaches the ontology module. */
+function importsOntology(file: string, text: string): boolean {
+  const target = resolve(process.cwd(), 'src', 'core', 'registry', 'ontology.ts')
+  const specifiers = [...text.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)]
+  return specifiers.some((match) => {
+    const specifier = match[1]
+    if (specifier === undefined || !specifier.startsWith('.')) return false
+    const resolved = resolve(dirname(file), specifier)
+    return resolved === target || `${resolved}.ts` === target
   })
 }
 
@@ -92,10 +104,11 @@ describe('the approved ontology file', () => {
       (file) =>
         file.endsWith('.ts') && !file.endsWith('.test.ts') && !file.endsWith('.test-utils.ts'),
     )
+    const relativePath = (file: string): string => relative(root, file).split(sep).join('/')
     const named = (pattern: RegExp): string[] =>
       files
         .filter((file) => pattern.test(readFileSync(file, 'utf8')))
-        .map((file) => relative(root, file).split(sep).join('/'))
+        .map(relativePath)
         .sort()
 
     // Only the owner module names the file; a rebuild cannot reach it.
@@ -103,7 +116,10 @@ describe('the approved ontology file', () => {
     // Every export of the ontology module, by use rather than by the writer's
     // name: a second writer needs one of these, so it cannot slip past.
     expect(named(/\bontologySchema\b/)).toEqual(['core/registry/ontology.ts'])
-    expect(named(/\bontologyPath\b/)).toEqual(['core/registry/ontology.ts'])
+    expect(named(/\bontologyPath\b/)).toEqual([
+      'core/registry/ontology.ts',
+      'core/review/decide.ts',
+    ])
     expect(named(/\breadOntology\b/)).toEqual([
       'core/registry/ontology.ts',
       'core/review/decide.ts',
@@ -113,5 +129,13 @@ describe('the approved ontology file', () => {
       'core/review/decide.ts',
     ])
     expect(named(/\bOntology\b/)).toEqual(['core/registry/ontology.ts', 'core/review/decide.ts'])
+
+    // A barrel or re-export cannot hand the module out either: resolve every
+    // import specifier and allow the ontology module only from Review.
+    const reaches = files
+      .filter((file) => importsOntology(file, readFileSync(file, 'utf8')))
+      .map(relativePath)
+      .sort()
+    expect(reaches).toEqual(['core/review/decide.ts'])
   })
 })
