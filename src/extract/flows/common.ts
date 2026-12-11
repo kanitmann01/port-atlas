@@ -1,5 +1,5 @@
 import type { RepositoryName } from '../../shared/repos.ts'
-import type { EvidencePointer, FlowStep, Mention } from './shapes.ts'
+import type { EvidencePointer, FlowStep, Mention, ParseIssue } from './shapes.ts'
 
 /** One line of a document, with its 1-based line number. */
 export interface NumberedLine {
@@ -61,6 +61,20 @@ export function tableRows(lines: readonly NumberedLine[]): TableRow[] {
     rows.push({ cells, line: line.number })
   }
   return rows
+}
+
+/** An issue attributed to the document being read, at an optional line. */
+export function issue(
+  document: FlowDocument,
+  line: number | undefined,
+  message: string,
+): ParseIssue {
+  return {
+    repository: document.repository,
+    path: document.path,
+    ...(line === undefined ? {} : { line }),
+    message,
+  }
 }
 
 /** An inclusive evidence pointer into one repository document. */

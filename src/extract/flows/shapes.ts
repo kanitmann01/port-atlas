@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { graphNodeIdSchema, itemIdSchema, parseNodeId } from '../../shared/ids.ts'
-import { REPOSITORY_NAMES } from '../../shared/repos.ts'
+import { REPOSITORY_NAMES, type RepositoryName } from '../../shared/repos.ts'
 
 /**
  * The document families a documented flow is read from. One parser per kind;
@@ -101,8 +101,13 @@ export const documentedFlowSchema = z.object({
 })
 export type DocumentedFlow = z.infer<typeof documentedFlowSchema>
 
-/** Something a parser could not read. A parser reports it and keeps going. */
+/**
+ * Something a parser could not read. A parser reports it and keeps going. It
+ * names the document it came from, so a build can attribute the warning.
+ */
 export interface ParseIssue {
+  repository: RepositoryName
+  path: string
   line?: number
   message: string
 }

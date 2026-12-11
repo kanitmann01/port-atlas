@@ -1,6 +1,7 @@
 import {
   documentLines,
   type FlowDocument,
+  issue,
   type MentionVocabulary,
   NO_VOCABULARY,
   plainText,
@@ -59,7 +60,7 @@ function readSteps(
   for (const item of items) {
     const text = plainText(item.text)
     if (text === '') {
-      issues.push({ line: item.start, message: `Criterion ${steps.length + 1} has no text` })
+      issues.push(issue(document, item.start, `Criterion ${steps.length + 1} has no text`))
       continue
     }
     steps.push({

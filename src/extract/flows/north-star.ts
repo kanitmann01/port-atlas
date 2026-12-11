@@ -1,6 +1,7 @@
 import {
   documentLines,
   type FlowDocument,
+  issue,
   type MentionVocabulary,
   NO_VOCABULARY,
   plainText,
@@ -38,11 +39,11 @@ export function parseNorthStar(
     if (!Number.isInteger(number) || number < 1) continue
     const wording = plainText(row.cells[1] ?? '')
     if (wording === '') {
-      issues.push({ line: row.line, message: `Statement ${number} has no wording` })
+      issues.push(issue(statements, row.line, `Statement ${number} has no wording`))
       continue
     }
     if (seen.has(number)) {
-      issues.push({ line: row.line, message: `Statement ${number} appears more than once` })
+      issues.push(issue(statements, row.line, `Statement ${number} appears more than once`))
       continue
     }
     seen.add(number)

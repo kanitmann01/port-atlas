@@ -64,7 +64,14 @@ describe('parseTodos', () => {
       text: '#40 -> -> #42\n',
     })
     expect(result.flows).toEqual([])
-    expect(result.issues).toEqual([{ line: 1, message: 'Chain has no run of two steps' }])
+    expect(result.issues).toEqual([
+      {
+        repository: 'nexuus-bot',
+        path: 'docs/engagement/todos.md',
+        line: 1,
+        message: 'Chain has no run of two steps',
+      },
+    ])
   })
 
   it('splits a chain around a step that is not a ticket reference', () => {

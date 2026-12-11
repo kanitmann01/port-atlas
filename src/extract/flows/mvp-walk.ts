@@ -2,6 +2,7 @@ import {
   documentLines,
   extendStep,
   type FlowDocument,
+  issue,
   type MentionVocabulary,
   NO_VOCABULARY,
   type NumberedLine,
@@ -63,7 +64,7 @@ function readSteps(
       const index = Number(item[1])
       const text = plainText(item[2] ?? '')
       if (text === '') {
-        issues.push({ line: line.number, message: `Step ${index} has no text` })
+        issues.push(issue(document, line.number, `Step ${index} has no text`))
         continue
       }
       steps.push({
@@ -79,7 +80,7 @@ function readSteps(
     if (extendStep(document, previous, line, vocabulary)) end = line.number
   }
   if (steps.length === 0) {
-    issues.push({ line: heading, message: 'The eight steps section has no steps' })
+    issues.push(issue(document, heading, 'The eight steps section has no steps'))
   }
   return { steps, issues, end }
 }
