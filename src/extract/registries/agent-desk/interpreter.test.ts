@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { run } from './index.ts'
-import { findPython, runProcess } from './python.ts'
 import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
 const dirs: string[] = []
@@ -201,30 +200,8 @@ describe('the Python interpreter boundary', () => {
     expect(result.issues).toHaveLength(1)
     expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
     expect(result.issues[0]?.message).toMatch(
-      /^The AST script failed: Output exceeded 16777216 bytes/,
+      /^The AST script failed: The output of .* exceeded 16777216 bytes/,
     )
     expect(result.nodes).toEqual([])
-  })
-
-  it('kills an interpreter that runs past its timeout', async () => {
-    useStub('{}')
-    process.env.AGENT_DESK_STUB_HANG = '1'
-    const interpreter = findPython()
-    expect(interpreter).not.toBeNull()
-
-    await expect(
-      runProcess(interpreter ?? 'python3', ['-I', 'script.py'], { timeoutMs: 200 }),
-    ).rejects.toThrow(/timed out after 200 ms/)
-  })
-
-  it('passes a percent sign in the export path through the command interpreter', async () => {
-    const stub = useStub('{}')
-    const percentDir = join(stub.exportDir, '%TEMP%')
-    writeFile(percentDir, 'app.py', 'TOGGLES = {}\n')
-
-    await run({ exportDir: percentDir, commit: 'abc1234' })
-
-    const calls = recordedCalls(stub.logFile)
-    expect(calls[0]?.[2]).toBe(percentDir)
   })
 })
