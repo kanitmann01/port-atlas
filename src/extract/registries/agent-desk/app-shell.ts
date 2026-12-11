@@ -76,25 +76,39 @@ interface ShellBranch {
   line?: number
 }
 
-/** The shell's `if (isXPath(...)) return <X/>` and ternary branches, in source order. */
-function shellBranches(ast: unknown): ShellBranch[] {
+/**
+ * The shell's `if (isXPath(...)) return <X/>`, ternary and default branches,
+ * in source order. Only the App body's own statements count, so a nested
+ * helper's return is never a routing branch.
+ */
+function shellBranches(body: TsNode): ShellBranch[] {
   const branches: ShellBranch[] = []
-  walk(ast, (node) => {
+  const statements = Array.isArray(body.body) ? (body.body as unknown[]) : []
+  for (const statement of statements) {
+    const node = asNode(statement)
+    if (node === null) continue
     if (node.type === 'IfStatement') {
       const predicate = pathPredicate(node.test)
       const consequent = asNode(node.consequent)
-      if (predicate === null || consequent?.type !== 'ReturnStatement') return
+      if (predicate === null || consequent?.type !== 'ReturnStatement') continue
       const component = jsxComponent(consequent.argument)
-      if (component === null) return
+      if (component === null) continue
       const line = lineOfNode(node)
       branches.push({ predicate, component, branch: 'if', ...(line === undefined ? {} : { line }) })
     } else if (node.type === 'ReturnStatement') {
       const argument = asNode(node.argument)
-      if (argument?.type !== 'ConditionalExpression') return
-      const predicate = pathPredicate(argument.test)
-      if (predicate === null) return
       const line = lineOfNode(node)
       const hasLine = line === undefined ? {} : { line }
+      if (argument?.type === 'JSXElement') {
+        const component = jsxComponent(argument)
+        if (component !== null) {
+          branches.push({ predicate: null, component, branch: 'default', ...hasLine })
+        }
+        continue
+      }
+      if (argument?.type !== 'ConditionalExpression') continue
+      const predicate = pathPredicate(argument.test)
+      if (predicate === null) continue
       const consequent = jsxComponent(argument.consequent)
       if (consequent !== null) {
         branches.push({ predicate, component: consequent, branch: 'ternary', ...hasLine })
@@ -104,8 +118,21 @@ function shellBranches(ast: unknown): ShellBranch[] {
         branches.push({ predicate: null, component: alternate, branch: 'default', ...hasLine })
       }
     }
-  })
+  }
   return branches
+}
+
+/** The body of the App component, so a helper's return is never a shell branch. */
+function appBody(ast: unknown): TsNode | null {
+  const bodies: TsNode[] = []
+  walk(ast, (node) => {
+    if (bodies.length > 0 || node.type !== 'FunctionDeclaration') return
+    const id = asNode(node.id)
+    if (id?.type !== 'Identifier' || String(id.name) !== 'App') return
+    const body = asNode(node.body)
+    if (body !== null) bodies.push(body)
+  })
+  return bodies[0] ?? null
 }
 
 /** The function a predicate is declared as, with its body to read. */
@@ -128,8 +155,8 @@ function declaredPredicate(node: TsNode): { name: string; body: TsNode } | null 
 }
 
 /**
- * The base path each predicate covers, read from the string literals in its
- * body: `/inbox` and `/inbox/` both give `/inbox`.
+ * The base path each predicate covers, read from the string literals and
+ * module constants in its body: `/inbox` and `/inbox/` both give `/inbox`.
  */
 function predicatePaths(
   exportDir: string,
@@ -154,13 +181,15 @@ function predicatePaths(
       })
       continue
     }
+    const constants = stringConstants(ast)
     walk(ast, (node) => {
       const declared = declaredPredicate(node)
       if (declared === null || !names.has(declared.name)) return
       walk(declared.body, (inner) => {
-        if (inner.type !== 'StringLiteral') return
-        const value = String(inner.value)
-        if (!value.startsWith('/')) return
+        let value: string | null = null
+        if (inner.type === 'StringLiteral') value = String(inner.value)
+        else if (inner.type === 'Identifier') value = constants.get(String(inner.name)) ?? null
+        if (value === null || !value.startsWith('/')) return
         const list = literals.get(declared.name) ?? []
         if (!list.includes(value)) list.push(value)
         literals.set(declared.name, list)
@@ -175,6 +204,19 @@ function predicatePaths(
     if (first !== undefined) paths.set(name, first)
   }
   return paths
+}
+
+/** Module-level string constants of one file, so `pathname === SETTINGS_PATH` resolves. */
+function stringConstants(ast: unknown): Map<string, string> {
+  const constants = new Map<string, string>()
+  walk(ast, (node) => {
+    if (node.type !== 'VariableDeclarator') return
+    const id = asNode(node.id)
+    const init = asNode(node.init)
+    if (id?.type !== 'Identifier' || init?.type !== 'StringLiteral') return
+    if (!constants.has(String(id.name))) constants.set(String(id.name), String(init.value))
+  })
+  return constants
 }
 
 /**
@@ -204,7 +246,9 @@ export function shellFacts(
       })
       continue
     }
-    for (const branch of shellBranches(ast)) found.push({ file, branch })
+    const body = appBody(ast)
+    if (body === null) continue
+    for (const branch of shellBranches(body)) found.push({ file, branch })
   }
   if (found.length === 0) return { nodes: [], edges: [] }
 
