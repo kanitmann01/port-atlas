@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { openDatabase, type SqliteDb } from '../core/graph/db.ts'
+import { openDatabase, openReadOnlyDatabase, type SqliteDb } from '../core/graph/db.ts'
 import { migrate } from '../core/graph/migrations.ts'
 import type { SliceState } from './rules.ts'
 
@@ -36,6 +36,14 @@ function rowToRecord(row: SliceRow): SliceRecord {
   }
 }
 
+export interface SliceCacheOptions {
+  /**
+   * Read an existing database without migrating: a dry run counts cached
+   * slices and writes nothing, even when the slice table is not there yet.
+   */
+  readonly?: boolean
+}
+
 /**
  * The slice cache: one table in the workspace database, keyed by slice key.
  * A rerun reuses a succeeded slice whose input digest matches, and reports it
@@ -44,7 +52,11 @@ function rowToRecord(row: SliceRow): SliceRecord {
 export class SliceCache {
   private readonly db: SqliteDb
 
-  constructor(path: string) {
+  constructor(path: string, options: SliceCacheOptions = {}) {
+    if (options.readonly === true) {
+      this.db = openReadOnlyDatabase(path)
+      return
+    }
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openDatabase(path)
     migrate(this.db)
@@ -54,7 +66,17 @@ export class SliceCache {
     this.db.close()
   }
 
+  /** False in a read-only open of a database from before the slice cache. */
+  private hasTable(): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slices'")
+        .get() !== undefined
+    )
+  }
+
   get(key: string): SliceRecord | null {
+    if (!this.hasTable()) return null
     const row = this.db.prepare('SELECT * FROM slices WHERE key = ?').get(key) as
       | SliceRow
       | undefined
@@ -63,6 +85,7 @@ export class SliceCache {
 
   /** A reusable result: a succeeded (or cached) slice with the same task and digest. */
   findByDigest(task: string, digest: string): SliceRecord | null {
+    if (!this.hasTable()) return null
     const row = this.db
       .prepare(
         `SELECT * FROM slices

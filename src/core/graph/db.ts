@@ -19,3 +19,18 @@ export function openDatabase(path: string): SqliteDb {
     throw error
   }
 }
+
+/**
+ * Open an existing database read-only: a command that only reads (a dry run)
+ * must not create the file, migrate it or change its journal mode.
+ */
+export function openReadOnlyDatabase(path: string): SqliteDb {
+  const db = new Database(path, { readonly: true, fileMustExist: true })
+  try {
+    db.pragma('busy_timeout = 5000')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { EventLog } from '../core/events/log.ts'
 import { ExecutableNotFoundError } from '../core/exec/exec.ts'
+import { GraphStore } from '../core/graph/store.ts'
 import {
   CACHE_DIR,
   CONFIG_FILE,
@@ -433,11 +434,12 @@ interface PreparedRun {
 function prepareRun(
   parsed: ParsedArgs,
   io: CliIo,
-  store: ReturnType<typeof openWorkspaceStore>,
+  store: GraphStore,
+  workspace: ReturnType<typeof loadWorkspace>,
+  dryRun: boolean,
 ): PreparedRun {
   const task = runTask(parsed)
   const concurrency = parseConcurrency(parsed)
-  const workspace = loadWorkspace(io.cwd)
   const override = stringFlag(parsed, 'runner')
   // A dry run needs no installed runner, but a misspelled name is still a mistake.
   if (override !== undefined && runnerEntry(override) === null) throw unknownRunnerError(override)
@@ -480,7 +482,7 @@ function prepareRun(
     ]),
   )
   const cachedDir = join(workspace.cacheDir, DB_FILE)
-  const cache = new SliceCache(cachedDir)
+  const cache = new SliceCache(cachedDir, { readonly: dryRun })
   let cached: number
   try {
     cached = slices.filter(
@@ -532,15 +534,31 @@ function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
   })
 }
 
+/** Open the graph for reading only; a missing database is the no-build error. */
+function openReadOnlyStore(workspace: ReturnType<typeof loadWorkspace>): GraphStore {
+  const dbPath = join(workspace.cacheDir, DB_FILE)
+  if (!existsSync(dbPath)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.noBuild,
+      message: 'No graph build yet',
+      why: 'There is no graph database in the workspace',
+      fix: 'Run atlas build first',
+    })
+  }
+  return new GraphStore(dbPath, { readonly: true })
+}
+
 async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const allowed = new Set(['runner', 'concurrency', 'yes', 'dry-run', 'json', 'help'])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
   }
-  const store = openWorkspaceStore(loadWorkspace(io.cwd))
+  const workspace = loadWorkspace(io.cwd)
+  const dryRun = parsed.flags.get('dry-run') === true
+  // A dry run only reads: no migration, no run folder, no event log.
+  const store = dryRun ? openReadOnlyStore(workspace) : openWorkspaceStore(workspace)
   try {
-    const prepared = prepareRun(parsed, io, store)
-    const dryRun = parsed.flags.get('dry-run') === true
+    const prepared = prepareRun(parsed, io, store, workspace, dryRun)
     // The preflight always comes first: as text, or as the first JSON document.
     io.stdout(parsed.json ? preflightJson(prepared, dryRun) : preflightText(prepared))
     if (dryRun) return EXIT_OK

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveExecutable } from '../core/exec/exec.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
@@ -40,6 +41,12 @@ describe('atlas run', { timeout: 60_000 }, () => {
   it('prints the preflight and starts nothing with --dry-run', () => {
     const s = seam()
     prepare(s)
+    // Simulate a database from before the slice cache migration: a dry run
+    // must not apply it.
+    const db = new Database(join(s.workspace, '.atlas', 'graph.db'))
+    db.exec('DROP TABLE slices; DELETE FROM schema_migrations WHERE version = 2')
+    db.close()
+
     const stub = createRunnerStub()
     const result = runAsProcess(s, ['run', 'ontology', '--dry-run'], withRunner(s, stub))
     expect(result.code, result.stderr).toBe(0)
@@ -47,6 +54,13 @@ describe('atlas run', { timeout: 60_000 }, () => {
     expect(result.stdout).toContain('slices')
     expect(result.stdout).toContain('40,000 tokens per slice')
     expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
+
+    // Nothing was written: no migration, no run folder, no event log.
+    const after = new Database(join(s.workspace, '.atlas', 'graph.db'))
+    expect(after.prepare("SELECT 1 FROM sqlite_master WHERE name = 'slices'").get()).toBeUndefined()
+    after.close()
+    expect(existsSync(join(s.workspace, '.atlas', 'runs'))).toBe(false)
+    expect(existsSync(join(s.workspace, 'registry', 'events.jsonl'))).toBe(false)
   })
 
   it('runs with --yes, writes one proposal per slice and logs every call', () => {

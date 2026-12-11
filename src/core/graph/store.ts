@@ -3,7 +3,7 @@ import type { BuildMetadata, Edge, Node, NodeRepo } from '../../shared/contracts
 import { buildMetadataSchema, edgeSchema, nodeSchema } from '../../shared/contracts.ts'
 import type { Provenance, Relation } from '../../shared/vocab.ts'
 import type { SqliteDb } from './db.ts'
-import { openDatabase } from './db.ts'
+import { openDatabase, openReadOnlyDatabase } from './db.ts'
 import type { DanglingEdge } from './errors.ts'
 import { DanglingEdgesError, GraphStoreError } from './errors.ts'
 import { migrate } from './migrations.ts'
@@ -73,6 +73,14 @@ function assertIndex(name: string, value: number): void {
   }
 }
 
+export interface GraphStoreOptions {
+  /**
+   * Open an existing database without migrating or writing: a command that
+   * only reads (a dry run) leaves the file exactly as it is.
+   */
+  readonly?: boolean
+}
+
 /**
  * SQLite-backed graph store. Reads operate on the current build, so callers
  * set one build as current and query it without repeating its id.
@@ -80,8 +88,9 @@ function assertIndex(name: string, value: number): void {
 export class GraphStore {
   private readonly db: SqliteDb
 
-  constructor(path: string) {
-    this.db = openDatabase(path)
+  constructor(path: string, options: GraphStoreOptions = {}) {
+    this.db = options.readonly === true ? openReadOnlyDatabase(path) : openDatabase(path)
+    if (options.readonly === true) return
     try {
       migrate(this.db)
     } catch (error) {
