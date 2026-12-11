@@ -479,6 +479,16 @@ describe('mapRawGraph for an import', () => {
     ])
   })
 
+  it('records nodes the file itself tags with another repository', () => {
+    const mapped = mapImport({
+      nodes: [
+        { id: 'nexuus-bot::x', repo: 'nexuus-bot', label: 'x' },
+        { id: 'plain', label: 'plain' },
+      ],
+    })
+    expect(mapped.foreignTags).toEqual([{ id: 'nexuus-bot::x', tag: 'nexuus-bot' }])
+  })
+
   it('keeps the parsed record when two raw records collide', () => {
     const mapped = mapImport({
       nodes: [
