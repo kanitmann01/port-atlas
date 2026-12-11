@@ -93,6 +93,8 @@ export interface RunResult {
 }
 
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+/** What both stop paths preserve: no output is kept from a stopped tool. */
+const STOPPED_PRESERVED = 'nothing was written: the output was discarded when the tool was stopped'
 
 /**
  * Quote one argument for a cmd.exe command line, following qntm.org/cmd:
@@ -181,7 +183,7 @@ function outputLimitError(tool: string, limit: number): AtlasError {
     message: `The output of ${tool} exceeded ${limit} bytes`,
     why: 'The tool kept printing, so it was stopped',
     fix: 'Run the tool by hand to see what it is printing',
-    preserved: 'nothing was written: the output was discarded when the tool was stopped',
+    preserved: STOPPED_PRESERVED,
   })
 }
 
@@ -192,7 +194,7 @@ function toolTimeoutError(tool: string, timeoutMs: number): AtlasError {
     message: `The tool ${tool} did not finish within ${timeoutMs} ms`,
     why: `It was still running after ${timeoutMs} milliseconds, so it was stopped`,
     fix: 'Run the tool by hand to see why it hangs',
-    preserved: 'nothing was written: the output was discarded when the tool was stopped',
+    preserved: STOPPED_PRESERVED,
   })
 }
 
