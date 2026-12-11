@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "repositories": [
+    {
+      "path": "../agent-desk",
+      "github": {
+        "owner": "kanitmann01",
+        "name": "agent-desk"
+      },
+      "role": "source",
+      "name": "agent-desk"
+    },
+    {
+      "path": "../nexuus-bot",
+      "github": {
+        "owner": "kanitmann01",
+        "name": "nexuus-bot"
+      },
+      "role": "target",
+      "name": "nexuus-bot"
+    }
+  ],
+  "adapters": {
+    "substrate": "graphify"
+  },
+  "runner": "hermes"
+}
