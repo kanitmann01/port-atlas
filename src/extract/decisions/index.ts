@@ -130,7 +130,7 @@ function byId(left: { id: string }, right: { id: string }): number {
 
 /** Edge ids are unique in a build, so a repeated fact keeps its first record. */
 function dedupeById<T extends { id: string }>(items: readonly T[]): T[] {
-  const byId = new Map<string, T>()
-  for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item)
-  return [...byId.values()]
+  const seen = new Map<string, T>()
+  for (const item of items) if (!seen.has(item.id)) seen.set(item.id, item)
+  return [...seen.values()]
 }
