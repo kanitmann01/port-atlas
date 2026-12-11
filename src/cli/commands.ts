@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import {
@@ -10,6 +12,9 @@ import {
 import { buildGraph } from '../extract/build.ts'
 import { originRepository } from '../extract/git.ts'
 import { statusReport } from '../extract/status.ts'
+import { SERVER_CODES } from '../server/codes.ts'
+import { defaultConsoleDir, packageVersion } from '../server/paths.ts'
+import { startServer } from '../server/serve.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
@@ -26,6 +31,7 @@ const VALUE_FLAGS = [
   'runner',
   'source-commit',
   'target-commit',
+  'port',
 ] as const
 
 function jsonRequested(argv: readonly string[]): boolean {
@@ -58,6 +64,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await buildCommand(parsed, io)
       case 'status':
         return await statusCommand(parsed, io)
+      case 'serve':
+        return await serveCommand(parsed, io)
       default:
         throw new UsageError(`Unknown command: ${parsed.command}`)
     }

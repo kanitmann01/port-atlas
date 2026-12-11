@@ -60,6 +60,28 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX edges_by_relation ON edges (build_id, relation);
     `,
   },
+  {
+    version: 2,
+    name: 'job records',
+    sql: `
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        state TEXT NOT NULL,
+        started_by TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0,
+        total INTEGER,
+        phase TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT,
+        error TEXT,
+        preserved TEXT
+      );
+      CREATE INDEX jobs_by_state ON jobs (state, created_at);
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */
