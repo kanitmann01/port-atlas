@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type MentionVocabulary } from './common.ts'
+import type { MentionVocabulary } from './common.ts'
 import { parsePrd } from './prd.ts'
 import { documentedFlowSchema } from './shapes.ts'
 import { loadFixture } from './test-utils.ts'
@@ -33,9 +33,7 @@ describe('parsePrd', () => {
     expect(flow.steps).toHaveLength(7)
     expect(flow.steps[0]?.index).toBe(1)
     expect(flow.steps[0]?.text).toMatch(/^R3\.1 Entry:/)
-    expect(flow.steps.map((step) => step.evidence.startLine)).toEqual([
-      62, 63, 64, 65, 66, 67, 68,
-    ])
+    expect(flow.steps.map((step) => step.evidence.startLine)).toEqual([62, 63, 64, 65, 66, 67, 68])
   })
 
   it('resolves the screen a requirement names and reports an unknown quoted name', () => {

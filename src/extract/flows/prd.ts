@@ -27,7 +27,10 @@ export function parsePrd(
   const lines = documentLines(document)
   const issues: ParseIssue[] = []
   return {
-    flows: [...surfaceFlows(document, lines, issues, vocabulary), ...actionFlow(document, lines, issues, vocabulary)],
+    flows: [
+      ...surfaceFlows(document, lines, issues, vocabulary),
+      ...actionFlow(document, lines, issues, vocabulary),
+    ],
     issues,
   }
 }
