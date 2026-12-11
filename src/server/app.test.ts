@@ -174,6 +174,39 @@ describe('the session handshake', () => {
     expect(body.error.code).toBe('CONSOLE_UNAUTHENTICATED')
   })
 
+  it('answers a resource that throws with the JSON error anatomy, not a plain 500', async () => {
+    const workspace = testWorkspace()
+    const server = createServerApp({
+      workspace,
+      version: '0.1.0',
+      port: 4310,
+      status: async () => {
+        throw new Error('the graph database is locked')
+      },
+    })
+    servers.push(server)
+    const exchange = await server.app.request(`${ORIGIN}/api/session`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: server.session.token }),
+    })
+    const cookie = (exchange.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    const response = await server.app.request(`${ORIGIN}/api/status`, {
+      headers: { origin: ORIGIN, cookie },
+    })
+    expect(response.status).toBe(500)
+    expect(response.headers.get('content-type')).toMatch(/application\/json/)
+    const body = (await response.json()) as {
+      error: { code: string; message: string; why?: string; fix?: string; preserved?: string }
+    }
+    expect(body.error.code).toBe('CONSOLE_INTERNAL')
+    expect(body.error.message).toBeTruthy()
+    expect(body.error.why).toContain('the graph database is locked')
+    expect(body.error.fix).toBeTruthy()
+    expect(body.error.preserved).toBeTruthy()
+    expect(response.headers.get('content-security-policy')).toBe("default-src 'self'")
+  })
+
   it('rejects a wrong token without issuing a cookie', async () => {
     const server = boot()
     const response = await server.app.request(`${ORIGIN}/api/session`, {

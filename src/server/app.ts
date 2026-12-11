@@ -13,7 +13,7 @@ import { jobsResource } from './resources/jobs.ts'
 import { mapResource } from './resources/map.ts'
 import { sessionResource } from './resources/session.ts'
 import { statusResource } from './resources/status.ts'
-import { failWithCode, originGuard, securityHeaders } from './security.ts'
+import { failWithCode, originGuard, securityHeaders, setSecurityHeaders } from './security.ts'
 import { SessionStore } from './session.ts'
 import { lookupConsoleFile } from './static.ts'
 
@@ -147,6 +147,22 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
       fix: 'Check the path, or open the console at the URL atlas serve printed',
     }),
   )
+
+  // A resource that throws keeps the same anatomy as every other error: the
+  // code, what failed, why, what to do and what was preserved, never a bare
+  // "Internal Server Error". The security headers are set here too, because
+  // the middleware's own post-next code does not run for a thrown error.
+  app.onError((error, c) => {
+    const response = failWithCode(c, {
+      code: SERVER_CODES.internal,
+      message: 'The server failed to answer this request',
+      why: `An unexpected error was thrown: ${error.message}`,
+      fix: 'Retry the request; if it keeps failing, restart atlas serve',
+      preserved: 'The console is still running and the workspace was not changed',
+    })
+    setSecurityHeaders(response)
+    return response
+  })
 
   return {
     app,

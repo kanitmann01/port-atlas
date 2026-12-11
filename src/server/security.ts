@@ -60,12 +60,17 @@ export function failWithCode(
   return fail(c, statusForCode(details.code), details)
 }
 
+/** The headers every response carries, rejections and crashes included. */
+export function setSecurityHeaders(response: Response): void {
+  response.headers.set('Content-Security-Policy', "default-src 'self'")
+  response.headers.set('X-Content-Type-Options', 'nosniff')
+  response.headers.set('Referrer-Policy', 'no-referrer')
+}
+
 /** Security headers on every response, rejections included. No CORS header, ever. */
 export const securityHeaders: MiddlewareHandler = async (c, next) => {
   await next()
-  c.res.headers.set('Content-Security-Policy', "default-src 'self'")
-  c.res.headers.set('X-Content-Type-Options', 'nosniff')
-  c.res.headers.set('Referrer-Policy', 'no-referrer')
+  setSecurityHeaders(c.res)
 }
 
 /**
