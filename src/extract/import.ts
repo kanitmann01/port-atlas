@@ -3,7 +3,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { DanglingEdgesError } from '../core/graph/errors.ts'
-import { relativeToWorkspace, repositoryPath, type Workspace } from '../core/workspace/config.ts'
+import {
+  type RepositoryConfig,
+  relativeToWorkspace,
+  repositoryPath,
+  type Workspace,
+} from '../core/workspace/config.ts'
 import type { BuildImport, Edge, Node } from '../shared/contracts.ts'
 import type { Provenance } from '../shared/vocab.ts'
 import { GitError, resolveCommit } from './git.ts'
@@ -397,13 +402,11 @@ function checkImportCommit(
   })
 }
 
-/** Read, map and merge one import into the records so far. */
-async function applyOneImport(
+/** The configured repository and its pin that an import names, or a coded error. */
+function importTarget(
   input: ApplyImportsInput,
   request: ImportRequest,
-  nodes: Node[],
-  edges: Edge[],
-): Promise<AppliedImport> {
+): { repository: RepositoryConfig; commit: string } {
   const repository = input.workspace.config.repositories.find(
     (entry) => entry.name === request.repository,
   )
@@ -417,10 +420,21 @@ async function applyOneImport(
       preserved: input.preserved,
     })
   }
+  return { repository, commit: pin.commit }
+}
+
+/** Read, map and merge one import into the records so far. */
+async function applyOneImport(
+  input: ApplyImportsInput,
+  request: ImportRequest,
+  nodes: Node[],
+  edges: Edge[],
+): Promise<AppliedImport> {
+  const target = importTarget(input, request)
   const file = readImportFile(request, input.workspace, input.preserved)
   const commit = await resolveImportCommit(
     request,
-    repositoryPath(input.workspace, repository),
+    repositoryPath(input.workspace, target.repository),
     input.env,
     input.preserved,
   )
@@ -438,7 +452,7 @@ async function applyOneImport(
       input.workspace,
       file,
       commit,
-      pin.commit,
+      target.commit,
       mapped,
       nodeMerge,
       edgeMerge,
