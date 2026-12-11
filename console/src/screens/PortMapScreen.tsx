@@ -8,7 +8,7 @@ import { Select } from '../kit/Select.tsx'
 import { exactCount } from '../shell/counts.ts'
 import { DENSITY_ROW_HEIGHT } from '../shell/density.ts'
 import { ErrorPanel } from '../shell/ErrorPanel.tsx'
-import { NoResults } from '../shell/NoResults.tsx'
+import { NoResultsEmptyState } from '../kit/NoResultsEmptyState.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import type { FilterChip, ScreenProps } from '../shell/screen-props.ts'
 import { FirstRunScreen } from './FirstRunScreen.tsx'
@@ -267,7 +267,7 @@ export function PortMapScreen({
         loading ? (
           <Skeleton rows={10} label="Loading the Port map list" />
         ) : error !== null ? null : (
-          <NoResults
+          <NoResultsEmptyState
             title="No nodes match these filters"
             description={`Nothing matches ${filterDescription(view) || 'the current filters'}. Clear them to see every node again.`}
             onClear={() => setView(clearedView(view))}
