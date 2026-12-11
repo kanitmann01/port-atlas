@@ -1,0 +1,6 @@
+[
+  {"href": "/", "label": "Dashboard", "icon": "M3"},
+  {"href": "/inbox", "label": "Inbox", "icon": "M4"},
+  {"href": "/assistant", "label": "Assistant", "icon": "M5"},
+  {"href": "/marketplace", "label": "Plugins", "icon": "M6"}
+]
