@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import type { Job, StatusReport } from '../api/types.ts'
 import { Button } from '../shell/controls/Button.tsx'
+import { exactCount } from '../shell/counts.ts'
 import type { DestinationId } from '../shell/destination-ids.ts'
 import { JobProgress } from '../shell/JobProgress.tsx'
 import { StatePanel } from '../shell/StatePanel.tsx'
@@ -165,7 +166,7 @@ export function buildSentence(status: StatusReport): string {
     .map((repository) => `${repository.name} at ${repository.pinnedCommit?.slice(0, 7)}`)
   const nodes = status.repositories.reduce((sum, repository) => sum + repository.nodes, 0)
   if (pins.length === 0) return `The graph was built at ${status.build.builtAt}.`
-  return `The graph is built from ${pins.join(' and ')} (${nodes} nodes).`
+  return `The graph is built from ${pins.join(' and ')} (${exactCount(nodes)} nodes).`
 }
 
 /**

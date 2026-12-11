@@ -168,6 +168,15 @@ describe('the Port map list', () => {
     expect(await screen.findByRole('listbox', { name: 'Port map nodes' })).toBeVisible()
   })
 
+  it('shows the real counts in the rail: the graph total and the empty registry', async () => {
+    renderConsole(fixture)
+    const rail = screen.getByRole('navigation', { name: 'Port Atlas' })
+    expect(await within(rail).findByRole('button', { name: /^Port map, 309$/ })).toBeVisible()
+    expect(within(rail).getByRole('button', { name: 'Items, 0' })).toBeVisible()
+    // A destination the server has no number for stays empty, never a fake zero.
+    expect(within(rail).getByRole('button', { name: 'Tickets' })).toBeVisible()
+  })
+
   it('is not first-run once a build exists: Overview describes the build', async () => {
     renderConsole(fixture)
     fireEvent.keyDown(window, { key: 'g' })

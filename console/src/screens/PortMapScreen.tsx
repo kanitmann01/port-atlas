@@ -4,6 +4,7 @@ import type { ApiError } from '../api/client.ts'
 import type { CountOption, GraphNode } from '../api/types.ts'
 import { SearchField } from '../shell/controls/SearchField.tsx'
 import { Select } from '../shell/controls/Select.tsx'
+import { exactCount } from '../shell/counts.ts'
 import { DENSITY_ROW_HEIGHT } from '../shell/density.ts'
 import { ErrorPanel } from '../shell/ErrorPanel.tsx'
 import { NoResults } from '../shell/NoResults.tsx'
@@ -113,7 +114,7 @@ export function PortMapScreen({
   }, [density])
 
   useEffect(() => {
-    onSummary(rows.length === 0 ? '' : `${rows.length} of ${total} nodes`)
+    onSummary(rows.length === 0 ? '' : `${exactCount(rows.length)} of ${exactCount(total)} nodes`)
   }, [rows.length, total, onSummary])
 
   useEffect(() => {
@@ -239,7 +240,9 @@ export function PortMapScreen({
           options={kindOptions}
           onChange={(kind) => setView((current) => ({ ...current, kind, selected: 0 }))}
         />
-        <span className="ml-auto text-body-sm text-muted tabular-nums">{total} nodes</span>
+        <span className="ml-auto text-body-sm text-muted tabular-nums">
+          {exactCount(total)} nodes
+        </span>
       </div>
 
       {error === null ? null : (
