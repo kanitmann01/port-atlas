@@ -288,35 +288,8 @@ describe('target registry adapter', () => {
         extractor: 'target-registry',
       },
     ])
-    expect(output.edges).toEqual([
-      {
-        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/daily_cap',
-        source: 'nexuus-bot:File/src/shared/settings.ts',
-        target: 'nexuus-bot:Setting/daily_cap',
-        relation: 'contains',
-        props: {},
-        provenance: 'parsed',
-        evidence: ['src/shared/settings.ts:32'],
-      },
-      {
-        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/mail_enabled',
-        source: 'nexuus-bot:File/src/shared/settings.ts',
-        target: 'nexuus-bot:Setting/mail_enabled',
-        relation: 'contains',
-        props: {},
-        provenance: 'parsed',
-        evidence: ['src/shared/settings.ts:30'],
-      },
-      {
-        id: 'nexuus-bot:File/src/shared/settings.ts|contains|nexuus-bot:Setting/semantic_memory',
-        source: 'nexuus-bot:File/src/shared/settings.ts',
-        target: 'nexuus-bot:Setting/semantic_memory',
-        relation: 'contains',
-        props: {},
-        provenance: 'parsed',
-        evidence: ['src/shared/settings.ts:31'],
-      },
-    ])
+    // The exact File edges are pinned in settings-links.test.ts.
+    expect(output.edges).toHaveLength(3)
     expect(output.issues).toEqual([])
     expect(output.summary).toEqual({
       IpcChannel: 0,
