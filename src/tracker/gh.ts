@@ -198,9 +198,14 @@ export function createGhClient(options: GhClientOptions = {}): GhClient {
         }
         throw error
       }
-      if (result.code !== 0) throw ghFailure(result.code, result.stderr, result.stdout)
-      if (!request.headers) return { status: 200, etag: null, body: result.stdout }
-      return parseIncludedOutput(result.stdout)
+      // gh prints the headers of a 304 but still exits 1 ("gh: HTTP 304"):
+      // a not-modified answer is the conditional request working, not a failure.
+      const included = request.headers ? parseIncludedOutput(result.stdout) : null
+      if (result.code !== 0) {
+        if (included?.status === 304) return included
+        throw ghFailure(result.code, result.stderr, result.stdout)
+      }
+      return included ?? { status: 200, etag: null, body: result.stdout }
     },
   }
 }
