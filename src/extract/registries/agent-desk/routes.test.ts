@@ -40,7 +40,12 @@ describe('the route table', () => {
       result.nodes.filter((n) => n.kind === 'Route').map((n) => [n.id, n.kind, n.label, n.line]),
     ).toEqual([
       ['agent-desk:Route/GET:/', 'Route', 'GET /', 13],
-      ['agent-desk:Route/GET:/agents/templates/', 'Route', 'GET /agents/templates/', 15],
+      [
+        'agent-desk:Route/GET:/agents/templates/:prefix:arg=rest',
+        'Route',
+        'GET /agents/templates/',
+        15,
+      ],
       ['agent-desk:Route/GET:/inbox', 'Route', 'GET /inbox', 14],
       ['agent-desk:Route/POST:/api/inbox/snooze', 'Route', 'POST /api/inbox/snooze', 18],
     ])
@@ -184,14 +189,58 @@ describe('the route table', () => {
 
     expect(result.edges.filter((e) => e.relation === 'contains')).toEqual([
       {
-        id: 'agent-desk:Route/GET:/wizard|contains|agent-desk:Route/GET:/wizard/start',
-        source: 'agent-desk:Route/GET:/wizard',
+        id: 'agent-desk:Route/GET:/wizard:prefix|contains|agent-desk:Route/GET:/wizard/start',
+        source: 'agent-desk:Route/GET:/wizard:prefix',
         target: 'agent-desk:Route/GET:/wizard/start',
         relation: 'contains',
         props: {},
         provenance: 'parsed',
         evidence: ['agent-desk:src/app/server/routes.py:2'],
       },
+    ])
+  })
+
+  it('keeps two dispatch rows that share a method and a path', async () => {
+    const exportDir = tempExport()
+    writeFile(
+      exportDir,
+      'src/app/server/routes.py',
+      [
+        'POST_ROUTES = (',
+        '    Route("POST", "/inbox/cards/", "_inbox_accept", prefix=True, arg="rest", suffix="/accept"),',
+        '    Route("POST", "/inbox/cards/", "_inbox_snooze", prefix=True, arg="rest", suffix="/snooze"),',
+        ')',
+        '',
+      ].join('\n'),
+    )
+
+    const result = await run({ exportDir, commit: 'abc1234' })
+
+    expect(result.nodes.map((n) => [n.id, n.kind, n.label])).toEqual([
+      ['agent-desk:Action/_inbox_accept', 'Action', '_inbox_accept'],
+      ['agent-desk:Action/_inbox_snooze', 'Action', '_inbox_snooze'],
+      [
+        'agent-desk:Route/POST:/inbox/cards/:prefix:arg=rest:suffix=/accept',
+        'Route',
+        'POST /inbox/cards/',
+      ],
+      [
+        'agent-desk:Route/POST:/inbox/cards/:prefix:arg=rest:suffix=/snooze',
+        'Route',
+        'POST /inbox/cards/',
+      ],
+    ])
+    expect(result.edges.map((e) => [e.source, e.relation, e.target])).toEqual([
+      [
+        'agent-desk:Route/POST:/inbox/cards/:prefix:arg=rest:suffix=/accept',
+        'triggers',
+        'agent-desk:Action/_inbox_accept',
+      ],
+      [
+        'agent-desk:Route/POST:/inbox/cards/:prefix:arg=rest:suffix=/snooze',
+        'triggers',
+        'agent-desk:Action/_inbox_snooze',
+      ],
     ])
   })
 })

@@ -1,14 +1,26 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
 import { byId, citation, normalizePath } from './support.ts'
-import { type AstFile, NAME, REPO } from './types.ts'
+import { type AstFile, type AstRoute, NAME, REPO } from './types.ts'
+
+/**
+ * The id key of one table row: method and path plus every dispatch field that
+ * tells rows apart (a prefix row, the argument it passes, its suffix).
+ */
+function routeKey(row: AstRoute): string {
+  const parts = [`${row.method}:${row.path}`]
+  if (row.prefix === true) parts.push('prefix')
+  if (row.arg !== undefined && row.arg !== 'none') parts.push(`arg=${row.arg}`)
+  if (row.suffix !== undefined && row.suffix !== '') parts.push(`suffix=${row.suffix}`)
+  return parts.join(':')
+}
 
 /** A Route node per table row, with the citation of the row it was read from. */
 export function routeNodes(astFiles: readonly AstFile[]): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const row of file.routes ?? []) {
-      const id = `${REPO}:Route/${row.method}:${row.path}`
+      const id = `${REPO}:Route/${routeKey(row)}`
       if (nodes.has(id)) continue
       const props: JsonObject = { method: row.method, path: row.path, handler: row.handler }
       if (row.prefix === true) props.prefix = true
@@ -85,6 +97,7 @@ export function containsEdges(nodes: readonly Node[]): Edge[] {
     for (const inner of routes) {
       if (inner.id === outer.id) continue
       if (inner.props.method !== outer.props.method) continue
+      if (String(inner.props.path) === prefix) continue
       if (!String(inner.props.path).startsWith(prefix)) continue
       edges.push({
         id: `${outer.id}|contains|${inner.id}`,
