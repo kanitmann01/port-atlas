@@ -1,0 +1,88 @@
+import type { Node } from '../../shared/contracts.ts'
+import { nodeIdSchema } from '../../shared/ids.ts'
+import type { ExtractorIssue } from '../extractor.ts'
+import { DECISIONS_DOC, DECISIONS_EXTRACTOR } from './common.ts'
+import { parseTableRows } from './table.ts'
+import { BACKTICKED } from './tokens.ts'
+
+const BARE_HEX = /(?<![0-9a-zA-Z`])[0-9a-f]{7,40}(?![0-9a-zA-Z`])/g
+const HEX_COMMIT = /^[0-9a-f]{7,40}$/
+
+/**
+ * Commit ids a decision cites: backticked hex tokens plus bare hex tokens.
+ * A token needs a letter a-f, so a numeric id such as a run number is not
+ * mistaken for a commit. Whether an id exists is checked later by git.
+ */
+export function commitRefs(text: string): string[] {
+  const found: string[] = []
+  for (const match of text.matchAll(BACKTICKED)) {
+    const token = match[1] ?? ''
+    if (HEX_COMMIT.test(token) && /[a-f]/.test(token)) found.push(token)
+  }
+  for (const match of text.matchAll(BARE_HEX)) {
+    if (/[a-f]/.test(match[0])) found.push(match[0])
+  }
+  return [...new Set(found)]
+}
+
+/** Ticket numbers a decision row cites as `#123`. */
+export function ticketRefs(text: string): number[] {
+  const numbers = new Set<number>()
+  for (const match of text.matchAll(/#(\d+)/g)) numbers.add(Number(match[1]))
+  return [...numbers].sort((left, right) => left - right)
+}
+
+/** Decision nodes of the decisions log; malformed rows are issues, not nodes. */
+export function decisionLogNodes(
+  text: string,
+  pinnedCommit: string,
+  issues: ExtractorIssue[],
+): Node[] {
+  const nodes: Node[] = []
+  for (const row of parseTableRows(text)) {
+    if (row.cells.length !== 4) {
+      issues.push({
+        path: DECISIONS_DOC,
+        line: row.line,
+        message: `Decision row has ${row.cells.length} cells; expected 4`,
+      })
+      continue
+    }
+    const [rawId = '', date = '', decision = '', why = ''] = row.cells
+    const id = rawId.trim()
+    if (id === '') {
+      issues.push({ path: DECISIONS_DOC, line: row.line, message: 'Decision row has no id' })
+      continue
+    }
+    if (!nodeIdSchema.safeParse(`shared:Decision/${id}`).success) {
+      issues.push({
+        path: DECISIONS_DOC,
+        line: row.line,
+        message: `Decision id is not addressable: ${id}`,
+      })
+      continue
+    }
+    const rowText = row.cells.join(' ')
+    nodes.push({
+      id: `shared:Decision/${id}`,
+      repo: 'shared',
+      kind: 'Decision',
+      label: id,
+      file: DECISIONS_DOC,
+      line: row.line,
+      props: {
+        source: 'decisions_log',
+        decisionId: id,
+        date,
+        decision,
+        why,
+        tickets: ticketRefs(rowText),
+        commits: commitRefs(rowText),
+        pinnedCommit,
+      },
+      provenance: 'parsed',
+      extractor: DECISIONS_EXTRACTOR,
+    })
+  }
+  return nodes
+}

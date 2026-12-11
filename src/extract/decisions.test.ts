@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Edge, Node } from '../shared/contracts.ts'
-import { extractDecisions } from './decisions.ts'
+import { extractDecisions } from './decisions/index.ts'
 import type { GitCapability } from './extractor.ts'
 import { gitCapability } from './git.ts'
 
