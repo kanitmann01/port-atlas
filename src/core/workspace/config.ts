@@ -227,14 +227,6 @@ export function repositoryByRole(config: WorkspaceConfig, role: RepositoryRole):
  */
 export type OriginReader = (repositoryPath: string) => Promise<GithubRepository | null>
 
-/** The configured repository with this name, or undefined. */
-export function repositoryByName(
-  config: WorkspaceConfig,
-  name: string,
-): RepositoryConfig | undefined {
-  return config.repositories.find((repository) => repository.name === name)
-}
-
 export interface InitOptions {
   root: string
   source?: string | undefined
