@@ -40,18 +40,16 @@ export function OverlayFrame({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'Tab') return
-    const panel = panelRef.current
-    if (panel === null) return
-    const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)]
+    const items = [...(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])]
     const first = items[0]
     const last = items[items.length - 1]
     if (first === undefined || last === undefined) {
       event.preventDefault()
-      panel.focus()
+      panelRef.current?.focus()
       return
     }
     const active = document.activeElement
-    if (event.shiftKey && (active === first || active === panel)) {
+    if (event.shiftKey && (active === first || active === panelRef.current)) {
       event.preventDefault()
       last.focus()
     } else if (!event.shiftKey && active === last) {

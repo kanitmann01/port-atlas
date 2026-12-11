@@ -84,6 +84,30 @@ describe('OverlayFrame', () => {
     expect(document.activeElement).toBe(dialog)
   })
 
+  it('focus: Shift+Tab from the panel itself wraps to the last control', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Keyboard' })
+    dialog.focus()
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Last' }))
+  })
+
+  it('focus: any key but Tab is left to the shell', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+      </OverlayFrame>,
+    )
+    const first = screen.getByRole('button', { name: 'First' })
+    fireEvent.keyDown(first, { key: 'Escape' })
+    expect(document.activeElement).toBe(first)
+  })
+
   it('focus: closing restores focus to the control that opened it', () => {
     render(<Harness />)
     const trigger = screen.getByRole('button', { name: 'Open the keys' })
