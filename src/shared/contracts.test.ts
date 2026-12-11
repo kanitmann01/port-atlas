@@ -125,6 +125,49 @@ describe('buildMetadataSchema', () => {
     expect(buildMetadataSchema.parse(meta).substrate).toBe('graphify')
   })
 
+  it('accepts an import record per repository', () => {
+    const meta = {
+      builtAt: ISO,
+      substrate: 'graphify',
+      repos: {},
+      imports: [
+        {
+          repository: 'agent-desk',
+          path: '../agent-desk/graphify-out/graph.json',
+          sha256: 'a'.repeat(64),
+          commit: '9ac561b8c099c6d446dc04a40004b7e5fb50908b',
+        },
+      ],
+    }
+    expect(buildMetadataSchema.parse(meta).imports?.[0]).toMatchObject({
+      repository: 'agent-desk',
+      commit: '9ac561b8c099c6d446dc04a40004b7e5fb50908b',
+    })
+  })
+
+  it.each([
+    ['a short sha', { sha256: 'abc' }],
+    ['an upper-case sha', { sha256: 'A'.repeat(64) }],
+    ['an empty commit', { commit: '' }],
+    ['an empty path', { path: '' }],
+  ])('rejects an import with %s', (_name, patch) => {
+    const meta = {
+      builtAt: ISO,
+      substrate: 'graphify',
+      repos: {},
+      imports: [
+        {
+          repository: 'agent-desk',
+          path: 'graph.json',
+          sha256: 'a'.repeat(64),
+          commit: '9ac561b',
+          ...patch,
+        },
+      ],
+    }
+    expect(buildMetadataSchema.safeParse(meta).success).toBe(false)
+  })
+
   it.each([
     ['an unknown substrate', { builtAt: ISO, substrate: 'graphify-py', repos: {} }],
     ['a non-ISO builtAt', { builtAt: 'yesterday', substrate: 'graphify', repos: {} }],

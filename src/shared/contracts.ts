@@ -63,6 +63,20 @@ const repoBuildSchema = z.object({
   outcome: z.literal('built').optional(),
 })
 
+/**
+ * One graph file imported into the build for a repository: where it came
+ * from, a digest of its content, and the commit it was made at.
+ */
+export const buildImportSchema = z.object({
+  repository: z.string().min(1),
+  /** The graph file, relative to the workspace where possible. */
+  path: z.string().min(1),
+  /** SHA-256 of the file's content, lowercase hex. */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/, 'A SHA-256 is 64 lowercase hex characters'),
+  commit: z.string().min(1),
+})
+export type BuildImport = z.infer<typeof buildImportSchema>
+
 /** The code-only substrate extractors: the Python tool and its MIT alternative. */
 export const SUBSTRATES = ['graphify', 'graphify-ts'] as const
 export const substrateNameSchema = z.enum(SUBSTRATES)
@@ -78,6 +92,8 @@ export const buildMetadataSchema = z.object({
     [SOURCE_REPOSITORY]: repoBuildSchema.optional(),
     [TARGET_REPOSITORY]: repoBuildSchema.optional(),
   }),
+  /** Graph files imported beside the pinned extraction, one per repository. */
+  imports: z.array(buildImportSchema).optional(),
 })
 export type BuildMetadata = z.infer<typeof buildMetadataSchema>
 
