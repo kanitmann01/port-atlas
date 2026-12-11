@@ -210,20 +210,19 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return EXIT_OK
 }
 
-/** One warning in the --json payload: what happened, how many, and a few ids. */
-interface BuildWarningJson {
+/** One import warning in the --json payload: what happened, how many, and a few ids. */
+interface ImportWarningJson {
   what: string
   count: number
   ids: string[]
 }
 
-/** Every warning of a build in one shape, for --json. */
-function buildWarnings(summary: BuildSummary): BuildWarningJson[] {
-  const warnings: BuildWarningJson[] = summary.warnings.map((warning) => ({
-    what: `${warning.extractor} ${warning.path}${warning.line === undefined ? '' : `:${warning.line}`}: ${warning.message}`,
-    count: 1,
-    ids: [warning.path],
-  }))
+/**
+ * The import's warnings in one shape. They are kept apart from the extractor
+ * warnings in `warnings`, whose shape is unchanged from before imports existed.
+ */
+function importWarnings(summary: BuildSummary): ImportWarningJson[] {
+  const warnings: ImportWarningJson[] = []
   for (const imported of summary.imports) {
     if (imported.hyperedges > 0) {
       warnings.push({
@@ -271,7 +270,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     env: io.env,
   })
   if (parsed.json) {
-    const warnings = buildWarnings(summary)
+    const importWarningEntries = importWarnings(summary)
     io.stdout(
       JSON.stringify(
         {
@@ -286,7 +285,8 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           replacedBuilds: summary.replacedBuilds,
           extractors: summary.extractors,
           ...(summary.imports.length === 0 ? {} : { imports: summary.imports }),
-          ...(warnings.length === 0 ? {} : { warnings }),
+          ...(importWarningEntries.length === 0 ? {} : { importWarnings: importWarningEntries }),
+          warnings: summary.warnings,
           durationMs: summary.durationMs,
         },
         null,
