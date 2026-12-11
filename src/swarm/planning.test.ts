@@ -98,7 +98,11 @@ describe('ontology slice planning', () => {
       [
         node('agent-desk:Screen/root', 'Screen', 'navigation.json', 1),
         node('agent-desk:Screen/inbox', 'Screen', 'navigation.json', 3),
-        node('agent-desk:File/frontend/src/inbox/Inbox.tsx', 'File', 'frontend/src/inbox/Inbox.tsx'),
+        node(
+          'agent-desk:File/frontend/src/inbox/Inbox.tsx',
+          'File',
+          'frontend/src/inbox/Inbox.tsx',
+        ),
       ],
       [
         contains('agent-desk:Screen/root', 'agent-desk:File/frontend/src/inbox/Inbox.tsx'),
@@ -126,7 +130,6 @@ describe('ontology slice planning', () => {
     expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Area/(root)'])
     store.close()
   })
-
 
   it('counts a contains target that resolves to neither a File nor a Module node', () => {
     const store = storeWith(
