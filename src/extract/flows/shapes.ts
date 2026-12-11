@@ -87,3 +87,15 @@ export const documentedFlowSchema = z.object({
   steps: z.array(flowStepSchema).min(1),
 })
 export type DocumentedFlow = z.infer<typeof documentedFlowSchema>
+
+/** Something a parser could not read. A parser reports it and keeps going. */
+export interface ParseIssue {
+  line?: number
+  message: string
+}
+
+/** What one parser read from one document family. */
+export interface ParseResult {
+  flows: DocumentedFlow[]
+  issues: ParseIssue[]
+}
