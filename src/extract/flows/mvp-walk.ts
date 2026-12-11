@@ -54,7 +54,7 @@ function readSteps(
   vocabulary: MentionVocabulary,
   heading: number,
 ): Section {
-  const steps: FlowStep[] = []
+  let steps: FlowStep[] = []
   const issues: ParseIssue[] = []
   let end = heading
   for (const line of lines) {
@@ -76,8 +76,11 @@ function readSteps(
       end = line.number
       continue
     }
-    const previous = steps.at(-1)
-    if (extendStep(document, previous, line, vocabulary)) end = line.number
+    const extended = extendStep(document, steps.at(-1), line, vocabulary)
+    if (extended !== null) {
+      steps = [...steps.slice(0, -1), extended]
+      end = line.number
+    }
   }
   if (steps.length === 0) {
     issues.push(issue(document, heading, 'The eight steps section has no steps'))

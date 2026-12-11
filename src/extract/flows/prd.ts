@@ -78,7 +78,10 @@ function surfaceFlows(
       current.steps.push(requirementStep(document, line, requirement, index, vocabulary))
       continue
     }
-    if (current !== null) extendStep(document, current.steps.at(-1), line, vocabulary)
+    const extended = extendStep(document, current?.steps.at(-1), line, vocabulary)
+    if (extended !== null && current !== null) {
+      current.steps = [...current.steps.slice(0, -1), extended]
+    }
   }
   flush()
   return flows

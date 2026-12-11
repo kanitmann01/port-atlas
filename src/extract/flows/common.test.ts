@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  extendStep,
   NO_VOCABULARY,
   numberedLines,
   plainText,
@@ -7,6 +8,44 @@ import {
   resolveMentions,
   slug,
 } from './common.ts'
+
+describe('extendStep', () => {
+  const document = { repository: 'agent-desk' as const, path: 'MVP.md', text: '' }
+  const step = {
+    index: 1,
+    text: 'First line',
+    evidence: pointer('agent-desk', 'MVP.md', 3, 3),
+    mentions: [],
+  }
+
+  it('returns a new step with the continuation joined and its evidence extended', () => {
+    const extended = extendStep(
+      document,
+      step,
+      { number: 4, text: '  continued here' },
+      NO_VOCABULARY,
+    )
+
+    expect(extended).toEqual({
+      index: 1,
+      text: 'First line continued here',
+      evidence: pointer('agent-desk', 'MVP.md', 3, 4),
+      mentions: [],
+    })
+  })
+
+  it('leaves the step it was given untouched', () => {
+    extendStep(document, step, { number: 4, text: '  continued here' }, NO_VOCABULARY)
+
+    expect(step.text).toBe('First line')
+    expect(step.evidence.endLine).toBe(3)
+  })
+
+  it('returns null for a line that is not an indented continuation', () => {
+    expect(extendStep(document, step, { number: 4, text: 'next item' }, NO_VOCABULARY)).toBeNull()
+    expect(extendStep(document, undefined, { number: 4, text: '  x' }, NO_VOCABULARY)).toBeNull()
+  })
+})
 
 describe('numberedLines', () => {
   it('numbers lines from one and keeps blank lines', () => {
