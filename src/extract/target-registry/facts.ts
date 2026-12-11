@@ -411,7 +411,7 @@ function readSettingEntry(element: unknown): SettingEntry | null {
   return readHelperSettingEntry(call)
 }
 
-/** Walk the export once and gather every registry fact, recording unreadable files. */
+/** A Babel visitor object, as `traverse` takes it. */
 type Visitor = NonNullable<Parameters<typeof traverse>[1]>
 
 function emptyFacts(): Facts {
