@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { ExecutableNotFoundError, runCommand } from '../core/exec/exec.ts'
 import { parseMarkers, type TicketRecord, ticketRecordSchema } from './tickets.ts'
 
 /** The page size of the issues endpoint (its maximum). */
@@ -104,6 +105,100 @@ export type GithubIssue = z.infer<typeof githubIssueSchema>
 
 /** A page is an array of records; every page is validated before it is stored. */
 export const githubIssuesPageSchema = z.array(githubIssueSchema)
+
+/** What one gh call answered: the HTTP status, the ETag and the body. */
+export interface GhResponse {
+  status: number
+  etag: string | null
+  body: string
+}
+
+/** The process boundary: a real gh, or a stub in tests. */
+export interface GhClient {
+  request(request: GhRequest): Promise<GhResponse>
+}
+
+export interface GhClientOptions {
+  env?: NodeJS.ProcessEnv | undefined
+}
+
+interface IncludedOutput {
+  status: number
+  etag: string | null
+  body: string
+}
+
+/**
+ * Read the output of `gh api --include`: a status line, header lines, a blank
+ * line, then the body. Without a blank line there is no body (a 304).
+ */
+function parseIncludedOutput(stdout: string): IncludedOutput {
+  const separator = /\r?\n\r?\n/.exec(stdout)
+  const head = separator === null ? stdout : stdout.slice(0, separator.index)
+  const body = separator === null ? '' : stdout.slice(separator.index + separator[0].length)
+  const lines = head.split(/\r?\n/)
+  const statusMatch = /^HTTP\/[\d.]+\s+(\d{3})/.exec(lines[0] ?? '')
+  const status = statusMatch?.[1] === undefined ? 200 : Number(statusMatch[1])
+  let etag: string | null = null
+  for (const line of lines.slice(1)) {
+    const colon = line.indexOf(':')
+    if (colon === -1) continue
+    if (line.slice(0, colon).trim().toLowerCase() === 'etag') {
+      etag = line.slice(colon + 1).trim()
+    }
+  }
+  return { status, etag, body }
+}
+
+/** A non-zero gh exit as the coded error the CLI prints. */
+function ghFailure(code: number, stderr: string, stdout: string): AtlasError {
+  const detail = stderr.trim() === '' ? stdout.trim() : stderr.trim()
+  const authLike = /HTTP (401|403|404)|Bad credentials|authentication|not logged|auth login/i.test(
+    detail,
+  )
+  if (authLike) {
+    return new AtlasError({
+      code: ATLAS_CODES.ghAuth,
+      message: 'gh is not logged in or has no access to the repository',
+      why: detail === '' ? `gh exited with code ${code}` : detail,
+      fix: 'Run gh auth login (or ask for access to the repository), then atlas sync again',
+    })
+  }
+  return new AtlasError({
+    code: ATLAS_CODES.syncFailed,
+    message: 'Reading the tickets from GitHub failed',
+    why: detail === '' ? `gh exited with code ${code}` : detail,
+    fix: 'Check the network and that gh works by hand, then atlas sync again',
+  })
+}
+
+/**
+ * The gh CLI over the process helper. Only reads go through it: the request
+ * builder is the single source of argv, and nothing here adds a flag.
+ */
+export function createGhClient(options: GhClientOptions = {}): GhClient {
+  return {
+    async request(request) {
+      let result: { code: number; stdout: string; stderr: string }
+      try {
+        result = await runCommand('gh', request.args, { env: options.env })
+      } catch (error) {
+        if (error instanceof ExecutableNotFoundError) {
+          throw new AtlasError({
+            code: ATLAS_CODES.ghMissing,
+            message: 'The GitHub CLI (gh) is not installed',
+            why: 'gh was not found on PATH (PATHEXT included)',
+            fix: 'Install it from https://cli.github.com, run gh auth login, then atlas sync again',
+          })
+        }
+        throw error
+      }
+      if (result.code !== 0) throw ghFailure(result.code, result.stderr, result.stdout)
+      if (!request.headers) return { status: 200, etag: null, body: result.stdout }
+      return parseIncludedOutput(result.stdout)
+    },
+  }
+}
 
 /** GitHub JSON to the stored record: issues and pull requests share the shape. */
 export function mapGithubIssue(raw: GithubIssue, fetchedAt: string): TicketRecord {

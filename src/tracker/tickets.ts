@@ -204,7 +204,10 @@ export class TrackerStore {
            closed_at = excluded.closed_at,
            merged_at = excluded.merged_at,
            item_ids = excluded.item_ids,
-           fetched_at = excluded.fetched_at`,
+           fetched_at = CASE
+             WHEN tickets.updated_at = excluded.updated_at THEN tickets.fetched_at
+             ELSE excluded.fetched_at
+           END`,
       )
       for (const record of parsed) {
         statement.run(
