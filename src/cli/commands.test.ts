@@ -40,6 +40,7 @@ interface BuildJson {
     path: string
     sha256: string
     commit: string
+    addedToCommit: string
     nodes: number
     edges: number
     proposedNodes: number
@@ -734,6 +735,7 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
         path: relative,
         sha256: IMPORT_SHA,
         commit: sourceHead,
+        addedToCommit: sourceHead,
         nodes: 3,
         edges: 2,
         proposedNodes: 2,
@@ -810,6 +812,67 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
         ],
       },
     ])
+  })
+
+  it('refuses an import whose artifact names a different commit', async () => {
+    const s = seam()
+    await init(s)
+    const sourceHead = head(s.source)
+    const targetHead = head(s.target)
+    writeFileSync(
+      join(s.root, 'named.json'),
+      JSON.stringify({
+        built_at_commit: targetHead,
+        nodes: [{ id: 'n1', label: 'n()', _callable: true, _origin: 'ast' }],
+        links: [],
+      }),
+    )
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=../named.json',
+      '--import-commit',
+      `agent-desk=${sourceHead}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_COMMIT_MISMATCH')
+    expect(payload.error.message).toContain('commit')
+    expect(payload.error.why).toContain(targetHead)
+    expect(payload.error.why).toContain(sourceHead)
+    expect(payload.error.fix).toContain('--import-commit')
+    expect(payload.error.preserved).toContain('nothing: there was no previous build')
+  })
+
+  it('names the commit the import was made at and the commit it was added to', async () => {
+    const s = seam()
+    await init(s)
+    const earlier = head(s.source)
+    const later = commit(s.source, 'src/app.py', 'def hello():\n    return "later"\n')
+    writeFileSync(
+      join(s.root, 'named.json'),
+      JSON.stringify({
+        built_at_commit: earlier,
+        nodes: [{ id: 'n1', label: 'n()', _callable: true, _origin: 'ast' }],
+        links: [],
+      }),
+    )
+    const args = [
+      '--import',
+      'agent-desk=../named.json',
+      '--import-commit',
+      `agent-desk=${earlier}`,
+    ]
+    const payload = await build(s, args)
+    expect(payload.imports?.[0]).toMatchObject({ commit: earlier, addedToCommit: later })
+
+    const text = await runInProcess(s, ['build', ...args])
+    expect(text.code, text.stderr).toBe(0)
+    expect(text.stdout).toContain(earlier.slice(0, 7))
+    expect(text.stdout).toContain(later.slice(0, 7))
   })
 
   it('counts imported rows separately, and a build without the import drops them', async () => {

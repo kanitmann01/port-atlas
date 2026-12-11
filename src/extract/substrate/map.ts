@@ -26,6 +26,8 @@ export interface RawGraph {
   edges: RawEdge[]
   /** The n-ary hyperedges the file held; they are not mapped to edges. */
   hyperedges: Array<{ id: string }>
+  /** The commit the tool says it built the graph at, when it says so. */
+  builtAtCommit: string | null
 }
 
 /** Validate the substrate tool's graph JSON and normalise edges and links. */
@@ -49,10 +51,15 @@ export function parseRawGraph(value: unknown, source: string): RawGraph {
         : undefined
     return { id: typeof id === 'string' && id !== '' ? id : `hyperedge-${index + 1}` }
   })
+  const builtAtCommit =
+    typeof parsed.data.built_at_commit === 'string' && parsed.data.built_at_commit !== ''
+      ? parsed.data.built_at_commit
+      : null
   return {
     nodes: parsed.data.nodes,
     edges: [...(parsed.data.edges ?? []), ...(parsed.data.links ?? [])],
     hyperedges,
+    builtAtCommit,
   }
 }
 

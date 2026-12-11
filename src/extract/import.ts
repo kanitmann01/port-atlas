@@ -40,6 +40,8 @@ export interface ImportRunSummary {
   sha256: string
   /** The commit the import was made at, resolved to a full id. */
   commit: string
+  /** The commit of the repository pin this import was added to. */
+  addedToCommit: string
   /** Rows that came only from this import and are in the build. */
   nodes: number
   edges: number
@@ -83,10 +85,18 @@ export interface ImportOutcome {
   metadata: BuildImport[]
 }
 
+/** The commit a repository was pinned at, by repository name. */
+export interface PinnedRepository {
+  name: string
+  commit: string
+}
+
 export interface ApplyImportsInput {
   requests: readonly ImportRequest[]
   workspace: Workspace
   adapter: SubstrateAdapter
+  /** The build's pins: the commit each import is added to. */
+  pins: readonly PinnedRepository[]
   env: NodeJS.ProcessEnv | undefined
   preserved: string
   baseNodes: readonly Node[]
@@ -318,6 +328,7 @@ function summarize(
   workspace: Workspace,
   file: ImportFile,
   commit: string,
+  addedToCommit: string,
   mapped: MappedGraph,
   nodeMerge: MergeResult<Node>,
   edgeMerge: MergeResult<Edge>,
@@ -328,6 +339,7 @@ function summarize(
     path: relativePath,
     sha256: file.sha256,
     commit,
+    addedToCommit,
     nodes: nodeMerge.importedIds.size,
     edges: edgeMerge.importedIds.size,
     proposedNodes: mapped.nodes.filter(
@@ -357,6 +369,34 @@ interface AppliedImport {
   metadata: BuildImport
 }
 
+/** Whether an artifact's commit and a resolved commit name the same revision. */
+function sameCommit(declared: string, resolved: string): boolean {
+  const a = declared.toLowerCase()
+  const b = resolved.toLowerCase()
+  return a.startsWith(b) || b.startsWith(a)
+}
+
+/**
+ * Refuse an import whose artifact names a commit other than the one the flag
+ * resolved: trusting the flag alone would record a provenance the file denies.
+ */
+function checkImportCommit(
+  request: ImportRequest,
+  file: ImportFile,
+  commit: string,
+  preserved: string,
+): void {
+  const declared = file.raw.builtAtCommit
+  if (declared === null || sameCommit(declared, commit)) return
+  throw new AtlasError({
+    code: ATLAS_CODES.importCommitMismatch,
+    message: `The import graph for ${request.repository} was built at another commit`,
+    why: `${file.path} names ${declared}, but --import-commit resolved ${request.commit} to ${commit}`,
+    fix: `Pass --import-commit ${request.repository}=${declared}, or rebuild the graph at the commit you name`,
+    preserved,
+  })
+}
+
 /** Read, map and merge one import into the records so far. */
 async function applyOneImport(
   input: ApplyImportsInput,
@@ -367,7 +407,8 @@ async function applyOneImport(
   const repository = input.workspace.config.repositories.find(
     (entry) => entry.name === request.repository,
   )
-  if (repository === undefined) {
+  const pin = input.pins.find((entry) => entry.name === request.repository)
+  if (repository === undefined || pin === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.configInvalid,
       message: `The import names ${request.repository}, which is not one of this workspace's repositories`,
@@ -383,6 +424,7 @@ async function applyOneImport(
     input.env,
     input.preserved,
   )
+  checkImportCommit(request, file, commit, input.preserved)
   const mapped = mapImport(input, request, file)
   const nodeMerge = mergeImported(nodes, mapped.nodes)
   const edgeMerge = mergeImported(edges, mapped.edges)
@@ -391,7 +433,16 @@ async function applyOneImport(
     edges: edgeMerge.records,
     importedNodeIds: nodeMerge.importedIds,
     importedEdgeIds: edgeMerge.importedIds,
-    summary: summarize(request, input.workspace, file, commit, mapped, nodeMerge, edgeMerge),
+    summary: summarize(
+      request,
+      input.workspace,
+      file,
+      commit,
+      pin.commit,
+      mapped,
+      nodeMerge,
+      edgeMerge,
+    ),
     metadata: {
       repository: request.repository,
       path: relativeToWorkspace(input.workspace.root, file.path),
