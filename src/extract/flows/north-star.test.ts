@@ -50,7 +50,7 @@ describe('parseNorthStar', () => {
     )
     const step = result.flows[0]?.steps[0]
     expect(step?.text).toBe('Open Settings first.')
-    expect(step?.mentions).toEqual([{ kind: 'screen', name: 'Settings' }])
+    expect(step?.mentions).toEqual([{ kind: 'screen', name: 'Settings', match: 'exact' }])
   })
 
   it('reads no flow from empty documents', () => {

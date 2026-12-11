@@ -51,7 +51,7 @@ describe('parseMvpWalk', () => {
     expect(first?.text).toBe(
       'Fresh desk (2 minutes). Launch on an empty data folder. The dashboard shows the Get started strip with three steps (AI, workbook, Connect Outlook), the sample offer, and nothing reading "connected". No console errors.',
     )
-    expect(first?.mentions).toEqual([{ kind: 'screen', name: 'Dashboard' }])
+    expect(first?.mentions).toEqual([{ kind: 'screen', name: 'Dashboard', match: 'case' }])
     const third = flow?.steps[2]
     expect(third?.mentions.map((mention) => mention.name)).toContain('Settings')
   })

@@ -46,15 +46,20 @@ export const evidencePointerSchema = z
 export type EvidencePointer = z.infer<typeof evidencePointerSchema>
 
 /**
- * A name a step mentions. `screen` and `action` are names the graph knows;
- * `unknown` is a name written like a UI name that matches no screen or action,
- * kept so the step's wording is not silently dropped.
+ * A name a step mentions. A `screen` or an `action` is a name the graph knows,
+ * with `match` telling an exact-case spelling (the fact to link) from one that
+ * differs only in case (a variant, material for a proposal). `unknown` is a
+ * name written like a UI name that matches no screen or action, kept so the
+ * step's wording is not silently dropped.
  */
-export const MENTION_KINDS = ['screen', 'action', 'unknown'] as const
-export const mentionSchema = z.object({
-  kind: z.enum(MENTION_KINDS),
-  name: z.string().min(1),
-})
+export const mentionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.enum(['screen', 'action']),
+    name: z.string().min(1),
+    match: z.enum(['exact', 'case']),
+  }),
+  z.object({ kind: z.literal('unknown'), name: z.string().min(1) }),
+])
 export type Mention = z.infer<typeof mentionSchema>
 
 /**

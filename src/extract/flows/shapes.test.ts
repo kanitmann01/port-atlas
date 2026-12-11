@@ -17,7 +17,7 @@ const step = {
   index: 1,
   text: 'Fresh desk',
   evidence: { ...pointer, startLine: 18, endLine: 18 },
-  mentions: [{ kind: 'screen' as const, name: 'Dashboard' }],
+  mentions: [{ kind: 'screen' as const, name: 'Dashboard', match: 'exact' as const }],
 }
 
 describe('evidencePointerSchema', () => {
@@ -37,15 +37,31 @@ describe('evidencePointerSchema', () => {
 })
 
 describe('mentionSchema', () => {
-  it('accepts a screen, an action and an unknown name', () => {
-    for (const kind of ['screen', 'action', 'unknown'] as const) {
-      expect(mentionSchema.parse({ kind, name: 'Retest' })).toEqual({ kind, name: 'Retest' })
-    }
+  it('accepts a linked screen, a linked action and an unknown name', () => {
+    expect(mentionSchema.parse({ kind: 'screen', name: 'Inbox', match: 'exact' })).toEqual({
+      kind: 'screen',
+      name: 'Inbox',
+      match: 'exact',
+    })
+    expect(mentionSchema.parse({ kind: 'action', name: 'Retest', match: 'case' })).toEqual({
+      kind: 'action',
+      name: 'Retest',
+      match: 'case',
+    })
+    expect(mentionSchema.parse({ kind: 'unknown', name: 'Retest' })).toEqual({
+      kind: 'unknown',
+      name: 'Retest',
+    })
   })
 
-  it('rejects an empty name and an unknown kind', () => {
-    expect(mentionSchema.safeParse({ kind: 'screen', name: '' }).success).toBe(false)
-    expect(mentionSchema.safeParse({ kind: 'panel', name: 'Retest' }).success).toBe(false)
+  it('rejects a known name without its match, and an unknown kind', () => {
+    expect(mentionSchema.safeParse({ kind: 'screen', name: 'Inbox' }).success).toBe(false)
+    expect(mentionSchema.safeParse({ kind: 'screen', name: '', match: 'exact' }).success).toBe(
+      false,
+    )
+    expect(mentionSchema.safeParse({ kind: 'panel', name: 'Retest', match: 'exact' }).success).toBe(
+      false,
+    )
   })
 })
 
