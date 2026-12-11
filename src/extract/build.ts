@@ -5,6 +5,7 @@ import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import {
+  CONFIG_FILE,
   DB_FILE,
   type RepositoryConfig,
   type RepositoryRole,
@@ -397,7 +398,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         code: ATLAS_CODES.configInvalid,
         message: 'The build record is not valid',
         why: error instanceof Error ? error.message : String(error),
-        fix: 'Name the repository folders agent-desk and nexuus-bot, then run atlas init again',
+        fix: `Check the repositories in ${CONFIG_FILE}, then run atlas init again`,
         preserved,
       })
     }

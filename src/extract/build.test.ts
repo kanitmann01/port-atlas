@@ -6,7 +6,8 @@ import {
   runInProcess,
   type Seam,
 } from '../cli/seam.test-utils.ts'
-import { loadWorkspace } from '../core/workspace/config.ts'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import type { Node } from '../shared/contracts.ts'
 import { SOURCE_REPOSITORY } from '../shared/repos.ts'
 import { buildGraph } from './build.ts'
@@ -187,5 +188,42 @@ describe('the build pipeline', () => {
         message: 'Could not read a thing',
       },
     ])
+  })
+})
+
+async function workspaceOf(s: Seam): Promise<Workspace> {
+  await initWorkspace({ root: s.workspace, source: s.source, target: s.target, owner: 'acme' })
+  return loadWorkspace(s.workspace)
+}
+
+async function catchAtlasError(promise: Promise<unknown>): Promise<AtlasError> {
+  try {
+    await promise
+  } catch (error) {
+    if (error instanceof AtlasError) return error
+    throw error
+  }
+  throw new Error('expected an AtlasError')
+}
+
+describe('buildGraph errors', () => {
+  it('points a refused build record at the workspace config, not at folder names', async () => {
+    const s = seam()
+    const workspace = await workspaceOf(s)
+    // The config schema makes this impossible on disk; tampering in memory
+    // reaches the defensive branch that validates the build record.
+    const tampered = {
+      ...workspace,
+      config: {
+        ...workspace.config,
+        repositories: workspace.config.repositories.map((repository) =>
+          repository.role === 'source' ? { ...repository, name: 'renamed' } : repository,
+        ),
+      } as unknown as Workspace['config'],
+    }
+    const error = await catchAtlasError(buildGraph({ workspace: tampered, env: s.env }))
+    expect(error.code).toBe(ATLAS_CODES.configInvalid)
+    expect(error.fix).toContain('atlas.config.json')
+    expect(error.fix).not.toContain('folders')
   })
 })
