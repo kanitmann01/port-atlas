@@ -495,7 +495,6 @@ export class GraphStore {
    * to the repository of its source node.
    */
   importedCountsByRepo(): Record<string, RepoImportCounts> {
-    const buildId = this.requireCurrentBuildId()
     const counts: Record<string, RepoImportCounts> = {}
     const entry = (repo: string): RepoImportCounts => {
       const existing = counts[repo]
@@ -504,22 +503,37 @@ export class GraphStore {
       counts[repo] = created
       return created
     }
-    const nodeRows = this.db
-      .prepare(
-        `SELECT repo, COUNT(*) AS n FROM nodes
-         WHERE build_id = ? AND imported = 1 GROUP BY repo`,
-      )
-      .all(buildId) as Array<{ repo: string; n: number }>
-    for (const row of nodeRows) entry(row.repo).importedNodes = row.n
-    const edgeRows = this.db
+    for (const row of this.countByRepo('nodes', true)) entry(row.repo).importedNodes = row.n
+    for (const row of this.countByRepo('edges', true)) entry(row.repo).importedEdges = row.n
+    return counts
+  }
+
+  /**
+   * Per-repository row counts of one table in the current build, optionally
+   * only the rows an import contributed. An edge is attributed to the
+   * repository of its source node, like countsByRepo.
+   */
+  private countByRepo(
+    table: 'nodes' | 'edges',
+    importedOnly: boolean,
+  ): Array<{ repo: string; n: number }> {
+    const buildId = this.requireCurrentBuildId()
+    if (table === 'nodes') {
+      const imported = importedOnly ? ' AND imported = 1' : ''
+      return this.db
+        .prepare(
+          `SELECT repo, COUNT(*) AS n FROM nodes WHERE build_id = ?${imported} GROUP BY repo`,
+        )
+        .all(buildId) as Array<{ repo: string; n: number }>
+    }
+    const imported = importedOnly ? ' AND e.imported = 1' : ''
+    return this.db
       .prepare(
         `SELECT n.repo AS repo, COUNT(*) AS n
          FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
-         WHERE e.build_id = ? AND e.imported = 1 GROUP BY n.repo`,
+         WHERE e.build_id = ?${imported} GROUP BY n.repo`,
       )
       .all(buildId) as Array<{ repo: string; n: number }>
-    for (const row of edgeRows) entry(row.repo).importedEdges = row.n
-    return counts
   }
 
   private requireCurrentBuildId(): string {
