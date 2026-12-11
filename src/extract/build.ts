@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { ExecutableNotFoundError } from '../core/exec/exec.ts'
+import { DanglingEdgesError } from '../core/graph/errors.ts'
 import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import {
@@ -9,13 +11,16 @@ import {
   DB_FILE,
   type RepositoryConfig,
   type RepositoryRole,
+  relativeToWorkspace,
+  repositoryByName,
   repositoryByRole,
   repositoryPath,
   type Workspace,
 } from '../core/workspace/config.ts'
-import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
+import type { BuildImport, BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
 import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
+import type { Provenance } from '../shared/vocab.ts'
 import { decisionsExtractor } from './decisions/index.ts'
 import type {
   Extractor,
@@ -47,12 +52,24 @@ export const REGISTERED_EXTRACTORS: readonly Extractor[] = [
   decisionsExtractor,
 ]
 
+/** One graph file to import beside the pinned extraction of a repository. */
+export interface ImportRequest {
+  /** The configured repository the graph belongs to. */
+  repository: string
+  /** The graph file, resolved against the workspace root when relative. */
+  path: string
+  /** The commit the import was made at; it must exist in the repository. */
+  commit: string
+}
+
 export interface BuildOptions {
   workspace: Workspace
   /** Pin the source repository at this commit instead of HEAD. */
   sourceCommit?: string | undefined
   /** Pin the target repository at this commit instead of HEAD. */
   targetCommit?: string | undefined
+  /** Existing graph files to merge beside the code-only extraction. */
+  imports?: readonly ImportRequest[] | undefined
   /** Extractors to run after the substrate; defaults to the registered list. */
   extractors?: readonly Extractor[] | undefined
   env?: NodeJS.ProcessEnv | undefined
@@ -99,6 +116,24 @@ interface ExtractorEdge {
   edge: Edge
 }
 
+/** One import as the build reports it. */
+export interface ImportRunSummary {
+  repository: string
+  /** The graph file as the build record names it. */
+  path: string
+  sha256: string
+  /** The commit the import was made at, resolved to a full id. */
+  commit: string
+  /** Rows that came only from this import and are in the build. */
+  nodes: number
+  edges: number
+  /** Of those, how many are model-produced proposals. */
+  proposedNodes: number
+  proposedEdges: number
+  /** n-ary records skipped: they have no binary edge form. */
+  hyperedges: number
+}
+
 export interface BuildSummary {
   buildId: string
   metadata: BuildMetadata
@@ -109,6 +144,8 @@ export interface BuildSummary {
   /** Builds of the same pins that this build replaced. */
   replacedBuilds: number
   extractors: ExtractorRunSummary[]
+  /** One entry per imported graph file; empty without --import. */
+  imports: ImportRunSummary[]
   /** Issues from extractors; they never fail the build. */
   warnings: ExtractorWarning[]
   durationMs: number
@@ -226,6 +263,118 @@ function extractionDirOf(workspace: Workspace, repositoryName: string): string {
   return join(graphDirOf(workspace), repositoryName)
 }
 
+interface ImportFile {
+  request: ImportRequest
+  path: string
+  sha256: string
+  commit: string
+  raw: ReturnType<typeof parseRawGraph>
+}
+
+/** Read and validate one import file, and resolve the commit it was made at. */
+async function readImport(
+  request: ImportRequest,
+  pin: Pin,
+  workspace: Workspace,
+  env: NodeJS.ProcessEnv | undefined,
+  preserved: string,
+): Promise<ImportFile> {
+  const importPath = resolve(workspace.root, request.path)
+  let content: Buffer
+  try {
+    content = readFileSync(importPath)
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.importInvalid,
+      message: `The import graph for ${request.repository} cannot be read`,
+      why: `${importPath}: ${error instanceof Error ? error.message : String(error)}`,
+      fix: 'Check the --import path, then run atlas build again',
+      preserved,
+    })
+  }
+  const sha256 = createHash('sha256').update(content).digest('hex')
+  let json: unknown
+  try {
+    json = JSON.parse(content.toString('utf8'))
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.importInvalid,
+      message: `The import graph for ${request.repository} is not valid JSON`,
+      why: `${importPath}: ${error instanceof Error ? error.message : String(error)}`,
+      fix: 'Point --import at the graph.json the substrate tool wrote',
+      preserved,
+    })
+  }
+  let raw: ImportFile['raw']
+  try {
+    raw = parseRawGraph(json, importPath)
+  } catch (error) {
+    if (error instanceof AtlasError) {
+      throw new AtlasError({
+        code: ATLAS_CODES.importInvalid,
+        message: `The import graph for ${request.repository} is not readable`,
+        why: `${importPath}: ${error.why ?? error.message}`,
+        fix: 'Point --import at the graph.json the substrate tool wrote',
+        preserved,
+      })
+    }
+    throw error
+  }
+  let commit: string
+  try {
+    commit = await resolveCommit(pin.path, request.commit, { env })
+  } catch (error) {
+    if (error instanceof GitError) {
+      throw new AtlasError({
+        code: ATLAS_CODES.commitUnknown,
+        message: `Unknown import commit "${request.commit}" in ${request.repository}`,
+        why: error.stderr !== '' ? error.stderr : error.message,
+        fix: `Pass a commit that exists in ${request.repository}, or drop --import-commit`,
+        preserved,
+      })
+    }
+    throw error
+  }
+  return { request, path: importPath, sha256, commit, raw }
+}
+
+interface MergeResult<T> {
+  records: T[]
+  /** Ids of the records that came only from the import. */
+  importedIds: Set<string>
+}
+
+/**
+ * Merge imported records into the build's: one record per id, a parsed fact
+ * wins over a proposal, and an existing record wins a tie. A record that both
+ * sides produce keeps its code-only row.
+ */
+function mergeImported<T extends { id: string; provenance: Provenance }>(
+  base: readonly T[],
+  incoming: readonly T[],
+): MergeResult<T> {
+  interface Entry {
+    record: T
+    imported: boolean
+  }
+  const byId = new Map<string, Entry>()
+  for (const record of base) byId.set(record.id, { record, imported: false })
+  for (const record of incoming) {
+    const existing = byId.get(record.id)
+    const replace =
+      existing === undefined ||
+      (existing.record.provenance !== 'parsed' && record.provenance === 'parsed')
+    if (replace) byId.set(record.id, { record, imported: true })
+  }
+  const records: T[] = []
+  const importedIds = new Set<string>()
+  for (const [id, entry] of byId) {
+    records.push(entry.record)
+    if (entry.imported) importedIds.add(id)
+  }
+  return { records, importedIds }
+}
+
 /**
  * Open the workspace database, creating the cache folder first: a deleted
  * cache means a rebuild, not a crash. Any failure is a coded error with a fix.
@@ -251,6 +400,7 @@ export function openWorkspaceStore(workspace: Workspace, preserved?: string): Gr
  * git archive, extract the exports with the substrate adapter, merge, map into
  * the shared contracts and load the result through the graph store. Only a
  * complete build becomes current; a failure leaves the previous one in place.
+ * Optional import graph files are merged in beside the code-only extraction.
  */
 export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   const started = Date.now()
@@ -259,12 +409,22 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   const target = repositoryByRole(workspace.config, 'target')
   const adapter = createSubstrateAdapter(workspace.config.adapters.substrate, { env: options.env })
   let store: GraphStore | undefined
+  const importRequests = options.imports ?? []
 
   try {
     store = openWorkspaceStore(workspace)
     const preserved = preservedBuildText(store.currentBuild())
     const report = (phase: string, done: number): void => {
       options.onProgress?.({ phase, done, total: BUILD_PROGRESS_TOTAL })
+    }
+    if (importRequests.length > 0 && adapter.name !== 'graphify') {
+      throw new AtlasError({
+        code: ATLAS_CODES.importUnsupported,
+        message: `The ${adapter.name} substrate has no documented richer graph output to import`,
+        why: "An import is the substrate tool's own richer pass, and graphify-ts documents only its code-only generate output",
+        fix: 'Set adapters.substrate to graphify in atlas.config.json, or build without --import',
+        preserved,
+      })
     }
     const pins: Pin[] = []
     report('Pinning repositories', 0)
@@ -447,6 +607,81 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
+    // The import adds to the code-only extraction; a parsed fact that both
+    // sides produce stays one code-only record.
+    let mergedNodes: Node[] = [...mapped.nodes, ...extractorNodes]
+    let mergedEdges: Edge[] = [...mapped.edges, ...keptEdges]
+    const importedNodeIds = new Set<string>()
+    const importedEdgeIds = new Set<string>()
+    const importSummaries: ImportRunSummary[] = []
+    const importMetadata: BuildImport[] = []
+    for (const request of importRequests) {
+      const pin = pins.find((candidate) => candidate.repository.name === request.repository)
+      if (
+        pin === undefined ||
+        repositoryByName(workspace.config, request.repository) === undefined
+      ) {
+        throw new AtlasError({
+          code: ATLAS_CODES.configInvalid,
+          message: `The import names ${request.repository}, which is not in this workspace`,
+          why: `Configured repositories: ${workspace.config.repositories.map((repository) => repository.name).join(', ')}`,
+          fix: 'Run atlas init with both repositories, or fix the --import flag',
+          preserved,
+        })
+      }
+      const file = await readImport(request, pin, workspace, options.env, preserved)
+      const mappedImport = mapRawGraph(file.raw, {
+        repos: workspace.config.repositories.map((repository) => repository.name),
+        extractor: `${adapter.extractor}-import`,
+        importRepo: request.repository,
+      })
+      if (mappedImport.dropped.length > 0) {
+        const first = mappedImport.dropped[0]
+        const edge =
+          first === undefined
+            ? 'an edge'
+            : `${first.source} -> ${first.target}${first.relation === null ? '' : ` (${first.relation})`}`
+        const missing = first === undefined ? [] : first.missing
+        throw new AtlasError({
+          code: ATLAS_CODES.importDangling,
+          message: `The imported edge ${edge} points at a missing node`,
+          why:
+            `${missing.join(', ')} is not a node of ${file.path}` +
+            (mappedImport.droppedEdges > 1
+              ? ` (and ${mappedImport.droppedEdges - 1} more dangling edges)`
+              : ''),
+          fix: 'Rebuild the import graph, or point --import at a complete graph.json',
+          preserved,
+        })
+      }
+      const nodes = mergeImported(mergedNodes, mappedImport.nodes)
+      mergedNodes = nodes.records
+      const edges = mergeImported(mergedEdges, mappedImport.edges)
+      mergedEdges = edges.records
+      for (const id of nodes.importedIds) importedNodeIds.add(id)
+      for (const id of edges.importedIds) importedEdgeIds.add(id)
+      const keptNodes = mappedImport.nodes.filter((node) => nodes.importedIds.has(node.id))
+      const keptImportEdges = mappedImport.edges.filter((edge) => edges.importedIds.has(edge.id))
+      const relativePath = relativeToWorkspace(workspace.root, file.path)
+      importSummaries.push({
+        repository: request.repository,
+        path: relativePath,
+        sha256: file.sha256,
+        commit: file.commit,
+        nodes: keptNodes.length,
+        edges: keptImportEdges.length,
+        proposedNodes: keptNodes.filter((node) => node.provenance === 'proposed').length,
+        proposedEdges: keptImportEdges.filter((edge) => edge.provenance === 'proposed').length,
+        hyperedges: file.raw.hyperedges,
+      })
+      importMetadata.push({
+        repository: request.repository,
+        path: relativePath,
+        sha256: file.sha256,
+        commit: file.commit,
+      })
+    }
+
     let metadata: BuildMetadata
     try {
       metadata = buildMetadataSchema.parse({
@@ -459,6 +694,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
             { commit: pin.commit, exportedAt: new Date().toISOString(), outcome: 'built' },
           ]),
         ),
+        ...(importMetadata.length === 0 ? {} : { imports: importMetadata }),
       })
     } catch (error) {
       throw new AtlasError({
@@ -483,17 +719,29 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     }
     try {
       report('Loading the graph', BUILD_PROGRESS_TOTAL - 1)
-      // Substrate and extractor output load together, through the same
-      // contract and endpoint integrity checks.
-      store.writeGraph(
-        build.id,
-        [...mapped.nodes, ...extractorNodes],
-        [...mapped.edges, ...keptEdges],
-      )
+      // Substrate, extractor and import output load together, through the
+      // same contract and endpoint integrity checks.
+      store.writeGraph(build.id, mergedNodes, mergedEdges, {
+        importedNodeIds,
+        importedEdgeIds,
+      })
       store.setCurrentBuild(build.id)
       report('Loading the graph', BUILD_PROGRESS_TOTAL)
     } catch (error) {
       store.deleteBuild(build.id)
+      if (importRequests.length > 0 && error instanceof DanglingEdgesError) {
+        const first = error.dangling[0]
+        throw new AtlasError({
+          code: ATLAS_CODES.importDangling,
+          message:
+            first === undefined
+              ? 'An imported edge points at a missing node'
+              : `The imported edge ${first.edgeId} points at a missing node`,
+          why: first === undefined ? error.message : `Missing: ${first.missing.join(', ')}`,
+          fix: 'Rebuild the import graph, or point --import at a complete graph.json',
+          preserved,
+        })
+      }
       throw new AtlasError({
         code: ATLAS_CODES.loadFailed,
         message: 'Loading the graph into the database failed',
@@ -525,6 +773,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       byRepo: store.countsByRepo(),
       replacedBuilds,
       extractors: extractorRuns,
+      imports: importSummaries,
       warnings,
       durationMs: Date.now() - started,
     }

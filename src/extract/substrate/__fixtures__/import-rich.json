@@ -1,0 +1,385 @@
+{
+  "directed": false,
+  "multigraph": false,
+  "graph": {
+    "schema_version": 1,
+    "graphify_version": "0.9.124"
+  },
+  "nodes": [
+    {
+      "id": "frontend_src_components_modalsheet_modalsheetprops",
+      "label": "ModalSheetProps",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "_ts_property_shape": {
+        "face": [
+          true,
+          [
+            "ReactNode",
+            true
+          ]
+        ],
+        "children": [
+          false,
+          [
+            "ReactNode",
+            true
+          ]
+        ]
+      },
+      "community": 15,
+      "community_name": "Face & Plugin UI Tests",
+      "file_type": "code",
+      "metadata": {
+        "type_path": "ModalSheetProps"
+      },
+      "norm_label": "modalsheetprops",
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L7"
+    },
+    {
+      "id": "frontend_src_components_modalsheet_modalsheet",
+      "label": "ModalSheet()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 15,
+      "community_name": "Face & Plugin UI Tests",
+      "file_type": "code",
+      "norm_label": "modalsheet()",
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L25"
+    },
+    {
+      "id": "frontend_src_components_modalsheet_modalsheet_onkey",
+      "label": "onKey()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 15,
+      "community_name": "Face & Plugin UI Tests",
+      "file_type": "code",
+      "metadata": {
+        "unresolved_calls": [
+          {
+            "callee": "preventDefault",
+            "receiver_type": "KeyboardEvent",
+            "lang": "typescript",
+            "line": "L43",
+            "file": "frontend/src/components/ModalSheet.tsx"
+          }
+        ]
+      },
+      "norm_label": "onkey()",
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L41"
+    },
+    {
+      "id": "src_nexuusbot_marketplace_api_rationale_1",
+      "label": "The marketplace JSON API. Handlers run on the live DashboardHandler after…",
+      "_origin": "ast",
+      "community": 0,
+      "community_name": "Marketplace API & Signing",
+      "file_type": "rationale",
+      "norm_label": "the marketplace json api. handlers run on the live dashboardhandler after...",
+      "source_file": "src/nexuusbot/marketplace/api.py",
+      "source_location": "L1"
+    },
+    {
+      "id": "ref_testing_library_react",
+      "label": "@testing-library/react",
+      "_origin": "ast",
+      "community": 11,
+      "community_name": "Marketplace Frontend Tests",
+      "file_type": "concept",
+      "norm_label": "@testing-library/react",
+      "source_file": "frontend/package.json",
+      "source_location": "L25"
+    },
+    {
+      "id": "frontend_src_components_modalsheet",
+      "label": "ModalSheet.tsx",
+      "_origin": "ast",
+      "community": 15,
+      "community_name": "Face & Plugin UI Tests",
+      "file_type": "code",
+      "norm_label": "modalsheet.tsx",
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L1"
+    },
+    {
+      "id": "design_coforge_theme",
+      "label": "Coforge theme (dark)",
+      "author": null,
+      "captured_at": null,
+      "community": 102,
+      "community_name": "Nexuus Bot design language v3",
+      "contributor": null,
+      "file_type": "concept",
+      "norm_label": "coforge theme (dark)",
+      "source_file": "DESIGN.md",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "design",
+      "label": "Nexuus Bot design language v3",
+      "author": null,
+      "captured_at": null,
+      "community": 102,
+      "community_name": "Nexuus Bot design language v3",
+      "contributor": null,
+      "file_type": "document",
+      "norm_label": "nexuus bot design language v3",
+      "source_file": "DESIGN.md",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_dashboard_decisions_card",
+      "label": "Decisions Card",
+      "author": null,
+      "captured_at": null,
+      "community": 128,
+      "community_name": "Agent Desk Dashboard UI",
+      "contributor": null,
+      "file_type": "concept",
+      "norm_label": "decisions card",
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_dashboard_digest_card",
+      "label": "Digest Card (5 Items)",
+      "author": null,
+      "captured_at": null,
+      "community": 128,
+      "community_name": "Agent Desk Dashboard UI",
+      "contributor": null,
+      "file_type": "concept",
+      "norm_label": "digest card (5 items)",
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_dashboard_pipeline_card",
+      "label": "Pipeline Card",
+      "author": null,
+      "captured_at": null,
+      "community": 128,
+      "community_name": "Agent Desk Dashboard UI",
+      "contributor": null,
+      "file_type": "concept",
+      "norm_label": "pipeline card",
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_dashboard_ui",
+      "label": "Agent Desk Dashboard UI",
+      "author": null,
+      "captured_at": null,
+      "community": 128,
+      "community_name": "Agent Desk Dashboard UI",
+      "contributor": null,
+      "file_type": "image",
+      "norm_label": "agent desk dashboard ui",
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_marketplace_plugin_risk_metadata",
+      "label": "Plugin Publisher Verification and Risk Metadata",
+      "author": null,
+      "captured_at": null,
+      "community": 170,
+      "community_name": "Find Plugins Page",
+      "contributor": null,
+      "file_type": "concept",
+      "norm_label": "plugin publisher verification and risk metadata",
+      "rationale": "Source (Any source) and Risk (Any risk) filters plus publisher/verification display give users a graded trust signal instead of a binary install/no-install decision.",
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_marketplace_bundled_default_trust_exemption",
+      "label": "Bundled Default Trust Metadata Exemption",
+      "author": null,
+      "captured_at": null,
+      "community": 170,
+      "community_name": "Find Plugins Page",
+      "contributor": null,
+      "file_type": "rationale",
+      "norm_label": "bundled default trust metadata exemption",
+      "rationale": "Publisher, verification and risk are shown only when a plugin is not a bundled default: trusted first-party plugins omit the trust chrome to reduce noise, and the metadata becomes salient only for third-party plugins.",
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "docs_readme_marketplace_declared_permissions",
+      "label": "Declared Permissions Principle",
+      "author": null,
+      "captured_at": null,
+      "community": 170,
+      "community_name": "Find Plugins Page",
+      "contributor": null,
+      "file_type": "rationale",
+      "norm_label": "declared permissions principle",
+      "rationale": "Tagline: install work plugins that read only what they declare. Least-privilege transparency is the trust guarantee offered to the user: a plugin's data access is bounded by its own manifest declaration.",
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "source_url": null
+    },
+    {
+      "id": "collections",
+      "label": "collections",
+      "community": 1,
+      "community_name": "Stdlib Import Hub",
+      "external": true,
+      "file_type": "concept",
+      "norm_label": "collections",
+      "source_file": "",
+      "type": "external"
+    }
+  ],
+  "links": [
+    {
+      "source": "frontend_src_components_modalsheet",
+      "target": "frontend_src_components_modalsheet_modalsheet",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L25",
+      "weight": 1
+    },
+    {
+      "source": "frontend_src_components_modalsheet",
+      "target": "frontend_src_components_modalsheet_modalsheetprops",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L7",
+      "weight": 1
+    },
+    {
+      "source": "frontend_src_components_modalsheet_modalsheet",
+      "target": "frontend_src_components_modalsheet_modalsheet_onkey",
+      "relation": "indirect_call",
+      "_origin": "ast",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "context": "argument",
+      "source_file": "frontend/src/components/ModalSheet.tsx",
+      "source_location": "L71",
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_marketplace_bundled_default_trust_exemption",
+      "target": "docs_readme_marketplace_plugin_risk_metadata",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "design",
+      "target": "design_coforge_theme",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "DESIGN.md",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_dashboard_ui",
+      "target": "docs_readme_dashboard_decisions_card",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_dashboard_ui",
+      "target": "docs_readme_dashboard_digest_card",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_dashboard_ui",
+      "target": "docs_readme_dashboard_pipeline_card",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/readme/dashboard.png",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_marketplace_bundled_default_trust_exemption",
+      "target": "docs_readme_marketplace_declared_permissions",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.75,
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "weight": 1
+    },
+    {
+      "source": "docs_readme_marketplace_declared_permissions",
+      "target": "docs_readme_marketplace_plugin_risk_metadata",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "docs/readme/marketplace.png",
+      "source_location": null,
+      "weight": 1
+    }
+  ],
+  "hyperedges": [
+    {
+      "id": "docs_readme_dashboard_morning_briefing_cards",
+      "label": "Morning Briefing Card Set",
+      "nodes": [
+        "docs_readme_dashboard_pipeline_card",
+        "docs_readme_dashboard_decisions_card",
+        "docs_readme_dashboard_digest_card"
+      ],
+      "relation": "form",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1,
+      "source_file": "docs/readme/dashboard.png"
+    },
+    {
+      "id": "plugin_trust_model",
+      "label": "Plugin Trust Model",
+      "nodes": [
+        "docs_readme_marketplace_declared_permissions",
+        "docs_readme_marketplace_plugin_risk_metadata",
+        "docs_readme_marketplace_bundled_default_trust_exemption"
+      ],
+      "relation": "form",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "docs/readme/marketplace.png"
+    }
+  ],
+  "built_at_commit": "9ac561b8c099c6d446dc04a40004b7e5fb50908b"
+}

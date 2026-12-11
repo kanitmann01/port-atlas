@@ -9,6 +9,8 @@ export class UsageError extends Error {
 export interface ParsedArgs {
   command: string | null
   flags: Map<string, string | true>
+  /** Every value of each repeatable flag, in command-line order. */
+  repeated: Map<string, string[]>
   positionals: string[]
   json: boolean
   help: boolean
@@ -17,17 +19,30 @@ export interface ParsedArgs {
 export interface ParseOptions {
   /** Flags that take a value; every other long flag is a switch. */
   valueFlags?: readonly string[]
+  /** Value flags that may appear more than once; all their values are kept. */
+  repeatableFlags?: readonly string[]
 }
 
 /**
  * Parse the command line: the first bare word is the command, `--name value`
  * and `--name=value` set flags, `--name` alone is a switch, `-h` is help.
+ * A repeatable flag keeps every value in `repeated`; `flags` holds its last.
  */
 export function parseArgs(argv: readonly string[], options: ParseOptions = {}): ParsedArgs {
   const valueFlags = new Set(options.valueFlags ?? [])
+  const repeatable = new Set(options.repeatableFlags ?? [])
   const flags = new Map<string, string | true>()
+  const repeated = new Map<string, string[]>()
   const positionals: string[] = []
   let command: string | null = null
+
+  const setValue = (name: string, value: string): void => {
+    flags.set(name, value)
+    if (!repeatable.has(name)) return
+    const values = repeated.get(name)
+    if (values === undefined) repeated.set(name, [value])
+    else values.push(value)
+  }
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -38,16 +53,19 @@ export function parseArgs(argv: readonly string[], options: ParseOptions = {}): 
       const equals = arg.indexOf('=')
       const name = equals === -1 ? arg.slice(2) : arg.slice(2, equals)
       if (name === '') throw new UsageError(`Empty flag: ${arg}`)
-      if (flags.has(name)) throw new UsageError(`Flag --${name} given twice`)
+      // A repeatable flag is the one legitimate exception to "given twice".
+      if (flags.has(name) && !repeatable.has(name)) {
+        throw new UsageError(`Flag --${name} given twice`)
+      }
       if (equals !== -1) {
         if (!valueFlags.has(name)) throw new UsageError(`Flag --${name} does not take a value`)
-        flags.set(name, arg.slice(equals + 1))
+        setValue(name, arg.slice(equals + 1))
       } else if (valueFlags.has(name)) {
         const value = argv[index + 1]
         if (value === undefined || value.startsWith('--')) {
           throw new UsageError(`Flag --${name} needs a value`)
         }
-        flags.set(name, value)
+        setValue(name, value)
         index += 1
       } else {
         flags.set(name, true)
@@ -64,6 +82,7 @@ export function parseArgs(argv: readonly string[], options: ParseOptions = {}): 
   return {
     command,
     flags,
+    repeated,
     positionals,
     json: flags.get('json') === true,
     help: flags.get('help') === true,
