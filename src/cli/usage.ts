@@ -46,6 +46,10 @@ run options:
   --yes                 Start without asking
   --dry-run             Print the preflight (slices, cached, estimate) and stop
 
+An --import path is resolved against the workspace root, and its commit must
+exist in that repository. Each import is merged beside the pinned extraction,
+never instead of it.
+
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
 The source repository is always named agent-desk and the target nexuus-bot,
