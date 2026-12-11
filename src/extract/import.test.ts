@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Provenance } from '../shared/vocab.ts'
-import { mergeImported } from './build.ts'
+import { mergeImported } from './import.ts'
 
 function record(provenance: Provenance, id = 'x'): { id: string; provenance: Provenance } {
   return { id, provenance }
