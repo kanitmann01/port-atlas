@@ -100,7 +100,9 @@ export async function originRepository(
   let url: string
   try {
     url = await git(['remote', 'get-url', 'origin'], repoPath, options)
-  } catch {
+  } catch (error) {
+    // A missing git is an environment problem, not "no remote".
+    if (error instanceof ExecutableNotFoundError) throw error
     return null
   }
   return parseGitHubRemote(url)

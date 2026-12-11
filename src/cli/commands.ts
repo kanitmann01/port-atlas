@@ -1,4 +1,5 @@
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import {
   CACHE_DIR,
   CONFIG_FILE,
@@ -96,7 +97,21 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     owner: stringFlag(parsed, 'owner'),
     substrate,
     runner: stringFlag(parsed, 'runner'),
-    readOrigin: (repositoryPath) => originRepository(repositoryPath, { env: io.env }),
+    readOrigin: async (repositoryPath) => {
+      try {
+        return await originRepository(repositoryPath, { env: io.env })
+      } catch (error) {
+        if (error instanceof ExecutableNotFoundError) {
+          throw new AtlasError({
+            code: ATLAS_CODES.gitMissing,
+            message: 'git is not installed or not on PATH',
+            why: "init reads each repository's origin remote with git",
+            fix: 'Install git from https://git-scm.com and make sure it is on PATH',
+          })
+        }
+        throw error
+      }
+    },
   })
   if (parsed.json) {
     io.stdout(

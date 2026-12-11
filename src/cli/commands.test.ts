@@ -241,6 +241,15 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(payload.repositories[0]?.name).toBe('agent-desk')
   })
 
+  it('reports missing git from the origin lookup, not a missing remote', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['init', '--json'], { ...s.env, PATH: s.stubDir })
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
+    expect(payload.error.code).toBe('ATLAS_GIT_MISSING')
+    expect(payload.error.fix).toContain('Install git')
+  })
+
   it('asks for --owner when a repository has no GitHub remote', async () => {
     const s = seam()
     const result = await runInProcess(s, ['init', '--json'])
