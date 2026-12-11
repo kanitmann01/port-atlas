@@ -164,7 +164,7 @@ describe('the console shell', () => {
   it('opens the palette from its trigger and from Ctrl K, listing the nine destinations only', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
-    fireEvent.click(screen.getByRole('button', { name: /Go to/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Open palette/ }))
     let dialog = screen.getByRole('dialog', { name: 'Go to a destination' })
     expect(within(dialog).getAllByRole('option')).toHaveLength(9)
     fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'runs' } })

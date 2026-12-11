@@ -49,7 +49,7 @@ export function TopBar({
       <span className="whitespace-nowrap text-body-sm text-muted">{syncLabel}</span>
       <Button variant="quiet" onClick={onOpenPalette} aria-haspopup="dialog">
         <Icon name="search" />
-        Go to
+        Open palette
         <Kbd>Ctrl K</Kbd>
       </Button>
     </header>
