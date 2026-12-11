@@ -704,17 +704,23 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
   it('refuses an import for a repository that is not configured, before building', async () => {
     const s = seam()
     await init(s)
-    const result = await runInProcess(s, [
-      'build',
-      '--import',
-      'other=graph.json',
-      '--import-commit',
-      'other=deadbeef',
-    ])
+    const args = ['--import', 'other=graph.json', '--import-commit', 'other=deadbeef']
+    const result = await runInProcess(s, ['build', ...args])
     expect(result.code).toBe(2)
     expect(result.stderr).toContain('ATLAS_USAGE')
     expect(result.stderr).toContain('other')
     expect(result.stderr).toContain('not configured')
+
+    const json = await runInProcess(s, ['build', '--json', ...args])
+    expect(json.code).toBe(2)
+    const payload = JSON.parse(json.stderr) as {
+      error: { code: string; message: string; why: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_USAGE')
+    expect(payload.error.message).toContain('not configured')
+    expect(payload.error.why).toContain('agent-desk')
+    expect(payload.error.fix).toContain('--import')
+    expect(payload.error.preserved).toContain('nothing was built')
   })
 
   it('imports a graph per repository and records the file, digest and commit', async () => {
