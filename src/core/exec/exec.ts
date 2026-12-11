@@ -92,20 +92,52 @@ export interface RunResult {
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
 /**
- * Quote one argument for cmd.exe. Windows `.cmd` and `.bat` stubs can only run
- * through the command interpreter; plain executables are spawned directly.
- */
-/**
  * Quote one argument for a cmd.exe command line, following qntm.org/cmd:
  * backslashes before a quote and at the end of the value are doubled for the
  * target's own parser, then the value is quoted. Inside the quotes cmd.exe
- * treats &, ^, |, <, > and parentheses literally. `%NAME%` is expanded even
- * inside quotes and cannot be escaped on a command line; that is a cmd.exe
- * limit no quoting can avoid.
+ * treats &, ^, |, <, > and parentheses literally. Values cmd.exe would
+ * reinterpret are refused before this runs (see cmdSafetyError).
  */
 function quoteForCmd(value: string): string {
   const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
   return `"${escaped}"`
+}
+
+/**
+ * The first character cmd.exe would reinterpret in an argument of a .cmd or
+ * .bat tool, or null. It expands %NAME% even inside quotes, ends its quoting at
+ * a double quote, and treats CR, LF and NUL specially, so such a value could
+ * turn into another command or point somewhere else.
+ */
+export function unsafeCmdCharacter(value: string): string | null {
+  return value.match(/["%\r\n\0]/)?.[0] ?? null
+}
+
+const CMD_CHARACTER_NAMES: Record<string, string> = {
+  '"': 'a double quote',
+  '%': 'a percent sign',
+  '\r': 'a carriage return',
+  '\n': 'a line feed',
+  '\0': 'a null byte',
+}
+
+/** The refusal for a value cmd.exe would reinterpret, or null when it is safe. */
+function cmdSafetyError(tool: string, values: readonly string[]): AtlasError | null {
+  for (const value of values) {
+    const character = unsafeCmdCharacter(value)
+    if (character === null) continue
+    const label = CMD_CHARACTER_NAMES[character] ?? `the character ${JSON.stringify(character)}`
+    return new AtlasError({
+      code: ATLAS_CODES.toolArgument,
+      message: `The tool ${tool} could not be run`,
+      why:
+        `The value "${value}" contains ${label}. .cmd tools run through cmd.exe, ` +
+        'which expands %NAME% even inside quotes and ends its quoting at a double quote',
+      fix: 'Rename the folder or file, or put a real executable on PATH',
+      preserved: 'nothing was written',
+    })
+  }
+  return null
 }
 
 /**
@@ -125,11 +157,16 @@ export function runCommand(
   if (executable === null) return Promise.reject(new ExecutableNotFoundError(name))
 
   const isCmdShim = platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
+  if (isCmdShim) {
+    const unsafe = cmdSafetyError(name, [executable, ...args])
+    if (unsafe !== null) return Promise.reject(unsafe)
+  }
   const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
   // /s /c strips the first and last quote of the line, so the whole line is
   // wrapped once more around the individually quoted executable and arguments.
+  // /v:off keeps delayed expansion (!) off whatever the registry says.
   const commandArgs = isCmdShim
-    ? ['/d', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
+    ? ['/d', '/v:off', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
     : [...args]
 
   return new Promise((resolve, reject) => {

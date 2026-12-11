@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -11,7 +12,12 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { ExecutableNotFoundError, resolveExecutable, runCommand } from './exec.ts'
+import {
+  ExecutableNotFoundError,
+  resolveExecutable,
+  runCommand,
+  unsafeCmdCharacter,
+} from './exec.ts'
 
 let dir: string
 /** A grandchild left behind by a failing tree-kill test, killed in afterEach. */
@@ -31,6 +37,19 @@ afterEach(() => {
     leftoverPid = undefined
   }
   rmSync(dir, { recursive: true, force: true })
+})
+
+describe('unsafeCmdCharacter', () => {
+  it.each(['"', '%', '\r', '\n', '\0'])('refuses the character %j', (character) => {
+    expect(unsafeCmdCharacter(`a${character}b`)).toBe(character)
+  })
+
+  it.each(['plain', 'with space', 'C:\\x\\y', 'a&b', 'a^b', 'a|b', 'a<b', 'a>b', 'p(q)', 'wow!'])(
+    'accepts %j',
+    (value) => {
+      expect(unsafeCmdCharacter(value)).toBeNull()
+    },
+  )
 })
 
 describe('resolveExecutable', () => {
@@ -139,7 +158,7 @@ describe('runCommand', () => {
         join(spaced, 'echo-args.js'),
         'console.log(JSON.stringify(process.argv.slice(2)))',
       )
-      const args = ['plain', 'with space', 'a&b', 'a^b', 'has "quote"', 'C:\\dir with space\\']
+      const args = ['plain', 'with space', 'a&b', 'a^b', 'C:\\dir with space\\']
       const result = await runCommand('echo-args', args, {
         env: { ...process.env, PATH: `${spaced}${delimiter}${process.env.PATH ?? ''}` },
       })
@@ -236,6 +255,46 @@ describe('runCommand', () => {
       leftoverPid = undefined
     },
     30_000,
+  )
+
+  it.runIf(process.platform === 'win32')(
+    'refuses a .cmd argument cmd.exe would reinterpret, without running it',
+    async () => {
+      const stubDir = join(dir, 'guard-bin')
+      mkdirSync(stubDir)
+      const marker = join(dir, 'ran.txt')
+      writeFileSync(join(stubDir, 'guard.cmd'), `@echo ran > "${marker}"\r\n`)
+      const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+
+      for (const argument of ['x"&echo INJECTED', '100%PATH%']) {
+        let caught: unknown
+        try {
+          await runCommand('guard', [argument], { env })
+        } catch (error) {
+          caught = error
+        }
+        expect(caught).toBeInstanceOf(AtlasError)
+        expect((caught as AtlasError).code).toBe(ATLAS_CODES.toolArgument)
+        expect((caught as AtlasError).message).toContain('guard')
+        expect((caught as AtlasError).why).toContain('cmd.exe')
+        expect((caught as AtlasError).fix).toContain('real executable')
+        expect((caught as AtlasError).preserved).toContain('nothing was written')
+        expect(existsSync(marker)).toBe(false)
+      }
+    },
+  )
+
+  it.runIf(process.platform === 'win32')(
+    'turns delayed expansion off in the shim command line',
+    async () => {
+      const stubDir = join(dir, 'cmdline-bin')
+      mkdirSync(stubDir)
+      writeFileSync(join(stubDir, 'showcmd.cmd'), '@echo %CMDCMDLINE%\r\n')
+      const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+      const result = await runCommand('showcmd', [], { env })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('/d /v:off /s /c')
+    },
   )
 })
 

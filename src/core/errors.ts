@@ -43,6 +43,7 @@ export const ATLAS_CODES = {
   extractorFailed: 'ATLAS_EXTRACTOR_FAILED',
   storeUnreadable: 'ATLAS_STORE_UNREADABLE',
   outputLimit: 'ATLAS_OUTPUT_LIMIT',
+  toolArgument: 'ATLAS_TOOL_ARGUMENT',
   graphInvalid: 'ATLAS_GRAPH_INVALID',
   loadFailed: 'ATLAS_LOAD_FAILED',
 } as const
