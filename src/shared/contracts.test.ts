@@ -140,6 +140,14 @@ describe('buildMetadataSchema', () => {
       'an unknown repo key',
       { builtAt: ISO, substrate: 'graphify', repos: { other: { commit: 'a', exportedAt: ISO } } },
     ],
+    [
+      'a failed outcome',
+      {
+        builtAt: ISO,
+        substrate: 'graphify',
+        repos: { 'agent-desk': { commit: 'a', exportedAt: ISO, outcome: 'failed' } },
+      },
+    ],
   ])('rejects %s', (_name, value) => {
     expect(buildMetadataSchema.safeParse(value).success).toBe(false)
   })

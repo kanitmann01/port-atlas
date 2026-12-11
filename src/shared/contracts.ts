@@ -54,8 +54,12 @@ export type Edge = z.infer<typeof edgeSchema>
 const repoBuildSchema = z.object({
   commit: z.string().min(1),
   exportedAt: z.iso.datetime({ offset: true }),
-  /** How this repository's part of the build ended; absent on older records. */
-  outcome: z.enum(['built', 'failed']).optional(),
+  /**
+   * How this repository's part of the build ended. Only complete builds are
+   * stored (a failed build never becomes current), so it is always `built`;
+   * absent on records written before the field existed.
+   */
+  outcome: z.literal('built').optional(),
 })
 
 /** The code-only substrate extractors: the Python tool and its MIT alternative. */
