@@ -7,9 +7,26 @@ export interface NumberedLine {
   text: string
 }
 
+/**
+ * A document a parser reads. `firstLine` is the document line the text starts
+ * at: 1 for a whole file, or the excerpt's first line when a fixture quotes a
+ * range out of a larger document, so evidence pointers cite the real lines.
+ */
+export interface FlowDocument {
+  repository: RepositoryName
+  path: string
+  text: string
+  firstLine?: number
+}
+
 /** A document split into numbered lines; CRLF and LF both become lines. */
-export function numberedLines(text: string): NumberedLine[] {
-  return text.split(/\r?\n/).map((line, index) => ({ number: index + 1, text: line }))
+export function numberedLines(text: string, firstLine = 1): NumberedLine[] {
+  return text.split(/\r?\n/).map((line, index) => ({ number: firstLine + index, text: line }))
+}
+
+/** The lines of a flow document, numbered from its first line. */
+export function documentLines(document: FlowDocument): NumberedLine[] {
+  return numberedLines(document.text, document.firstLine ?? 1)
 }
 
 /** An inclusive evidence pointer into one repository document. */
@@ -81,10 +98,10 @@ export function resolveMentions(text: string, vocabulary: MentionVocabulary): Me
     rest = rest.replace(pattern, (found) => ' '.repeat(found.length))
   }
   for (const found of text.matchAll(/"([^"\n]+)"/g)) {
-    const name = found[1] ?? ''
+    const name = normalizeName(found[1] ?? '')
     if (matches.some((match) => match.mention.name.toLowerCase() === name.toLowerCase())) continue
     if (!looksLikeName(name)) continue
-    matches.push({ at: found.index, mention: { kind: 'unknown', name: name.trim() } })
+    matches.push({ at: found.index, mention: { kind: 'unknown', name } })
   }
   matches.sort((left, right) => left.at - right.at)
   const seen = new Set<string>()
@@ -102,9 +119,16 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** A quoted name with whitespace collapsed and closing punctuation dropped. */
+function normalizeName(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.,;:!?]+$/, '')
+}
+
 /** Whether a quoted phrase reads like the name of a thing rather than copy or code. */
-function looksLikeName(value: string): boolean {
-  const name = value.trim().replace(/[.,;:!?]+$/, '')
+function looksLikeName(name: string): boolean {
   if (name.length < 2 || name.length > 80) return false
   if (!/\p{L}/u.test(name)) return false
   if (!/^[A-Z0-9]/.test(name)) return false
