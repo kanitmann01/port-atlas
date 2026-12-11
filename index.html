@@ -381,11 +381,15 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 14px;
+    gap: 10px;
   }
 
   .edges .edge {
     min-height: 24px;
+  }
+
+  .edge-evidence {
+    margin-top: 10px;
   }
 
   .map-caption {
@@ -677,12 +681,16 @@
 
     .edges {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
       gap: 0;
     }
 
     .edges .edge {
       min-height: 56px;
+    }
+
+    .edge-evidence {
+      margin-top: 0;
     }
   }
 
@@ -748,9 +756,9 @@
     <h1 id="hero-title">agent-desk ports to nexuus-bot. Port Atlas keeps the map.</h1>
     <p class="lede">
       A knowledge graph of both repositories, a reviewable map of what ports to what, a tracker
-      against GitHub issues, and a checklist that coding agents tick over MCP. Every link waits
-      for your decision; every status comes from evidence. Local-first: the repositories, the
-      database and the decisions stay on your machine.
+      against GitHub issues, and a checklist that coding agents tick over MCP. Every port link
+      waits for your decision; every status comes from evidence. Local-first: the repositories,
+      the database and the decisions stay on your machine.
     </p>
     <div class="actions">
       <a class="button button-primary" href="https://github.com/kanitmann01/port-atlas/issues/1">Read the spec</a>
@@ -784,6 +792,10 @@
           <div class="edge edge-proposed">
             <span class="edge-line" aria-hidden="true"></span>
             <span class="edge-tag">proposed</span>
+          </div>
+          <div class="edge edge-parsed edge-evidence">
+            <span class="edge-line" aria-hidden="true"></span>
+            <span class="edge-tag">parsed</span>
           </div>
         </div>
         <div class="node">
@@ -872,9 +884,9 @@
     <div class="status-card">
       <p class="status-word"><span class="status-mark" aria-hidden="true"></span>In development</p>
       <p class="status-body">
-        On <code>main</code> today: the foundation (#2), the graph build from pinned commits (#3),
-        the console shell and Port map (#4), the source and target registry adapters (#7, #8), and
-        the real workspace (#40). The rest is open in the tracker; the spec is #1.
+        Closed and on <code>main</code>: #2 (foundation), #3 (graph build), #4 (console shell and
+        Port map), #7 and #8 (registry adapters), #40 (workspace). Partly on <code>main</code>,
+        still open: #9, #11, #12, #15. Nothing else is merged yet; the spec is #1.
       </p>
     </div>
   </section>
