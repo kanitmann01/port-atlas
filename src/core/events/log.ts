@@ -18,6 +18,21 @@ export const tokenUsageSchema = z.object({
 })
 export type TokenUsage = z.infer<typeof tokenUsageSchema>
 
+/** Sum two usages; cost is kept only when either side has one. */
+export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  const sum = (x: number | undefined, y: number | undefined): number => (x ?? 0) + (y ?? 0)
+  const cost = a.cost === undefined && b.cost === undefined ? undefined : sum(a.cost, b.cost)
+  return {
+    input: sum(a.input, b.input),
+    output: sum(a.output, b.output),
+    reasoning: sum(a.reasoning, b.reasoning),
+    cacheRead: sum(a.cacheRead, b.cacheRead),
+    cacheWrite: sum(a.cacheWrite, b.cacheWrite),
+    total: sum(a.total, b.total),
+    ...(cost === undefined ? {} : { cost }),
+  }
+}
+
 /**
  * One line of the event log. `kind` is an open set (documented below), and the
  * record is written with sorted keys.

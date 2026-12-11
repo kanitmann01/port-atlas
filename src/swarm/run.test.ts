@@ -1,0 +1,269 @@
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { EventLog } from '../core/events/log.ts'
+import { SliceCache } from './cache.ts'
+import { OpenCodeRunner } from './opencode.ts'
+import type { PlannedSlice } from './planning.ts'
+import { type RunProgress, startRun } from './run.ts'
+import { createRunnerStub } from './stub.test-utils.ts'
+
+const SLICE: PlannedSlice = {
+  key: 'ontology:agent-desk:Area/(root)',
+  title: '(root)',
+  nodeIds: ['agent-desk:File/app.py'],
+  files: [{ path: 'app.py', text: 'class App:\n    pass\n' }],
+}
+
+function workspaceDir(): string {
+  return mkdtempSync(join(tmpdir(), 'atlas-run-'))
+}
+
+/** A stub answer: invalid on the first call, valid on the second. */
+const RETRY_BEHAVIOUR = `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+const answer = calls === 1
+  ? JSON.stringify({ types: 'broken' })
+  : JSON.stringify({ types: [{ name: 'Screen', definition: 'A product surface' }], relations: [], rationale: 'one window' })
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+
+describe('a swarm run', () => {
+  it('retries a slice whose answer fails the schema exactly once, then records the proposal', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({ behaviour: RETRY_BEHAVIOUR })
+
+    const handle = startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices: [SLICE],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    })
+    const result = await handle.result
+
+    expect(result.outcome).toBe('succeeded')
+    expect(result.slices[0]?.state).toBe('succeeded')
+    expect(result.slices[0]?.proposalId).toBe('P-001')
+    expect(stub.calls()).toHaveLength(2)
+    expect(readdirSync(join(cacheDir, 'proposals', 'ontology', 'run-1'))).toEqual(['P-001.json'])
+    const written = JSON.parse(
+      readFileSync(join(cacheDir, 'proposals', 'ontology', 'run-1', 'P-001.json'), 'utf8'),
+    ) as { types: Array<{ name: string }> }
+    expect(written.types[0]?.name).toBe('Screen')
+    expect(cache.findByDigest('ontology', result.slices[0]?.digest ?? '')).not.toBe(null)
+    expect(eventLog.read().map((event) => event.kind)).toEqual([
+      'run.started',
+      'swarm.call',
+      'swarm.call',
+      'run.finished',
+    ])
+    cache.close()
+  })
+
+  it('skips a slice whose input digest already succeeded, with no CLI call', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: [{ name: 'Screen', definition: 'A surface' }], relations: [] }) } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`,
+    })
+    const start = (): ReturnType<typeof startRun> =>
+      startRun({
+        runId: 'run-1',
+        task: 'ontology',
+        slices: [SLICE],
+        createRunner: () => new OpenCodeRunner({ env: stub.env }),
+        runnerName: 'opencode',
+        concurrency: 1,
+        runFolder: join(cacheDir, 'runs', 'run-1'),
+        cacheDir,
+        cache,
+        eventLog,
+      })
+
+    const first = await start().result
+    expect(first.slices[0]?.state).toBe('succeeded')
+    expect(first.tokensUsed).toBe(15)
+    const callsAfterFirst = stub.calls().length
+
+    const second = await start().result
+    expect(second.slices[0]?.state).toBe('cached')
+    expect(second.outcome).toBe('succeeded')
+    expect(second.tokensUsed).toBe(0)
+    expect(stub.calls()).toHaveLength(callsAfterFirst)
+    cache.close()
+  })
+
+  it('holds the concurrency cap: never more CLIs at once than allowed', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({
+      behaviour: `
+fs.appendFileSync(logPath + '.times', JSON.stringify({ at: Date.now(), phase: 'start' }) + '\\n')
+setTimeout(() => {
+  fs.appendFileSync(logPath + '.times', JSON.stringify({ at: Date.now(), phase: 'end' }) + '\\n')
+  console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: [{ name: 'Screen', definition: 'A surface' }], relations: [] }) } }))
+}, 150)
+`,
+    })
+    const slices = [1, 2, 3, 4].map((n) => ({
+      key: `ontology:agent-desk:Area/area-${n}`,
+      title: `area-${n}`,
+      nodeIds: [`agent-desk:File/area-${n}.py`],
+      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+    }))
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices,
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 2,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+    expect(result.outcome).toBe('succeeded')
+    expect(stub.calls()).toHaveLength(4)
+
+    const times = readFileSync(`${join(stub.dir, 'calls.jsonl')}.times`, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { at: number; phase: 'start' | 'end' })
+    let active = 0
+    let peak = 0
+    for (const event of times.sort((a, b) => a.at - b.at || (a.phase === 'end' ? -1 : 1))) {
+      active += event.phase === 'start' ? 1 : -1
+      peak = Math.max(peak, active)
+    }
+    expect(peak).toBe(2)
+    cache.close()
+  })
+
+  it('cancel starts no new slice, signals the running CLI and keeps completed slices', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({
+      behaviour: `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+if (calls === 1) {
+  console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: [{ name: 'Screen', definition: 'A surface' }], relations: [] }) } }))
+} else {
+  fs.writeFileSync(logPath + '.marker', 'running')
+  console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'text', text: 'working' } }))
+  setTimeout(() => {}, 60000)
+}
+`,
+    })
+    const slices = [1, 2, 3].map((n) => ({
+      key: `ontology:agent-desk:Area/area-${n}`,
+      title: `area-${n}`,
+      nodeIds: [`agent-desk:File/area-${n}.py`],
+      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+    }))
+    const handle = startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices,
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    })
+    const marker = join(stub.dir, 'calls.jsonl.marker')
+    for (let i = 0; i < 500 && !existsSync(marker); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(existsSync(marker)).toBe(true)
+    handle.cancel()
+    const result = await handle.result
+
+    expect(result.outcome).toBe('cancelled')
+    expect(result.slices[0]?.state).toBe('succeeded')
+    expect(result.slices[0]?.proposalId).toBe('P-001')
+    expect(result.slices[1]?.state).toBe('failed')
+    expect(result.slices[1]?.reason).toBe('cancelled')
+    expect(result.slices[2]?.state).toBe('queued')
+    expect(stub.calls()).toHaveLength(2)
+    expect(eventLog.read().map((event) => event.kind)).toEqual([
+      'run.started',
+      'swarm.call',
+      'swarm.call',
+      'run.finished',
+    ])
+    cache.close()
+  })
+
+  it('ends partial when a slice fails twice, listing it, with progress capped until done', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({
+      behaviour: `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+const answer = calls === 1
+  ? JSON.stringify({ types: [{ name: 'Screen', definition: 'A surface' }], relations: [] })
+  : JSON.stringify({ types: 'broken' })
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+`,
+    })
+    const slices = [1, 2].map((n) => ({
+      key: `ontology:agent-desk:Area/area-${n}`,
+      title: `area-${n}`,
+      nodeIds: [`agent-desk:File/area-${n}.py`],
+      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+    }))
+    const snapshots: RunProgress[] = []
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices,
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+      onProgress: (progress) => snapshots.push(progress),
+    }).result
+
+    expect(result.outcome).toBe('partial')
+    expect(result.failed).toEqual(['ontology:agent-desk:Area/area-2'])
+    expect(result.slices[1]?.state).toBe('failed')
+    expect(result.slices[1]?.reason).toContain('proposal schema')
+    expect(result.slices[1]?.attempts).toBe(2)
+    expect(stub.calls()).toHaveLength(3)
+    expect(readdirSync(join(cacheDir, 'proposals', 'ontology', 'run-1'))).toEqual(['P-001.json'])
+
+    const running = snapshots.filter((progress) => progress.phase === 'running')
+    expect(Math.max(...running.map((progress) => progress.percent))).toBeLessThanOrEqual(95)
+    expect(snapshots.at(-1)?.percent).toBe(100)
+    expect(snapshots.at(-1)?.phase).toBe('done')
+    cache.close()
+  })
+})

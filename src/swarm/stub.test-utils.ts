@@ -38,11 +38,12 @@ export function createRunnerStub(options: RunnerStubOptions = {}): RunnerStub {
   const logPath = join(dir, 'calls.jsonl')
   const source = `#!/usr/bin/env node
 const fs = require('node:fs')
+const logPath = ${JSON.stringify(logPath)}
 const argv = process.argv.slice(2)
 let stdin = ''
 try { stdin = fs.readFileSync(0, 'utf8') } catch {}
 const record = { argv, cwd: process.cwd(), env: process.env, stdin }
-fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(record) + '\\n')
+fs.appendFileSync(logPath, JSON.stringify(record) + '\\n')
 ${options.behaviour ?? ''}
 `
   writeFileSync(join(dir, 'stub.js'), source)

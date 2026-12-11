@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
-import { type TokenUsage, tokenUsageSchema } from '../core/events/log.ts'
+import { addTokenUsage, type TokenUsage, tokenUsageSchema } from '../core/events/log.ts'
 import { quoteForCmd, resolveExecutable } from '../core/exec/exec.ts'
 import { swarmEnvironment } from './env.ts'
 import {
@@ -74,21 +74,6 @@ function toUsage(raw: z.infer<typeof tokensSchema>, cost?: number): TokenUsage {
     total: input + output + reasoning,
     ...(cost === undefined ? {} : { cost }),
   })
-}
-
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-  const sum = (x: number | undefined, y: number | undefined): number => (x ?? 0) + (y ?? 0)
-  const cost =
-    a.cost === undefined && b.cost === undefined ? undefined : sum(a.cost, b.cost)
-  return {
-    input: sum(a.input, b.input),
-    output: sum(a.output, b.output),
-    reasoning: sum(a.reasoning, b.reasoning),
-    cacheRead: sum(a.cacheRead, b.cacheRead),
-    cacheWrite: sum(a.cacheWrite, b.cacheWrite),
-    total: sum(a.total, b.total),
-    ...(cost === undefined ? {} : { cost }),
-  }
 }
 
 /**
@@ -306,7 +291,7 @@ export class OpenCodeRunner implements Runner {
           }
           if (result.data.part.tokens !== undefined) {
             const step = toUsage(result.data.part.tokens, result.data.part.cost)
-            usage = usage === undefined ? step : addUsage(usage, step)
+            usage = usage === undefined ? step : addTokenUsage(usage, step)
             yield { type: 'usage', tokens: step }
           }
         } else if (kind === 'error') {

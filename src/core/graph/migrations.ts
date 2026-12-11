@@ -115,6 +115,22 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 4,
+    name: 'slice cache',
+    sql: `
+      CREATE TABLE slices (
+        key TEXT PRIMARY KEY,
+        task TEXT NOT NULL,
+        input_digest TEXT NOT NULL,
+        state TEXT NOT NULL,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        result TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX slices_by_digest ON slices (task, input_digest);
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */
