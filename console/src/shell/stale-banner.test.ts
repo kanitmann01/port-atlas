@@ -16,7 +16,10 @@ function report(overrides: Partial<StatusReport> = {}): StatusReport {
     workspace: 'x',
     build: { id: 'b', builtAt: '2026-01-01T00:00:00Z', substrate: 'graphify' },
     stale: true,
+    nodes: 1,
     repositories: [repository('agent-desk', 'abcdef1234', 'fedcba4321', true)],
+    shared: { nodes: 0, edges: 0, byExtractor: {} },
+    totals: { nodes: 1, edges: 0 },
     job: null,
     ...overrides,
   }
