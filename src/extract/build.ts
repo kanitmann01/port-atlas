@@ -466,12 +466,12 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   }
 }
 
-/** Add the preserved line to a coded error that does not carry one. */
+/** Give a coded error the build's preserved line, which knows the context. */
 function withPreserved<T>(run: () => T, preserved: string): T {
   try {
     return run()
   } catch (error) {
-    if (error instanceof AtlasError && error.preserved === undefined) {
+    if (error instanceof AtlasError) {
       throw new AtlasError({
         code: error.code,
         message: error.message,
