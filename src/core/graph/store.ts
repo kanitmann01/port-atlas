@@ -59,7 +59,8 @@ export interface RepoCounts {
   edges: number
 }
 
-const CURRENT_BUILD_KEY = 'current_build_id'
+/** `app_state` key holding the current build's id; query modules read it too. */
+export const CURRENT_BUILD_KEY = 'current_build_id'
 const MAX_REPORTED_DANGLING = 10
 const SQL_CHUNK = 500
 
@@ -102,6 +103,11 @@ export class GraphStore {
 
   close(): void {
     this.db.close()
+  }
+
+  /** The open database handle, for read-only query modules such as queries.ts. */
+  get database(): SqliteDb {
+    return this.db
   }
 
   createBuild(meta: BuildMetadata): BuildRecord {
