@@ -138,6 +138,69 @@ function cacheFailure(error: unknown, store: TrackerStore, repository: string): 
   })
 }
 
+interface PageRun {
+  requests: number
+  fetched: number
+  watermark: string | null
+  etag: string | null
+  shortCircuited: boolean
+}
+
+interface ReadPagesOptions {
+  client: GhClient
+  owner: string
+  name: string
+  since: string | undefined
+  etag: string | undefined
+  store: TrackerStore
+  repository: string
+  fetchedAt: string
+}
+
+/**
+ * Read the issues endpoint page after page, strictly one request at a time.
+ * Each page is validated before it is stored, so a bad page stores nothing and
+ * a failed page keeps the pages already stored and the watermark they imply.
+ */
+async function readPages(options: ReadPagesOptions): Promise<PageRun> {
+  let page = 1
+  let requests = 0
+  let fetched = 0
+  let watermark: string | null = options.since ?? null
+  let etag: string | null = options.etag ?? null
+  let shortCircuited = false
+
+  while (true) {
+    const request = buildIssuesRequest({
+      owner: options.owner,
+      name: options.name,
+      page,
+      ...(options.since === undefined ? {} : { since: options.since }),
+      ...(page === 1 && options.etag !== undefined ? { etag: options.etag } : {}),
+      headers: page === 1,
+    })
+    requests += 1
+    const response = await options.client.request(request)
+    if (response.status === 304) {
+      shortCircuited = true
+      break
+    }
+    const records = parsePage(response.body)
+    if (page === 1 && response.etag !== null) etag = response.etag
+    if (records.length > 0) {
+      options.store.upsertTickets(
+        options.repository,
+        records.map((raw) => mapGithubIssue(raw, options.fetchedAt)),
+      )
+      fetched += records.length
+      for (const record of records) watermark = laterOf(watermark, record.updated_at)
+    }
+    if (records.length < ISSUES_PER_PAGE) break
+    page += 1
+  }
+  return { requests, fetched, watermark, etag, shortCircuited }
+}
+
 /**
  * Read the target repository's issues and pull requests through gh, read-only,
  * page after page, one request at a time. The cache is keyed by number and the
@@ -151,61 +214,32 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
   const target = repositoryByRole(workspace.config, 'target')
   const repository = repositoryKey(workspace)
   const client = options.client ?? createGhClient({ env: options.env })
-  const clock = options.now ?? (() => new Date())
-  const at = clock().toISOString()
+  const at = (options.now ?? (() => new Date()))().toISOString()
   const full = options.full === true
   const store = openTrackerStore(workspace)
 
   try {
     const previous = store.syncState(repository)
-    const since = full ? undefined : (previous?.watermark ?? undefined)
-    const etag = full ? undefined : (previous?.etag ?? undefined)
-    let page = 1
-    let requests = 0
-    let fetched = 0
-    let watermark: string | null = since ?? null
-    let firstEtag: string | null = etag ?? null
-    let shortCircuited = false
-
-    while (true) {
-      const request = buildIssuesRequest({
-        owner: target.github.owner,
-        name: target.github.name,
-        page,
-        ...(since === undefined ? {} : { since }),
-        ...(page === 1 && etag !== undefined ? { etag } : {}),
-        headers: page === 1,
-      })
-      requests += 1
-      const response = await client.request(request)
-      if (response.status === 304) {
-        shortCircuited = true
-        break
-      }
-      const records = parsePage(response.body)
-      if (page === 1 && response.etag !== null) firstEtag = response.etag
-      if (records.length > 0) {
-        store.upsertTickets(
-          repository,
-          records.map((raw) => mapGithubIssue(raw, at)),
-        )
-        fetched += records.length
-        for (const record of records) watermark = laterOf(watermark, record.updated_at)
-      }
-      if (records.length < ISSUES_PER_PAGE) break
-      page += 1
-    }
-
-    store.saveSyncState({ repository, watermark, lastSyncAt: at, etag: firstEtag })
+    const run = await readPages({
+      client,
+      owner: target.github.owner,
+      name: target.github.name,
+      since: full ? undefined : (previous?.watermark ?? undefined),
+      etag: full ? undefined : (previous?.etag ?? undefined),
+      store,
+      repository,
+      fetchedAt: at,
+    })
+    store.saveSyncState({ repository, watermark: run.watermark, lastSyncAt: at, etag: run.etag })
     return {
       repository: { owner: target.github.owner, name: target.github.name },
       full,
-      requests,
-      fetched,
+      requests: run.requests,
+      fetched: run.fetched,
       tickets: store.ticketCounts(repository),
       linked: store.linkedCount(repository),
-      watermark,
-      shortCircuited,
+      watermark: run.watermark,
+      shortCircuited: run.shortCircuited,
       durationMs: Date.now() - started,
     }
   } catch (error) {
@@ -223,7 +257,7 @@ export function syncStatus(workspace: Workspace, now: Date = new Date()): SyncSt
   const path = join(workspace.cacheDir, DB_FILE)
   if (!existsSync(path)) return null
   const repository = repositoryKey(workspace)
-  const store = new TrackerStore(path)
+  const store = openTrackerStore(workspace)
   try {
     const state = store.syncState(repository)
     if (state === null || state.lastSyncAt === null) return null
