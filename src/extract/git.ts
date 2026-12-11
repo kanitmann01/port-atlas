@@ -187,8 +187,7 @@ function isSafeRevision(rev: string): boolean {
  */
 export function gitCapability(repoPath: string, options: GitOptions = {}): GitCapability {
   const resolveRevision = (rev: string): Promise<string> => resolveCommit(repoPath, rev, options)
-  const listTouched = (commit: string): Promise<string[]> =>
-    touchedFiles(repoPath, commit, options)
+  const listTouched = (commit: string): Promise<string[]> => touchedFiles(repoPath, commit, options)
   return {
     async resolveCommit(rev: string): Promise<string | null> {
       if (!isSafeRevision(rev)) return null
