@@ -42,7 +42,8 @@ function makeWorkspace(targetFolder = 'nexuus-bot'): Workspace {
         github: { owner: 'kanitmann01', name: 'agent-desk' },
       },
       {
-        name: targetFolder,
+        // The repository name is fixed by role; only the folder may differ.
+        name: 'nexuus-bot',
         path: `../${targetFolder}`,
         role: 'target',
         github: { owner: 'kanitmann01', name: 'nexuus-bot' },
