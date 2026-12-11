@@ -13,20 +13,8 @@
       "_callable_class": true,
       "_origin": "ast",
       "_ts_property_shape": {
-        "face": [
-          true,
-          [
-            "ReactNode",
-            true
-          ]
-        ],
-        "children": [
-          false,
-          [
-            "ReactNode",
-            true
-          ]
-        ]
+        "face": [true, ["ReactNode", true]],
+        "children": [false, ["ReactNode", true]]
       },
       "community": 15,
       "community_name": "Face & Plugin UI Tests",
