@@ -598,8 +598,8 @@ describe('extractDecisions', () => {
 
     const expected: Edge[] = [
       {
-        id: 'decided_by|agent-desk:File/frontend/src/components/Button.ts|shared:Decision/EX-4',
-        source: 'agent-desk:File/frontend/src/components/Button.ts',
+        id: 'decided_by|agent-desk:File/frontend/src/components/Button.tsx|shared:Decision/EX-4',
+        source: 'agent-desk:File/frontend/src/components/Button.tsx',
         target: 'shared:Decision/EX-4',
         relation: 'decided_by',
         props: {
@@ -1036,7 +1036,7 @@ describe('extractDecisions', () => {
     expect(
       result.edges.filter((edge) => edge.target === 'shared:Decision/EX-4').map((edge) => edge.id),
     ).toEqual([
-      'decided_by|agent-desk:File/frontend/src/components/Button.ts|shared:Decision/EX-4',
+      'decided_by|agent-desk:File/frontend/src/components/Button.tsx|shared:Decision/EX-4',
       'decided_by|agent-desk:File/frontend/src/components/useBusy.ts|shared:Decision/EX-4',
     ])
   })

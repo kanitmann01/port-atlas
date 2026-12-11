@@ -72,6 +72,18 @@ export function resolveCitation(token: string, source: ExportTree): Resolution {
     return { kind: 'resolved', files: filesUnder(source, dirMatches[0] ?? '') }
   }
   if (dirMatches.length > 1) return { kind: 'ambiguous', count: dirMatches.length }
+  // The documents sometimes name a stale extension (`Button.ts` for a
+  // `Button.tsx` on disk): fall back to the stem, but never guess between two.
+  const stem = wanted.replace(/\.[^./]+$/, '')
+  if (stem !== wanted) {
+    const stemMatches = source.files.filter((file) =>
+      canonical(file)
+        .replace(/\.[^./]+$/, '')
+        .endsWith(`/${stem}`),
+    )
+    if (stemMatches.length === 1) return { kind: 'resolved', files: stemMatches }
+    if (stemMatches.length > 1) return { kind: 'ambiguous', count: stemMatches.length }
+  }
   return { kind: 'missing' }
 }
 
