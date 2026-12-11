@@ -2,6 +2,7 @@ import type { Node } from '../../shared/contracts.ts'
 import { nodeIdSchema } from '../../shared/ids.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 import { DECISIONS_DOC, DECISIONS_EXTRACTOR } from './common.ts'
+import type { TableRow } from './table.ts'
 import { parseTableRows } from './table.ts'
 import { BACKTICKED } from './tokens.ts'
 
@@ -44,49 +45,60 @@ export function decisionLogNodes(
 ): Node[] {
   const nodes: Node[] = []
   for (const row of parseTableRows(text)) {
-    if (row.cells.length !== 4) {
-      issues.push({
-        path: DECISIONS_DOC,
-        line: row.line,
-        message: `Decision row has ${row.cells.length} cells; expected 4`,
-      })
-      continue
-    }
-    const [rawId = '', date = '', decision = '', why = ''] = row.cells
-    const id = rawId.trim()
-    if (id === '') {
-      issues.push({ path: DECISIONS_DOC, line: row.line, message: 'Decision row has no id' })
-      continue
-    }
-    if (!nodeIdSchema.safeParse(`shared:Decision/${id}`).success) {
-      issues.push({
-        path: DECISIONS_DOC,
-        line: row.line,
-        message: `Decision id is not addressable: ${id}`,
-      })
-      continue
-    }
-    const rowText = row.cells.join(' ')
-    nodes.push({
-      id: `shared:Decision/${id}`,
-      repo: 'shared',
-      kind: 'Decision',
-      label: id,
-      file: DECISIONS_DOC,
-      line: row.line,
-      props: {
-        source: 'decisions_log',
-        decisionId: id,
-        date,
-        decision,
-        why,
-        tickets: ticketRefs(rowText),
-        commits: commitRefs(rowText),
-        pinnedCommit,
-      },
-      provenance: 'parsed',
-      extractor: DECISIONS_EXTRACTOR,
-    })
+    const id = decisionRowId(row, issues)
+    if (id !== null) nodes.push(decisionNode(row, id, pinnedCommit))
   }
   return nodes
+}
+
+/** The row's decision id, or null with an issue when the row is unusable. */
+function decisionRowId(row: TableRow, issues: ExtractorIssue[]): string | null {
+  if (row.cells.length !== 4) {
+    issues.push({
+      path: DECISIONS_DOC,
+      line: row.line,
+      message: `Decision row has ${row.cells.length} cells; expected 4`,
+    })
+    return null
+  }
+  const id = (row.cells[0] ?? '').trim()
+  if (id === '') {
+    issues.push({ path: DECISIONS_DOC, line: row.line, message: 'Decision row has no id' })
+    return null
+  }
+  if (!nodeIdSchema.safeParse(`shared:Decision/${id}`).success) {
+    issues.push({
+      path: DECISIONS_DOC,
+      line: row.line,
+      message: `Decision id is not addressable: ${id}`,
+    })
+    return null
+  }
+  return id
+}
+
+/** One Decision node for a valid row of the decisions log. */
+function decisionNode(row: TableRow, id: string, pinnedCommit: string): Node {
+  const [, date = '', decision = '', why = ''] = row.cells
+  const rowText = row.cells.join(' ')
+  return {
+    id: `shared:Decision/${id}`,
+    repo: 'shared',
+    kind: 'Decision',
+    label: id,
+    file: DECISIONS_DOC,
+    line: row.line,
+    props: {
+      source: 'decisions_log',
+      decisionId: id,
+      date,
+      decision,
+      why,
+      tickets: ticketRefs(rowText),
+      commits: commitRefs(rowText),
+      pinnedCommit,
+    },
+    provenance: 'parsed',
+    extractor: DECISIONS_EXTRACTOR,
+  }
 }
