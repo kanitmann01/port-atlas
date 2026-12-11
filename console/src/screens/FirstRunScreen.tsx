@@ -225,7 +225,7 @@ export function FirstRunScreen({
           {action.reason}
         </p>
       ) : null}
-      {job === null ? null : (
+      {job === null || built ? null : (
         <div className="mt-2 grid justify-items-center">
           <JobProgress job={job} onRetry={startBuild} />
         </div>
