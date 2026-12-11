@@ -1,0 +1,97 @@
+[
+  {
+    "number": 254,
+    "title": "Desk health signal follow-ups (from #252 reviews)",
+    "state": "open",
+    "state_reason": null,
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "Follow-ups recorded from the code/UI review rounds of #252 (desk health signal). None blocks the merge; each is a few lines.\n\n## P2\n- [ ] WorkView (\"In one view\" card) does not subscribe to readiness-...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/254",
+    "created_at": "2026-12-10T23:21:41Z",
+    "updated_at": "2026-12-10T23:21:41Z",
+    "closed_at": null,
+    "pull_request": null
+  },
+  {
+    "number": 253,
+    "title": "feat(onboarding): record the local setup funnel and export i...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What changed\n\nLocal-only onboarding telemetry, with no cloud analytics SDK and no external endpoint.\n\n- **Versioned local events.** `onboarding_events` (migration `0011_onboarding_events`) stores `...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/253",
+    "created_at": "2026-12-10T21:37:13Z",
+    "updated_at": "2026-12-10T22:32:08Z",
+    "closed_at": "2026-12-10T22:32:08Z",
+    "pull_request": {
+      "merged_at": "2026-12-10T22:32:08Z"
+    },
+    "draft": false
+  },
+  {
+    "number": 252,
+    "title": "feat(desk): show blocked at rest from a desk health signal",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #113\n\n## What\n\nOne composable, read-only desk health signal, derived from state the desk already reads:\n\n- **workbook status** from the opening brief (`invalid` -> blocked, missing with a recor...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/252",
+    "created_at": "2026-12-10T21:14:52Z",
+    "updated_at": "2026-12-10T23:24:41Z",
+    "closed_at": "2026-12-10T23:24:41Z",
+    "pull_request": {
+      "merged_at": "2026-12-10T23:24:40Z"
+    },
+    "draft": false
+  },
+  {
+    "number": 243,
+    "title": "DIAGNOSTIC - do not merge: dump tab focus state in face-rail...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Temporary diagnostic branch to capture document.activeElement/tab order after the Tab press in e2e/face-rail.spec.ts on CI runners (the spec passes locally but fails on the Windows smoke and macOS e2e...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/243",
+    "created_at": "2026-12-10T16:31:37Z",
+    "updated_at": "2026-12-10T17:00:58Z",
+    "closed_at": "2026-12-10T17:00:55Z",
+    "pull_request": {
+      "merged_at": null
+    },
+    "draft": true
+  },
+  {
+    "number": 236,
+    "title": "Onboarding: first-run setup modal with a labelled sample des...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [],
+    "body": "## Problem\n\nFirst run is one Arrival card that asks for an AI key and a data folder in that order. It has no sample desk, no durable connection skip, and the gate treats a stored key as 'arrived', so ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/236",
+    "created_at": "2026-12-10T14:36:45Z",
+    "updated_at": "2026-12-10T18:38:07Z",
+    "closed_at": "2026-12-10T18:38:07Z",
+    "pull_request": null
+  },
+  {
+    "number": 219,
+    "title": "Ask: contextual starter questions from real Desk data",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#213\n\n## What to build\n\nAdd 2–3 clickable starter questions near the Ask composer derived from real local Desk data (such as a workbook highlight, unread inbox item, or open commitment) so ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/219",
+    "created_at": "2026-12-10T04:58:16Z",
+    "updated_at": "2026-12-10T14:46:08Z",
+    "closed_at": "2026-12-10T14:46:08Z",
+    "pull_request": null
+  }
+]

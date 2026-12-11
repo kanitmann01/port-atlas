@@ -1,0 +1,17 @@
+{
+  "number": 219,
+  "title": "Ask: contextual starter questions from real Desk data",
+  "state": "closed",
+  "state_reason": "completed",
+  "labels": [
+    {
+      "name": "ready-for-agent"
+    }
+  ],
+  "body": "Title kept as text. <script>alert(\"x\")</script> <img src=x onerror=alert(1)> [go](javascript:alert(1))\n\n<!-- port-atlas: F-012 -->",
+  "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/219",
+  "created_at": "2026-12-10T04:58:16Z",
+  "updated_at": "2026-12-10T14:46:08Z",
+  "closed_at": "2026-12-10T14:46:08Z",
+  "pull_request": null
+}

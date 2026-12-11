@@ -82,6 +82,39 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX jobs_by_state ON jobs (state, created_at);
     `,
   },
+  {
+    version: 3,
+    name: 'ticket cache and sync watermark',
+    sql: `
+      CREATE TABLE tickets (
+        repository TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        state_reason TEXT,
+        labels TEXT NOT NULL,
+        body TEXT NOT NULL,
+        url TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        closed_at TEXT,
+        merged_at TEXT,
+        item_ids TEXT NOT NULL,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (repository, number)
+      );
+      CREATE INDEX tickets_by_state ON tickets (repository, state);
+      CREATE INDEX tickets_by_updated ON tickets (repository, updated_at);
+
+      CREATE TABLE sync_state (
+        repository TEXT PRIMARY KEY,
+        watermark TEXT,
+        last_sync_at TEXT,
+        etag TEXT
+      );
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

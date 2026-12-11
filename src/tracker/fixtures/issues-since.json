@@ -1,0 +1,18 @@
+[
+  {
+    "number": 252,
+    "title": "feat(desk): show blocked at rest from a desk health signal",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #113\n\n## What\n\nOne composable, read-only desk health signal, derived from state the desk already reads:\n\n- **workbook status** from the opening brief (`invalid` -> blocked, missing with a recor...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/252",
+    "created_at": "2026-12-10T21:14:52Z",
+    "updated_at": "2026-12-10T23:24:41Z",
+    "closed_at": "2026-12-10T23:24:41Z",
+    "pull_request": {
+      "merged_at": "2026-12-10T23:24:40Z"
+    },
+    "draft": false
+  }
+]

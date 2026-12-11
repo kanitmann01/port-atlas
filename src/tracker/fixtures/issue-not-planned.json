@@ -1,0 +1,17 @@
+{
+  "number": 133,
+  "title": "Unify the ask/stream deadlines and tidy the model-client sea...",
+  "state": "closed",
+  "state_reason": "not_planned",
+  "labels": [
+    {
+      "name": "needs-triage"
+    }
+  ],
+  "body": "Follow-ups from PR #132 (#39). None blocks alpha; each is a small, self-contained cleanup.\n\n## 1. Deadlines live in two layers\n\n`src/main/ask/ask-service.ts run()` owns the 15 s first-byte/idle and 12...",
+  "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/133",
+  "created_at": "2026-12-08T22:17:42Z",
+  "updated_at": "2026-12-08T22:38:54Z",
+  "closed_at": "2026-12-08T22:38:54Z",
+  "pull_request": null
+}

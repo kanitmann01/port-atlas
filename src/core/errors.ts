@@ -46,4 +46,8 @@ export const ATLAS_CODES = {
   toolArgument: 'ATLAS_TOOL_ARGUMENT',
   graphInvalid: 'ATLAS_GRAPH_INVALID',
   loadFailed: 'ATLAS_LOAD_FAILED',
+  ghMissing: 'ATLAS_GH_MISSING',
+  ghAuth: 'ATLAS_GH_AUTH',
+  ghInvalid: 'ATLAS_GH_INVALID',
+  syncFailed: 'ATLAS_SYNC_FAILED',
 } as const

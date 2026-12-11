@@ -1,0 +1,16 @@
+{
+  "number": 243,
+  "title": "DIAGNOSTIC - do not merge: dump tab focus state in face-rail...",
+  "state": "open",
+  "state_reason": null,
+  "labels": [],
+  "body": "Temporary diagnostic branch to capture document.activeElement/tab order after the Tab press in e2e/face-rail.spec.ts on CI runners (the spec passes locally but fails on the Windows smoke and macOS e2e...",
+  "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/243",
+  "created_at": "2026-12-10T16:31:37Z",
+  "updated_at": "2026-12-10T17:00:58Z",
+  "closed_at": null,
+  "pull_request": {
+    "merged_at": null
+  },
+  "draft": true
+}
