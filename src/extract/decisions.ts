@@ -419,13 +419,31 @@ function exceptionTableEntries(
   return entries
 }
 
-/** A location in an exception row: `shell.css:110-112` is line 110 onward of shell.css. */
-function normalizeLocation(token: string): string {
-  return token
+interface Location {
+  path: string
+  /** The line or range, stripped from the path but kept for the record. */
+  lines?: string
+}
+
+/**
+ * A location in an exception row: `shell.css:110-112` is shell.css at lines
+ * 110 onward, `doc.md:12:5` is line 12 column 5. Every trailing `:number`
+ * segment is stripped, and the joined suffix is kept.
+ */
+function normalizeLocation(token: string): Location {
+  let path = token
     .replace(/^`+/, '')
     .replace(/`+$/, '')
-    .replace(/:\d+[-.\d]*$/, '')
     .replace(/\/+$/, '')
+  let lines = ''
+  const suffix = /:\d+[-.\d]*$/
+  for (;;) {
+    const match = suffix.exec(path)
+    if (match === null) break
+    lines = `${match[0]}${lines}`
+    path = path.slice(0, match.index)
+  }
+  return lines === '' ? { path } : { path, lines: lines.slice(1) }
 }
 
 /** Split a location cell on whitespace and commas, keeping `{a,b}` together. */
@@ -486,7 +504,8 @@ function exceptionCodeEdges(
   for (const { node, row } of entries) {
     const parts = splitLocations(String(node.props.where ?? ''))
     for (let index = 0; index < parts.length; index += 1) {
-      const token = normalizeLocation(parts[index] ?? '')
+      const location = normalizeLocation(parts[index] ?? '')
+      const token = location.path
       if (!isLocationCandidate(token)) continue
       const roots = rootsFor(parts[index - 1], sourceTree, targetTree)
       for (const candidate of expandBraces(token)) {
@@ -524,7 +543,11 @@ function exceptionCodeEdges(
             source: sourceId,
             target: node.id,
             relation: 'decided_by',
-            props: { citation: `${EXCEPTIONS_DOC}:${row.line}`, token: candidate },
+            props: {
+              citation: `${EXCEPTIONS_DOC}:${row.line}`,
+              token: candidate,
+              ...(location.lines === undefined ? {} : { lines: location.lines }),
+            },
             provenance: 'parsed',
           })
         }

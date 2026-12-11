@@ -625,7 +625,11 @@ describe('extractDecisions', () => {
         source: 'agent-desk:File/frontend/src/shell/shell.css',
         target: 'shared:Decision/EX-2',
         relation: 'decided_by',
-        props: { citation: 'docs/engagement/face-port-exceptions.md:6', token: 'shell.css' },
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:6',
+          token: 'shell.css',
+          lines: '110-112',
+        },
         provenance: 'parsed',
       },
       {
@@ -1143,6 +1147,31 @@ describe('extractDecisions', () => {
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
         relation: 'references',
         props: { citation: 'src/main/plugins/backslash.ts:1', token: 'nexuusbot\\plugins\\render.py' },
+        provenance: 'parsed',
+      },
+    ])
+  })
+
+  it('keeps a multi-part line suffix from an exception location in the edge', () => {
+    const exportDir = copyGoldenExport()
+    appendFileSync(
+      join(exportDir, 'docs/engagement/face-port-exceptions.md'),
+      '| Doc anchor | `docs/adr/0001.md:12:5` | kept | the anchor matters |\n',
+    )
+
+    const result = extractDecisions({ exportDir, sourceExportDir: goldenSource(), commit: PIN })
+
+    expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-6')).toEqual([
+      {
+        id: 'decided_by|agent-desk:File/docs/adr/0001.md|shared:Decision/EX-6',
+        source: 'agent-desk:File/docs/adr/0001.md',
+        target: 'shared:Decision/EX-6',
+        relation: 'decided_by',
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:10',
+          token: 'docs/adr/0001.md',
+          lines: '12:5',
+        },
         provenance: 'parsed',
       },
     ])
