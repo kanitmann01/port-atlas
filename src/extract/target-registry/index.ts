@@ -1,5 +1,7 @@
 import { type Edge, edgeSchema, type Node, nodeSchema } from '../../shared/contracts.ts'
+import { TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { Relation } from '../../shared/vocab.ts'
+import type { Extractor } from '../extractor.ts'
 import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts.ts'
 import type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
 
@@ -7,7 +9,7 @@ export type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } f
 
 /** The extractor's identity, ready for registration into the build. */
 export const name = 'target-registry'
-export const repo = 'nexuus-bot'
+export const repo = TARGET_REPOSITORY
 export const kind = 'registry'
 
 const EXTRACTOR = name
@@ -515,3 +517,6 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
     summary: countSummary(nodeList, edgeList, issues),
   }
 }
+
+/** The registered extractor: nexuus-bot's registries, read from its export. */
+export const targetRegistry: Extractor = { name, repo, kind, run }

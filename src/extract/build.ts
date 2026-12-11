@@ -20,12 +20,13 @@ import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } f
 import { agentDeskRegistry } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
+import { targetRegistry } from './target-registry/index.ts'
 
 /**
  * The single ordered registration point for registry and document extractors.
  * Tickets #8 and #9 append their extractors here.
  */
-export const REGISTERED_EXTRACTORS: readonly Extractor[] = [agentDeskRegistry]
+export const REGISTERED_EXTRACTORS: readonly Extractor[] = [agentDeskRegistry, targetRegistry]
 
 export interface BuildOptions {
   workspace: Workspace
