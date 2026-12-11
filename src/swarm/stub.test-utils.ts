@@ -49,7 +49,11 @@ ${options.behaviour ?? ''}
   writeFileSync(join(dir, 'stub.js'), source)
   for (const name of options.names ?? ['opencode']) {
     if (process.platform === 'win32') {
+      // A real npm install ships all three: the extensionless shell shim, the
+      // .cmd shim and the .ps1 shim. Windows can only spawn the latter two.
+      writeFileSync(join(dir, name), '#!/bin/sh\nexec node "$(dirname "$0")/stub.js" "$@"\n')
       writeFileSync(join(dir, `${name}.cmd`), `@node "%~dp0stub.js" %*\r\n`)
+      writeFileSync(join(dir, `${name}.ps1`), 'node "$PSScriptRoot\\stub.js" $args\r\n')
     } else {
       const file = join(dir, name)
       writeFileSync(file, '#!/bin/sh\nexec node "$(dirname "$0")/stub.js" "$@"\n')
