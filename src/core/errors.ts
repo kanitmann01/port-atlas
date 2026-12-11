@@ -75,4 +75,5 @@ export const ATLAS_CODES = {
   importInvalid: 'ATLAS_IMPORT_INVALID',
   importDangling: 'ATLAS_IMPORT_DANGLING',
   importUnsupported: 'ATLAS_IMPORT_UNSUPPORTED',
+  importCommitMismatch: 'ATLAS_IMPORT_COMMIT_MISMATCH',
 } as const

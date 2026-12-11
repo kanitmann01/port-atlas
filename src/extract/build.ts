@@ -477,6 +477,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       requests: importRequests,
       workspace,
       adapter,
+      pins: pins.map((pin) => ({ name: pin.repository.name, commit: pin.commit })),
       env: options.env,
       preserved,
       baseNodes: [...mapped.nodes, ...extractorNodes],

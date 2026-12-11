@@ -307,7 +307,7 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     }
     for (const imported of summary.imports) {
       lines.push(
-        `import     ${cell(imported.repository, 14)} ${imported.path}  at ${shortCommit(imported.commit)}  ` +
+        `import     ${cell(imported.repository, 14)} ${imported.path}  at ${shortCommit(imported.commit)} added to ${shortCommit(imported.addedToCommit)}  ` +
           `${imported.nodes} nodes, ${imported.edges} edges ` +
           `(${imported.proposedNodes}/${imported.proposedEdges} proposed)`,
       )
