@@ -82,7 +82,13 @@ export class GraphStore {
 
   constructor(path: string) {
     this.db = openDatabase(path)
-    migrate(this.db)
+    try {
+      migrate(this.db)
+    } catch (error) {
+      // A corrupt database must not leave the handle open (Windows locks it).
+      this.db.close()
+      throw error
+    }
   }
 
   close(): void {

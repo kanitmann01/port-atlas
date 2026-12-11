@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { ExecutableNotFoundError } from '../core/exec/exec.ts'
@@ -157,6 +157,26 @@ async function pinRepository(
 }
 
 /**
+ * Open the workspace database, creating the cache folder first: a deleted
+ * cache means a rebuild, not a crash. Any failure is a coded error with a fix.
+ */
+export function openWorkspaceStore(workspace: Workspace, preserved?: string): GraphStore {
+  mkdirSync(workspace.cacheDir, { recursive: true })
+  try {
+    return new GraphStore(join(workspace.cacheDir, DB_FILE))
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.storeUnreadable,
+      message: 'The graph database cannot be opened',
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Delete the cache folder and run atlas build again',
+      preserved:
+        preserved ?? 'nothing was changed: the existing cache is left in place until you delete it',
+    })
+  }
+}
+
+/**
  * Build the knowledge graph: pin both repositories, export each pin with
  * git archive, extract the exports with the substrate adapter, merge, map into
  * the shared contracts and load the result through the graph store. Only a
@@ -168,10 +188,11 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   const source = repositoryByRole(workspace.config, 'source')
   const target = repositoryByRole(workspace.config, 'target')
   const adapter = createSubstrateAdapter(workspace.config.adapters.substrate, { env: options.env })
-  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
-  const preserved = preservedBuildText(store.currentBuild())
+  let store: GraphStore | undefined
 
   try {
+    store = openWorkspaceStore(workspace)
+    const preserved = preservedBuildText(store.currentBuild())
     const pins: Pin[] = []
     for (const repository of [source, target]) {
       const requested = repository.role === 'source' ? options.sourceCommit : options.targetCommit
@@ -366,7 +387,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       durationMs: Date.now() - started,
     }
   } finally {
-    store.close()
+    store?.close()
   }
 }
 

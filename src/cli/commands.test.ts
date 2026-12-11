@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, CONFIG_FILE, REGISTRY_DIR } from '../core/workspace/config.ts'
@@ -321,6 +321,31 @@ describe('atlas build', { timeout: 30_000 }, () => {
     }
   })
 
+  it('rebuilds after the cache folder is deleted, with the same counts', async () => {
+    const s = seam()
+    await init(s)
+    const first = await build(s)
+    rmSync(join(s.workspace, CACHE_DIR), { recursive: true, force: true })
+    const second = await build(s)
+    expect(second.nodes).toBe(first.nodes)
+    expect(second.edges).toBe(first.edges)
+  })
+
+  it('reports a corrupt database as a coded error with a fix', async () => {
+    const s = seam()
+    await init(s)
+    await build(s)
+    corruptDatabase(s)
+    const result = await runInProcess(s, ['build', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_STORE_UNREADABLE')
+    expect(payload.error.fix).toContain('Delete the cache folder')
+    expect(payload.error.preserved).toContain('left in place')
+  })
+
   it('keeps the previous build current when a repository path is missing', async () => {
     const s = seam()
     await init(s)
@@ -472,4 +497,23 @@ describe('atlas status', { timeout: 30_000 }, () => {
     const text = await runInProcess(s, ['status'])
     expect(text.stdout).toContain('none (run atlas build)')
   })
+
+  it('reports a corrupt database with a code and a fix', async () => {
+    const s = seam()
+    await init(s)
+    await build(s)
+    corruptDatabase(s)
+    const result = await runInProcess(s, ['status', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
+    expect(payload.error.code).toBe('ATLAS_STORE_UNREADABLE')
+    expect(payload.error.fix).toContain('Delete the cache folder')
+  })
 })
+
+function corruptDatabase(s: Seam): void {
+  for (const name of ['graph.db', 'graph.db-wal', 'graph.db-shm']) {
+    rmSync(join(s.workspace, CACHE_DIR, name), { force: true })
+  }
+  writeFileSync(join(s.workspace, CACHE_DIR, 'graph.db'), 'this is not a database')
+}

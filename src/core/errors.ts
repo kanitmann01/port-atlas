@@ -40,6 +40,7 @@ export const ATLAS_CODES = {
   substrateMissing: 'ATLAS_SUBSTRATE_MISSING',
   substrateFailed: 'ATLAS_SUBSTRATE_FAILED',
   extractorFailed: 'ATLAS_EXTRACTOR_FAILED',
+  storeUnreadable: 'ATLAS_STORE_UNREADABLE',
   graphInvalid: 'ATLAS_GRAPH_INVALID',
   loadFailed: 'ATLAS_LOAD_FAILED',
 } as const

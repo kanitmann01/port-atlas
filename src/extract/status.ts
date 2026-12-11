@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { GraphStore } from '../core/graph/store.ts'
 import {
   DB_FILE,
   type RepositoryRole,
@@ -8,7 +7,7 @@ import {
   type Workspace,
 } from '../core/workspace/config.ts'
 import type { SubstrateName } from '../shared/contracts.ts'
-import { pinnedCommit } from './build.ts'
+import { openWorkspaceStore, pinnedCommit } from './build.ts'
 import { gitHead } from './git.ts'
 
 export interface StatusOptions {
@@ -49,7 +48,7 @@ export async function statusReport(
   options: StatusOptions = {},
 ): Promise<StatusReport> {
   const dbPath = join(workspace.cacheDir, DB_FILE)
-  const store = existsSync(dbPath) ? new GraphStore(dbPath) : null
+  const store = existsSync(dbPath) ? openWorkspaceStore(workspace) : null
   try {
     const build = store?.currentBuild() ?? null
     const counts = store !== null && build !== null ? store.countsByRepo() : {}
