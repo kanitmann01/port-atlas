@@ -68,7 +68,7 @@ export function parseMvpWalk(
   }
   const flow: DocumentedFlow = {
     schemaVersion: 1,
-    id: `agent-desk:Flow/mvp-walk`,
+    id: `${document.repository}:Flow/mvp-walk`,
     name: 'MVP walk',
     kind: 'mvp-walk',
     sourceDocument: pointer(document.repository, document.path, lines[start]?.number ?? 1, end),
