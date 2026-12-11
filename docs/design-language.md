@@ -11,7 +11,7 @@ This document is the master for the Port Atlas console's visual and interaction 
 5. Gates are tiered: **Floor** is never waived; **Reflex** is waivable with the reason written in `docs/decisions.md`; **Finish** is judged in review, not gated. The ticket-wins clause in `AGENTS.md` scopes to the vendored rules in `docs/agents/rules/`; it never waives a Floor. No principle is Finish today: Finish is the tier a review uses for judgement calls.
 6. **Floor.** Motion and state: no `transition: all`; focus is visible via `:focus-visible`; every transition has a `prefers-reduced-motion` fallback; motion is never the only feedback; exits are shorter than enters; no bounce or overshoot springs. Checked by: the global `:focus-visible` rule and the single reduced-motion block in `index.css`, plus the `transition: all` guard in `design-lint.test.ts`.
 7. **Floor.** Text survives reality: text wraps or scrolls rather than clipping its container; truncated text stays reachable through a title, tooltip or expand affordance; meaning is never carried by colour alone (a status is a word plus a shape, not a hue).
-8. **Floor** for the render, **Reflex** for the cold review. Verify in a real render at 900x600, 1280x800 and 1600x1000. Then a cold review by someone who has not seen the change. Checked by: no multi-size spec exists yet (see Known debt); the cold review is a named person in the PR.
+8. **Floor** for the render, **Reflex** for the cold review. Verify in a real render at 900x600, 1280x800 and 1600x1000. Then a cold review by someone who has not seen the change. Checked by: the real-render check (`pnpm render:check`), which serves the built console in a real browser at the three sizes and writes screenshots to `.cache/render/<width>x<height>/` for review; the cold review is a named person in the PR.
 9. **Reflex.** An output replaces the last good one only after every check passes. A failed check carries an error code, never silent partial output.
 10. **Floor.** No asset (font, icon, image) enters without recorded provenance and licence. System fonts only, no font files. Icons are inline SVG, never emoji.
 
@@ -73,7 +73,7 @@ Every long action is a job with one state: `queued`, `running`, `succeeded`, `fa
 
 ## Known debt
 
-None open. The Floor violations that exist today are listed here; no new violation may be added, and the list may only go down. The console is an empty shell today, so it carries no debt.
+None open. The Floor violations that exist today are listed here; no new violation may be added, and the list may only go down. The multi-size render check that principle 8 requires now exists as `pnpm render:check`, so it is no longer debt.
 
 ## Master and overrides
 
