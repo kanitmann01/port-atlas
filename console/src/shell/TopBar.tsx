@@ -63,7 +63,7 @@ export function TopBar({
                 type="button"
                 onClick={chip.onRemove}
                 aria-label={`Remove filter ${chip.label}`}
-                className="inline-flex h-5 w-5 items-center justify-center rounded-pill text-muted hover:bg-surface-3 hover:text-text"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-pill text-muted hover:bg-surface-3 hover:text-text"
               >
                 <Icon name="close" className="h-3 w-3" />
               </button>
