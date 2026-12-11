@@ -110,6 +110,18 @@ describe('provenance comments', () => {
     ).toEqual([])
   })
 
+  it('does not read a citation out of a fenced example in a Markdown document', async () => {
+    const result = await extractDecisions({
+      exportDir: goldenExport(),
+      exports: exportsOf(),
+      commit: PIN,
+    })
+
+    expect(result.edges.filter((edge) => edge.source === 'nexuus-bot:File/docs/note.md')).toEqual(
+      [],
+    )
+  })
+
   it('emits one edge when a comment cites the same file twice', async () => {
     const result = await extractDecisions({
       exportDir: goldenExport(),
