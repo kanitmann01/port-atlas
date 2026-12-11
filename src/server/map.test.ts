@@ -155,7 +155,7 @@ describe('the map resource', () => {
   })
 
   it('answers one node with its commit and its edges', async () => {
-    const response = await call('/api/map/nexuus-bot:File/src_app_ts')
+    const response = await call('/api/map/nexuus-bot:File/src/app.ts')
     expect(response.status).toBe(200)
     const detail = (await response.json()) as {
       node: { id: string; kind: string; repo: string }
@@ -166,7 +166,7 @@ describe('the map resource', () => {
         other: { id: string; label: string; kind: string }
       }>
     }
-    expect(detail.node.id).toBe('nexuus-bot:File/src_app_ts')
+    expect(detail.node.id).toBe('nexuus-bot:File/src/app.ts')
     expect(detail.node.kind).toBe('File')
     expect(detail.commit).toMatch(/^[0-9a-f]{40}$/)
     expect(detail.edges.length).toBeGreaterThan(0)
