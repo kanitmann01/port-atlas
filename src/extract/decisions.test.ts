@@ -769,8 +769,8 @@ describe('extractDecisions', () => {
       resolvedCommits: 0,
       unresolvedCommits: 0,
       missingCommitFiles: 0,
-      unresolvedExceptionItems: 0,
-      issues: 2,
+      unresolvedExceptionItems: 1,
+      issues: 3,
     })
   })
 
