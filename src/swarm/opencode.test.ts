@@ -136,6 +136,14 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     expect(readdirSync(smallCwd)).toEqual([])
     expect(stub.calls()[1]?.argv).toEqual(['run', '--format', 'json'])
     expect(stub.calls()[1]?.stdin).toBe('small')
+
+    // Exactly the limit still goes on stdin; one byte more goes to the file.
+    const exact = 'x'.repeat(BUNDLE_STDIN_LIMIT_BYTES)
+    const exactCwd = runFolder()
+    await collect(runner.run({ content: exact, fileName: 'bundle.json' }, { cwd: exactCwd }))
+    expect(stub.calls()[2]?.argv).toEqual(['run', '--format', 'json'])
+    expect(stub.calls()[2]?.stdin.length).toBe(BUNDLE_STDIN_LIMIT_BYTES)
+    expect(readdirSync(exactCwd)).toEqual([])
   })
 
   it('runs in the run folder with an allowlisted environment and no repository or workspace path', async () => {
