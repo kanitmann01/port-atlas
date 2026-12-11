@@ -1,0 +1,227 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { SWARM_ENV_ALLOWLIST } from './env.ts'
+import { BUNDLE_STDIN_LIMIT_BYTES, FILE_TRANSPORT_MESSAGE, OpenCodeRunner } from './opencode.ts'
+import type { RunnerEvent } from './runner.ts'
+import { createRunnerStub } from './stub.test-utils.ts'
+
+function runFolder(): string {
+  return mkdtempSync(join(tmpdir(), 'atlas-run-'))
+}
+
+async function collect(events: AsyncIterable<RunnerEvent>): Promise<RunnerEvent[]> {
+  const collected: RunnerEvent[] = []
+  for await (const event of events) collected.push(event)
+  return collected
+}
+
+describe('the OpenCode adapter', () => {
+  it('pins its flags and sends the bundle on stdin, never on the command line', async () => {
+    const stub = createRunnerStub()
+    const cwd = runFolder()
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const bundle = { content: '{"slice":"s1","task":"ontology"}', fileName: 'bundle.json' }
+    const events = await collect(runner.run(bundle, { cwd }))
+
+    const calls = stub.calls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.argv).toEqual(['run', '--format', 'json'])
+    expect(calls[0]?.stdin).toBe(bundle.content)
+    expect(calls[0]?.argv.join('\n')).not.toContain(bundle.content)
+    expect(calls[0]?.cwd).toBe(cwd)
+    expect(events.map((event) => event.type)).toEqual(['started', 'result'])
+  })
+
+  it('streams text and usage events and validates every line against the event schema', async () => {
+    const stub = createRunnerStub({
+      behaviour: `
+const emit = (value) => console.log(JSON.stringify(value))
+emit({ type: 'step_start', timestamp: 1, sessionID: 'ses_1', part: { id: 'prt_1', type: 'step-start' } })
+emit({ type: 'text', timestamp: 2, sessionID: 'ses_1', part: { id: 'prt_2', type: 'text', text: 'hello' } })
+emit({ type: 'text', timestamp: 3, sessionID: 'ses_1', part: { id: 'prt_2', type: 'text', text: ' world' } })
+emit({ type: 'step_finish', timestamp: 4, sessionID: 'ses_1', part: { id: 'prt_3', type: 'step-finish', reason: 'stop', cost: 0.25, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: 2 } } } })
+emit({ type: 'step_finish', timestamp: 5, sessionID: 'ses_1', part: { id: 'prt_4', type: 'step-finish', reason: 'stop', tokens: { input: 50, output: 5 } } })
+emit({ type: 'tool_use', timestamp: 6, sessionID: 'ses_1', part: { id: 'prt_5', type: 'tool', tool: 'read' } })
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events).toEqual([
+      { type: 'started', runner: 'opencode' },
+      { type: 'message', text: 'hello' },
+      { type: 'message', text: ' world' },
+      {
+        type: 'usage',
+        tokens: {
+          input: 100,
+          output: 20,
+          reasoning: 5,
+          cacheRead: 10,
+          cacheWrite: 2,
+          total: 125,
+          cost: 0.25,
+        },
+      },
+      {
+        type: 'usage',
+        tokens: {
+          input: 50,
+          output: 5,
+          reasoning: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          total: 55,
+        },
+      },
+      {
+        type: 'result',
+        text: 'hello world',
+        tokens: {
+          input: 150,
+          output: 25,
+          reasoning: 5,
+          cacheRead: 10,
+          cacheWrite: 2,
+          total: 180,
+          cost: 0.25,
+        },
+      },
+    ])
+  })
+
+  it('turns a line that does not validate into an error event, never dropping it', async () => {
+    const stub = createRunnerStub({
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 'ses_1', part: { id: 'prt_1' } }))
+console.log('not json at all')
+console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', part: { id: 'prt_2', type: 'text', text: 'after' } }))
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events[0]?.type).toBe('started')
+    const error = events.at(-1)
+    expect(error?.type).toBe('error')
+    if (error?.type === 'error') {
+      expect(error.code).toBe('invalid_event')
+      expect(error.message).toContain('text')
+    }
+    expect(events.some((event) => event.type === 'result')).toBe(false)
+  })
+
+  it('sends a bundle above the threshold as a file in the run folder, never on the command line', async () => {
+    const stub = createRunnerStub()
+    const cwd = runFolder()
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const large = 'x'.repeat(BUNDLE_STDIN_LIMIT_BYTES + 1)
+    await collect(runner.run({ content: large, fileName: 'bundle.json' }, { cwd }))
+
+    const call = stub.calls()[0]
+    expect(call?.argv).toEqual(['run', '--format', 'json', '--file', 'bundle.json'])
+    expect(call?.argv.join('\n')).not.toContain(large)
+    expect(readFileSync(join(cwd, 'bundle.json'), 'utf8')).toBe(large)
+    expect(call?.stdin).toBe(FILE_TRANSPORT_MESSAGE)
+
+    // Below the threshold nothing is written: the bundle travels on stdin alone.
+    const smallCwd = runFolder()
+    await collect(runner.run({ content: 'small', fileName: 'bundle.json' }, { cwd: smallCwd }))
+    expect(readdirSync(smallCwd)).toEqual([])
+    expect(stub.calls()[1]?.argv).toEqual(['run', '--format', 'json'])
+    expect(stub.calls()[1]?.stdin).toBe('small')
+  })
+
+  it('runs in the run folder with an allowlisted environment and no repository or workspace path', async () => {
+    const stub = createRunnerStub()
+    const workspace = mkdtempSync(join(tmpdir(), 'atlas-ws-'))
+    const source = join(workspace, 'agent-desk')
+    const target = join(workspace, 'nexuus-bot')
+    mkdirSync(source)
+    mkdirSync(target)
+    const cwd = join(workspace, '.atlas', 'runs', 'run-1')
+    const runner = new OpenCodeRunner({
+      env: { ...stub.env, ATLAS_SECRET_TOKEN: 'shh', SOURCE_REPO: source },
+    })
+    await collect(runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd }))
+
+    const call = stub.calls()[0]
+    expect(call?.cwd).toBe(cwd)
+    expect(readdirSync(cwd)).toEqual([])
+
+    const allowed = new Set(
+      [
+        ...SWARM_ENV_ALLOWLIST,
+        'OPENCODE_CONFIG_CONTENT',
+        'OPENCODE_CONFIG_PROJECT_DISABLE',
+        // On Windows the stub is a .cmd shim, and cmd.exe adds these to the
+        // child's environment itself; the runner never passes them.
+        'PROMPT',
+        'HOMEDRIVE',
+        'HOMEPATH',
+        'USERDOMAIN',
+        'LOGONSERVER',
+        'USERNAME',
+      ].map((name) => name.toLowerCase()),
+    )
+    const inherited = Object.keys(call?.env ?? {}).filter((name) => !allowed.has(name.toLowerCase()))
+    expect(inherited).toEqual([])
+    // The two variables only the parent had are gone, so nothing leaked through.
+    expect(call?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
+    expect(call?.env.SOURCE_REPO).toBeUndefined()
+    const seen = JSON.stringify({ argv: call?.argv, env: call?.env })
+    for (const path of [workspace, source, target]) expect(seen).not.toContain(path)
+    expect(seen).not.toContain('shh')
+  })
+
+  it('cancel stops a running CLI', async () => {
+    const stub = createRunnerStub({
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: 'working' } }))
+setTimeout(() => {}, 60000)
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events: RunnerEvent[] = []
+    for await (const event of runner.run(
+      { content: 'bundle', fileName: 'bundle.json' },
+      { cwd: runFolder() },
+    )) {
+      events.push(event)
+      // Cancel once the CLI has started and produced output: it is running.
+      if (event.type === 'message') runner.cancel()
+    }
+    expect(events.map((event) => event.type)).toEqual(['started', 'message'])
+    expect(stub.calls()).toHaveLength(1)
+  })
+
+  it('ends a CLI that runs too long with a timeout error', async () => {
+    const stub = createRunnerStub({ behaviour: 'setTimeout(() => {}, 60000)' })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder(), timeoutMs: 300 }),
+    )
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' })
+  })
+
+  it('reports a non-zero exit as an error with the CLI output', async () => {
+    const stub = createRunnerStub({
+      behaviour: `console.error('provider exploded'); process.exit(3)`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    const last = events.at(-1)
+    expect(last?.type).toBe('error')
+    if (last?.type === 'error') {
+      expect(last.code).toBe('exit')
+      expect(last.message).toContain('3')
+      expect(last.message).toContain('provider exploded')
+    }
+  })
+})
