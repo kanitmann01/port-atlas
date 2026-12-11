@@ -1,4 +1,5 @@
 import { Button } from '../kit/Button.tsx'
+import { Chip } from '../kit/Chip.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import type { DestinationMeta } from './destinations.tsx'
@@ -46,19 +47,10 @@ export function TopBar({
       {chips.length === 0 ? null : (
         <ul aria-label="Active filters" className="flex min-w-0 flex-wrap items-center gap-1.5">
           {chips.map((chip) => (
-            <li
-              key={chip.key}
-              className="inline-flex min-h-6 items-center gap-1 rounded-pill border border-rule-strong pl-2 pr-1 text-caption text-text-2"
-            >
-              {chip.label}
-              <button
-                type="button"
-                onClick={chip.onRemove}
-                aria-label={`Remove filter ${chip.label}`}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-pill text-muted hover:bg-surface-3 hover:text-text"
-              >
-                <Icon name="close" className="h-3 w-3" />
-              </button>
+            <li key={chip.key}>
+              <Chip onRemove={chip.onRemove} removeLabel={`Remove filter ${chip.label}`}>
+                {chip.label}
+              </Chip>
             </li>
           ))}
         </ul>

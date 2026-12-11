@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Chip } from './Chip.tsx'
 
 afterEach(cleanup)
@@ -21,5 +21,33 @@ describe('Chip', () => {
   it('muted: uses the quiet rule for a secondary fact', () => {
     render(<Chip muted>contains</Chip>)
     expect(screen.getByText('contains')).toHaveClass('border-rule', 'text-muted')
+  })
+
+  it('default: carries no remove action unless the caller gives one', () => {
+    render(<Chip>Symbol</Chip>)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('interactive: a removable chip shows a named remove button that fires onRemove', () => {
+    const onRemove = vi.fn()
+    render(
+      <Chip onRemove={onRemove} removeLabel="Remove filter Kind: Symbol">
+        Kind: Symbol
+      </Chip>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter Kind: Symbol' }))
+    expect(onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it('interactive: the remove target is 24 by 24, the floor at every density tier', () => {
+    render(
+      <Chip onRemove={() => {}} removeLabel="Remove filter Kind: Symbol">
+        Kind: Symbol
+      </Chip>,
+    )
+    expect(screen.getByRole('button', { name: 'Remove filter Kind: Symbol' })).toHaveClass(
+      'h-6',
+      'w-6',
+    )
   })
 })
