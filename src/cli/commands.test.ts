@@ -564,16 +564,18 @@ describe('atlas status', { timeout: 30_000 }, () => {
     const freshReport = parseJson<StatusJson>(fresh)
     expect(freshReport.stale).toBe(false)
     expect(freshReport.build?.id).toBe(built.buildId)
+    // Counted by hand from the stub substrate: two files per repository give
+    // four nodes (file + symbol each) and three edges (two contains, one imports).
     expect(freshReport.repositories[0]).toMatchObject({
       name: 'agent-desk',
       role: 'source',
       pinnedCommit: head(s.source),
       head: head(s.source),
       stale: false,
-      nodes: built.byRepo['agent-desk']?.nodes,
-      edges: built.byRepo['agent-desk']?.edges,
+      nodes: 4,
+      edges: 3,
     })
-    // The stub fixture has two files per repository: four nodes, three edges.
+    expect(freshReport.repositories[1]).toMatchObject({ nodes: 4, edges: 3 })
     expect(freshReport.repositories[0]?.byExtractor).toEqual({
       graphify: { nodes: 4, edges: 3 },
     })
