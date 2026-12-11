@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { edgeSchema, nodeSchema } from '../../shared/contracts.ts'
-import { run } from './index.ts'
+import { fileNodeId } from '../../shared/ids.ts'
+import { repo, run } from './index.ts'
 
 const COMMIT = '4f1c2ab9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3'
 
@@ -688,15 +689,18 @@ describe('target registry adapter', () => {
   })
 
   it.each(GOLDEN_FIXTURES)(
-    'emits only edges whose endpoints it emitted or a substrate File from %s',
+    'emits only edges whose endpoints it emitted or the exact File of the other endpoint from %s',
     async (name) => {
       const output = await run({ exportDir: fixture(name), commit: COMMIT })
 
-      const ids = new Set(output.nodes.map((node) => node.id))
-      const known = (id: string): boolean => ids.has(id) || id.startsWith('nexuus-bot:File/')
+      const byId = new Map(output.nodes.map((node) => [node.id, node]))
       for (const edge of output.edges) {
-        expect(known(edge.source)).toBe(true)
-        expect(known(edge.target)).toBe(true)
+        const source = byId.get(edge.source)
+        const target = byId.get(edge.target)
+        // A File node belongs to the substrate, so a registry edge names it
+        // exactly: the file property of the other endpoint, never a guess.
+        expect(edge.source).toBe(source?.id ?? fileNodeId(repo, target?.file ?? 'missing'))
+        expect(edge.target).toBe(target?.id ?? fileNodeId(repo, source?.file ?? 'missing'))
       }
     },
   )
