@@ -221,7 +221,11 @@ describe('buildGraph errors', () => {
         ),
       } as unknown as Workspace['config'],
     }
-    const error = await catchAtlasError(buildGraph({ workspace: tampered, env: s.env }))
+    // An empty extractor list keeps the registered adapters out of the way so
+    // the build-record validation is what rejects the tampered config.
+    const error = await catchAtlasError(
+      buildGraph({ workspace: tampered, extractors: [], env: s.env }),
+    )
     expect(error.code).toBe(ATLAS_CODES.configInvalid)
     expect(error.fix).toContain('atlas.config.json')
     expect(error.fix).not.toContain('folders')
