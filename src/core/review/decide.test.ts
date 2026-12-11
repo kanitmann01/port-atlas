@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { OntologyProposal } from '../../swarm/ontology.ts'
+import { writeProposal } from '../../swarm/proposals.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { decideProposal, editProposal, type ReviewDecisionOptions } from './decide.ts'
 import {
@@ -10,6 +12,31 @@ import {
   writeProposalFixture,
 } from './fixture.test-utils.ts'
 import { reviewQueue } from './queue.ts'
+
+/**
+ * The one point two writers can interleave: just before a rename. The hook
+ * fires once, for the target path only, and runs the competing write.
+ */
+const renameHook = vi.hoisted(() => ({
+  target: undefined as string | undefined,
+  before: undefined as (() => void) | undefined,
+}))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    default: actual,
+    renameSync: (from: string, to: string) => {
+      if (renameHook.before !== undefined && to === renameHook.target) {
+        const run = renameHook.before
+        renameHook.before = undefined
+        run()
+      }
+      return actual.renameSync(from, to)
+    },
+  }
+})
 
 const RUN = 'run-20261211T100000Z-aaaa'
 const KEY = `${RUN}/P-001`
@@ -307,6 +334,25 @@ describe('review decisions', () => {
     decideProposal(options(workspace), KEY, { action: 'reject' })
     const error = caught(() => editProposal(options(workspace), KEY, { note: 'Too late' }))
     expect(error).toMatchObject({ code: ATLAS_CODES.proposalDecided })
+  })
+
+  it('keeps the decision and the file when a retry writes the same proposal mid-decision', () => {
+    const workspace = reviewWorkspace()
+    const path = ontology(workspace)
+    const retry: OntologyProposal = {
+      ...(JSON.parse(readFileSync(path, 'utf8')) as OntologyProposal),
+      rationale: 'A retried answer',
+    }
+    renameHook.target = path
+    renameHook.before = () => writeProposal(workspace.cacheDir, RUN, retry)
+
+    decideProposal(options(workspace), KEY, { action: 'accept' })
+
+    expect(workspace.eventLog.read().map((event) => event.kind)).toEqual(['review.accepted'])
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+      decision: 'accepted',
+      provenance: 'confirmed',
+    })
   })
 
   it('writes nothing for an edit that changes nothing', () => {
