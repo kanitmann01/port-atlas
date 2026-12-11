@@ -37,7 +37,8 @@ export const ticketRecordSchema = z
     kind: ticketKindSchema,
     title: z.string(),
     state: ticketStateSchema,
-    stateReason: z.enum(['completed', 'not_planned']).optional(),
+    /** GitHub's raw close reason, kept as sent (completed, not_planned, reopened, ...). */
+    stateReason: z.string().min(1).optional(),
     labels: z.array(z.string()),
     body: z.string(),
     url: z.string().min(1),
@@ -56,16 +57,23 @@ export const ticketRecordSchema = z
   })
 export type TicketRecord = z.infer<typeof ticketRecordSchema>
 
+/** The close reasons the shared ticket contract knows; anything else is dropped. */
+function contractStateReason(value: string | undefined): 'completed' | 'not_planned' | undefined {
+  return value === 'completed' || value === 'not_planned' ? value : undefined
+}
+
 /**
  * The record as the shared ticket contract sees it. The relations of ticket
  * #17 (`closingIssues`, `blockedBy`) are left out: this sync does not read them.
+ * The raw close reason stays on the record; the contract gets only its two.
  */
 export function ticketFactsOf(record: TicketRecord): TicketFacts {
+  const stateReason = contractStateReason(record.stateReason)
   return ticketFactsSchema.parse({
     number: record.number,
     kind: record.kind,
     state: record.state,
-    ...(record.stateReason === undefined ? {} : { stateReason: record.stateReason }),
+    ...(stateReason === undefined ? {} : { stateReason }),
     labels: record.labels,
     ...(record.mergedAt === undefined ? {} : { mergedAt: record.mergedAt }),
   })

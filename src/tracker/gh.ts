@@ -92,7 +92,9 @@ export const githubIssueSchema = z.object({
   number: z.number().int().positive(),
   title: z.string(),
   state: z.enum(['open', 'closed']),
-  state_reason: z.enum(['completed', 'not_planned']).nullish(),
+  // An open vocabulary: GitHub sends completed, not_planned, reopened, and
+  // may add more, so one unknown value must not fail the whole page.
+  state_reason: z.string().nullish(),
   labels: z.array(z.union([z.string(), z.object({ name: z.string() })])),
   body: z.string().nullish(),
   html_url: z.string().min(1),

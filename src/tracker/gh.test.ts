@@ -216,6 +216,17 @@ describe('mapGithubIssue', () => {
     })
   })
 
+  it('maps a reopened issue instead of failing its whole page', () => {
+    const raw = githubIssuesPageSchema.parse([fixture('issue-reopened.json')])
+    const record = mapGithubIssue(raw[0] as (typeof raw)[number], FETCHED_AT)
+    expect(record).toMatchObject({
+      number: 236,
+      kind: 'issue',
+      state: 'open',
+      stateReason: 'reopened',
+    })
+  })
+
   it('maps an issue closed as not planned', () => {
     const raw = githubIssuesPageSchema.parse([fixture('issue-not-planned.json')])
     expect(mapGithubIssue(raw[0] as (typeof raw)[number], FETCHED_AT)).toMatchObject({

@@ -65,6 +65,16 @@ describe('ticketFactsOf', () => {
     expect(ticketFactsOf(must(merged)).mergedAt).toBe('2026-12-10T23:24:40Z')
   })
 
+  it('drops a raw close reason the ticket contract does not know', () => {
+    const reopened = {
+      ...must(records.find((record) => record.number === 254)),
+      stateReason: 'reopened',
+    }
+    const facts = ticketFactsOf(reopened)
+    expect(facts.stateReason).toBeUndefined()
+    expect(ticketFactsSchema.parse(facts)).toEqual(facts)
+  })
+
   it('leaves out the relations another ticket owns', () => {
     const facts = ticketFactsOf(must(records[0]))
     expect(facts.closingIssues).toBeUndefined()

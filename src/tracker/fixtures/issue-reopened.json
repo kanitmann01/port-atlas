@@ -1,0 +1,13 @@
+{
+  "number": 236,
+  "title": "Onboarding: first-run setup modal with a labelled sample des",
+  "state": "open",
+  "state_reason": "reopened",
+  "labels": [],
+  "body": "## Problem\n\nFirst run is one Arrival card that asks for an AI key and a data folder in that order. It has no sample desk, no durable connection skip, and the gate treats a stored key as 'arrived', so ",
+  "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/236",
+  "created_at": "2026-12-10T14:36:45Z",
+  "updated_at": "2026-12-10T18:38:07Z",
+  "closed_at": null,
+  "pull_request": null
+}
