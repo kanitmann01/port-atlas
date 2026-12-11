@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest'
+import {
+  documentedFlowSchema,
+  evidencePointerSchema,
+  flowStepSchema,
+  mentionSchema,
+} from './shapes.ts'
+
+const pointer = {
+  repository: 'agent-desk' as const,
+  path: 'MVP.md',
+  startLine: 16,
+  endLine: 25,
+}
+
+const step = {
+  index: 1,
+  text: 'Fresh desk',
+  evidence: { ...pointer, startLine: 18, endLine: 18 },
+  mentions: [{ kind: 'screen' as const, name: 'Dashboard' }],
+}
+
+describe('evidencePointerSchema', () => {
+  it('accepts a pointer into one repository document', () => {
+    expect(evidencePointerSchema.parse(pointer)).toEqual(pointer)
+  })
+
+  it('rejects a range that ends before it starts', () => {
+    expect(evidencePointerSchema.safeParse({ ...pointer, endLine: 15 }).success).toBe(false)
+  })
+
+  it('rejects a repository that is not one of the two', () => {
+    expect(evidencePointerSchema.safeParse({ ...pointer, repository: 'shared' }).success).toBe(
+      false,
+    )
+  })
+})
+
+describe('mentionSchema', () => {
+  it('accepts a screen, an action and an unknown name', () => {
+    for (const kind of ['screen', 'action', 'unknown'] as const) {
+      expect(mentionSchema.parse({ kind, name: 'Retest' })).toEqual({ kind, name: 'Retest' })
+    }
+  })
+
+  it('rejects an empty name and an unknown kind', () => {
+    expect(mentionSchema.safeParse({ kind: 'screen', name: '' }).success).toBe(false)
+    expect(mentionSchema.safeParse({ kind: 'panel', name: 'Retest' }).success).toBe(false)
+  })
+})
+
+describe('flowStepSchema', () => {
+  it('accepts a step without an item and one with an item id', () => {
+    expect(flowStepSchema.parse(step)).toEqual(step)
+    expect(flowStepSchema.parse({ ...step, itemId: 'F-043' }).itemId).toBe('F-043')
+  })
+
+  it('rejects an item id that is not a port item id', () => {
+    expect(flowStepSchema.safeParse({ ...step, itemId: 'P-012' }).success).toBe(false)
+  })
+
+  it('rejects an index below one', () => {
+    expect(flowStepSchema.safeParse({ ...step, index: 0 }).success).toBe(false)
+  })
+})
+
+describe('documentedFlowSchema', () => {
+  const flow = {
+    schemaVersion: 1 as const,
+    id: 'agent-desk:Flow/mvp-walk',
+    name: 'MVP walk',
+    kind: 'mvp-walk' as const,
+    sourceDocument: pointer,
+    provenance: 'parsed' as const,
+    steps: [step],
+  }
+
+  it('accepts a parsed documented flow', () => {
+    expect(documentedFlowSchema.parse(flow)).toEqual(flow)
+  })
+
+  it('accepts the proposed and confirmed provenances a flow may carry', () => {
+    for (const provenance of ['proposed', 'confirmed'] as const) {
+      expect(documentedFlowSchema.parse({ ...flow, provenance }).provenance).toBe(provenance)
+    }
+  })
+
+  it('rejects override provenance: a flow is parsed, proposed or confirmed', () => {
+    expect(documentedFlowSchema.safeParse({ ...flow, provenance: 'override' }).success).toBe(false)
+  })
+
+  it('rejects a flow with no steps', () => {
+    expect(documentedFlowSchema.safeParse({ ...flow, steps: [] }).success).toBe(false)
+  })
+
+  it('rejects an unknown document kind', () => {
+    expect(documentedFlowSchema.safeParse({ ...flow, kind: 'readme' }).success).toBe(false)
+  })
+})
