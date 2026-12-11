@@ -137,9 +137,8 @@ function mergeIncoming<T extends { id: string; provenance: Provenance }>(
   }
   counts.merged += 1
   if (existing.record.provenance !== 'parsed' && record.provenance === 'parsed') {
+    // The id already existed in the base, so its row stays code-only.
     existing.record = record
-    // The id already existed in the base, so the row stays code-only.
-    existing.imported = false
     counts.replaced += 1
     if (replacedIds.length < MAX_REPORTED_MERGE_IDS) replacedIds.push(record.id)
   } else {
