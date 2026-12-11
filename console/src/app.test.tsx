@@ -5,12 +5,8 @@ import { resolve } from 'node:path'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { StatusReport } from './api/types.ts'
-import {
-  BUILT_EMPTY,
-  buildSentence,
-  FIRST_RUN,
-  NO_ACTION_EXCEPTION,
-} from './screens/FirstRunScreen.tsx'
+import { buildSentence } from './screens/FirstRunScreen.tsx'
+import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
 import { DESTINATION_IDS } from './shell/destination-ids.ts'
 import { DESTINATIONS as DESTINATION_META } from './shell/destinations.tsx'
 import { bootConsole, type ConsoleFixture, renderConsole, seedRunningJob } from './test/harness.tsx'
