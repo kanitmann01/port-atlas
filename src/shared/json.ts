@@ -32,3 +32,8 @@ export function sortKeysDeep(value: Json): Json {
 export function canonicalJson(value: Json): string {
   return JSON.stringify(sortKeysDeep(value))
 }
+
+/** A validated record, already JSON-shaped, as the Json type. */
+export function asJson(value: unknown): Json {
+  return value as Json
+}

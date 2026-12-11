@@ -52,10 +52,20 @@ export type EventInput = Omit<EventRecord, 'tokens'> & { tokens?: Partial<TokenU
 
 /**
  * The kinds written today; the set stays open, so a reader must not reject an
- * unknown kind. Later areas append their own (a review decision, a status
- * input) and the scope-and-burn chart reads them all.
+ * unknown kind. Later areas append their own (a status input) and the
+ * scope-and-burn chart reads them all. The review kinds are `review.accepted`,
+ * `review.rejected`, `review.duplicate`, `review.snoozed` and `review.edited`.
  */
-export const KNOWN_EVENT_KINDS = ['run.started', 'run.finished', 'swarm.call'] as const
+export const KNOWN_EVENT_KINDS = [
+  'run.started',
+  'run.finished',
+  'swarm.call',
+  'review.accepted',
+  'review.rejected',
+  'review.duplicate',
+  'review.snoozed',
+  'review.edited',
+] as const
 
 /**
  * The append-only event log: one JSON record per line in

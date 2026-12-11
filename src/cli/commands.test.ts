@@ -466,6 +466,26 @@ describe('atlas build', { timeout: 30_000 }, () => {
     }
   })
 
+  it('leaves an approved ontology untouched on a rebuild', async () => {
+    const s = seam()
+    await init(s)
+    const ontologyFile = join(s.workspace, REGISTRY_DIR, 'ontology.json')
+    // Sorted keys, as the registry writer prints it; the content is a sentinel.
+    const approved = `${JSON.stringify({
+      approval: { at: '2026-12-11T10:00:00.000Z', by: 'owner' },
+      relations: [],
+      schemaVersion: 1,
+      types: [{ definition: 'A product surface', name: 'Screen' }],
+      version: 1,
+    })}\n`
+    writeFileSync(ontologyFile, approved)
+
+    await build(s)
+    expect(readFileSync(ontologyFile, 'utf8')).toBe(approved)
+    await build(s)
+    expect(readFileSync(ontologyFile, 'utf8')).toBe(approved)
+  })
+
   it('keeps the full error anatomy when the merged graph is malformed', async () => {
     const s = seam()
     await init(s)
