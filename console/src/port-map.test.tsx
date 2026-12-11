@@ -1,0 +1,262 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { join } from 'node:path'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { GraphStore } from '../../src/core/graph/store.ts'
+import { DB_FILE, type Workspace } from '../../src/core/workspace/config.ts'
+import { bootConsole, type ConsoleFixture, renderConsole } from './test/harness.tsx'
+
+afterEach(cleanup)
+
+/** Add one node of a kind no console code knows, and enough rows to window. */
+function seedGraph(workspace: Workspace): void {
+  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const build = store.currentBuild()
+    if (build === null) throw new Error('the fixture has no current build')
+    store.writeGraph(
+      build.id,
+      [
+        {
+          id: 'nexuus-bot:Zodiac/orion-1',
+          repo: 'nexuus-bot',
+          kind: 'Zodiac',
+          label: 'Orion constellation',
+          props: {},
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        ...Array.from({ length: 300 }, (_, index) => ({
+          id: `nexuus-bot:Bulk/node-${String(index).padStart(3, '0')}`,
+          repo: 'nexuus-bot' as const,
+          kind: 'Bulk',
+          label: `Bulk node ${index}`,
+          props: {},
+          provenance: 'parsed' as const,
+          extractor: 'fixture',
+        })),
+      ],
+      [],
+    )
+  } finally {
+    store.close()
+  }
+}
+
+describe('the Port map list', () => {
+  let fixture: ConsoleFixture
+  let heightSpy: ReturnType<typeof vi.spyOn>
+  let widthSpy: ReturnType<typeof vi.spyOn>
+
+  beforeAll(async () => {
+    // jsdom has no layout; the virtual list windows against these sizes.
+    heightSpy = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    fixture = await bootConsole({ build: true, afterBuild: seedGraph })
+  }, 60000)
+
+  afterAll(() => {
+    fixture.cleanup()
+    heightSpy.mockRestore()
+    widthSpy.mockRestore()
+  })
+
+  async function openMap(): Promise<HTMLElement> {
+    renderConsole(fixture)
+    fireEvent.keyDown(window, { key: 'g' })
+    fireEvent.keyDown(window, { key: 'm' })
+    return screen.findByRole('listbox', { name: 'Port map nodes' })
+  }
+
+  function rowsOf(list: HTMLElement): HTMLElement[] {
+    return within(list).getAllByRole('option')
+  }
+
+  it('lists files and symbols from both repositories', async () => {
+    const list = await openMap()
+    const repository = (await screen.findByLabelText('Repository')) as HTMLSelectElement
+    const repos = Array.from(repository.options).map((option) => option.value)
+    expect(repos).toEqual(expect.arrayContaining(['agent-desk', 'nexuus-bot']))
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    expect(
+      rowsOf(list).every((row) =>
+        /, (agent-desk|nexuus-bot)$/.test(row.getAttribute('aria-label') ?? ''),
+      ),
+    ).toBe(true)
+  })
+
+  it('filters by repository and kind on the server', async () => {
+    const list = await openMap()
+    await screen.findByLabelText('Repository')
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'nexuus-bot' } })
+    await waitFor(() => {
+      expect(
+        rowsOf(list).every((row) => row.getAttribute('aria-label')?.endsWith(', nexuus-bot')),
+      ).toBe(true)
+    })
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'File' } })
+    await waitFor(() => {
+      const rows = rowsOf(list)
+      expect(rows.length).toBeGreaterThan(0)
+      expect(rows.every((row) => row.getAttribute('aria-label')?.includes(', File,'))).toBe(true)
+    })
+    // The active filters are chips in the top bar, removable one by one.
+    const filters = screen.getByRole('list', { name: 'Active filters' })
+    expect(within(filters).getByText('Repository: nexuus-bot')).toBeVisible()
+    fireEvent.click(
+      within(filters).getByRole('button', { name: 'Remove filter Repository: nexuus-bot' }),
+    )
+    await waitFor(() => expect(within(filters).queryByText('Repository: nexuus-bot')).toBeNull())
+  })
+
+  it('searches on the server', async () => {
+    const list = await openMap()
+    const search = await screen.findByLabelText('Search nodes')
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(search, { target: { value: 'route.ts' } })
+    await waitFor(() => {
+      const rows = rowsOf(list)
+      expect(rows.length).toBeGreaterThan(0)
+      expect(rows.every((row) => row.getAttribute('aria-label')?.includes('route.ts'))).toBe(true)
+    })
+  })
+
+  it('virtualises: only the visible window is in the DOM', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(5))
+    expect(rowsOf(list).length).toBeLessThan(60)
+    expect(within(list).queryByRole('option', { name: /Bulk node 199/ })).toBeNull()
+  })
+
+  it('moves with j and k, peeks with Space, and closes the peek with Space or Escape', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(1))
+    expect(list).toHaveAttribute('aria-activedescendant', 'port-map-row-0')
+
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(list).toHaveAttribute('aria-activedescendant', 'port-map-row-1')
+    fireEvent.keyDown(window, { key: 'k' })
+    expect(list).toHaveAttribute('aria-activedescendant', 'port-map-row-0')
+
+    fireEvent.keyDown(window, { key: ' ' })
+    const peek = await screen.findByRole('complementary', { name: 'Details' })
+    expect(within(peek).getByText('agent-desk')).toBeVisible()
+    expect(within(peek).getByText('src/app.py')).toBeVisible()
+    expect(within(peek).getAllByText('File').length).toBeGreaterThan(0)
+    expect(within(peek).getByText('contains')).toBeVisible()
+    expect(within(peek).getByText('app.py symbol')).toBeVisible()
+    expect(within(peek).getByText(/^[0-9a-f]{7}$/)).toBeVisible()
+
+    fireEvent.keyDown(window, { key: ' ' })
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Details' })).toBeNull())
+
+    fireEvent.keyDown(window, { key: ' ' })
+    await screen.findByRole('complementary', { name: 'Details' })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Details' })).toBeNull())
+  })
+
+  it('opens the node as a page on Enter and comes back to the list', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.keyDown(window, { key: 'Enter' })
+    const back = await screen.findByRole('button', { name: /Back to list/ })
+    expect(screen.getByRole('main')).toHaveTextContent('src/app.py')
+    fireEvent.click(back)
+    expect(await screen.findByRole('listbox', { name: 'Port map nodes' })).toBeVisible()
+  })
+
+  it('is not first-run once a build exists: Overview describes the build', async () => {
+    renderConsole(fixture)
+    fireEvent.keyDown(window, { key: 'g' })
+    fireEvent.keyDown(window, { key: 'o' })
+    expect(await screen.findByRole('heading', { name: 'The graph is built' })).toBeVisible()
+    expect(screen.getByText(/The graph is built from agent-desk at/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Build the graph' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Open the Port map' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Port map' })).toBeVisible()
+  })
+
+  it('shows an unknown kind in the filters and the peek without console changes', async () => {
+    const list = await openMap()
+    await screen.findByLabelText('Kind')
+    const kindSelect = screen.getByLabelText('Kind') as HTMLSelectElement
+    expect(Array.from(kindSelect.options).map((option) => option.value)).toContain('Zodiac')
+    fireEvent.change(kindSelect, { target: { value: 'Zodiac' } })
+    await waitFor(() =>
+      expect(rowsOf(list).map((row) => row.getAttribute('aria-label'))).toEqual([
+        'Orion constellation, Zodiac, nexuus-bot',
+      ]),
+    )
+    fireEvent.keyDown(window, { key: ' ' })
+    const peek = await screen.findByRole('complementary', { name: 'Details' })
+    expect(within(peek).getByText('Zodiac')).toBeVisible()
+    expect(within(peek).getByText('Orion constellation')).toBeVisible()
+  })
+
+  it('keeps keyboard focus on the list after moving', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(document.activeElement).toBe(list)
+  })
+
+  it('shows no results with a clear action that restores the list', async () => {
+    const list = await openMap()
+    const search = await screen.findByLabelText('Search nodes')
+    fireEvent.change(search, { target: { value: 'zzz-no-such-node' } })
+    expect(
+      await screen.findByRole('heading', { name: 'No nodes match these filters' }),
+    ).toBeVisible()
+    expect(screen.getByText(/Nothing matches search "zzz-no-such-node"/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    expect(search).toHaveValue('')
+  })
+
+  it('shows a skeleton shaped like the list while the first page loads', async () => {
+    const slow = await bootConsole({ build: true, latencyMs: 150 })
+    try {
+      renderConsole(slow)
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 'm' })
+      expect(await screen.findByText('Loading the Port map list')).toBeVisible()
+      await screen.findAllByRole('option')
+    } finally {
+      cleanup()
+      slow.cleanup()
+    }
+  }, 60000)
+
+  it('shows the error panel with its code and Retry loading while the toolbar stays usable', async () => {
+    const flaky = await bootConsole({ build: true })
+    try {
+      renderConsole(flaky)
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 'm' })
+      await screen.findByRole('listbox', { name: 'Port map nodes' })
+      flaky.setOffline(true)
+      const search = screen.getByLabelText('Search nodes')
+      fireEvent.change(search, { target: { value: 'app' } })
+      expect(await screen.findByText('CONSOLE_OFFLINE')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry loading' })).toBeVisible()
+
+      fireEvent.change(search, { target: { value: 'app.py' } })
+      expect(search).toHaveValue('app.py')
+      // The new request clears the panel while it runs, then fails again.
+      await screen.findByText('CONSOLE_OFFLINE')
+
+      flaky.setOffline(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
+      await waitFor(() => expect(screen.queryByText('CONSOLE_OFFLINE')).toBeNull())
+      expect(screen.getAllByRole('option').length).toBeGreaterThan(0)
+    } finally {
+      cleanup()
+      // Let the last request settle before the workspace is removed.
+      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
+      flaky.cleanup()
+    }
+  }, 60000)
+})

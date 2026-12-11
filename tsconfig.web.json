@@ -8,5 +8,8 @@
     // their `.ts` extension (the project's Node style).
     "allowImportingTsExtensions": true
   },
-  "include": ["console/src/**/*", "src/shared/**/*"]
+  "include": ["console/src/**/*", "src/shared/**/*"],
+  // Tests and their harness wire the console to the real in-process server, so
+  // they import Node-side modules; tsconfig.console.json checks them instead.
+  "exclude": ["console/src/**/*.test.ts", "console/src/**/*.test.tsx", "console/src/test/**"]
 }

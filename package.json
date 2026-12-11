@@ -13,7 +13,7 @@
     "atlas": "node src/cli/main.ts",
     "dev": "vite --config console/vite.config.ts",
     "build": "vite build --config console/vite.config.ts",
-    "check": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && biome check . && pnpm test:coverage",
+    "check": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.console.json && biome check . && pnpm test:coverage",
     "check:licenses": "node scripts/check-licenses.mjs",
     "lint": "biome lint .",
     "format": "biome format --write .",
