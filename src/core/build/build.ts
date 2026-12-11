@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BuildMetadata, SubstrateName } from '../../shared/contracts.ts'
+import type {
+  Extractor,
+  ExtractorIssue,
+  ExtractorKind,
+  ExtractorResult,
+} from '../../extract/extractor.ts'
+import type { BuildMetadata, Edge, Node, SubstrateName } from '../../shared/contracts.ts'
 import { buildMetadataSchema } from '../../shared/contracts.ts'
+import type { Repo } from '../../shared/ids.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { ExecutableNotFoundError } from '../exec/exec.ts'
 import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from '../git/git.ts'
@@ -18,12 +25,20 @@ import {
   type Workspace,
 } from '../workspace/config.ts'
 
+/**
+ * The single ordered registration point for registry and document extractors.
+ * Tickets #7, #8 and #9 append their extractors here; it is empty in #3.
+ */
+export const REGISTERED_EXTRACTORS: readonly Extractor[] = []
+
 export interface BuildOptions {
   workspace: Workspace
   /** Pin the source repository at this commit instead of HEAD. */
   sourceCommit?: string | undefined
   /** Pin the target repository at this commit instead of HEAD. */
   targetCommit?: string | undefined
+  /** Extractors to run after the substrate; defaults to the registered list. */
+  extractors?: readonly Extractor[] | undefined
   env?: NodeJS.ProcessEnv | undefined
 }
 
@@ -32,6 +47,18 @@ export interface RepositoryBuildSummary {
   role: RepositoryRole
   commit: string
   outcome: 'built'
+}
+
+export interface ExtractorRunSummary {
+  name: string
+  repo: Repo
+  kind: ExtractorKind
+  summary: Record<string, number>
+}
+
+/** One issue from an extractor, with the extractor that reported it. */
+export interface ExtractorWarning extends ExtractorIssue {
+  extractor: string
 }
 
 export interface BuildSummary {
@@ -43,6 +70,9 @@ export interface BuildSummary {
   byRepo: Record<string, RepoCounts>
   /** Builds of the same pins that this build replaced. */
   replacedBuilds: number
+  extractors: ExtractorRunSummary[]
+  /** Issues from extractors; they never fail the build. */
+  warnings: ExtractorWarning[]
   durationMs: number
 }
 
@@ -242,6 +272,47 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       }
     }
 
+    const extractorRuns: ExtractorRunSummary[] = []
+    const warnings: ExtractorWarning[] = []
+    const extractorNodes: Node[] = []
+    const extractorEdges: Edge[] = []
+    for (const extractor of options.extractors ?? REGISTERED_EXTRACTORS) {
+      const pin = pins.find((candidate) => candidate.repository.name === extractor.repo)
+      if (pin === undefined) {
+        throw new AtlasError({
+          code: ATLAS_CODES.configInvalid,
+          message: `Extractor ${extractor.name} reads ${extractor.repo}, which is not in this workspace`,
+          why: `Configured repositories: ${pins.map((candidate) => candidate.repository.name).join(', ')}`,
+          fix: 'Run atlas init with both repositories, or remove the extractor',
+          preserved,
+        })
+      }
+      let result: ExtractorResult
+      try {
+        result = await extractor.run({
+          exportDir: join(workspace.cacheDir, 'exports', pin.repository.name, pin.commit),
+          commit: pin.commit,
+        })
+      } catch (error) {
+        throw new AtlasError({
+          code: ATLAS_CODES.extractorFailed,
+          message: `Extractor ${extractor.name} failed on ${extractor.repo}`,
+          why: error instanceof Error ? error.message : String(error),
+          fix: 'Fix the extractor or its input, then run atlas build again',
+          preserved,
+        })
+      }
+      extractorNodes.push(...result.nodes)
+      extractorEdges.push(...result.edges)
+      for (const issue of result.issues) warnings.push({ extractor: extractor.name, ...issue })
+      extractorRuns.push({
+        name: extractor.name,
+        repo: extractor.repo,
+        kind: extractor.kind,
+        summary: result.summary,
+      })
+    }
+
     const metadata = buildMetadataSchema.parse({
       builtAt: new Date().toISOString(),
       substrate: adapter.name,
@@ -255,7 +326,13 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     })
     const build = store.createBuild(metadata)
     try {
-      store.writeGraph(build.id, mapped.nodes, mapped.edges)
+      // Substrate and extractor output load together, through the same
+      // contract and endpoint integrity checks.
+      store.writeGraph(
+        build.id,
+        [...mapped.nodes, ...extractorNodes],
+        [...mapped.edges, ...extractorEdges],
+      )
       store.setCurrentBuild(build.id)
     } catch (error) {
       store.deleteBuild(build.id)
@@ -289,6 +366,8 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       edges: stats.edges.total,
       byRepo: store.countsByRepo(),
       replacedBuilds,
+      extractors: extractorRuns,
+      warnings,
       durationMs: Date.now() - started,
     }
   } finally {

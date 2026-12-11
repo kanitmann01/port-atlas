@@ -155,6 +155,8 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           edges: summary.edges,
           byRepo: summary.byRepo,
           replacedBuilds: summary.replacedBuilds,
+          extractors: summary.extractors,
+          warnings: summary.warnings,
           durationMs: summary.durationMs,
         },
         null,
@@ -176,12 +178,24 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     lines.push(
       `graph      ${summary.nodes} nodes, ${summary.edges} edges${counts === '' ? '' : ` (${counts})`}`,
     )
+    for (const extractor of summary.extractors) {
+      const totals = Object.entries(extractor.summary)
+        .map(([key, value]) => `${key} ${value}`)
+        .join(', ')
+      lines.push(
+        `extractor  ${extractor.name} (${extractor.repo}, ${extractor.kind})${totals === '' ? '' : `: ${totals}`}`,
+      )
+    }
     if (summary.replacedBuilds > 0) {
       const plural = summary.replacedBuilds === 1 ? '' : 's'
       lines.push(`replaced   ${summary.replacedBuilds} earlier build${plural} of the same pins`)
     }
     lines.push(`took       ${summary.durationMs} ms`)
     io.stdout(lines.join('\n'))
+    for (const warning of summary.warnings) {
+      const where = warning.line === undefined ? warning.path : `${warning.path}:${warning.line}`
+      io.stderr(`warning    ${warning.extractor} ${where}: ${warning.message}`)
+    }
   }
   return EXIT_OK
 }
