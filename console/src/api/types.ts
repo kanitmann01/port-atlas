@@ -90,6 +90,8 @@ export interface StatusReport {
   workspace: string
   build: { id: string; builtAt: string; substrate: string; substrateVersion?: string } | null
   stale: boolean
+  /** Every node in the current build, whatever repository value it carries. */
+  nodes: number
   repositories: RepositoryStatus[]
   job: Job | null
 }

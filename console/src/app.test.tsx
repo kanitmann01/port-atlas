@@ -2,6 +2,8 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { StatusReport } from './api/types.ts'
+import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { bootConsole, type ConsoleFixture, renderConsole, seedRunningJob } from './test/harness.tsx'
 
 afterEach(cleanup)
@@ -152,6 +154,41 @@ describe('the console shell', () => {
     expect(screen.getByRole('main')).toHaveAttribute('data-density', 'comfortable')
     fireEvent.change(screen.getByLabelText('Density'), { target: { value: 'default' } })
     expect(screen.getByRole('main')).not.toHaveAttribute('data-density')
+  })
+
+  it('counts every node of the build in the build sentence, as the rail does', () => {
+    const status: StatusReport = {
+      workspace: '/workspace',
+      build: { id: 'build-1', builtAt: '2026-01-01T00:00:00.000Z', substrate: 'graphify' },
+      stale: false,
+      nodes: 10,
+      repositories: [
+        {
+          name: 'agent-desk',
+          role: 'source',
+          path: '/agent-desk',
+          pinnedCommit: 'aaaaaaa111',
+          head: 'aaaaaaa111',
+          stale: false,
+          nodes: 5,
+          edges: 2,
+        },
+        {
+          name: 'nexuus-bot',
+          role: 'target',
+          path: '/nexuus-bot',
+          pinnedCommit: 'bbbbbbb222',
+          head: 'bbbbbbb222',
+          stale: false,
+          nodes: 4,
+          edges: 1,
+        },
+      ],
+      job: null,
+    }
+    expect(buildSentence(status)).toBe(
+      'The graph is built from agent-desk at aaaaaaa and nexuus-bot at bbbbbbb (10 nodes).',
+    )
   })
 
   it('shows a job older than 30 seconds in the status-line tray, leading to Runs', async () => {

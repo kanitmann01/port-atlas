@@ -28,6 +28,8 @@ export interface StatusView {
   workspace: string
   build: BuildStatusView | null
   stale: boolean
+  /** Every node in the current build, whatever repository value it carries. */
+  nodes: number
   repositories: RepositoryStatusView[]
 }
 

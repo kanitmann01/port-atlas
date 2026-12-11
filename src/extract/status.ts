@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { RepoCounts } from '../core/graph/store.ts'
+import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
 import {
   DB_FILE,
   type RepositoryRole,
@@ -38,7 +38,22 @@ export interface StatusReport {
     substrateVersion?: string
   } | null
   stale: boolean
+  /** Every node in the current build, whatever repository value it carries. */
+  nodes: number
   repositories: RepositoryStatus[]
+}
+
+/** The build facts the console and the CLI show, or null when nothing was built. */
+function statusBuild(build: BuildRecord | null): StatusReport['build'] {
+  if (build === null) return null
+  return {
+    id: build.id,
+    builtAt: build.metadata.builtAt,
+    substrate: build.metadata.substrate,
+    ...(build.metadata.substrateVersion === undefined
+      ? {}
+      : { substrateVersion: build.metadata.substrateVersion }),
+  }
 }
 
 /**
@@ -79,21 +94,12 @@ export async function statusReport(
         byExtractor: extractorCounts[repository.name] ?? {},
       })
     }
-    const buildSummary =
-      build === null
-        ? null
-        : {
-            id: build.id,
-            builtAt: build.metadata.builtAt,
-            substrate: build.metadata.substrate,
-            ...(build.metadata.substrateVersion === undefined
-              ? {}
-              : { substrateVersion: build.metadata.substrateVersion }),
-          }
+    const buildSummary = statusBuild(build)
     return {
       workspace: workspace.root,
       build: buildSummary,
       stale: build === null || repositories.some((repository) => repository.stale),
+      nodes: store !== null && build !== null ? store.stats().nodes.total : 0,
       repositories,
     }
   } finally {

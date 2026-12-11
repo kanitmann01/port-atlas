@@ -50,7 +50,7 @@ beforeEach(() => {
     version: '0.1.0',
     port: PORT,
     consoleDir,
-    status: async () => ({ workspace: root, build: null, stale: true, repositories: [] }),
+    status: async () => ({ workspace: root, build: null, stale: true, nodes: 0, repositories: [] }),
   })
 })
 
@@ -112,7 +112,13 @@ describe('the console assets', () => {
       version: '0.1.0',
       port: PORT,
       consoleDir: join(root, 'missing-console'),
-      status: async () => ({ workspace: root, build: null, stale: true, repositories: [] }),
+      status: async () => ({
+        workspace: root,
+        build: null,
+        stale: true,
+        nodes: 0,
+        repositories: [],
+      }),
     })
     const response = await call('/')
     expect(response.status).toBe(503)

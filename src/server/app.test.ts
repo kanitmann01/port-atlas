@@ -43,6 +43,7 @@ function boot(options: { port?: number } = {}): ServerApp {
       workspace: workspace.root,
       build: null,
       stale: true,
+      nodes: 0,
       repositories: [],
     }),
   })

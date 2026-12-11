@@ -122,7 +122,7 @@ export function buildSentence(status: StatusReport): string {
   const pins = status.repositories
     .filter((repository) => repository.pinnedCommit !== null)
     .map((repository) => `${repository.name} at ${repository.pinnedCommit?.slice(0, 7)}`)
-  const nodes = status.repositories.reduce((sum, repository) => sum + repository.nodes, 0)
+  const nodes = status.nodes
   if (pins.length === 0) return `The graph was built at ${status.build.builtAt}.`
   return `The graph is built from ${pins.join(' and ')} (${exactCount(nodes)} nodes).`
 }
