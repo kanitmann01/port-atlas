@@ -2,8 +2,8 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiError } from '../api/client.ts'
 import type { CountOption, GraphNode } from '../api/types.ts'
-import { Icon } from '../shell/controls/Icon.tsx'
-import { SearchField } from '../shell/controls/SearchField.tsx'
+import { Icon } from '../kit/Icon.tsx'
+import { TextInput } from '../kit/TextInput.tsx'
 import { Select } from '../kit/Select.tsx'
 import { exactCount } from '../shell/counts.ts'
 import { DENSITY_ROW_HEIGHT } from '../shell/density.ts'
@@ -228,8 +228,10 @@ export function PortMapScreen({
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-4 max-[1000px]:px-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <SearchField
+        <TextInput
           label="Search nodes"
+          icon="search"
+          type="search"
           placeholder="Search files and symbols"
           value={view.q}
           onChange={(q) => setView((current) => ({ ...current, q, selected: 0 }))}
