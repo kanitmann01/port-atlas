@@ -743,4 +743,36 @@ describe('target registry adapter', () => {
       },
     ])
   })
+
+  it('records an issue when the preload exposes no API name', async () => {
+    const output = await run({ exportDir: fixture('no-api-name'), commit: COMMIT })
+
+    expect(output.issues).toEqual([
+      { path: 'src/preload/index.ts', line: 5, message: 'preload exposes no API name' },
+    ])
+    expect(output.nodes.map((node) => [node.id, node.props.preload])).toEqual([
+      [
+        'nexuus-bot:IpcChannel/app:get-version',
+        { method: 'getVersion', direction: 'invoke', file: 'src/preload/index.ts', line: 5 },
+      ],
+    ])
+  })
+
+  it('records an issue when the preload exposes more than one API name', async () => {
+    const output = await run({ exportDir: fixture('several-api-names'), commit: COMMIT })
+
+    expect(output.issues).toEqual([
+      {
+        path: 'src/preload/index.ts',
+        line: 8,
+        message: 'preload exposes more than one API name: desk, admin',
+      },
+    ])
+    expect(output.nodes.map((node) => [node.id, node.props.preload])).toEqual([
+      [
+        'nexuus-bot:IpcChannel/app:get-version',
+        { method: 'getVersion', direction: 'invoke', file: 'src/preload/index.ts', line: 5 },
+      ],
+    ])
+  })
 })
