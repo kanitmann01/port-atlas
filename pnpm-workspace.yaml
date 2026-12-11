@@ -1,0 +1,11 @@
+allowBuilds:
+  # 13.2.0 ships prebuilds/<platform>-<arch>.node and has no install script;
+  # the implicit node-gyp rebuild for its binding.gyp is unnecessary.
+  better-sqlite3: false
+  esbuild: false
+minimumReleaseAgeExclude:
+  - '@tanstack/react-virtual@3.14.34'
+  - '@tanstack/virtual-core@3.20.0'
+  - '@xyflow/react@13.1.0'
+  - '@xyflow/system@1.0.2'
+  - hono@5.0.1

@@ -1,0 +1,15 @@
+node_modules/
+console/dist/
+coverage/
+.cache/
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+
+# TS incremental build info
+*.tsbuildinfo

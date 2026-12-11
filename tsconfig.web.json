@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    // src/shared is compiled by both projects and its relative imports carry
+    // their `.ts` extension (the project's Node style).
+    "allowImportingTsExtensions": true
+  },
+  "include": ["console/src/**/*", "src/shared/**/*"]
+}

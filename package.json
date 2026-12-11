@@ -1,0 +1,58 @@
+{
+  "name": "port-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ontology-first migration framework for the agent-desk to nexuus-bot port: knowledge graph, port map, ticket tracker and agent checklist.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@11.15.1",
+  "scripts": {
+    "atlas": "node src/cli/main.ts",
+    "dev": "vite --config console/vite.config.ts",
+    "build": "vite build --config console/vite.config.ts",
+    "check": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && biome check . && pnpm test:coverage",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@babel/parser": "8.1.6",
+    "@babel/traverse": "^8.1.6",
+    "@dagrejs/dagre": "3.1.4",
+    "@hono/node-server": "2.1.11",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@tanstack/react-virtual": "3.14.34",
+    "@xyflow/react": "13.1.0",
+    "better-sqlite3": "^13.2.0",
+    "cmdk": "1.1.1",
+    "graphology": "0.26.0",
+    "hono": "5.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "jsdom": "31.0.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}
