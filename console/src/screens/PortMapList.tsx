@@ -12,7 +12,7 @@ import { usePortMapKeys } from './use-port-map-keys.ts'
 import type { PortMapPage } from './use-port-map-page.ts'
 
 const COLUMNS = [
-  { key: 'caret', label: '', width: 'w-3 flex-none' },
+  { key: 'caret', label: '', width: 'w-4 flex-none' },
   { key: 'node', label: 'Node', grow: true },
   { key: 'kind', label: 'Kind' },
   { key: 'repo', label: 'Repository' },
@@ -186,7 +186,7 @@ function PortMapRow({
       }`}
       style={{ height: size, transform: `translateY(${start}px)` }}
     >
-      <span aria-hidden="true" className="flex w-3 flex-none justify-center text-accent">
+      <span aria-hidden="true" className="flex w-4 flex-none justify-center text-accent">
         {selected ? <Icon name="caret" /> : null}
       </span>
       <span className="min-w-0 flex-1 truncate text-text" title={node.label}>
