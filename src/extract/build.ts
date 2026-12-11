@@ -34,9 +34,9 @@ import {
 } from './git.ts'
 import {
   applyImports,
-  importDanglingError,
   type ImportRequest,
   type ImportRunSummary,
+  importDanglingError,
 } from './import.ts'
 import { agentDeskRegistry } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
