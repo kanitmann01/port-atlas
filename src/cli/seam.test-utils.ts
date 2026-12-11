@@ -151,7 +151,10 @@ if (command === '--version') {
     }
   }
   mkdirSync(dirname(out), { recursive: true })
-  writeFileSync(out, JSON.stringify({ directed: false, multigraph: false, graph: {}, nodes, links }, null, 2))
+  const payload = process.env.ATLAS_STUB_BAD_MERGE
+    ? { nodes: 'not an array' }
+    : { directed: false, multigraph: false, graph: {}, nodes, links }
+  writeFileSync(out, JSON.stringify(payload, null, 2))
   console.log('merged ' + inputs.length + ' graphs -> ' + nodes.length + ' nodes, ' + links.length + ' edges')
 } else if (command === 'generate') {
   const exportDir = argv[1]

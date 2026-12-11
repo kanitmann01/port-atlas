@@ -34,6 +34,7 @@ export const ATLAS_CODES = {
   configInvalid: 'ATLAS_CONFIG_INVALID',
   repoMissing: 'ATLAS_REPO_MISSING',
   repoNotGit: 'ATLAS_REPO_NOT_GIT',
+  gitMissing: 'ATLAS_GIT_MISSING',
   commitUnknown: 'ATLAS_COMMIT_UNKNOWN',
   gitFailed: 'ATLAS_GIT_FAILED',
   exportFailed: 'ATLAS_EXPORT_FAILED',

@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { runCommand } from '../core/exec/exec.ts'
+import { ExecutableNotFoundError, runCommand } from '../core/exec/exec.ts'
 
 /** A git command that exited non-zero. */
 export class GitError extends Error {
@@ -63,7 +63,9 @@ export async function isGitRepository(
   try {
     await git(['rev-parse', '--git-dir'], repoPath, options)
     return true
-  } catch {
+  } catch (error) {
+    // A missing git is an environment problem, not "not a repository".
+    if (error instanceof ExecutableNotFoundError) throw error
     return false
   }
 }

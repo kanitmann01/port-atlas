@@ -130,7 +130,22 @@ async function pinRepository(
       preserved,
     })
   }
-  if (!(await isGitRepository(path, { env }))) {
+  let isRepository: boolean
+  try {
+    isRepository = await isGitRepository(path, { env })
+  } catch (error) {
+    if (error instanceof ExecutableNotFoundError) {
+      throw new AtlasError({
+        code: ATLAS_CODES.gitMissing,
+        message: 'git is not installed or not on PATH',
+        why: 'The build reads the repositories with read-only git commands (rev-parse, archive)',
+        fix: 'Install git from https://git-scm.com and make sure it is on PATH',
+        preserved,
+      })
+    }
+    throw error
+  }
+  if (!isRepository) {
     throw new AtlasError({
       code: ATLAS_CODES.repoNotGit,
       message: `${repository.name} is not a git repository`,
@@ -260,7 +275,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         preserved,
       })
     }
-    const raw = parseRawGraph(mergedJson, mergedFile)
+    const raw = withPreserved(() => parseRawGraph(mergedJson, mergedFile), preserved)
     const mapped = mapRawGraph(raw, {
       repos: workspace.config.repositories.map((repository) => repository.name),
       extractor: adapter.name,
@@ -329,18 +344,40 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
-    const metadata = buildMetadataSchema.parse({
-      builtAt: new Date().toISOString(),
-      substrate: adapter.name,
-      substrateVersion: version,
-      repos: Object.fromEntries(
-        pins.map((pin) => [
-          pin.repository.name,
-          { commit: pin.commit, exportedAt: new Date().toISOString(), outcome: 'built' },
-        ]),
-      ),
-    })
-    const build = store.createBuild(metadata)
+    let metadata: BuildMetadata
+    try {
+      metadata = buildMetadataSchema.parse({
+        builtAt: new Date().toISOString(),
+        substrate: adapter.name,
+        substrateVersion: version,
+        repos: Object.fromEntries(
+          pins.map((pin) => [
+            pin.repository.name,
+            { commit: pin.commit, exportedAt: new Date().toISOString(), outcome: 'built' },
+          ]),
+        ),
+      })
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.configInvalid,
+        message: 'The build record is not valid',
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Name the repository folders agent-desk and nexuus-bot, then run atlas init again',
+        preserved,
+      })
+    }
+    let build: BuildRecord
+    try {
+      build = store.createBuild(metadata)
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.loadFailed,
+        message: 'Writing the build record failed',
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Delete the cache folder and run atlas build again',
+        preserved,
+      })
+    }
     try {
       // Substrate and extractor output load together, through the same
       // contract and endpoint integrity checks.
@@ -388,6 +425,24 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     }
   } finally {
     store?.close()
+  }
+}
+
+/** Add the preserved line to a coded error that does not carry one. */
+function withPreserved<T>(run: () => T, preserved: string): T {
+  try {
+    return run()
+  } catch (error) {
+    if (error instanceof AtlasError && error.preserved === undefined) {
+      throw new AtlasError({
+        code: error.code,
+        message: error.message,
+        ...(error.why === undefined ? {} : { why: error.why }),
+        ...(error.fix === undefined ? {} : { fix: error.fix }),
+        preserved,
+      })
+    }
+    throw error
   }
 }
 

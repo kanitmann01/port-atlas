@@ -321,6 +321,37 @@ describe('atlas build', { timeout: 30_000 }, () => {
     }
   })
 
+  it('keeps the full error anatomy when the merged graph is malformed', async () => {
+    const s = seam()
+    await init(s)
+    await build(s)
+    const result = await runInProcess(s, ['build', '--json'], {
+      ...s.env,
+      ATLAS_STUB_BAD_MERGE: '1',
+    })
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_GRAPH_INVALID')
+    expect(payload.error.why).toContain('nodes')
+    expect(payload.error.fix).toBeDefined()
+    expect(payload.error.preserved).toContain('is still current')
+  })
+
+  it('names git and how to get it when git is not installed', async () => {
+    const s = seam()
+    await init(s)
+    const result = await runInProcess(s, ['build', '--json'], { ...s.env, PATH: s.stubDir })
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; fix: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_GIT_MISSING')
+    expect(payload.error.message).toContain('git')
+    expect(payload.error.fix).toContain('Install git')
+  })
+
   it('rebuilds after the cache folder is deleted, with the same counts', async () => {
     const s = seam()
     await init(s)
