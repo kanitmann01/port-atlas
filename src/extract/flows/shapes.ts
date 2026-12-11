@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { itemIdSchema } from '../../shared/ids.ts'
+import { graphNodeIdSchema, itemIdSchema, parseNodeId } from '../../shared/ids.ts'
 import { REPOSITORY_NAMES } from '../../shared/repos.ts'
 
 /**
@@ -72,6 +72,19 @@ export const flowStepSchema = z.object({
 export type FlowStep = z.infer<typeof flowStepSchema>
 
 /**
+ * A Flow node id, `<repository>:Flow/<key>`, as the registry and the graph
+ * both key a flow. The repository is one of the two port roles, never the
+ * shared evidence source: a flow is a feature of a product, not a document.
+ */
+export const flowNodeIdSchema = graphNodeIdSchema.refine((id) => {
+  const parsed = parseNodeId(id)
+  if (parsed === null || parsed.repo === 'shared') return false
+  if (!(REPOSITORY_NAMES as readonly string[]).includes(parsed.repo)) return false
+  const key = parsed.local.slice('Flow/'.length)
+  return parsed.local.startsWith('Flow/') && key !== ''
+}, 'Flow ids look like agent-desk:Flow/mvp-walk')
+
+/**
  * One durable flow record, as `registry/flows/` stores it and as the graph
  * materialises it into Flow and FlowStep nodes. `id` is the Flow node id
  * (`<repository>:Flow/<key>`), so the registry record and the graph node name
@@ -79,7 +92,7 @@ export type FlowStep = z.infer<typeof flowStepSchema>
  */
 export const documentedFlowSchema = z.object({
   schemaVersion: z.literal(1),
-  id: z.string().min(1),
+  id: flowNodeIdSchema,
   name: z.string().min(1),
   kind: flowKindSchema,
   sourceDocument: evidencePointerSchema,

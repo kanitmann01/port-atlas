@@ -96,4 +96,22 @@ describe('documentedFlowSchema', () => {
   it('rejects an unknown document kind', () => {
     expect(documentedFlowSchema.safeParse({ ...flow, kind: 'readme' }).success).toBe(false)
   })
+
+  it('rejects an id that is not a Flow node id of one of the two repositories', () => {
+    for (const id of [
+      'mvp-walk',
+      'shared:Flow/mvp-walk',
+      'agent-desk:Screen/dashboard',
+      'agent-desk:Flow',
+      'agent-desk:Flow/',
+    ]) {
+      expect(documentedFlowSchema.safeParse({ ...flow, id }).success).toBe(false)
+    }
+  })
+
+  it('accepts a Flow node id on either repository role', () => {
+    for (const id of ['agent-desk:Flow/mvp-walk', 'nexuus-bot:Flow/north-star-1']) {
+      expect(documentedFlowSchema.parse({ ...flow, id }).id).toBe(id)
+    }
+  })
 })
