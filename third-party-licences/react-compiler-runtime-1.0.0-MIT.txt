@@ -1,7 +1,7 @@
 react-compiler-runtime 1.0.0: MIT
 Copied verbatim from https://github.com/facebook/react/blob/5c15c1cd3442f28044217703b5625f98c40042ee/LICENSE
 (The published package omits the licence file. The installed manifest has no gitHead; npm registry metadata for 1.0.0 records gitHead 5c15c1cd3442f28044217703b5625f98c40042ee, and the text below is that commit's root LICENSE.)
-Recorded by an agent for the owner to confirm.
+Confirmed by the owner on 2026-12-10.
 
 MIT License
 

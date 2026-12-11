@@ -4387,7 +4387,7 @@ Source: https://github.com/facebook/react#readme
 react-compiler-runtime 1.0.0: MIT
 Copied verbatim from https://github.com/facebook/react/blob/5c15c1cd3442f28044217703b5625f98c40042ee/LICENSE
 (The published package omits the licence file. The installed manifest has no gitHead; npm registry metadata for 1.0.0 records gitHead 5c15c1cd3442f28044217703b5625f98c40042ee, and the text below is that commit's root LICENSE.)
-Recorded by an agent for the owner to confirm.
+Confirmed by the owner on 2026-12-10.
 
 MIT License
 
@@ -4456,7 +4456,7 @@ Source: https://github.com/theKashey/react-remove-scroll-bar#readme
 react-remove-scroll-bar 2.3.8: MIT
 Copied verbatim from https://github.com/theKashey/react-remove-scroll-bar/blob/7301c160fda44cb8cf2b9fdfde61efad35736196/LICENSE
 (The published package omits the licence file. The installed manifest has no gitHead; npm registry metadata for 2.3.8 records gitHead b3b1287aad81def2e2ae707274b74531b61ddbaf, but that commit is unreachable upstream and there is no v2.3.8 tag. Upstream had no LICENSE when 2.3.8 was published; the LICENSE was added on 2025-05-21 in commit 7301c160fda44cb8cf2b9fdfde61efad35736196, so this is the earliest upstream licence text.)
-Recorded by an agent for the owner to confirm.
+Confirmed by the owner on 2026-12-10.
 
 MIT License
 
