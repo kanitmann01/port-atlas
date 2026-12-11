@@ -659,6 +659,16 @@ describe('target registry adapter', () => {
     for (const edge of output.edges) expect(() => edgeSchema.parse(edge)).not.toThrow()
   })
 
+  it.each(GOLDEN_FIXTURES)('emits only edges whose endpoints it emitted from %s', async (name) => {
+    const output = await run({ exportDir: fixture(name), commit: COMMIT })
+
+    const ids = new Set(output.nodes.map((node) => node.id))
+    for (const edge of output.edges) {
+      expect(ids.has(edge.source)).toBe(true)
+      expect(ids.has(edge.target)).toBe(true)
+    }
+  })
+
   it('records an issue for a rendered element with no component file', async () => {
     const output = await run({ exportDir: fixture('missing-component'), commit: COMMIT })
 

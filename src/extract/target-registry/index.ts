@@ -69,11 +69,6 @@ function emitEdge(graph: Graph, edge: Edge, issues: TargetRegistryIssue[]): void
     })
     return
   }
-  for (const endpoint of [edge.source, edge.target]) {
-    if (graph.nodes.has(endpoint)) continue
-    issues.push({ path: '.', message: `edge ${edge.id} has a missing endpoint ${endpoint}` })
-    return
-  }
   const existing = graph.edges.get(edge.id)
   if (existing === undefined) {
     graph.edges.set(edge.id, edge)
