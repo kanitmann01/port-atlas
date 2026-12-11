@@ -59,7 +59,7 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   checklist: {
     title: 'No checklist yet',
-    body: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
+    body: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
   },
   tickets: {
     title: 'No tickets synced',
@@ -108,7 +108,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   checklist: {
     title: 'No checklist entries yet',
-    body: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
+    body: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
   },
   tickets: {
     title: 'No tickets synced',

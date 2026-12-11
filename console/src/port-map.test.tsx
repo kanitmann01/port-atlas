@@ -233,7 +233,7 @@ describe('the Port map list', () => {
         buttons: 1,
       },
       c: {
-        text: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
+        text: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
         buttons: 0,
       },
       t: {
