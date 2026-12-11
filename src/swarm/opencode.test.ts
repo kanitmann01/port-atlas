@@ -126,6 +126,8 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     expect(call?.argv).toEqual(['run', '--format', 'json', '--file', 'bundle.json'])
     expect(call?.argv.join('\n')).not.toContain(large)
     expect(readFileSync(join(cwd, 'bundle.json'), 'utf8')).toBe(large)
+    // The run folder holds the bundle and nothing else.
+    expect(readdirSync(cwd)).toEqual(['bundle.json'])
     expect(call?.stdin).toBe(FILE_TRANSPORT_MESSAGE)
 
     // Below the threshold nothing is written: the bundle travels on stdin alone.
@@ -228,5 +230,44 @@ setTimeout(() => {}, 60000)
       expect(last.message).toContain('3')
       expect(last.message).toContain('provider exploded')
     }
+  })
+
+  it('passes the model only when one is configured', async () => {
+    const stub = createRunnerStub()
+    const runner = new OpenCodeRunner({ env: stub.env })
+    await collect(
+      runner.run(
+        { content: 'bundle', fileName: 'bundle.json' },
+        { cwd: runFolder(), model: 'provider/model' },
+      ),
+    )
+    expect(stub.calls()[0]?.argv).toEqual(['run', '--format', 'json', '--model', 'provider/model'])
+  })
+
+  it('reports a missing CLI as an error event', async () => {
+    const emptyDir = mkdtempSync(join(tmpdir(), 'atlas-empty-'))
+    const runner = new OpenCodeRunner({ env: { PATH: emptyDir } })
+    expect(await runner.detect()).toBe(false)
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ type: 'error', code: 'runner_missing' })
+  })
+
+  it('turns an error event from the CLI into an error event with its message', async () => {
+    const stub = createRunnerStub({
+      behaviour: `console.log(JSON.stringify({ type: 'error', timestamp: 1, sessionID: 's', error: { message: 'provider exploded' } }))`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events.at(-1)).toMatchObject({
+      type: 'error',
+      code: 'cli',
+      message: 'provider exploded',
+    })
+    expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 })

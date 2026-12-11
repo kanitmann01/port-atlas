@@ -30,6 +30,12 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
 `
 
+/** A stub answer that validates on the first call. */
+const VALID_BEHAVIOUR = `
+const answer = JSON.stringify({ types: [{ name: 'Screen', definition: 'A product surface' }], relations: [] })
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+`
+
 describe('a swarm run', () => {
   it('retries a slice whose answer fails the schema exactly once, then records the proposal', async () => {
     const dir = workspaceDir()
@@ -68,6 +74,50 @@ describe('a swarm run', () => {
       'swarm.call',
       'run.finished',
     ])
+    cache.close()
+  })
+
+  it('sends a bundle with the run id, slice key, task, vocabulary, schema and relative excerpts', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
+    await startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices: [SLICE],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+
+    const stdin = stub.calls()[0]?.stdin ?? ''
+    const bundle = JSON.parse(stdin) as {
+      runId: string
+      slice: string
+      task: string
+      instruction: string
+      vocabulary: { kinds: string[]; relations: string[] }
+      content: Array<{ path: string; text: string }>
+      outputSchema: { properties?: Record<string, unknown> }
+    }
+    expect(bundle.runId).toBe('run-1')
+    expect(bundle.slice).toBe(SLICE.key)
+    expect(bundle.task).toBe('ontology')
+    expect(bundle.instruction).toContain('ontology')
+    expect(bundle.vocabulary.kinds).toContain('Screen')
+    expect(bundle.vocabulary.relations).toContain('renders')
+    expect(bundle.content).toEqual([{ path: 'app.py', text: 'class App:\n    pass\n' }])
+    expect(bundle.outputSchema.properties).toHaveProperty('types')
+    expect(bundle.outputSchema.properties).toHaveProperty('relations')
+    expect(Object.keys(bundle)).toEqual([...Object.keys(bundle)].sort())
+    // The bundle names no repository or workspace path.
+    expect(stdin).not.toContain(dir)
     cache.close()
   })
 
