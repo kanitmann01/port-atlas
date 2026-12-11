@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { KNOWN_NODE_KINDS } from '../shared/vocab.ts'
+import { KNOWN_NODE_KINDS, KNOWN_RELATIONS } from '../shared/vocab.ts'
 import type { PlannedSlice } from './planning.ts'
 
 /** A type the swarm proposes for the ontology: a kind with its definition. */
@@ -181,3 +181,22 @@ export const ONTOLOGY_INSTRUCTION = [
   'Answer with one JSON object that matches the output schema, and nothing else:',
   'no prose, no code fences.',
 ].join(' ')
+
+export interface OntologyTaskDefinition {
+  instruction: string
+  outputSchema: unknown
+  vocabulary: { kinds: string[]; relations: string[] }
+}
+
+/**
+ * Everything that defines the task, apart from the slice itself: the
+ * instruction, the answer schema and the floor vocabulary. The bundle sends it
+ * and the slice digest covers it, so changing the task never reuses a result.
+ */
+export function ontologyTaskDefinition(): OntologyTaskDefinition {
+  return {
+    instruction: ONTOLOGY_INSTRUCTION,
+    outputSchema: ontologyAnswerJsonSchema(),
+    vocabulary: { kinds: [...KNOWN_NODE_KINDS], relations: [...KNOWN_RELATIONS] },
+  }
+}

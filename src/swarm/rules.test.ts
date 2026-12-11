@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  outcomeError,
   preflight,
   progressPercent,
   proposalId,
@@ -74,6 +75,23 @@ describe('slice keys and input digests', () => {
     expect(sliceInputDigest({ task: 'ontology', key: 'k', content: 'two' })).not.toBe(digest)
     expect(sliceInputDigest({ task: 'mining', key: 'k', content: 'one' })).not.toBe(digest)
   })
+
+  it('digests the whole task definition, so a changed task never reuses a cached result', () => {
+    const base = { task: 'ontology', key: 'k', content: '{"files":[]}' }
+    const definition = { instruction: 'a', schema: { x: 1 }, vocabulary: ['Screen'] }
+    const digest = sliceInputDigest({ ...base, definition })
+    expect(sliceInputDigest({ ...base, definition: { ...definition } })).toBe(digest)
+    expect(sliceInputDigest({ ...base, definition: { ...definition, instruction: 'b' } })).not.toBe(
+      digest,
+    )
+    expect(sliceInputDigest({ ...base, definition: { ...definition, schema: { x: 2 } } })).not.toBe(
+      digest,
+    )
+    expect(
+      sliceInputDigest({ ...base, definition: { ...definition, vocabulary: ['Panel'] } }),
+    ).not.toBe(digest)
+    expect(sliceInputDigest(base)).not.toBe(digest)
+  })
 })
 
 describe('the preflight', () => {
@@ -87,6 +105,44 @@ describe('the preflight', () => {
     expect(rerun.toRun).toBe(8)
     expect(rerun.estimatedTokens).toBe(320_000)
     expect(rerun.basis).toContain('per slice')
+  })
+})
+
+describe('the outcome error', () => {
+  it('builds the error anatomy for every non-succeeded outcome', () => {
+    const partial = outcomeError({
+      outcome: 'partial',
+      cached: 2,
+      finished: 3,
+      failed: [{ key: 'b', reason: 'schema' }, { key: 'd' }],
+    })
+    expect(partial?.code).toBe('ATLAS_RUN_PARTIAL')
+    expect(partial?.preserved).toContain('3 finished slices')
+    expect(partial?.preserved).toContain('2 cached')
+    expect(partial?.preserved).toContain('b, d')
+    expect(partial?.why).toContain('b: schema')
+
+    const cancelled = outcomeError({
+      outcome: 'cancelled',
+      cached: 0,
+      finished: 1,
+      failed: [{ key: 'c' }],
+    })
+    expect(cancelled?.code).toBe('ATLAS_RUN_CANCELLED')
+    expect(cancelled?.preserved).toContain('c')
+
+    const failed = outcomeError({
+      outcome: 'failed',
+      runError: { code: 'ATLAS_RUN_FAILED', message: 'boom' },
+      cached: 0,
+      finished: 0,
+      failed: [],
+    })
+    expect(failed?.code).toBe('ATLAS_RUN_FAILED')
+    expect(failed?.message).toBe('boom')
+    expect(failed?.preserved).toContain('0 finished slices')
+
+    expect(outcomeError({ outcome: 'succeeded', cached: 1, finished: 2, failed: [] })).toBe(null)
   })
 })
 

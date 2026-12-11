@@ -20,6 +20,8 @@ export interface RunnerStub {
 export interface RunnerStubOptions {
   /** Executable names to provide; default `['opencode']`. */
   names?: readonly string[]
+  /** Where to write the stub; default a fresh temporary directory. */
+  dir?: string
   /**
    * JavaScript the stub runs after recording its call, with `argv`, `stdin`
    * and `record` in scope. Default: print nothing and exit 0.
@@ -34,7 +36,7 @@ export interface RunnerStubOptions {
  * real tool does.
  */
 export function createRunnerStub(options: RunnerStubOptions = {}): RunnerStub {
-  const dir = mkdtempSync(join(tmpdir(), 'atlas-runner-stub-'))
+  const dir = options.dir ?? mkdtempSync(join(tmpdir(), 'atlas-runner-stub-'))
   const logPath = join(dir, 'calls.jsonl')
   const source = `#!/usr/bin/env node
 const fs = require('node:fs')

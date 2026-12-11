@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { ATLAS_CODES } from '../core/errors.ts'
 
 /** The first try plus exactly one retry, as the spec says. */
 export const MAX_ATTEMPTS = 2
@@ -83,14 +84,22 @@ export interface SliceDigestInput {
   key: string
   /** The slice's input text (the export excerpts it will read). */
   content: string
+  /** The task definition: instruction, answer schema and vocabulary. */
+  definition?: unknown
 }
 
 /**
  * The digest that decides whether a slice may be reused: SHA-256 over the
- * task, the key and the content, so a changed file changes the digest.
+ * task, the key, the content and the task definition, so a changed file or a
+ * changed task never reuses an old result.
  */
 export function sliceInputDigest(input: SliceDigestInput): string {
-  const canonical = JSON.stringify({ content: input.content, key: input.key, task: input.task })
+  const canonical = JSON.stringify({
+    content: input.content,
+    definition: input.definition,
+    key: input.key,
+    task: input.task,
+  })
   return createHash('sha256').update(canonical, 'utf8').digest('hex')
 }
 
@@ -131,4 +140,81 @@ export function preflight(input: PreflightInput): Preflight {
 /** Proposal ids are per run, in slice order: P-001 for the first slice. */
 export function proposalId(index: number): string {
   return `P-${String(index + 1).padStart(3, '0')}`
+}
+
+/** The error anatomy a non-succeeded run reports: the same five fields as a command error. */
+export interface OutcomeError {
+  code: string
+  message: string
+  why?: string
+  fix?: string
+  preserved?: string
+}
+
+export interface OutcomeErrorInput {
+  outcome: RunOutcome
+  /** The run's own failure, when the run itself failed. */
+  runError?: OutcomeError | undefined
+  /** Slices whose result came from the cache this run. */
+  cached: number
+  /** Slices finished at all (succeeded or cached). */
+  finished: number
+  failed: ReadonlyArray<{ key: string; reason?: string | undefined }>
+}
+
+/**
+ * What a run keeps and what a retry would resume: the finished slices in the
+ * cache, and the failed slice keys.
+ */
+export function preservedNote(input: {
+  cached: number
+  finished: number
+  failed: readonly string[]
+}): string {
+  const plural = (count: number): string => (count === 1 ? '' : 's')
+  const kept = [`the slice cache keeps ${input.finished} finished slice${plural(input.finished)}`]
+  if (input.cached > 0) kept[0] += ` (${input.cached} cached)`
+  if (input.failed.length > 0) kept.push(`a retry resumes ${input.failed.join(', ')}`)
+  return kept.join('; ')
+}
+
+/**
+ * The error anatomy for a run outcome: null when it succeeded, and otherwise
+ * a code, a message, why, a fix and what was preserved. Partial is terminal:
+ * its retry is a new attempt over the failed slices only.
+ */
+export function outcomeError(input: OutcomeErrorInput): OutcomeError | null {
+  if (input.outcome === 'succeeded') return null
+  const failedKeys = input.failed.map((slice) => slice.key)
+  const preserved = preservedNote({
+    cached: input.cached,
+    finished: input.finished,
+    failed: failedKeys,
+  })
+  if (input.outcome === 'failed') {
+    const runError = input.runError ?? {
+      code: ATLAS_CODES.runFailed,
+      message: 'The run failed',
+    }
+    return { ...runError, preserved: runError.preserved ?? preserved }
+  }
+  if (input.outcome === 'partial') {
+    const plural = failedKeys.length === 1 ? '' : 's'
+    return {
+      code: ATLAS_CODES.runPartial,
+      message: `The run finished with ${failedKeys.length} failed slice${plural}`,
+      why: input.failed
+        .map((slice) => `${slice.key}${slice.reason === undefined ? '' : `: ${slice.reason}`}`)
+        .join('; '),
+      fix: 'Fix what the reasons name, then run again (part 2 adds a retry of the failed slices)',
+      preserved,
+    }
+  }
+  return {
+    code: ATLAS_CODES.runCancelled,
+    message: 'The run was cancelled',
+    why: 'Cancel starts no new slice and signals the running CLIs',
+    fix: 'Run again, or retry the failed slices',
+    preserved,
+  }
 }

@@ -57,5 +57,10 @@ export const ATLAS_CODES = {
   runnerUnknown: 'ATLAS_RUNNER_UNKNOWN',
   runnerUnavailable: 'ATLAS_RUNNER_UNAVAILABLE',
   runnerNoAdapter: 'ATLAS_RUNNER_NO_ADAPTER',
+  runnerFailed: 'ATLAS_RUNNER_FAILED',
+  runnerTimeout: 'ATLAS_RUNNER_TIMEOUT',
+  runnerOutputInvalid: 'ATLAS_RUNNER_OUTPUT_INVALID',
   runFailed: 'ATLAS_RUN_FAILED',
+  runPartial: 'ATLAS_RUN_PARTIAL',
+  runCancelled: 'ATLAS_RUN_CANCELLED',
 } as const

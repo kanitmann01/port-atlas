@@ -145,6 +145,26 @@ describe('atlas run', { timeout: 60_000 }, () => {
     expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
   })
 
+  it('carries the error anatomy on a partial outcome, naming what a retry resumes', () => {
+    const s = seam()
+    prepare(s)
+    const broken = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: 'broken' }) } }))
+`
+    const result = runAsProcess(
+      s,
+      ['run', 'ontology', '--yes'],
+      withRunner(s, createRunnerStub({ behaviour: broken })),
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('error ATLAS_RUN_PARTIAL')
+    expect(result.stderr).toContain('why:')
+    expect(result.stderr).toContain('fix:')
+    expect(result.stderr).toContain('preserved:')
+    expect(result.stderr).toContain('retry resumes')
+    expect(result.stderr).toContain('ontology:agent-desk:')
+  })
+
   it('answers the coded errors: an unknown override and no build', () => {
     const s = seam()
     prepare(s)

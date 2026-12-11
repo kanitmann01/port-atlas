@@ -1,6 +1,5 @@
 import { canonicalJson, type Json } from '../shared/json.ts'
-import { KNOWN_NODE_KINDS, KNOWN_RELATIONS } from '../shared/vocab.ts'
-import { ONTOLOGY_INSTRUCTION, ontologyAnswerJsonSchema } from './ontology.ts'
+import { ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice, SliceFile } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
@@ -38,14 +37,15 @@ export function bundleFileName(sliceKey: string): string {
  * and no repository path. It is the only thing the CLI reads.
  */
 export function buildBundle(input: BundleInput): RunnerBundle {
+  const definition = ontologyTaskDefinition()
   const payload: BundlePayload = {
     runId: input.runId,
     slice: input.slice.key,
     task: input.task,
-    instruction: input.instruction ?? ONTOLOGY_INSTRUCTION,
-    vocabulary: { kinds: [...KNOWN_NODE_KINDS], relations: [...KNOWN_RELATIONS] },
+    instruction: input.instruction ?? definition.instruction,
+    vocabulary: definition.vocabulary,
     content: input.slice.files,
-    outputSchema: ontologyAnswerJsonSchema(),
+    outputSchema: definition.outputSchema,
   }
   return {
     content: canonicalJson(payload as unknown as Json),

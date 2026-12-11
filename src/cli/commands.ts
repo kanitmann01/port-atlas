@@ -31,6 +31,7 @@ import {
   selectRunner,
   unknownRunnerError,
 } from '../swarm/detect.ts'
+import { ontologyTaskDefinition } from '../swarm/ontology.ts'
 import { planOntologySlices, sliceContent } from '../swarm/planning.ts'
 import { type Preflight, preflight, sliceInputDigest } from '../swarm/rules.ts'
 import {
@@ -478,7 +479,12 @@ function prepareRun(
   const digests = new Map(
     slices.map((slice) => [
       slice.key,
-      sliceInputDigest({ task, key: slice.key, content: sliceContent(slice) }),
+      sliceInputDigest({
+        task,
+        key: slice.key,
+        content: sliceContent(slice),
+        definition: ontologyTaskDefinition(),
+      }),
     ]),
   )
   const cachedDir = join(workspace.cacheDir, DB_FILE)
@@ -631,6 +637,11 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       }
       if (parsed.json) io.stdout(runJson(prepared, result, runId))
       else io.stdout(runText(prepared, result, runId))
+      // A non-succeeded run reports the same error anatomy as any command.
+      if (result.outcome !== 'succeeded' && result.error !== undefined) {
+        const error = new AtlasError(result.error)
+        io.stderr(parsed.json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
+      }
       return result.outcome === 'succeeded' ? EXIT_OK : EXIT_FAILURE
     } finally {
       cache.close()

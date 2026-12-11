@@ -1,12 +1,14 @@
 import { mkdirSync } from 'node:fs'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { addTokenUsage, type EventLog, type TokenUsage } from '../core/events/log.ts'
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
-import { buildOntologyProposal, ontologyAnswerSchema } from './ontology.ts'
+import { buildOntologyProposal, ontologyAnswerSchema, ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
 import { writeProposal } from './proposals.ts'
 import {
+  outcomeError,
   progressPercent,
   proposalId,
   type RunOutcome,
@@ -48,6 +50,8 @@ export interface RunProgress {
 export interface RunError {
   code: string
   message: string
+  why?: string
+  fix?: string
   preserved?: string
 }
 
@@ -161,6 +165,7 @@ export function startRun(input: StartRunInput): RunHandle {
       task: input.task,
       key: slice.key,
       content: sliceContent(slice),
+      definition: ontologyTaskDefinition(),
     })
     entry.digest = digest
 
@@ -340,9 +345,12 @@ export function startRun(input: StartRunInput): RunHandle {
         try {
           await runSlice(index)
         } catch (error) {
+          const code = error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed
           runError ??= {
-            code: 'ATLAS_RUN_FAILED',
+            code,
             message: error instanceof Error ? error.message : String(error),
+            ...(error instanceof AtlasError && error.why !== undefined ? { why: error.why } : {}),
+            ...(error instanceof AtlasError && error.fix !== undefined ? { fix: error.fix } : {}),
             preserved: 'completed slices are kept in the cache and their proposals are written',
           }
           const entry = slices[index]
@@ -358,6 +366,20 @@ export function startRun(input: StartRunInput): RunHandle {
 
     ended = true
     const outcome = runOutcome({ cancelled, runError, slices })
+    const failedSlices = slices.filter((slice) => slice.state === 'failed')
+    const cached = slices.filter((slice) => slice.state === 'cached').length
+    const finished = slices.filter(
+      (slice) => slice.state === 'succeeded' || slice.state === 'cached',
+    ).length
+    // Every non-succeeded outcome carries the full error anatomy.
+    const error =
+      outcomeError({
+        outcome,
+        runError,
+        cached,
+        finished,
+        failed: failedSlices.map((slice) => ({ key: slice.key, reason: slice.reason })),
+      }) ?? undefined
     const tokensUsed = slices.reduce((sum, slice) => sum + slice.tokensUsed, 0)
     const endedAt = now().toISOString()
     input.eventLog.append({
@@ -368,8 +390,8 @@ export function startRun(input: StartRunInput): RunHandle {
       after: {
         outcome,
         slices: slices.length,
-        failed: slices.filter((slice) => slice.state === 'failed').map((slice) => slice.key),
-        ...(runError === undefined ? {} : { error: runError.code }),
+        failed: failedSlices.map((slice) => slice.key),
+        ...(error === undefined ? {} : { error: error.code }),
       },
       ...(tokensUsed === 0 ? {} : { tokens: { total: tokensUsed } }),
     })
@@ -379,11 +401,11 @@ export function startRun(input: StartRunInput): RunHandle {
       task: input.task,
       outcome,
       slices,
-      failed: slices.filter((slice) => slice.state === 'failed').map((slice) => slice.key),
+      failed: failedSlices.map((slice) => slice.key),
       tokensUsed,
       startedAt,
       endedAt,
-      ...(runError === undefined ? {} : { error: runError }),
+      ...(error === undefined ? {} : { error }),
     }
   })()
 

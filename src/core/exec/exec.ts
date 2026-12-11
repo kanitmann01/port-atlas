@@ -127,7 +127,7 @@ const CMD_CHARACTER_NAMES: Record<string, string> = {
 }
 
 /** The refusal for a value cmd.exe would reinterpret, or null when it is safe. */
-function cmdSafetyError(tool: string, values: readonly string[]): AtlasError | null {
+export function cmdSafetyError(tool: string, values: readonly string[]): AtlasError | null {
   for (const value of values) {
     const character = unsafeCmdCharacter(value)
     if (character === null) continue
@@ -143,6 +143,41 @@ function cmdSafetyError(tool: string, values: readonly string[]): AtlasError | n
     })
   }
   return null
+}
+
+export interface ToolCommand {
+  command: string
+  args: string[]
+  /** True when args is a cmd.exe line: spawn with windowsVerbatimArguments. */
+  viaCmd: boolean
+}
+
+/**
+ * The command and argv for one tool invocation. A `.cmd` or `.bat` tool on
+ * Windows runs through cmd.exe with delayed expansion off (`/v:off`), every
+ * value quoted (see quoteForCmd), and values cmd.exe would reinterpret refused
+ * with ATLAS_TOOL_ARGUMENT (see cmdSafetyError). Anything else runs directly.
+ * One implementation, shared by every module that spawns a tool.
+ */
+export function toolCommand(
+  executable: string,
+  args: readonly string[],
+  options: { tool?: string | undefined; env?: NodeJS.ProcessEnv | undefined } = {},
+): ToolCommand {
+  const env = options.env ?? process.env
+  const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
+  if (!isCmdShim) return { command: executable, args: [...args], viaCmd: false }
+  const unsafe = cmdSafetyError(options.tool ?? executable, [executable, ...args])
+  if (unsafe !== null) throw unsafe
+  return {
+    command: env.ComSpec ?? 'cmd.exe',
+    // /s /c strips the first and last quote of the line, so the whole line is
+    // wrapped once more around the individually quoted executable and
+    // arguments. /v:off keeps delayed expansion (!) off whatever the registry
+    // says.
+    args: ['/d', '/v:off', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`],
+    viaCmd: true,
+  }
 }
 
 /**
@@ -161,19 +196,20 @@ export function runCommand(
   const executable = resolveExecutable(name, { path: env.PATH, platform })
   if (executable === null) return Promise.reject(new ExecutableNotFoundError(name))
 
-  const isCmdShim = platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
-  if (isCmdShim) {
-    const unsafe = cmdSafetyError(name, [executable, ...args])
-    if (unsafe !== null) return Promise.reject(unsafe)
+  let tool: ToolCommand
+  try {
+    tool = toolCommand(executable, args, { tool: name, env })
+  } catch (error) {
+    return Promise.reject(error)
   }
-  const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
-  // /s /c strips the first and last quote of the line, so the whole line is
-  // wrapped once more around the individually quoted executable and arguments.
-  // /v:off keeps delayed expansion (!) off whatever the registry says.
-  const commandArgs = isCmdShim
-    ? ['/d', '/v:off', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
-    : [...args]
-  return collectOutput({ name, command, args: commandArgs, verbatim: isCmdShim, options, env })
+  return collectOutput({
+    name,
+    command: tool.command,
+    args: tool.args,
+    verbatim: tool.viaCmd,
+    options,
+    env,
+  })
 }
 
 /** The error for a tool that printed past the cap. */
