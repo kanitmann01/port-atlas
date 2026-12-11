@@ -441,14 +441,50 @@ function prepareRun(
 ): PreparedRun {
   const task = runTask(parsed)
   const concurrency = parseConcurrency(parsed)
-  const override = stringFlag(parsed, 'runner')
-  // A dry run needs no installed runner, but a misspelled name is still a mistake.
-  if (override !== undefined && runnerEntry(override) === null) throw unknownRunnerError(override)
-  const runner = chooseRunner({
-    override,
-    preferred: workspace.config.runner,
-    env: io.env,
+  const runner = chooseRunnerForRun(parsed, io, workspace)
+  const build = readBuild(workspace, store)
+  const slices = planOntologySlices({
+    store,
+    task,
+    sourceRepository: build.sourceName,
+    sourceExportDir: build.exportDir,
   })
+  const digests = digestSlices(task, slices)
+  const cached = countCachedSlices(workspace, task, slices, digests, dryRun)
+  return {
+    workspace,
+    task,
+    runner,
+    runnerLabel: describeRunner(runner),
+    concurrency,
+    slices,
+    plan: preflight({ sliceCount: slices.length, cached }),
+    digests,
+    buildId: build.id,
+    sourceLine: `${build.sourceName}@${build.commit.slice(0, 7)}`,
+  }
+}
+
+/** The override wins; a misspelled name is a mistake even for a dry run. */
+function chooseRunnerForRun(
+  parsed: ParsedArgs,
+  io: CliIo,
+  workspace: ReturnType<typeof loadWorkspace>,
+): RunnerChoice {
+  const override = stringFlag(parsed, 'runner')
+  if (override !== undefined && runnerEntry(override) === null) throw unknownRunnerError(override)
+  return chooseRunner({ override, preferred: workspace.config.runner, env: io.env })
+}
+
+interface BuildContext {
+  id: string
+  sourceName: string
+  commit: string
+  exportDir: string
+}
+
+/** The current build, its source pin and that pin's export, all read-only. */
+function readBuild(workspace: ReturnType<typeof loadWorkspace>, store: GraphStore): BuildContext {
   const build = store.currentBuild()
   if (build === null) {
     throw new AtlasError({
@@ -472,13 +508,15 @@ function prepareRun(
       preserved: 'nothing was changed: the run did not start',
     })
   }
-  const slices = planOntologySlices({
-    store,
-    task,
-    sourceRepository: source.name,
-    sourceExportDir: exportDir,
-  })
-  const digests = new Map(
+  return { id: build.id, sourceName: source.name, commit, exportDir }
+}
+
+/** Each slice's input digest: its excerpts plus the whole task definition. */
+function digestSlices(
+  task: 'ontology',
+  slices: ReturnType<typeof planOntologySlices>,
+): Map<string, string> {
+  return new Map(
     slices.map((slice) => [
       slice.key,
       sliceInputDigest({
@@ -489,27 +527,22 @@ function prepareRun(
       }),
     ]),
   )
-  const cachedDir = join(workspace.cacheDir, DB_FILE)
-  const cache = new SliceCache(cachedDir, { readonly: dryRun })
-  let cached: number
+}
+
+/** How many slices a rerun skips: those whose input digest already succeeded. */
+function countCachedSlices(
+  workspace: ReturnType<typeof loadWorkspace>,
+  task: 'ontology',
+  slices: ReturnType<typeof planOntologySlices>,
+  digests: Map<string, string>,
+  dryRun: boolean,
+): number {
+  const cache = new SliceCache(join(workspace.cacheDir, DB_FILE), { readonly: dryRun })
   try {
-    cached = slices.filter(
-      (slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null,
-    ).length
+    return slices.filter((slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null)
+      .length
   } finally {
     cache.close()
-  }
-  return {
-    workspace,
-    task,
-    runner,
-    runnerLabel: describeRunner(runner),
-    concurrency,
-    slices,
-    plan: preflight({ sliceCount: slices.length, cached }),
-    digests,
-    buildId: build.id,
-    sourceLine: `${source.name}@${commit.slice(0, 7)}`,
   }
 }
 
@@ -575,13 +608,7 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       preferred: prepared.workspace.config.runner,
       env: io.env,
     })
-
-    const confirmed =
-      parsed.flags.get('yes') === true ||
-      (io.interactive === true && io.confirm !== undefined
-        ? await io.confirm(`Run ${prepared.slices.length} slice(s) now? [y/N] `)
-        : false)
-    if (!confirmed) {
+    if (!(await confirmRun(parsed, io, prepared))) {
       if (io.interactive !== true || io.confirm === undefined) {
         throw new UsageError(
           'A run needs confirmation: pass --yes to start, or --dry-run to print the preflight and stop',
@@ -590,67 +617,95 @@ async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       io.stdout('run         not started')
       return EXIT_OK
     }
-
-    const runId = newRunId()
-    const eventLog = new EventLog(join(prepared.workspace.registryDir, 'events.jsonl'))
-    const cache = new SliceCache(join(prepared.workspace.cacheDir, DB_FILE))
-    try {
-      const runFolder = join(prepared.workspace.cacheDir, 'runs', runId)
-      mkdirSync(runFolder, { recursive: true })
-      const printed = new Set<string>()
-      const handle = startRun({
-        runId,
-        task: prepared.task,
-        slices: prepared.slices,
-        createRunner: () => createRunner(entry.name, { env: io.env }),
-        concurrency: prepared.concurrency,
-        runFolder,
-        cacheDir: prepared.workspace.cacheDir,
-        cache,
-        eventLog,
-        runnerName: entry.name,
-        onProgress: (progress: RunProgress) => {
-          if (parsed.json) return
-          for (const [index, slice] of progress.slices.entries()) {
-            if (printed.has(slice.key)) continue
-            if (
-              slice.state !== 'succeeded' &&
-              slice.state !== 'failed' &&
-              slice.state !== 'cached'
-            ) {
-              continue
-            }
-            printed.add(slice.key)
-            const detail =
-              slice.state === 'failed' && slice.reason !== undefined ? `  (${slice.reason})` : ''
-            io.stdout(
-              `slice ${index + 1} of ${progress.total}  ${slice.state}  ${slice.key}${detail}`,
-            )
-          }
-        },
-      })
-      const onSigint = (): void => handle.cancel()
-      process.once('SIGINT', onSigint)
-      let result: RunResult
-      try {
-        result = await handle.result
-      } finally {
-        process.removeListener('SIGINT', onSigint)
-      }
-      if (parsed.json) io.stdout(runJson(prepared, result, runId))
-      else io.stdout(runText(prepared, result, runId))
-      // A non-succeeded run reports the same error anatomy as any command.
-      if (result.outcome !== 'succeeded' && result.error !== undefined) {
-        const error = new AtlasError(result.error)
-        io.stderr(parsed.json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
-      }
-      return result.outcome === 'succeeded' ? EXIT_OK : EXIT_FAILURE
-    } finally {
-      cache.close()
-    }
+    const result = await executeSwarm(parsed, io, prepared, entry.name)
+    return reportRun(parsed, io, prepared, result)
   } finally {
     store.close()
   }
+}
+
+/** --yes, or the owner's answer to the question; false when not confirmed. */
+async function confirmRun(parsed: ParsedArgs, io: CliIo, prepared: PreparedRun): Promise<boolean> {
+  if (parsed.flags.get('yes') === true) return true
+  if (io.interactive === true && io.confirm !== undefined) {
+    return await io.confirm(`Run ${prepared.slices.length} slice(s) now? [y/N] `)
+  }
+  return false
+}
+
+/** Start the swarm, print each settled slice, and answer with its result. */
+async function executeSwarm(
+  parsed: ParsedArgs,
+  io: CliIo,
+  prepared: PreparedRun,
+  runnerName: string,
+): Promise<RunResult> {
+  const runId = newRunId()
+  const eventLog = new EventLog(join(prepared.workspace.registryDir, 'events.jsonl'))
+  const cache = new SliceCache(join(prepared.workspace.cacheDir, DB_FILE))
+  try {
+    const runFolder = join(prepared.workspace.cacheDir, 'runs', runId)
+    mkdirSync(runFolder, { recursive: true })
+    const printed = new Set<string>()
+    const handle = startRun({
+      runId,
+      task: prepared.task,
+      slices: prepared.slices,
+      createRunner: () => createRunner(runnerName, { env: io.env }),
+      concurrency: prepared.concurrency,
+      runFolder,
+      cacheDir: prepared.workspace.cacheDir,
+      cache,
+      eventLog,
+      runnerName,
+      onProgress: (progress) => printProgress(parsed, io, progress, printed),
+    })
+    const onSigint = (): void => handle.cancel()
+    process.once('SIGINT', onSigint)
+    try {
+      return await handle.result
+    } finally {
+      process.removeListener('SIGINT', onSigint)
+    }
+  } finally {
+    cache.close()
+  }
+}
+
+/** One line per slice as it settles, in text mode only. */
+function printProgress(
+  parsed: ParsedArgs,
+  io: CliIo,
+  progress: RunProgress,
+  printed: Set<string>,
+): void {
+  if (parsed.json) return
+  for (const [index, slice] of progress.slices.entries()) {
+    if (printed.has(slice.key)) continue
+    if (slice.state !== 'succeeded' && slice.state !== 'failed' && slice.state !== 'cached') {
+      continue
+    }
+    printed.add(slice.key)
+    const detail =
+      slice.state === 'failed' && slice.reason !== undefined ? `  (${slice.reason})` : ''
+    io.stdout(`slice ${index + 1} of ${progress.total}  ${slice.state}  ${slice.key}${detail}`)
+  }
+}
+
+/** Print the result and, for a non-succeeded run, the error anatomy; exit code. */
+function reportRun(
+  parsed: ParsedArgs,
+  io: CliIo,
+  prepared: PreparedRun,
+  result: RunResult,
+): number {
+  if (parsed.json) io.stdout(runJson(prepared, result, result.runId))
+  else io.stdout(runText(prepared, result, result.runId))
+  if (result.outcome !== 'succeeded' && result.error !== undefined) {
+    const error = new AtlasError(result.error)
+    io.stderr(parsed.json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
+  }
+  return result.outcome === 'succeeded' ? EXIT_OK : EXIT_FAILURE
 }
 
 /** A run id that sorts by time: run-<UTC stamp>-<random>. */
