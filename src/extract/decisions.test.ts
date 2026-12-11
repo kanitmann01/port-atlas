@@ -584,7 +584,10 @@ describe('extractDecisions', () => {
         source: 'agent-desk:File/frontend/src/components/Button.ts',
         target: 'shared:Decision/EX-4',
         relation: 'decided_by',
-        props: { citation: 'docs/engagement/face-port-exceptions.md:8', token: 'components/Button.ts' },
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:8',
+          token: 'components/Button.ts',
+        },
         provenance: 'parsed',
       },
       {
@@ -637,7 +640,10 @@ describe('extractDecisions', () => {
         source: 'agent-desk:File/frontend/src/test/face-pass.test.ts',
         target: 'shared:Decision/EX-3',
         relation: 'decided_by',
-        props: { citation: 'docs/engagement/face-port-exceptions.md:7', token: 'frontend/src/test' },
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:7',
+          token: 'frontend/src/test',
+        },
         provenance: 'parsed',
       },
       {
@@ -1043,12 +1049,16 @@ describe('extractDecisions', () => {
         source: 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
         relation: 'references',
-        props: { citation: 'src/main/plugins/odd-backticks.ts:2', token: 'nexuusbot/plugins/render.py' },
+        props: {
+          citation: 'src/main/plugins/odd-backticks.ts:2',
+          token: 'nexuusbot/plugins/render.py',
+        },
         provenance: 'parsed',
       },
     ])
-    expect(result.issues.filter((issue) => issue.path === 'src/main/plugins/odd-backticks.ts'))
-      .toEqual([])
+    expect(
+      result.issues.filter((issue) => issue.path === 'src/main/plugins/odd-backticks.ts'),
+    ).toEqual([])
   })
 
   it('counts summary edges from the deduplicated output', () => {
@@ -1140,14 +1150,19 @@ describe('extractDecisions', () => {
     })
 
     expect(
-      result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/backslash.ts'),
+      result.edges.filter(
+        (edge) => edge.source === 'nexuus-bot:File/src/main/plugins/backslash.ts',
+      ),
     ).toEqual([
       {
         id: 'references|nexuus-bot:File/src/main/plugins/backslash.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
         source: 'nexuus-bot:File/src/main/plugins/backslash.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
         relation: 'references',
-        props: { citation: 'src/main/plugins/backslash.ts:1', token: 'nexuusbot\\plugins\\render.py' },
+        props: {
+          citation: 'src/main/plugins/backslash.ts:1',
+          token: 'nexuusbot\\plugins\\render.py',
+        },
         provenance: 'parsed',
       },
     ])
@@ -1181,9 +1196,7 @@ describe('extractDecisions', () => {
   it('records a diff-tree failure after a resolved commit as an issue', () => {
     const { repoDir, sha } = commitRepo('src/main/plugins/render.ts')
     // Remove the commit's tree object: the commit still resolves, listing fails.
-    const tree = git(repoDir, 'cat-file', '-p', sha)
-      .split('\n')[0]
-      ?.split(' ')[1] ?? ''
+    const tree = git(repoDir, 'cat-file', '-p', sha).split('\n')[0]?.split(' ')[1] ?? ''
     rmSync(join(repoDir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)))
     const exportDir = copyGoldenExport()
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${sha}. | why |`])

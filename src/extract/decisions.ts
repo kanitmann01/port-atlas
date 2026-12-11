@@ -136,7 +136,7 @@ export function extractDecisions(input: DecisionsInput): DecisionsResult {
     summary.exceptionEdges = exempted.length
   }
 
-  const provenance = provenanceEdges(input.exportDir, sourceTree, issues, summary)
+  const provenance = provenanceEdges(input.exportDir, targetTree, sourceTree, issues, summary)
   edges.push(...provenance)
   summary.provenanceEdges = provenance.length
 
@@ -260,77 +260,112 @@ function commitEdges(
   summary: DecisionsSummary,
 ): Edge[] {
   if (repos.length === 0) return []
-  const perFile = new Map<
-    string,
-    { decision: Node; repo: 'nexuus-bot' | 'agent-desk'; commits: string[] }
-  >()
+  const perFile = new Map<string, CommitTarget>()
   for (const decision of decisions) {
-    const refs = decision.props.commits
-    if (!Array.isArray(refs)) continue
-    for (const ref of refs) {
-      if (typeof ref !== 'string') continue
+    for (const ref of commitRefsOf(decision)) {
       const resolved = resolveCommit(ref, repos)
       if (resolved === null) {
-        issues.push({
-          path: DECISIONS_DOC,
-          line: decision.line ?? 1,
-          message: `Unresolved commit id: ${ref}`,
-        })
+        recordCommitIssue(decision, `Unresolved commit id: ${ref}`, issues)
         summary.unresolvedCommits += 1
         continue
       }
-      const sha = resolved.sha
-      const known = new Set(resolved.repo.files)
       summary.resolvedCommits += 1
-      // A merge shows the change it brought in, against its first parent
-      // only: `-m --first-parent` would return the union of both parents.
-      const listing = gitOutput(resolved.repo.dir, [
-        'diff-tree',
-        '--no-commit-id',
-        '--name-only',
-        '-r',
-        '--root',
-        '--diff-merges=first-parent',
-        '-z',
-        sha,
-      ])
-      if (listing === null) {
-        issues.push({
-          path: DECISIONS_DOC,
-          line: decision.line ?? 1,
-          message: `Could not list the files of commit ${sha}`,
-        })
-        summary.failedCommitListings += 1
-        continue
-      }
-      for (const path of listing.split('\0').filter(Boolean)) {
-        if (!known.has(path)) {
-          issues.push({
-            path: DECISIONS_DOC,
-            line: decision.line ?? 1,
-            message: `Commit ${sha} touches ${path}, which is not in the export`,
-          })
-          summary.missingCommitFiles += 1
-          continue
-        }
-        const key = `${path}\u0000${decision.id}`
-        const entry = perFile.get(key)
-        if (entry === undefined) {
-          perFile.set(key, { decision, repo: resolved.repo.repo, commits: [sha] })
-        } else if (!entry.commits.includes(sha)) entry.commits.push(sha)
+      for (const path of touchedFiles(resolved, decision, issues, summary)) {
+        addTouchedFile(perFile, path, decision, resolved)
       }
     }
   }
+  return commitEdgeList(perFile, issues, summary)
+}
+
+interface CommitTarget {
+  decision: Node
+  repo: 'nexuus-bot' | 'agent-desk'
+  commits: string[]
+}
+
+interface ResolvedCommit {
+  sha: string
+  repo: CommitRepo
+}
+
+function commitRefsOf(decision: Node): string[] {
+  const refs = decision.props.commits
+  if (!Array.isArray(refs)) return []
+  return refs.filter((ref): ref is string => typeof ref === 'string')
+}
+
+function recordCommitIssue(decision: Node, message: string, issues: DecisionsIssue[]): void {
+  issues.push({ path: DECISIONS_DOC, line: decision.line ?? 1, message })
+}
+
+/** Files a resolved commit touched that the export still has. */
+function touchedFiles(
+  resolved: ResolvedCommit,
+  decision: Node,
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): string[] {
+  // A merge shows the change it brought in, against its first parent
+  // only: `-m --first-parent` would return the union of both parents.
+  const listing = gitOutput(resolved.repo.dir, [
+    'diff-tree',
+    '--no-commit-id',
+    '--name-only',
+    '-r',
+    '--root',
+    '--diff-merges=first-parent',
+    '-z',
+    resolved.sha,
+  ])
+  if (listing === null) {
+    recordCommitIssue(decision, `Could not list the files of commit ${resolved.sha}`, issues)
+    summary.failedCommitListings += 1
+    return []
+  }
+  const known = new Set(resolved.repo.files)
+  const files: string[] = []
+  for (const path of listing.split('\0').filter(Boolean)) {
+    if (!known.has(path)) {
+      recordCommitIssue(
+        decision,
+        `Commit ${resolved.sha} touches ${path}, which is not in the export`,
+        issues,
+      )
+      summary.missingCommitFiles += 1
+      continue
+    }
+    files.push(path)
+  }
+  return files
+}
+
+function addTouchedFile(
+  perFile: Map<string, CommitTarget>,
+  path: string,
+  decision: Node,
+  resolved: ResolvedCommit,
+): void {
+  const key = `${path}\u0000${decision.id}`
+  const entry = perFile.get(key)
+  if (entry === undefined) {
+    perFile.set(key, { decision, repo: resolved.repo.repo, commits: [resolved.sha] })
+  } else if (!entry.commits.includes(resolved.sha)) {
+    entry.commits.push(resolved.sha)
+  }
+}
+
+function commitEdgeList(
+  perFile: Map<string, CommitTarget>,
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): Edge[] {
   const edges: Edge[] = []
   for (const [key, { decision, repo, commits }] of perFile) {
     const file = key.split('\u0000')[0] ?? ''
     const sourceId = fileNodeId(repo, file)
     if (sourceId === null) {
-      issues.push({
-        path: DECISIONS_DOC,
-        line: decision.line ?? 1,
-        message: `File path cannot form a node id: ${file}`,
-      })
+      recordCommitIssue(decision, `File path cannot form a node id: ${file}`, issues)
       summary.invalidFileIds += 1
       continue
     }
@@ -363,13 +398,12 @@ function parseTableRows(text: string): TableRow[] {
       continue
     }
     // A `\|` inside a cell (common in code spans) is an escaped pipe, not a
-    // cell boundary: hide it before splitting and restore it afterwards.
+    // cell boundary: split on unescaped pipes only, then unescape the cells.
     const cells = trimmed
-      .replace(/\\\|/g, '\u0000')
       .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map((cell) => cell.trim().replace(/\u0000/g, '|'))
+      .replace(/(?<!\\)\|$/, '')
+      .split(/(?<!\\)\|/)
+      .map((cell) => cell.trim().replace(/\\\|/g, '|'))
     if (!inTable) {
       inTable = true
       continue
@@ -441,10 +475,7 @@ interface Location {
  * segment is stripped, and the joined suffix is kept.
  */
 function normalizeLocation(token: string): Location {
-  let path = token
-    .replace(/^`+/, '')
-    .replace(/`+$/, '')
-    .replace(/\/+$/, '')
+  let path = token.replace(/^`+/, '').replace(/`+$/, '').replace(/\/+$/, '')
   let lines = ''
   const suffix = /:\d+[-.\d]*$/
   for (;;) {
@@ -709,10 +740,10 @@ interface ProvenanceScan {
 }
 
 /** Comments in target files that say they were ported, with each path they cite. */
-function provenanceCitations(exportDir: string): ProvenanceScan {
+function provenanceCitations(exportDir: string, files: readonly string[]): ProvenanceScan {
   const citations: Citation[] = []
   const pathless: { file: string; line: number }[] = []
-  for (const file of listTree(exportDir).files) {
+  for (const file of files) {
     if (!/\.tsx?$/.test(file)) continue
     let text: string
     try {
@@ -749,11 +780,6 @@ type Resolution =
   | { kind: 'missing' }
 
 /**
- * The files a citation names: an exact path first, then a unique path suffix
- * (comments cite package-relative paths such as `nexuusbot/plugins/render.py`).
- * Several suffix matches are ambiguous and never guessed between.
- */
-/**
  * Paths are compared with forward slashes, and case-insensitively on Windows,
  * where the file system is. Elsewhere case is significant, as it is on disk.
  */
@@ -762,6 +788,11 @@ function canonical(path: string): string {
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed
 }
 
+/**
+ * The files a citation names: an exact path first, then a unique path suffix
+ * (comments cite package-relative paths such as `nexuusbot/plugins/render.py`).
+ * Several suffix matches are ambiguous and never guessed between.
+ */
 function resolveCitation(token: string, source: ExportTree): Resolution {
   const wanted = canonical(token)
   if (token.endsWith('*')) {
@@ -799,11 +830,12 @@ function fileNodeId(repo: 'nexuus-bot' | 'agent-desk', file: string): string | n
 
 function provenanceEdges(
   exportDir: string,
+  targetTree: ExportTree,
   sourceTree: ExportTree | null,
   issues: DecisionsIssue[],
   summary: DecisionsSummary,
 ): Edge[] {
-  const { citations, pathless } = provenanceCitations(exportDir)
+  const { citations, pathless } = provenanceCitations(exportDir, targetTree.files)
   for (const comment of pathless) {
     issues.push({
       path: comment.file,
@@ -823,57 +855,65 @@ function provenanceEdges(
     }
     return []
   }
+  return citations.flatMap((citation) => citationEdges(citation, sourceTree, issues, summary))
+}
+
+/** Resolve one citation into edges; a problem becomes an issue, never an edge. */
+function citationEdges(
+  citation: Citation,
+  sourceTree: ExportTree,
+  issues: DecisionsIssue[],
+  summary: DecisionsSummary,
+): Edge[] {
+  const resolution = resolveCitation(citation.token, sourceTree)
+  if (resolution.kind === 'missing') {
+    issues.push({
+      path: citation.file,
+      line: citation.line,
+      message: `Citation target not found in the source export: ${citation.token}`,
+    })
+    summary.unresolvedCitations += 1
+    return []
+  }
+  if (resolution.kind === 'ambiguous') {
+    issues.push({
+      path: citation.file,
+      line: citation.line,
+      message: `Citation target is ambiguous in the source export: ${citation.token} (${resolution.count} matches)`,
+    })
+    summary.ambiguousCitations += 1
+    return []
+  }
+  const sourceId = fileNodeId('nexuus-bot', citation.file)
+  if (sourceId === null) {
+    issues.push({
+      path: citation.file,
+      line: citation.line,
+      message: `File path cannot form a node id: ${citation.file}`,
+    })
+    summary.invalidFileIds += 1
+    return []
+  }
   const edges: Edge[] = []
-  for (const citation of citations) {
-    const resolution = resolveCitation(citation.token, sourceTree)
-    if (resolution.kind === 'missing') {
+  for (const target of resolution.files) {
+    const targetId = fileNodeId('agent-desk', target)
+    if (targetId === null) {
       issues.push({
         path: citation.file,
         line: citation.line,
-        message: `Citation target not found in the source export: ${citation.token}`,
-      })
-      summary.unresolvedCitations += 1
-      continue
-    }
-    if (resolution.kind === 'ambiguous') {
-      issues.push({
-        path: citation.file,
-        line: citation.line,
-        message: `Citation target is ambiguous in the source export: ${citation.token} (${resolution.count} matches)`,
-      })
-      summary.ambiguousCitations += 1
-      continue
-    }
-    const sourceId = fileNodeId('nexuus-bot', citation.file)
-    if (sourceId === null) {
-      issues.push({
-        path: citation.file,
-        line: citation.line,
-        message: `File path cannot form a node id: ${citation.file}`,
+        message: `File path cannot form a node id: ${target}`,
       })
       summary.invalidFileIds += 1
       continue
     }
-    for (const target of resolution.files) {
-      const targetId = fileNodeId('agent-desk', target)
-      if (targetId === null) {
-        issues.push({
-          path: citation.file,
-          line: citation.line,
-          message: `File path cannot form a node id: ${target}`,
-        })
-        summary.invalidFileIds += 1
-        continue
-      }
-      edges.push({
-        id: `references|${sourceId}|${targetId}`,
-        source: sourceId,
-        target: targetId,
-        relation: 'references',
-        props: { citation: `${citation.file}:${citation.line}`, token: citation.token },
-        provenance: 'parsed',
-      })
-    }
+    edges.push({
+      id: `references|${sourceId}|${targetId}`,
+      source: sourceId,
+      target: targetId,
+      relation: 'references',
+      props: { citation: `${citation.file}:${citation.line}`, token: citation.token },
+      provenance: 'parsed',
+    })
   }
   return edges
 }
