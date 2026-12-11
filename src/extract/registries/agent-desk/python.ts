@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorMessage } from './support.ts'
-import type { AstOutput, PythonFacts } from './types.ts'
+import { type AstOutput, astOutputSchema, type PythonFacts } from './types.ts'
 
 /** The AST script next to this module, run by the Python interpreter. */
 const SCRIPT_PATH = fileURLToPath(new URL('./agent-desk-ast.py', import.meta.url))
@@ -165,7 +165,23 @@ export async function readPythonFacts(
   }
   let output: AstOutput
   try {
-    output = JSON.parse(result.stdout) as AstOutput
+    const json: unknown = JSON.parse(result.stdout)
+    const parsed = astOutputSchema.safeParse(json)
+    if (!parsed.success) {
+      const detail = parsed.error.issues
+        .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+        .join('; ')
+      return {
+        ...empty,
+        issues: [
+          {
+            path: 'agent-desk-ast.py',
+            message: `The AST script wrote an invalid payload: ${detail}`,
+          },
+        ],
+      }
+    }
+    output = parsed.data
   } catch (error) {
     return {
       ...empty,

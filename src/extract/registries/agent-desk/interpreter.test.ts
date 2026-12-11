@@ -136,6 +136,17 @@ describe('the Python interpreter boundary', () => {
     expect(result.issues[0]?.message).toMatch(/^The AST script wrote invalid JSON: /)
     expect(result.nodes).toEqual([])
   })
+
+  it('reports an interpreter payload that breaks the JSON contract as an issue', async () => {
+    const stub = useStub('{"files": [{"path": 42}]}')
+
+    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+
+    expect(result.issues).toHaveLength(1)
+    expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
+    expect(result.issues[0]?.message).toMatch(/^The AST script wrote an invalid payload: /)
+    expect(result.nodes).toEqual([])
+  })
   it('reports a missing Python interpreter instead of throwing', async () => {
     const exportDir = tempExport()
     writeFile(exportDir, 'src/app/settings.py', 'TOGGLES = {}\n')
