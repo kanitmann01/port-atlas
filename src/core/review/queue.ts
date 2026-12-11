@@ -1,0 +1,253 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { Parity } from '../../shared/contracts.ts'
+import type { Json } from '../../shared/json.ts'
+import {
+  DECISION_EVENT_KINDS,
+  PROPOSAL_KINDS,
+  type ProposalDecision,
+  type ProposalKind,
+  type ProposalRecord,
+  parseProposalKey,
+  proposalKey,
+  proposalRecordSchema,
+} from '../../shared/proposal.ts'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import type { EventLog } from '../events/log.ts'
+
+/** The options every review read takes. */
+export interface ReviewQueueOptions {
+  cacheDir: string
+  eventLog: EventLog
+}
+
+/** A proposal file as the queue reads it. */
+export interface StoredProposal {
+  proposal: ProposalRecord
+  path: string
+}
+
+/** The decision the event log records for one proposal key. */
+export interface RecordedDecision {
+  decision: Exclude<ProposalDecision, 'pending'>
+  decidedAt: string
+  decidedBy: string
+  duplicateOf?: string | undefined
+}
+
+/** Everything the Review screen shows for one proposal. */
+export interface ReviewItem {
+  /** `<run id>/<P-nnn>`: unique across runs. */
+  key: string
+  id: string
+  runId: string
+  kind: ProposalKind
+  title: string
+  item: string | null
+  sourceEvidence: string[]
+  targetEvidence: string[]
+  sourceExcerpts: string[]
+  targetExcerpts: string[]
+  content: Json
+  rationale: string
+  note: string | null
+  confidence: number | null
+  parity: Parity | null
+  decision: ProposalDecision
+  decidedAt: string | null
+  decidedBy: string | null
+  duplicateOf: string | null
+  createdAt: string
+}
+
+/** The next proposal to review plus what remains, by kind. */
+export interface ReviewQueue {
+  items: ReviewItem[]
+  next: ReviewItem | null
+  total: number
+  remaining: Record<ProposalKind, number>
+}
+
+/** Zod issues as one line, for an error's `why`. */
+export function issuesText(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .join('; ')
+}
+
+function proposalFiles(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  const files: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) files.push(...proposalFiles(full))
+    else if (entry.isFile() && entry.name.endsWith('.json')) files.push(full)
+  }
+  return files.sort()
+}
+
+function invalidProposal(path: string, why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.proposalInvalid,
+    message: 'A proposal in the cache is not valid',
+    why: `${path}: ${why}`,
+    fix: 'Delete the proposal file, or run the swarm again to rewrite it',
+    preserved: 'nothing was changed: the review queue and the event log are untouched',
+  })
+}
+
+/** Every proposal file under `proposals/`, in path order. A bad one is an error. */
+export function loadProposals(cacheDir: string): StoredProposal[] {
+  return proposalFiles(join(cacheDir, 'proposals')).map((path) => {
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (error) {
+      throw invalidProposal(path, error instanceof Error ? error.message : String(error))
+    }
+    const parsed = proposalRecordSchema.safeParse(raw)
+    if (!parsed.success) throw invalidProposal(path, issuesText(parsed.error))
+    return { proposal: parsed.data, path }
+  })
+}
+
+const decisionAfterSchema = z.object({
+  decision: z.enum(['accepted', 'rejected', 'duplicate', 'snoozed']),
+  decidedAt: z.iso.datetime({ offset: true }),
+  decidedBy: z.string().min(1),
+  duplicateOf: z.string().min(1).optional(),
+})
+
+const DECISION_KINDS: ReadonlySet<string> = new Set(Object.values(DECISION_EVENT_KINDS))
+
+/**
+ * The decisions the event log holds, by proposal key. The log is the durable
+ * truth: a proposal file rewritten to pending still stays decided.
+ */
+export function recordedDecisions(eventLog: EventLog): Map<string, RecordedDecision> {
+  const decisions = new Map<string, RecordedDecision>()
+  for (const event of eventLog.read()) {
+    if (!DECISION_KINDS.has(event.kind)) continue
+    const parsed = decisionAfterSchema.safeParse(event.after)
+    if (!parsed.success) {
+      throw new AtlasError({
+        code: ATLAS_CODES.proposalInvalid,
+        message: `The decision event for ${event.subjectId} is not readable`,
+        why: `${event.kind} at ${event.time}: ${issuesText(parsed.error)}`,
+        fix: 'Check the registry event log; it is append-only and never edited',
+        preserved: 'the event log is unchanged',
+      })
+    }
+    decisions.set(event.subjectId, parsed.data)
+  }
+  return decisions
+}
+
+/** The decision for a proposal: its file first, then the event log. */
+export function effectiveDecision(
+  proposal: ProposalRecord,
+  decisions: Map<string, RecordedDecision>,
+): ProposalDecision {
+  if (proposal.decision !== 'pending') return proposal.decision
+  return decisions.get(proposalKey(proposal.runId, proposal.id))?.decision ?? 'pending'
+}
+
+/**
+ * The queue order: oldest run first (a run's clock is its earliest proposal),
+ * then the kind's order, then the proposal id.
+ */
+export function orderProposals(proposals: readonly ProposalRecord[]): ProposalRecord[] {
+  const runTimes = new Map<string, number>()
+  for (const proposal of proposals) {
+    const time = Date.parse(proposal.createdAt)
+    const known = runTimes.get(proposal.runId)
+    if (known === undefined || time < known) runTimes.set(proposal.runId, time)
+  }
+  const kindOrder = new Map(PROPOSAL_KINDS.map((kind, index) => [kind, index]))
+  return [...proposals].sort((a, b) => {
+    const byRunTime = (runTimes.get(a.runId) ?? 0) - (runTimes.get(b.runId) ?? 0)
+    if (byRunTime !== 0) return byRunTime
+    if (a.runId !== b.runId) return a.runId.localeCompare(b.runId)
+    const byKind = (kindOrder.get(a.kind) ?? 0) - (kindOrder.get(b.kind) ?? 0)
+    if (byKind !== 0) return byKind
+    return a.id.localeCompare(b.id)
+  })
+}
+
+/** Normalise a proposal file into what the screen shows. */
+export function reviewItem(proposal: ProposalRecord, recorded?: RecordedDecision): ReviewItem {
+  const content =
+    proposal.kind === 'ontology'
+      ? { types: proposal.types, relations: proposal.relations }
+      : proposal.content
+  return {
+    key: proposalKey(proposal.runId, proposal.id),
+    id: proposal.id,
+    runId: proposal.runId,
+    kind: proposal.kind,
+    title: proposal.kind === 'ontology' ? (proposal.title ?? proposal.slice) : proposal.title,
+    item: proposal.item ?? null,
+    sourceEvidence: [...proposal.sourceEvidence],
+    targetEvidence: [...(proposal.targetEvidence ?? [])],
+    sourceExcerpts: [...proposal.quotedExcerpts],
+    targetExcerpts: [...(proposal.targetQuotedExcerpts ?? [])],
+    content: content as Json,
+    rationale: proposal.rationale,
+    note: proposal.note ?? null,
+    confidence: proposal.confidence ?? null,
+    parity: proposal.parity ?? null,
+    decision: recorded?.decision ?? proposal.decision,
+    decidedAt: recorded?.decidedAt ?? proposal.decidedAt ?? null,
+    decidedBy: recorded?.decidedBy ?? proposal.decidedBy ?? null,
+    duplicateOf: recorded?.duplicateOf ?? proposal.duplicateOf ?? null,
+    createdAt: proposal.createdAt,
+  }
+}
+
+/** The pending proposals in queue order, with the counts the screen shows. */
+export function reviewQueue(options: ReviewQueueOptions): ReviewQueue {
+  const decisions = recordedDecisions(options.eventLog)
+  const pending = loadProposals(options.cacheDir)
+    .map((stored) => stored.proposal)
+    .filter((proposal) => effectiveDecision(proposal, decisions) === 'pending')
+  const items = orderProposals(pending).map((proposal) =>
+    reviewItem(proposal, decisions.get(proposalKey(proposal.runId, proposal.id))),
+  )
+  const remaining = Object.fromEntries(PROPOSAL_KINDS.map((kind) => [kind, 0])) as Record<
+    ProposalKind,
+    number
+  >
+  for (const item of items) remaining[item.kind] += 1
+  return { items, next: items[0] ?? null, total: items.length, remaining }
+}
+
+/** One stored proposal by key, or an error that says what a key looks like. */
+export function findProposal(cacheDir: string, key: string): StoredProposal {
+  const parsed = parseProposalKey(key)
+  const found =
+    parsed === null
+      ? undefined
+      : loadProposals(cacheDir).find(
+          (stored) => stored.proposal.runId === parsed.runId && stored.proposal.id === parsed.id,
+        )
+  if (found === undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.proposalUnknown,
+      message: `Unknown proposal: ${key}`,
+      why:
+        parsed === null
+          ? 'A proposal key is <run id>/<proposal id>, such as run-2026.../P-001'
+          : `No proposal ${parsed.id} exists in run ${parsed.runId} under ${join(cacheDir, 'proposals')}`,
+      fix: 'Check the proposal in the Review queue, or run the swarm again to write it',
+      preserved: 'nothing was changed: the review queue and the event log are unchanged',
+    })
+  }
+  return found
+}
+
+/** One proposal with everything the screen shows, decided or not. */
+export function getProposal(options: ReviewQueueOptions, key: string): ReviewItem {
+  const stored = findProposal(options.cacheDir, key)
+  return reviewItem(stored.proposal, recordedDecisions(options.eventLog).get(key))
+}

@@ -64,4 +64,11 @@ export const ATLAS_CODES = {
   runFailed: 'ATLAS_RUN_FAILED',
   runPartial: 'ATLAS_RUN_PARTIAL',
   runCancelled: 'ATLAS_RUN_CANCELLED',
+  proposalInvalid: 'ATLAS_PROPOSAL_INVALID',
+  proposalUnknown: 'ATLAS_PROPOSAL_UNKNOWN',
+  proposalDecided: 'ATLAS_PROPOSAL_DECIDED',
+  proposalNotEditable: 'ATLAS_PROPOSAL_NOT_EDITABLE',
+  duplicateInvalid: 'ATLAS_DUPLICATE_INVALID',
+  ontologyInvalid: 'ATLAS_ONTOLOGY_INVALID',
+  ontologyApproved: 'ATLAS_ONTOLOGY_APPROVED',
 } as const
