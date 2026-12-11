@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
@@ -150,6 +157,54 @@ export function repositoryPath(workspace: Workspace, repository: RepositoryConfi
   return resolve(workspace.root, repository.path)
 }
 
+/**
+ * Compare two paths as the file system does: the real path when it can be
+ * read (a junction or a short name is the same folder), lower-cased on
+ * Windows, whose file names are case-insensitive.
+ */
+export function samePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const normalise = (value: string): string => {
+    let real: string
+    try {
+      real = realpathSync.native(value)
+    } catch {
+      // A path that cannot be read compares by its resolved spelling.
+      real = resolve(value)
+    }
+    return platform === 'win32' ? real.toLowerCase() : real
+  }
+  return normalise(a) === normalise(b)
+}
+
+/**
+ * Refuse one folder for both roles, which would tag one repository's graph
+ * twice. Init and the config read share this so a hand-edited config is
+ * refused exactly like a bad command line.
+ */
+function assertDistinctRepositories(
+  root: string,
+  repositories: readonly RepositoryConfig[],
+  preserved: string,
+  why?: string,
+): void {
+  const source = repositories.find((repository) => repository.role === 'source')
+  const target = repositories.find((repository) => repository.role === 'target')
+  if (source === undefined || target === undefined) return
+  const sourceAbs = resolve(root, source.path)
+  if (!samePath(sourceAbs, resolve(root, target.path))) return
+  throw new AtlasError({
+    code: ATLAS_CODES.configInvalid,
+    message: `The source and target repositories are the same folder: ${sourceAbs}`,
+    why: why ?? `the config names ${source.path} for the source and ${target.path} for the target`,
+    fix: 'Point the two repositories at different folders',
+    preserved,
+  })
+}
+
 export function repositoryByRole(config: WorkspaceConfig, role: RepositoryRole): RepositoryConfig {
   const found = config.repositories.find((repository) => repository.role === role)
   if (found === undefined) {
@@ -199,20 +254,16 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
   }
   const sourcePath = options.source ?? '../agent-desk'
   const targetPath = options.target ?? '../nexuus-bot'
-  const sharedPath = resolve(root, sourcePath)
-  if (sharedPath === resolve(root, targetPath)) {
-    throw new AtlasError({
-      code: ATLAS_CODES.configInvalid,
-      message: `The source and target repositories are the same folder: ${sharedPath}`,
-      why: 'Both roles would export and tag one repository graph twice',
-      fix: 'Pass two different repository paths to atlas init',
-      preserved: INIT_PRESERVED,
-    })
-  }
   const repositories = [
     await repositoryEntry(root, 'source', sourcePath, options),
     await repositoryEntry(root, 'target', targetPath, options),
   ]
+  assertDistinctRepositories(
+    root,
+    repositories,
+    INIT_PRESERVED,
+    `--source was given as ${sourcePath} and --target as ${targetPath}`,
+  )
   // Validate before creating any folder, so a bad configuration leaves nothing behind.
   const parsed = workspaceConfigSchema.safeParse({
     schemaVersion: 1,

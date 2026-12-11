@@ -192,10 +192,42 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
     expect(payload.error.message).toContain(s.workspace)
     expect(payload.error.why).toBeDefined()
-    expect(payload.error.fix).toContain('atlas init')
+    expect(payload.error.fix).toContain('different folders')
     expect(payload.error.preserved).toContain('nothing was changed')
     expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(false)
   })
+
+  it.runIf(process.platform === 'win32')(
+    'refuses one folder spelled with different drive-letter case',
+    async () => {
+      const s = seam()
+      const repo = join(s.root, 'repo')
+      mkdirSync(repo)
+      const mixed = repo.split('\\').join('/')
+      const upper = mixed.replace(
+        /^([A-Za-z]):/,
+        (_match, drive: string) => `${drive.toUpperCase()}:`,
+      )
+      const lower = mixed.replace(
+        /^([A-Za-z]):/,
+        (_match, drive: string) => `${drive.toLowerCase()}:`,
+      )
+      const result = await runInProcess(s, [
+        'init',
+        '--source',
+        upper,
+        '--target',
+        lower,
+        '--owner',
+        'acme',
+      ])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('ATLAS_CONFIG_INVALID')
+      expect(result.stderr).toContain('same folder')
+      expect(result.stderr).toContain(upper)
+      expect(result.stderr).toContain(lower)
+    },
+  )
 
   it('reads the GitHub owner and name from the origin remote', async () => {
     const s = seam()

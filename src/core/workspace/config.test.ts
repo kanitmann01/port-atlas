@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,6 +20,7 @@ import {
   relativeToWorkspace,
   repositoryByRole,
   repositoryPath,
+  samePath,
   workspaceConfigSchema,
 } from './config.ts'
 
@@ -71,6 +80,25 @@ describe('workspaceConfigSchema', () => {
     ['a wrong schema version', { ...valid, schemaVersion: 2 }],
   ])('rejects %s', (_name, value) => {
     expect(workspaceConfigSchema.safeParse(value).success).toBe(false)
+  })
+})
+
+describe('samePath', () => {
+  it.each([
+    ['D:/some/repo', 'd:/some/repo', 'win32', true],
+    ['D:/some/repo', 'D:/other/repo', 'win32', false],
+    ['/some/repo', '/some/repo', 'linux', true],
+    ['/some/repo', '/some/Repo', 'linux', false],
+  ])('%s and %s on %s is %s', (a, b, platform, expected) => {
+    expect(samePath(a, b, platform as NodeJS.Platform)).toBe(expected)
+  })
+
+  it.runIf(process.platform === 'win32')('sees a junction as the same folder', () => {
+    const real = join(dir, 'real')
+    const link = join(dir, 'link')
+    mkdirSync(real)
+    symlinkSync(real, link, 'junction')
+    expect(samePath(real, link)).toBe(true)
   })
 })
 
