@@ -14,7 +14,8 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
-import { initWorkspace, loadWorkspace } from '../src/core/workspace/config.ts'
+import { JobStore } from '../src/core/jobs/store.ts'
+import { DB_FILE, initWorkspace, loadWorkspace } from '../src/core/workspace/config.ts'
 import { buildGraph } from '../src/extract/build.ts'
 import { statusReport } from '../src/extract/status.ts'
 import { defaultConsoleDir, packageVersion } from '../src/server/paths.ts'
@@ -76,6 +77,119 @@ async function prepareFixture() {
   return { seam, workspace, env: seam.env }
 }
 
+/** Insert a running job that started long enough ago to show in the tray. */
+function seedRunningJob(workspace) {
+  const store = new JobStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const job = store.create({ name: 'Build graph', type: 'build', startedBy: 'command' })
+    store.update(job.id, {
+      state: 'running',
+      startedAt: new Date(Date.now() - 31_000).toISOString(),
+      phase: 'Extracting agent-desk',
+      done: 3,
+      total: 6,
+    })
+  } finally {
+    store.close()
+  }
+}
+
+/** The nine destinations, in rail order. */
+async function captureDestinations(page, rail, shot) {
+  for (const destination of DESTINATIONS) {
+    await rail.getByRole('button', { name: new RegExp(`^${destination.label}`) }).click()
+    await page
+      .getByRole('heading', { level: 1, name: destination.label })
+      .waitFor({ timeout: 10000 })
+    await page.mouse.move(0, 0)
+    await page.waitForTimeout(60)
+    await shot(destination.id)
+  }
+}
+
+/** The Port map, once: the same list at each density and with a filter set. */
+async function capturePortMapStates(page, rail, shot) {
+  await rail.getByRole('button', { name: /^Port map/ }).click()
+  await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
+  const density = page.getByLabel('Density')
+  for (const tier of ['compact', 'comfortable']) {
+    await density.selectOption(tier)
+    await page.waitForTimeout(60)
+    await shot(`map-${tier}`)
+  }
+  await density.selectOption('default')
+  await page.getByLabel('Kind').selectOption({ index: 1 })
+  await page.getByRole('list', { name: 'Active filters' }).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(60)
+  await shot('map-filtered')
+  await page.getByRole('button', { name: /^Remove filter Kind:/ }).click()
+  await page
+    .getByRole('list', { name: 'Active filters' })
+    .waitFor({ state: 'detached', timeout: 10000 })
+  await page.getByLabel('Search nodes').fill('zzz-no-such-node')
+  await page
+    .getByRole('heading', { name: 'No nodes match these filters' })
+    .waitFor({ timeout: 10000 })
+  await page.waitForTimeout(60)
+  await shot('map-no-results')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
+}
+
+/** The peek, the key help and the palette, driven from the keyboard. */
+async function captureOverlays(page, rail, shot) {
+  await rail.getByRole('button', { name: /^Port map/ }).click()
+  await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
+  await page.keyboard.press('j')
+  await page.keyboard.press('Space')
+  await page.getByRole('complementary', { name: 'Details' }).waitFor({ timeout: 10000 })
+  // The panel first shows a skeleton; wait for the node facts it loads.
+  await page.getByRole('button', { name: 'Open page' }).waitFor({ timeout: 20000 })
+  await shot('port-map-peek')
+  await page.keyboard.press('Space')
+
+  await page.keyboard.press('?')
+  await page.getByRole('dialog', { name: 'Keyboard' }).waitFor()
+  await shot('help')
+  await page.keyboard.press('Escape')
+
+  await page.keyboard.press('Control+k')
+  await page.getByRole('dialog', { name: 'Go to a destination' }).waitFor()
+  await shot('palette')
+  await page.keyboard.press('Escape')
+}
+
+/** Below 1000px the rail is icons only: hover one to see its name. */
+async function captureNarrowRail(page, rail, shot) {
+  await rail.getByRole('button', { name: /^Overview/ }).hover()
+  await page.waitForTimeout(60)
+  await shot('rail-hover')
+  await page.mouse.move(0, 0)
+}
+
+/** Every shot for one viewport size. */
+async function captureSize(page, rail, size) {
+  const dir = join(renderDir, `${size.width}x${size.height}`)
+  mkdirSync(dir, { recursive: true })
+  const shot = async (name) => {
+    await page.screenshot({ path: join(dir, `${name}.png`) })
+  }
+  await page.setViewportSize(size)
+  await captureDestinations(page, rail, shot)
+  await capturePortMapStates(page, rail, shot)
+  await captureOverlays(page, rail, shot)
+  if (size.width < 1000) await captureNarrowRail(page, rail, shot)
+}
+
+/** Break the substrate stub, rebuild, and capture the banner's error state. */
+async function captureBannerError(page, breakStub) {
+  writeFileSync(breakStub, 'process.exit(1)\n')
+  const rebuild = page.getByRole('button', { name: 'Rebuild graph' })
+  if ((await rebuild.count()) > 0) await rebuild.click()
+  await page.getByText('The build failed').waitFor({ timeout: 30000 })
+  await page.screenshot({ path: join(renderDir, '900x600', 'banner-error.png') })
+}
+
 /** Serve one workspace and walk the console at every size. */
 async function renderWorkspace(workspace, env, options) {
   const running = await startServer({
@@ -93,73 +207,35 @@ async function renderWorkspace(workspace, env, options) {
     // console is opened once and resized, exactly as a person would.
     const context = await browser.newContext({ viewport: SIZES[0] })
     const page = await context.newPage()
-    let sizeLabel = `${SIZES[0].width}x${SIZES[0].height}`
-    page.on('pageerror', (error) => problems.push(`${sizeLabel} page error: ${error.message}`))
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`))
     page.on('console', (message) => {
-      if (message.type() === 'error') {
-        problems.push(`${sizeLabel} console error: ${message.text()}`)
-      }
+      if (message.type() === 'error') problems.push(`console error: ${message.text()}`)
     })
     page.on('requestfailed', (request) => {
       problems.push(
-        `${sizeLabel} request failed: ${request.url()} (${request.failure()?.errorText ?? 'unknown'})`,
+        `request failed: ${request.url()} (${request.failure()?.errorText ?? 'unknown'})`,
       )
     })
 
     await page.goto(running.url)
     const rail = page.getByRole('navigation', { name: 'Port Atlas' })
     await rail.waitFor({ timeout: 20000 })
-    const rootChildren = await page.locator('#root > *').count()
-    if (rootChildren === 0) problems.push(`${sizeLabel} missing root: #root is empty`)
+    if ((await page.locator('#root > *').count()) === 0)
+      problems.push('missing root: #root is empty')
 
     for (const size of SIZES) {
-      sizeLabel = `${size.width}x${size.height}`
-      await page.setViewportSize(size)
-      const dir = join(renderDir, sizeLabel)
-      mkdirSync(dir, { recursive: true })
-      const shot = async (name) => {
-        await page.screenshot({ path: join(dir, `${name}.png`) })
-      }
-
-      for (const destination of DESTINATIONS) {
-        await rail.getByRole('button', { name: new RegExp(`^${destination.label}`) }).click()
-        await page
-          .getByRole('heading', { level: 1, name: destination.label })
-          .waitFor({ timeout: 10000 })
-        await page.mouse.move(0, 0)
-        await page.waitForTimeout(60)
-        await shot(destination.id)
-      }
-
-      // The Port map: a row, its peek, then the overlays.
-      await rail.getByRole('button', { name: /^Port map/ }).click()
-      await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
-      await page.keyboard.press('j')
-      await page.keyboard.press('Space')
-      await page.getByRole('complementary', { name: 'Details' }).waitFor({ timeout: 10000 })
-      // The panel first shows a skeleton; wait for the node facts it loads.
-      await page.getByRole('button', { name: 'Open page' }).waitFor({ timeout: 20000 })
-      await shot('port-map-peek')
-      await page.keyboard.press('Space')
-
-      await page.keyboard.press('?')
-      await page.getByRole('dialog', { name: 'Keyboard' }).waitFor()
-      await shot('help')
-      await page.keyboard.press('Escape')
-
-      await page.keyboard.press('Control+k')
-      await page.getByRole('dialog', { name: 'Go to a destination' }).waitFor()
-      await shot('palette')
-      await page.keyboard.press('Escape')
+      await captureSize(page, rail, size)
     }
 
-    // The banner's error state: break the substrate stub, then rebuild.
-    if (options.breakStub !== undefined) {
-      writeFileSync(options.breakStub, 'process.exit(1)\n')
-      const rebuild = page.getByRole('button', { name: 'Rebuild graph' })
-      if ((await rebuild.count()) > 0) await rebuild.click()
-      await page.getByText('The build failed').waitFor({ timeout: 30000 })
-      await page.screenshot({ path: join(renderDir, `${sizeLabel}`, 'banner-error.png') })
+    await page.setViewportSize(SIZES[0])
+    if (options.breakStub !== undefined) await captureBannerError(page, options.breakStub)
+    if (options.seedJob !== undefined) {
+      options.seedJob()
+      await page.reload()
+      await rail.waitFor({ timeout: 20000 })
+      await page.getByRole('button', { name: /Build graph:/ }).waitFor({ timeout: 20000 })
+      await page.waitForTimeout(60)
+      await page.screenshot({ path: join(renderDir, '900x600', 'job-tray.png') })
     }
     await context.close()
   } finally {
@@ -183,15 +259,17 @@ async function main() {
     let workspace
     let env = process.env
     let breakStub
+    let seedJob
     if (given === undefined) {
       fixture = await prepareFixture()
       workspace = fixture.workspace
       env = fixture.env
       breakStub = join(fixture.seam.stubDir, 'stub.js')
+      seedJob = () => seedRunningJob(workspace)
     } else {
       workspace = loadWorkspace(given)
     }
-    const problems = await renderWorkspace(workspace, env, { breakStub })
+    const problems = await renderWorkspace(workspace, env, { breakStub, seedJob })
     if (problems.length > 0) {
       for (const problem of problems) console.error(problem)
       process.exitCode = 1
