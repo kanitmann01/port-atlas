@@ -33,7 +33,7 @@ export function PeekPanel({
   return (
     <aside
       aria-label="Details"
-      className="flex min-h-0 w-[420px] flex-col overflow-hidden border-l border-rule bg-surface max-[1240px]:w-[360px] max-[1000px]:absolute max-[1000px]:inset-y-0 max-[1000px]:right-0 max-[1000px]:z-10 max-[1000px]:w-[320px]"
+      className="flex min-h-0 w-[420px] flex-col overflow-hidden border-l border-rule bg-surface max-[1240px]:w-[360px] max-[1000px]:w-[320px]"
     >
       <header className="flex flex-none items-center gap-2 border-b border-rule px-4 py-2">
         <h2 className="grow text-body font-semibold text-text">Details</h2>
