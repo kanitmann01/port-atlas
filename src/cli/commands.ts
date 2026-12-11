@@ -387,12 +387,16 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       )
     }
     for (const repository of report.repositories) {
+      const hasImports = repository.importedNodes > 0 || repository.importedEdges > 0
+      const importNote = hasImports
+        ? `(code ${repository.nodes - repository.importedNodes}/${repository.edges - repository.importedEdges}, imported ${repository.importedNodes}/${repository.importedEdges}) `
+        : ''
       lines.push(
         `${cell(repository.role, 7)} ${cell(repository.name, 14)} ` +
           `pinned ${cell(shortCommit(repository.pinnedCommit), 7)}  ` +
           `head ${cell(shortCommit(repository.head), 7)}  ` +
           `nodes ${cell(String(repository.nodes), 6)} edges ${cell(String(repository.edges), 6)} ` +
-          `${repository.stale ? 'stale' : 'fresh'}`,
+          `${importNote}${repository.stale ? 'stale' : 'fresh'}`,
       )
       for (const [extractor, counts] of Object.entries(repository.byExtractor)) {
         lines.push(
