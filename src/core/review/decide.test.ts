@@ -465,6 +465,23 @@ describe('review decisions', () => {
     })
   })
 
+  it('completes an edit whose file write failed, on the same edit again', () => {
+    const workspace = reviewWorkspace()
+    const path = ontology(workspace)
+    renameHook.target = path
+    renameHook.fail = true
+
+    expect(() => editProposal(options(workspace), KEY, { note: 'Narrowed' })).toThrow()
+    expect(workspace.eventLog.read().map((event) => event.kind)).toEqual(['review.edited'])
+    expect(JSON.parse(readFileSync(path, 'utf8'))).not.toMatchObject({ note: 'Narrowed' })
+
+    const edited = editProposal(options(workspace), KEY, { note: 'Narrowed' })
+
+    expect(edited.note).toBe('Narrowed')
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ note: 'Narrowed' })
+    expect(workspace.eventLog.read()).toHaveLength(1)
+  })
+
   it('writes nothing for an edit that changes nothing', () => {
     const workspace = reviewWorkspace()
     ontology(workspace)

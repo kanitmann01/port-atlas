@@ -3,10 +3,10 @@ import {
   type MergeNote,
   mergeNoteSchema,
   type OntologyProposal,
-  ontologyProposalSchema,
   type OntologyRelation,
-  ontologyRelationSchema,
   type OntologyTerm,
+  ontologyProposalSchema,
+  ontologyRelationSchema,
   ontologyTermSchema,
 } from '../shared/proposal.ts'
 import { KNOWN_NODE_KINDS, KNOWN_RELATIONS } from '../shared/vocab.ts'
@@ -17,9 +17,9 @@ export {
   type MergeNote,
   mergeNoteSchema,
   type OntologyProposal,
-  ontologyProposalSchema,
   type OntologyRelation,
   type OntologyTerm,
+  ontologyProposalSchema,
 }
 
 /** What one ontology slice must answer: one JSON object, nothing else. */

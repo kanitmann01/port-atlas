@@ -24,7 +24,7 @@ import {
   type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import type { EventRecord } from '../events/log.ts'
+import type { EventLog, EventRecord } from '../events/log.ts'
 import { type Ontology, ontologyPath, readOntology, writeOntology } from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import {
@@ -482,10 +482,22 @@ function editedProposal(before: ProposalRecord, edit: ProposalEdit): ProposalRec
   return parsed.data
 }
 
+/** The last edit the log holds for a proposal, if its record is readable. */
+function lastLoggedEdit(eventLog: EventLog, key: string): ProposalRecord | null {
+  let latest: ProposalRecord | null = null
+  for (const event of eventLog.read()) {
+    if (event.kind !== EDIT_EVENT_KIND || event.subjectId !== key) continue
+    const parsed = proposalRecordSchema.safeParse(event.after)
+    if (parsed.success) latest = parsed.data
+  }
+  return latest
+}
+
 /**
  * Edit a pending proposal before accepting it: only the fields its kind
  * allows, validated as a whole, with the before and after in the event log.
- * An edit that changes nothing writes nothing.
+ * An edit that changes nothing writes nothing, and repeating an edit whose
+ * file write failed only writes the file (the log already holds it).
  */
 export function editProposal(
   options: ReviewDecisionOptions,
@@ -496,15 +508,19 @@ export function editProposal(
   assertEditable(before.kind, edit)
   const edited = editedProposal(before, edit)
   if (canonicalJson(asJson(edited)) === canonicalJson(asJson(before))) return before
-  const time = clock(options)
-  options.eventLog.append({
-    kind: EDIT_EVENT_KIND,
-    subjectId: key,
-    actor: REVIEW_ACTOR,
-    before: asJson(before),
-    after: asJson(edited),
-    time,
-  })
+  const logged = lastLoggedEdit(options.eventLog, key)
+  const alreadyLogged =
+    logged !== null && canonicalJson(asJson(logged)) === canonicalJson(asJson(edited))
+  if (!alreadyLogged) {
+    options.eventLog.append({
+      kind: EDIT_EVENT_KIND,
+      subjectId: key,
+      actor: REVIEW_ACTOR,
+      before: asJson(before),
+      after: asJson(edited),
+      time: clock(options),
+    })
+  }
   writeJsonAtomic(stored.path, asJson(edited))
   return edited
 }
