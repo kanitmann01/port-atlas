@@ -1,0 +1,152 @@
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from 'react'
+import type { ApiClient, ApiError } from '../api/client.ts'
+import { isTerminal, type Job, type StatusReport } from '../api/types.ts'
+
+export interface ConsoleStatus {
+  status: StatusReport | null
+  statusError: ApiError | null
+  counts: Record<string, number | null>
+  refreshStatus(): Promise<void>
+  refreshCounts(): Promise<void>
+}
+
+export interface ConsoleData extends ConsoleStatus {
+  job: Job | null
+  graphVersion: number
+  now: number
+  startBuild(): void
+}
+
+function failedStartJob(error: ApiError): Job {
+  const at = new Date().toISOString()
+  return {
+    id: 'build-not-started',
+    name: 'Build graph',
+    type: 'build',
+    state: 'failed',
+    startedBy: 'console',
+    done: 0,
+    total: null,
+    phase: null,
+    createdAt: at,
+    startedAt: at,
+    endedAt: at,
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(error.why === undefined ? {} : { why: error.why }),
+      ...(error.fix === undefined ? {} : { fix: error.fix }),
+      ...(error.preserved === undefined ? {} : { preserved: error.preserved }),
+    },
+    preserved: error.preserved ?? null,
+  }
+}
+
+/** The workspace status and the rail counts, read on load and when the window regains focus. */
+function useConsoleStatus(api: ApiClient): ConsoleStatus {
+  const [status, setStatus] = useState<StatusReport | null>(null)
+  const [statusError, setStatusError] = useState<ApiError | null>(null)
+  const [counts, setCounts] = useState<Record<string, number | null>>({})
+  const refreshStatus = useCallback(async () => {
+    try {
+      setStatus(await api.status())
+      setStatusError(null)
+    } catch (error) {
+      setStatusError(error as ApiError)
+    }
+  }, [api])
+  const refreshCounts = useCallback(async () => {
+    try {
+      const body = await api.counts()
+      setCounts(body.counts)
+    } catch {
+      // The rail keeps its last counts; the next refresh fills them again.
+    }
+  }, [api])
+  useEffect(() => {
+    void refreshStatus()
+    void refreshCounts()
+  }, [refreshStatus, refreshCounts])
+  useEffect(() => {
+    const onFocus = (): void => {
+      void refreshStatus()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshStatus])
+  return { status, statusError, counts, refreshStatus, refreshCounts }
+}
+
+/** The shared build job: reattached from the server, polled while it runs, with a clock for its tray. */
+function useBuildJob(
+  api: ApiClient,
+  jobPollMs: number,
+  workspace: ConsoleStatus,
+): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild'> {
+  const { status, refreshStatus, refreshCounts } = workspace
+  const [job, setJob] = useState<Job | null>(null)
+  const [graphVersion, setGraphVersion] = useState(0)
+  const now = useTrayClock(job)
+  const startBuild = useStartBuild(api, setJob)
+  // The server's last job is adopted once, so a reload reattaches to it.
+  useEffect(() => {
+    const reported = status?.job
+    if (reported === null || reported === undefined) return
+    setJob((current) => current ?? reported)
+  }, [status])
+  // Poll the running job; the last answer is the result everywhere on screen.
+  useEffect(() => {
+    if (job === null || isTerminal(job.state)) return
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        const next = await api.job(job.id)
+        if (cancelled) return
+        setJob(next)
+        if (isTerminal(next.state)) {
+          setGraphVersion((version) => version + 1)
+          void refreshStatus()
+          void refreshCounts()
+        }
+      } catch {
+        // A transient read failure leaves the job as it was; the next tick retries.
+      }
+    }, jobPollMs)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [job, api, jobPollMs, refreshStatus, refreshCounts])
+  return { job, graphVersion, now, startBuild }
+}
+
+/** The tray needs a clock only while a job is running. */
+function useTrayClock(job: Job | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (job === null || isTerminal(job.state)) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [job])
+  return now
+}
+
+/** Starts the shared build job, and turns a refused start into a failed job to show. */
+function useStartBuild(api: ApiClient, setJob: Dispatch<SetStateAction<Job | null>>): () => void {
+  return useCallback(() => {
+    void (async () => {
+      try {
+        setJob(await api.startBuild())
+      } catch (error) {
+        setJob(failedStartJob(error as ApiError))
+      }
+    })()
+  }, [api, setJob])
+}
+
+/** Everything the shell reads from the server, in one place. */
+export function useConsoleData(api: ApiClient, jobPollMs: number): ConsoleData {
+  const workspace = useConsoleStatus(api)
+  const build = useBuildJob(api, jobPollMs, workspace)
+  return { ...workspace, ...build }
+}
