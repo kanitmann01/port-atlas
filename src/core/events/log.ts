@@ -1,0 +1,102 @@
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { z } from 'zod'
+import { canonicalJson, type Json } from '../../shared/json.ts'
+
+/**
+ * Token usage as a run records it: the model's counters plus the optional cost.
+ * A Runner reports what the CLI said; a missing counter is 0.
+ */
+export const tokenUsageSchema = z.object({
+  input: z.number().int().nonnegative().default(0),
+  output: z.number().int().nonnegative().default(0),
+  reasoning: z.number().int().nonnegative().default(0),
+  cacheRead: z.number().int().nonnegative().default(0),
+  cacheWrite: z.number().int().nonnegative().default(0),
+  total: z.number().int().nonnegative().default(0),
+  cost: z.number().nonnegative().optional(),
+})
+export type TokenUsage = z.infer<typeof tokenUsageSchema>
+
+/**
+ * One line of the event log. `kind` is an open set (documented below), and the
+ * record is written with sorted keys.
+ */
+export const eventRecordSchema = z.object({
+  kind: z.string().min(1),
+  subjectId: z.string().min(1),
+  actor: z.string().min(1),
+  before: z.json().optional(),
+  after: z.json().optional(),
+  time: z.iso.datetime({ offset: true }),
+  tokens: tokenUsageSchema.optional(),
+})
+export type EventRecord = z.infer<typeof eventRecordSchema>
+
+export type EventInput = Omit<EventRecord, 'tokens'> & { tokens?: Partial<TokenUsage> | undefined }
+
+/**
+ * The kinds written today; the set stays open, so a reader must not reject an
+ * unknown kind. Later areas append their own (a review decision, a status
+ * input) and the scope-and-burn chart reads them all.
+ */
+export const KNOWN_EVENT_KINDS = [
+  'run.started',
+  'run.finished',
+  'swarm.call',
+] as const
+
+/**
+ * The append-only event log: one JSON record per line in
+ * `registry/events.jsonl`. Append adds one line and never rewrites the file;
+ * read returns the records in the order they were written.
+ */
+export class EventLog {
+  readonly path: string
+
+  constructor(path: string) {
+    this.path = path
+  }
+
+  /** Validate, sort keys and append one line. Returns the written record. */
+  append(event: EventInput): EventRecord {
+    const record = eventRecordSchema.parse({
+      ...event,
+      ...(event.tokens === undefined ? {} : { tokens: tokenUsageSchema.parse(event.tokens) }),
+    })
+    mkdirSync(dirname(this.path), { recursive: true })
+    appendFileSync(this.path, `${canonicalJson(record as Json)}\n`, 'utf8')
+    return record
+  }
+
+  /** Every record, in order. A malformed line is an error, never skipped. */
+  read(): EventRecord[] {
+    let text: string
+    try {
+      text = readFileSync(this.path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const records: EventRecord[] = []
+    const lines = text.split('\n')
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index]?.trim()
+      if (line === undefined || line === '') continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch (error) {
+        throw new Error(
+          `${this.path}:${index + 1} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      const result = eventRecordSchema.safeParse(parsed)
+      if (!result.success) {
+        throw new Error(`${this.path}:${index + 1} is not an event record: ${result.error.message}`)
+      }
+      records.push(result.data)
+    }
+    return records
+  }
+}

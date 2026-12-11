@@ -103,7 +103,7 @@ const STOPPED_PRESERVED = 'nothing was written: the output was discarded when th
  * treats &, ^, |, <, > and parentheses literally. Values cmd.exe would
  * reinterpret are refused before this runs (see cmdSafetyError).
  */
-function quoteForCmd(value: string): string {
+export function quoteForCmd(value: string): string {
   const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
   return `"${escaped}"`
 }

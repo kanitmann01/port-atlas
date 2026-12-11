@@ -51,4 +51,11 @@ export const ATLAS_CODES = {
   ghAuth: 'ATLAS_GH_AUTH',
   ghInvalid: 'ATLAS_GH_INVALID',
   syncFailed: 'ATLAS_SYNC_FAILED',
+  noBuild: 'ATLAS_NO_BUILD',
+  taskUnsupported: 'ATLAS_TASK_UNSUPPORTED',
+  runnerMissing: 'ATLAS_RUNNER_MISSING',
+  runnerUnknown: 'ATLAS_RUNNER_UNKNOWN',
+  runnerUnavailable: 'ATLAS_RUNNER_UNAVAILABLE',
+  runnerNoAdapter: 'ATLAS_RUNNER_NO_ADAPTER',
+  runFailed: 'ATLAS_RUN_FAILED',
 } as const
