@@ -3,8 +3,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { addTokenUsage, type TokenUsage, tokenUsageSchema } from '../core/events/log.ts'
-import { quoteForCmd, resolveExecutable } from '../core/exec/exec.ts'
+import { resolveExecutable, type ToolCommand, toolCommand } from '../core/exec/exec.ts'
 import { swarmEnvironment } from './env.ts'
 import {
   DEFAULT_RUNNER_TIMEOUT_MS,
@@ -188,7 +189,7 @@ export class OpenCodeRunner implements Runner {
     if (executable === null) {
       yield {
         type: 'error',
-        code: 'runner_missing',
+        code: ATLAS_CODES.runnerMissing,
         message: `${OPENCODE_EXECUTABLE} was not found on PATH (PATHEXT included)`,
       }
       return
@@ -204,26 +205,35 @@ export class OpenCodeRunner implements Runner {
     }
     if (options.model !== undefined) args.push('--model', options.model)
 
-    const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)
-    const command = isCmdShim ? (env.ComSpec ?? 'cmd.exe') : executable
-    // Same quoting as the shared process helper: /s /c strips the first and
-    // last quote of the line, so the whole line is wrapped once more.
-    const commandArgs = isCmdShim
-      ? ['/d', '/s', '/c', `"${[executable, ...args].map(quoteForCmd).join(' ')}"`]
-      : args
+    // The shared helper builds the command line: /v:off, quoted values, and a
+    // refusal of anything cmd.exe would reinterpret.
+    let tool: ToolCommand
+    try {
+      tool = toolCommand(executable, args, { tool: OPENCODE_EXECUTABLE, env })
+    } catch (error) {
+      if (error instanceof AtlasError) {
+        yield {
+          type: 'error',
+          code: error.code,
+          message: `${error.message}${error.why === undefined ? '' : `: ${error.why}`}`,
+        }
+        return
+      }
+      throw error
+    }
 
     let child: ChildProcess
     try {
-      child = spawn(command, commandArgs, {
+      child = spawn(tool.command, tool.args, {
         cwd: options.cwd,
         env,
-        windowsVerbatimArguments: isCmdShim,
+        windowsVerbatimArguments: tool.viaCmd,
         stdio: ['pipe', 'pipe', 'pipe'],
       })
     } catch (error) {
       yield {
         type: 'error',
-        code: 'spawn',
+        code: ATLAS_CODES.runnerFailed,
         message: `${OPENCODE_EXECUTABLE} could not start: ${error instanceof Error ? error.message : String(error)}`,
       }
       return
@@ -285,7 +295,7 @@ export class OpenCodeRunner implements Runner {
         const envelope = openCodeEnvelopeSchema.safeParse(parsed)
         if (!envelope.success) {
           fail(
-            'invalid_event',
+            ATLAS_CODES.runnerOutputInvalid,
             `a line of output is not an OpenCode event: ${trimmed.slice(0, 200)}`,
           )
           continue
@@ -293,7 +303,7 @@ export class OpenCodeRunner implements Runner {
         const kind = envelope.data.type
         const failShape = (issues: z.ZodError['issues']): void => {
           fail(
-            'invalid_event',
+            ATLAS_CODES.runnerOutputInvalid,
             `a line of output does not match OpenCode's event shape (${kind}): ${issues
               .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
               .join('; ')}`,
@@ -325,7 +335,7 @@ export class OpenCodeRunner implements Runner {
             continue
           }
           fail(
-            'cli',
+            ATLAS_CODES.runnerFailed,
             result.data.error?.message ??
               result.data.part?.error?.message ??
               'OpenCode reported an error',
@@ -344,7 +354,7 @@ export class OpenCodeRunner implements Runner {
     if (timedOut) {
       yield {
         type: 'error',
-        code: 'timeout',
+        code: ATLAS_CODES.runnerTimeout,
         message: `OpenCode did not finish within ${options.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS} ms`,
       }
       return
@@ -359,7 +369,7 @@ export class OpenCodeRunner implements Runner {
       const detail = stderr.trim()
       yield {
         type: 'error',
-        code: 'exit',
+        code: ATLAS_CODES.runnerFailed,
         message: `OpenCode exited with code ${exitCode ?? 'unknown'}${detail === '' ? '' : `: ${detail.slice(0, 2000)}`}`,
       }
       return

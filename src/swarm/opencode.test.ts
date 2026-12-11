@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -109,7 +109,7 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
     const error = events.at(-1)
     expect(error?.type).toBe('error')
     if (error?.type === 'error') {
-      expect(error.code).toBe('invalid_event')
+      expect(error.code).toBe('ATLAS_RUNNER_OUTPUT_INVALID')
       expect(error.message).toContain('text')
     }
     expect(events.some((event) => event.type === 'result')).toBe(false)
@@ -227,7 +227,7 @@ setTimeout(() => {}, 60000)
         { cwd: runFolder(), timeoutMs: 1000 },
       ),
     )
-    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'timeout' })
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
   it('reports a non-zero exit as an error with the CLI output', async () => {
@@ -241,11 +241,36 @@ setTimeout(() => {}, 60000)
     const last = events.at(-1)
     expect(last?.type).toBe('error')
     if (last?.type === 'error') {
-      expect(last.code).toBe('exit')
+      expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('3')
       expect(last.message).toContain('provider exploded')
     }
   })
+
+  it('runs a shim whose path has a space and an exclamation mark literally', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas stub with space !bang! '))
+    const stub = createRunnerStub({ dir })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events.at(-1)?.type).toBe('result')
+    expect(stub.calls()).toHaveLength(1)
+  })
+
+  it.runIf(process.platform === 'win32')(
+    'refuses a cmd tool path with a percent sign before anything runs',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'atlas-stub-%PATH%-'))
+      const stub = createRunnerStub({ dir })
+      const runner = new OpenCodeRunner({ env: stub.env })
+      const events = await collect(
+        runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+      )
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_TOOL_ARGUMENT' })
+      expect(existsSync(join(dir, 'calls.jsonl'))).toBe(false)
+    },
+  )
 
   it('passes the model only when one is configured', async () => {
     const stub = createRunnerStub()
@@ -267,7 +292,7 @@ setTimeout(() => {}, 60000)
       runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
     )
     expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ type: 'error', code: 'runner_missing' })
+    expect(events[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MISSING' })
   })
 
   it('turns an error event from the CLI into an error event with its message', async () => {
@@ -280,7 +305,7 @@ setTimeout(() => {}, 60000)
     )
     expect(events.at(-1)).toMatchObject({
       type: 'error',
-      code: 'cli',
+      code: 'ATLAS_RUNNER_FAILED',
       message: 'provider exploded',
     })
     expect(events.some((event) => event.type === 'result')).toBe(false)
