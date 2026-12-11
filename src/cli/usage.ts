@@ -8,7 +8,8 @@ Usage:
 Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
-  status  Show pins, live heads, counts and staleness per repository
+  status  Show pins, live heads, counts, staleness and the last sync
+  sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
 
 Global options:
@@ -25,6 +26,9 @@ init options:
 build options:
   --source-commit <rev>  Pin the source repository at this commit (default HEAD)
   --target-commit <rev>  Pin the target repository at this commit (default HEAD)
+
+sync options:
+  --full  Ignore the watermark and read every issue and pull request again
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one

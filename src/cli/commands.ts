@@ -15,6 +15,7 @@ import { statusReport } from '../extract/status.ts'
 import { SERVER_CODES } from '../server/codes.ts'
 import { defaultConsoleDir, packageVersion } from '../server/paths.ts'
 import { startServer } from '../server/serve.ts'
+import { formatAge, type SyncStatus, syncStatus, syncTickets } from '../tracker/sync.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
@@ -64,6 +65,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await buildCommand(parsed, io)
       case 'status':
         return await statusCommand(parsed, io)
+      case 'sync':
+        return await syncCommand(parsed, io)
       case 'serve':
         return await serveCommand(parsed, io)
       default:
@@ -224,12 +227,27 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return EXIT_OK
 }
 
+/** The sync section of the status output: never synced, or its last state. */
+function syncText(sync: SyncStatus | null): string {
+  if (sync === null) return 'sync       never (run atlas sync)'
+  const { tickets } = sync
+  return (
+    `sync       ${formatAge(sync.ageMs)} ago (${sync.lastSyncAt}), ` +
+    `watermark ${sync.watermark ?? 'none'}, ` +
+    `${tickets.total} tickets (open ${tickets.open}, closed ${tickets.closed}, ` +
+    `merged ${tickets.merged}), ${sync.linked} linked`
+  )
+}
+
 async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertFlags(parsed, [])
   const workspace = loadWorkspace(io.cwd)
   const report = await statusReport(workspace, { env: io.env })
+  // The graph report comes from extract; the sync section from the tracker,
+  // combined here because neither module may import the other.
+  const sync = syncStatus(workspace)
   if (parsed.json) {
-    io.stdout(JSON.stringify(report, null, 2))
+    io.stdout(JSON.stringify({ ...report, sync }, null, 2))
   } else {
     const lines = [`workspace  ${report.workspace}`]
     if (report.build === null) {
@@ -258,6 +276,33 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     lines.push(
       `graph      ${totalNodes} nodes, ${totalEdges} edges, ${report.stale ? 'stale' : 'fresh'}`,
     )
+    lines.push(syncText(sync))
+    io.stdout(lines.join('\n'))
+  }
+  return EXIT_OK
+}
+
+async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, ['full'])
+  const workspace = loadWorkspace(io.cwd)
+  const summary = await syncTickets({
+    workspace,
+    full: parsed.flags.get('full') === true,
+    env: io.env,
+  })
+  if (parsed.json) {
+    io.stdout(JSON.stringify(summary, null, 2))
+  } else {
+    const { tickets } = summary
+    const lines = [
+      `repository ${summary.repository.owner}/${summary.repository.name}${summary.full ? ' (full sync)' : ''}`,
+      `requests   ${summary.requests}`,
+      `fetched    ${summary.fetched} records${summary.shortCircuited ? ' (nothing changed: the conditional request answered 304)' : ''}`,
+      `tickets    open ${tickets.open}, closed ${tickets.closed}, merged ${tickets.merged} (${tickets.total} total)`,
+      `linked     ${summary.linked} tickets linked to an item`,
+      `watermark  ${summary.watermark ?? 'none'}`,
+      `took       ${summary.durationMs} ms`,
+    ]
     io.stdout(lines.join('\n'))
   }
   return EXIT_OK

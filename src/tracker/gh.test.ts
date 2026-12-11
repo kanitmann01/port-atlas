@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
-import { buildIssuesRequest, type GhRequest, githubIssuesPageSchema, mapGithubIssue } from './gh.ts'
+import {
+  buildIssuesRequest,
+  createGhClient,
+  type GhRequest,
+  githubIssuesPageSchema,
+  mapGithubIssue,
+} from './gh.ts'
 
 /** A recorded answer from the real repository, trimmed to the kept fields. */
 function fixture(name: string): unknown {
@@ -128,6 +134,19 @@ describe('buildIssuesRequest', () => {
 
   it.each([0, -1, 1.5])('rejects the page %j', (page) => {
     expect(() => buildIssuesRequest({ ...BASE, page })).toThrow(AtlasError)
+  })
+})
+
+describe('createGhClient', () => {
+  it('reports a missing gh with the full anatomy', async () => {
+    const client = createGhClient({ env: { ...process.env, PATH: '' } })
+    await expect(client.request(buildIssuesRequest(BASE))).rejects.toMatchObject({
+      name: 'AtlasError',
+      code: ATLAS_CODES.ghMissing,
+      message: expect.stringContaining('gh'),
+      why: expect.stringContaining('PATH'),
+      fix: expect.stringContaining('gh'),
+    })
   })
 })
 
