@@ -56,7 +56,8 @@ interface BuildJson {
     displacedIds: string[]
     replacedIds: string[]
   }>
-  warnings?: Array<{ what: string; count: number; ids: string[] }>
+  warnings?: Array<{ extractor: string; path: string; line?: number; message: string }>
+  importWarnings?: Array<{ what: string; count: number; ids: string[] }>
 }
 
 interface StatusJson {
@@ -566,6 +567,23 @@ describe('atlas build', { timeout: 30_000 }, () => {
     expect(payload.error.preserved).toContain('left in place')
   })
 
+  it('prints the warnings key in main shape for a build without an import', async () => {
+    const s = seam()
+    await init(s)
+    const payload = await build(s)
+    expect(payload.warnings).toEqual(expect.any(Array))
+    for (const warning of payload.warnings ?? []) {
+      expect(warning).toEqual(
+        expect.objectContaining({
+          extractor: expect.any(String),
+          path: expect.any(String),
+          message: expect.any(String),
+        }),
+      )
+    }
+    expect(payload.importWarnings).toBeUndefined()
+  })
+
   it('keeps the previous build current when a repository path is missing', async () => {
     const s = seam()
     await init(s)
@@ -775,7 +793,7 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
       `agent-desk=${head(s.source)}`,
     ])
     expect(json.code, json.stderr).toBe(0)
-    expect(parseJson<BuildJson>(json).warnings).toEqual([
+    expect(parseJson<BuildJson>(json).importWarnings).toEqual([
       {
         what: 'import agent-desk: hyperedges have no binary edge form',
         count: 1,
