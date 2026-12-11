@@ -127,10 +127,11 @@ function provenanceOf(confidence: unknown): Provenance {
 
 /**
  * Map a merged substrate graph into the shared contracts. Every node id is
- * `<repo>:<Kind>/<key>`: a File's key is its path relative to the export root,
- * a Symbol's or Module's is the tool's local id. The same local id in two
- * repositories stays two nodes. Edges whose endpoints are not mapped nodes are
- * dropped and counted rather than loaded dangling.
+ * `<repo>:<Kind>/<key>`: a File's key is its path relative to the export root
+ * with runs of whitespace replaced by underscores (the grammar allows no
+ * whitespace in a key), a Symbol's or Module's is the tool's local id. The
+ * same local id in two repositories stays two nodes. Edges whose endpoints are
+ * not mapped nodes are dropped and counted rather than loaded dangling.
  */
 export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   const nodes: Node[] = []

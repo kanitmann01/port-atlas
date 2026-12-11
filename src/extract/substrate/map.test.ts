@@ -146,6 +146,23 @@ describe('mapRawGraph', () => {
     expect(mapped.fileNodesWithoutPath).toBe(0)
   })
 
+  it('replaces whitespace in a File key, which the id grammar cannot carry', () => {
+    const mapped = map(
+      {
+        nodes: [
+          {
+            id: 'shared::my_file',
+            repo: 'shared',
+            label: 'my file.ts',
+            source_file: 'src/my file.ts',
+          },
+        ],
+      },
+      ['shared'],
+    )
+    expect(mapped.nodes.map((node) => node.id)).toEqual(['shared:File/src/my_file.ts'])
+  })
+
   it('falls back to the tool key for a File node with a blank path and counts it', () => {
     const mapped = map(
       { nodes: [{ id: 'shared::mystery', repo: 'shared', label: ' ', source_file: ' ' }] },
