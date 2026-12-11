@@ -1,0 +1,13 @@
+/** Codes the console server answers with, beside the core `ATLAS_CODES`. */
+export const SERVER_CODES = {
+  hostRejected: 'CONSOLE_HOST_REJECTED',
+  originRejected: 'CONSOLE_ORIGIN_REJECTED',
+  originRequired: 'CONSOLE_ORIGIN_REQUIRED',
+  tokenInvalid: 'CONSOLE_TOKEN_INVALID',
+  unauthenticated: 'CONSOLE_UNAUTHENTICATED',
+  notFound: 'CONSOLE_NOT_FOUND',
+  consoleMissing: 'CONSOLE_ASSETS_MISSING',
+  jobNotFound: 'CONSOLE_JOB_NOT_FOUND',
+  nodeNotFound: 'CONSOLE_NODE_NOT_FOUND',
+  badRequest: 'CONSOLE_BAD_REQUEST',
+} as const

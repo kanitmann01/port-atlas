@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { ATLAS_CODES } from '../core/errors.ts'
+import { SERVER_CODES } from './codes.ts'
+import { statusForCode } from './http-status.ts'
+
+// Expected statuses come from what each failure means to a caller, not from
+// the table: a bad request is the caller's fault (4xx), a broken workspace or
+// tooling is the server's (5xx), and a missing thing is 404.
+const TABLE: Array<[string, number]> = [
+  [SERVER_CODES.badRequest, 400],
+  [SERVER_CODES.originRejected, 403],
+  [SERVER_CODES.hostRejected, 403],
+  [SERVER_CODES.originRequired, 403],
+  [SERVER_CODES.tokenInvalid, 401],
+  [SERVER_CODES.unauthenticated, 401],
+  [SERVER_CODES.notFound, 404],
+  [SERVER_CODES.jobNotFound, 404],
+  [SERVER_CODES.nodeNotFound, 404],
+  [SERVER_CODES.consoleMissing, 503],
+  [ATLAS_CODES.usage, 400],
+  [ATLAS_CODES.commitUnknown, 400],
+  [ATLAS_CODES.workspaceMissing, 500],
+  [ATLAS_CODES.configInvalid, 500],
+  [ATLAS_CODES.repoMissing, 500],
+  [ATLAS_CODES.repoNotGit, 500],
+  [ATLAS_CODES.gitFailed, 500],
+  [ATLAS_CODES.exportFailed, 500],
+  [ATLAS_CODES.substrateMissing, 500],
+  [ATLAS_CODES.substrateFailed, 500],
+  [ATLAS_CODES.extractorFailed, 500],
+  [ATLAS_CODES.graphInvalid, 500],
+  [ATLAS_CODES.loadFailed, 500],
+  ['ATLAS_SOMETHING_NEW', 500],
+]
+
+describe('the code to HTTP status table', () => {
+  it('gives every known code the status its meaning calls for', () => {
+    for (const [code, status] of TABLE) {
+      expect(statusForCode(code), code).toBe(status)
+    }
+  })
+
+  it('has a row for every server code', () => {
+    for (const code of Object.values(SERVER_CODES)) {
+      expect(
+        TABLE.some(([known]) => known === code),
+        code,
+      ).toBe(true)
+    }
+  })
+})

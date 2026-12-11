@@ -1,0 +1,15 @@
+import type { Hono } from 'hono'
+import type { ResourceContext } from '../context.ts'
+
+/**
+ * GET /api/status
+ * The same facts `atlas status` reports (workspace, build, stale,
+ * repositories with pins, heads and counts) plus "job": the active job or null.
+ * The status provider is wired by the CLI, so this resource only renders it.
+ */
+export function statusResource(app: Hono, context: ResourceContext): void {
+  app.get('/api/status', async (c) => {
+    const report = await context.status()
+    return c.json({ ...report, job: context.jobs.active() })
+  })
+}

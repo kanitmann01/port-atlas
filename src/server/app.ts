@@ -1,0 +1,164 @@
+import { readFileSync } from 'node:fs'
+import type { MiddlewareHandler } from 'hono'
+import { Hono } from 'hono'
+import type { JobBuildHandler } from '../core/jobs/runner.ts'
+import { JobRunner } from '../core/jobs/runner.ts'
+import type { Workspace } from '../core/workspace/config.ts'
+import { SERVER_CODES } from './codes.ts'
+import type { ResourceContext, StatusView } from './context.ts'
+import { defaultConsoleDir } from './paths.ts'
+import { countsResource } from './resources/counts.ts'
+import { healthResource } from './resources/health.ts'
+import { jobsResource } from './resources/jobs.ts'
+import { mapResource } from './resources/map.ts'
+import { sessionResource } from './resources/session.ts'
+import { statusResource } from './resources/status.ts'
+import { failWithCode, originGuard, securityHeaders } from './security.ts'
+import { SessionStore } from './session.ts'
+import { lookupConsoleFile } from './static.ts'
+
+export interface ServerAppOptions {
+  workspace: Workspace
+  /** The application version health reports. */
+  version: string
+  /** The status facts the Port map and banner read; wired by the CLI. */
+  status: () => Promise<StatusView>
+  /** The build a job runs; wired by the CLI so core never imports extract. */
+  runBuild?: JobBuildHandler | undefined
+  /** The built console folder; defaults to console/dist under the package root. */
+  consoleDir?: string | undefined
+  /** The bound port, when it is already known; set later with setPort. */
+  port?: number | undefined
+  /** The environment builds and git reads run with; defaults to the process's. */
+  env?: NodeJS.ProcessEnv | undefined
+}
+
+export interface ServerApp {
+  app: Hono
+  session: SessionStore
+  jobs: JobRunner
+  /** Record the port once the server has bound it. */
+  setPort(port: number): void
+  origin(): string
+  host(): string
+  close(): void
+}
+
+/**
+ * The one builder `atlas serve` and the tests share. It wires the security
+ * middleware, then each resource: `RESOURCES` is the single registration list,
+ * so a later ticket adds its resource in one line.
+ *
+ * Resources this ticket registers (all JSON under /api):
+ * - session: POST /api/session (the handshake, see resources/session.ts)
+ * - health:  GET /api/health (liveness, version, current build)
+ * - status:  GET /api/status (the atlas status report plus the active job)
+ * - jobs:    POST /api/jobs/build, GET /api/jobs/active, GET /api/jobs/:id
+ * - map:     GET /api/map (paged list), GET /api/map/:id (one node with edges)
+ * - counts:  GET /api/counts (the rail's count slots)
+ */
+export function createServerApp(options: ServerAppOptions): ServerApp {
+  let port = options.port ?? 0
+  const origin = (): string => `http://127.0.0.1:${port}`
+  const host = (): string => `127.0.0.1:${port}`
+  const session = new SessionStore()
+  const jobs = new JobRunner({
+    workspace: options.workspace,
+    env: options.env,
+    runBuild: options.runBuild,
+  })
+  const sessionGuard: MiddlewareHandler = async (c, next) => {
+    const path = c.req.path
+    if (path === '/api/session' || path === '/api/health') return next()
+    if (!session.isAuthenticated(c.req.header('cookie'))) {
+      return failWithCode(c, {
+        code: SERVER_CODES.unauthenticated,
+        message: 'This request needs the console session',
+        why: 'No valid session cookie was sent',
+        fix: 'Open the console at the URL atlas serve printed, which sets the cookie',
+      })
+    }
+    return next()
+  }
+
+  const app = new Hono()
+  app.use('*', securityHeaders)
+  app.use('*', originGuard({ origin, host }))
+  app.use('/api/*', sessionGuard)
+
+  const context: ResourceContext = {
+    workspace: options.workspace,
+    session,
+    jobs,
+    status: options.status,
+    version: options.version,
+    consoleDir: options.consoleDir ?? defaultConsoleDir(),
+    env: options.env,
+    port: () => port,
+  }
+  const resources = [
+    sessionResource,
+    healthResource,
+    statusResource,
+    jobsResource,
+    mapResource,
+    countsResource,
+  ]
+  for (const register of resources) register(app, context)
+
+  // The console itself: files from the console folder only, with the index
+  // page for client-side paths. API paths never fall through to it.
+  app.get('*', (c) => {
+    if (c.req.path.startsWith('/api')) {
+      return failWithCode(c, {
+        code: SERVER_CODES.notFound,
+        message: `No resource at ${c.req.path}`,
+        why: 'The path is not one this console serves',
+        fix: 'Check the path, or open the console at the URL atlas serve printed',
+      })
+    }
+    const lookup = lookupConsoleFile(context.consoleDir, c.req.path)
+    if (lookup.kind === 'outside') {
+      return failWithCode(c, {
+        code: SERVER_CODES.notFound,
+        message: 'The path leaves the console folder',
+        why: `${c.req.path} resolves outside ${context.consoleDir}`,
+        fix: 'Request a file that the console build wrote',
+      })
+    }
+    if (lookup.kind === 'missing') {
+      return failWithCode(c, {
+        code: SERVER_CODES.consoleMissing,
+        message: 'The console is not built',
+        why: `No console files were found in ${context.consoleDir}`,
+        fix: 'Run pnpm build in the Port Atlas folder, then reload this page',
+      })
+    }
+    const data = readFileSync(lookup.path)
+    const body = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+    return c.body(body as ArrayBuffer, 200, { 'Content-Type': lookup.contentType })
+  })
+
+  app.notFound((c) =>
+    failWithCode(c, {
+      code: SERVER_CODES.notFound,
+      message: `No resource at ${c.req.path}`,
+      why: 'The path is not one this console serves',
+      fix: 'Check the path, or open the console at the URL atlas serve printed',
+    }),
+  )
+
+  return {
+    app,
+    session,
+    jobs,
+    setPort(next) {
+      port = next
+    },
+    origin,
+    host,
+    close() {
+      jobs.close()
+    },
+  }
+}
