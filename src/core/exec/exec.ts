@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -143,42 +143,48 @@ export function runCommand(
     let stdout = ''
     let stderr = ''
     let settled = false
-    /** Stop the child once, then answer with the error. */
+    /**
+     * Stop the whole tool once, then answer with the error. On Windows
+     * child.kill() ends only the immediate child, and a .cmd shim's real tool
+     * is a grandchild that would keep the pipes open, so the tree is ended
+     * first; the pipes are destroyed so the caller settles regardless.
+     */
     const fail = (error: Error): void => {
       if (settled) return
       settled = true
+      if (process.platform === 'win32' && child.pid !== undefined) {
+        try {
+          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+        } catch {
+          // taskkill may be unavailable or the child already gone
+        }
+      }
       child.kill()
+      child.stdout.destroy()
+      child.stderr.destroy()
       reject(error)
     }
+    const outputLimit = (): AtlasError =>
+      new AtlasError({
+        code: ATLAS_CODES.outputLimit,
+        message: `The output of ${name} exceeded ${limit} characters`,
+        why: 'The tool kept printing, so it was stopped',
+        fix: 'Run the tool by hand to see what it is printing',
+      })
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
       if (settled) return
       stdout += chunk
-      if (stdout.length + stderr.length > limit) {
-        fail(
-          new AtlasError({
-            code: ATLAS_CODES.outputLimit,
-            message: `The output of ${name} exceeded ${limit} characters`,
-            why: 'The tool kept printing, so it was stopped',
-            fix: 'Run the tool by hand to see what it is printing',
-          }),
-        )
-      }
+      if (stdout.length + stderr.length > limit) fail(outputLimit())
     })
     child.stderr.on('data', (chunk: string) => {
       if (settled) return
       stderr += chunk
-      if (stdout.length + stderr.length > limit) {
-        fail(
-          new AtlasError({
-            code: ATLAS_CODES.outputLimit,
-            message: `The output of ${name} exceeded ${limit} characters`,
-            why: 'The tool kept printing, so it was stopped',
-            fix: 'Run the tool by hand to see what it is printing',
-          }),
-        )
-      }
+      if (stdout.length + stderr.length > limit) fail(outputLimit())
     })
     child.on('error', (error) => {
       if (settled) return

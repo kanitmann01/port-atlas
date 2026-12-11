@@ -1,4 +1,12 @@
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6,12 +14,22 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from './exec.ts'
 
 let dir: string
+/** A grandchild left behind by a failing tree-kill test, killed in afterEach. */
+let leftoverPid: number | undefined
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'port-atlas-exec-'))
 })
 
 afterEach(() => {
+  if (leftoverPid !== undefined) {
+    try {
+      process.kill(leftoverPid)
+    } catch {
+      // already gone
+    }
+    leftoverPid = undefined
+  }
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -152,4 +170,66 @@ describe('runCommand', () => {
     expect((caught as AtlasError).code).toBe(ATLAS_CODES.outputLimit)
     expect((caught as AtlasError).message).toContain('loud')
   })
+
+  it('stops an endless printer and rejects', async () => {
+    await expect(
+      runCommand(process.execPath, ['-e', 'setInterval(() => console.log("x".repeat(200)), 5)'], {
+        maxOutputBytes: 1024,
+      }),
+    ).rejects.toMatchObject({ code: ATLAS_CODES.outputLimit })
+  }, 20_000)
+
+  it.runIf(process.platform === 'win32')(
+    'stops the whole .cmd tool tree at the output cap',
+    async () => {
+      const stubDir = join(dir, 'tree-bin')
+      mkdirSync(stubDir)
+      const pidFile = join(dir, 'grandchild.pid')
+      writeFileSync(
+        join(stubDir, 'grandchild.js'),
+        `const { writeFileSync } = require('node:fs')\n` +
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))\n` +
+          `setInterval(() => console.log('x'.repeat(200)), 5)\n`,
+      )
+      writeFileSync(join(stubDir, 'endless.cmd'), '@node "%~dp0grandchild.js"\r\n')
+      const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+
+      // Without a tree kill the grandchild survives, keeps the pipes open and
+      // this promise never settles, so the test times out.
+      await expect(runCommand('endless', [], { env, maxOutputBytes: 1024 })).rejects.toMatchObject({
+        code: ATLAS_CODES.outputLimit,
+      })
+
+      const pid = await waitFor(() => {
+        try {
+          const value = Number(readFileSync(pidFile, 'utf8'))
+          return Number.isInteger(value) && value > 0 ? value : null
+        } catch {
+          return null
+        }
+      })
+      leftoverPid = pid
+      await waitFor(() => {
+        try {
+          process.kill(pid, 0)
+          return null
+        } catch {
+          return true
+        }
+      })
+      leftoverPid = undefined
+    },
+    30_000,
+  )
 })
+
+/** Poll until the value is not null, or fail after a few seconds. */
+async function waitFor<T>(read: () => T | null, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = read()
+    if (value !== null) return value
+    if (Date.now() > deadline) throw new Error('timed out waiting for the condition')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
