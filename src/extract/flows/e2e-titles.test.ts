@@ -85,6 +85,31 @@ describe('parseE2eTitles', () => {
     })
   })
 
+  it('reads a title after a line or a block comment', () => {
+    const result = parseE2eTitles({
+      repository: 'nexuus-bot',
+      path: 'e2e/commented.spec.ts',
+      text: [
+        'test( // why',
+        "  'after a line comment', async () => {})",
+        "test(/* why */ 'after a block comment', async () => {})",
+      ].join('\n'),
+    })
+    expect(result.flows[0]?.steps.map((step) => step.text)).toEqual([
+      'after a line comment',
+      'after a block comment',
+    ])
+  })
+
+  it('skips a title string that is never closed', () => {
+    const result = parseE2eTitles({
+      repository: 'nexuus-bot',
+      path: 'e2e/broken.spec.ts',
+      text: "test('never closed",
+    })
+    expect(result).toEqual({ flows: [], issues: [] })
+  })
+
   it('skips a template title with interpolation', () => {
     const result = parseE2eTitles({
       repository: 'nexuus-bot',
@@ -92,6 +117,22 @@ describe('parseE2eTitles', () => {
       text: `test(\`download \${name}\`, async () => {})\n`,
     })
     expect(result).toEqual({ flows: [], issues: [] })
+  })
+
+  it('unescapes the title and skips a title broken by a newline or a comment', () => {
+    const escaped = parseE2eTitles({
+      repository: 'nexuus-bot',
+      path: 'e2e/escapes.spec.ts',
+      text: "test('a\\tb\\rc\\nd', async () => {})",
+    })
+    expect(escaped.flows[0]?.steps[0]?.text).toBe('a\tb\rc\nd')
+
+    const broken = parseE2eTitles({
+      repository: 'nexuus-bot',
+      path: 'e2e/broken.spec.ts',
+      text: "test('open\nstill open', async () => {})\ntest(/* never closed",
+    })
+    expect(broken).toEqual({ flows: [], issues: [] })
   })
 
   it('reads no flow from an empty file', () => {

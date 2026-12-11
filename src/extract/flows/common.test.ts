@@ -7,6 +7,7 @@ import {
   pointer,
   resolveMentions,
   slug,
+  tableRows,
 } from './common.ts'
 
 describe('extendStep', () => {
@@ -151,5 +152,25 @@ describe('resolveMentions', () => {
 
   it('returns nothing when the vocabulary is empty', () => {
     expect(resolveMentions('Open Settings and press Retest.', NO_VOCABULARY)).toEqual([])
+  })
+})
+
+describe('tableRows', () => {
+  it('skips a table header and its separator row', () => {
+    expect(tableRows(numberedLines('| a | b |\n| --- | --- |\n| c | d |'))).toEqual([
+      { cells: ['c', 'd'], line: 3 },
+    ])
+  })
+
+  it('keeps an escaped pipe inside its cell', () => {
+    expect(tableRows(numberedLines('| a \\| b | c |\n| --- | --- |\n| d \\| e | f |'))).toEqual([
+      { cells: ['d | e', 'f'], line: 3 },
+    ])
+  })
+
+  it('keeps a trailing escaped pipe and starts a new table after prose', () => {
+    expect(tableRows(numberedLines('| h |\n| --- |\n| x \\|\nprose\n| y |'))).toEqual([
+      { cells: ['x |'], line: 3 },
+    ])
   })
 })

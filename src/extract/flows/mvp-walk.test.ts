@@ -111,6 +111,15 @@ describe('parseMvpWalk', () => {
     expect(result.flows[0]?.steps[0]?.text).toBe('Open Settings.')
   })
 
+  it('stops at the next section heading', () => {
+    const result = parseMvpWalk({
+      repository: 'agent-desk',
+      path: 'MVP.md',
+      text: '## The eight steps\n\n1. First.\n\n## What is not in the walk\n\n2. Not a step.\n',
+    })
+    expect(result.flows[0]?.steps.map((step) => step.text)).toEqual(['First.'])
+  })
+
   it('joins a wrapped step with its continuation lines', () => {
     const result = parseMvpWalk({
       repository: 'agent-desk',
