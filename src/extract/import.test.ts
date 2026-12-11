@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { ATLAS_CODES } from '../core/errors.ts'
+import { DanglingEdgesError } from '../core/graph/errors.ts'
 import type { Provenance } from '../shared/vocab.ts'
-import { mergeImported } from './import.ts'
+import { importDanglingError, mergeImported } from './import.ts'
 
 function record(provenance: Provenance, id = 'x'): { id: string; provenance: Provenance } {
   return { id, provenance }
@@ -128,4 +130,42 @@ describe('mergeImported', () => {
       expect(merged).not.toHaveProperty('duplicateBaseIds')
     },
   )
+})
+
+describe('importDanglingError', () => {
+  const PRESERVED = 'the previous build is still current'
+
+  function dangling(edgeIds: readonly string[]): DanglingEdgesError {
+    return new DanglingEdgesError(
+      edgeIds.map((edgeId) => ({
+        edgeId,
+        source: 'agent-desk:File/a',
+        target: 'agent-desk:File/b',
+        missing: ['agent-desk:File/b'],
+      })),
+      edgeIds.length,
+    )
+  }
+
+  it('uses the import code for an edge the import wrote', () => {
+    const error = importDanglingError(
+      dangling(['imported-edge']),
+      new Set(['imported-edge']),
+      PRESERVED,
+    )
+    expect(error?.code).toBe(ATLAS_CODES.importDangling)
+    expect(error?.message).toContain('imported-edge')
+    expect(error?.why).toContain('agent-desk:File/b')
+    expect(error?.preserved).toBe(PRESERVED)
+  })
+
+  it('leaves a base edge error alone', () => {
+    expect(
+      importDanglingError(dangling(['base-edge']), new Set(['imported-edge']), PRESERVED),
+    ).toBeNull()
+  })
+
+  it('ignores errors that are not dangling edges', () => {
+    expect(importDanglingError(new Error('boom'), new Set(['x']), PRESERVED)).toBeNull()
+  })
 })
