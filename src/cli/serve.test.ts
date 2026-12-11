@@ -239,6 +239,27 @@ describe('atlas serve as a process', () => {
     }
   })
 
+  it('exits with a coded error when the port is already in use', async () => {
+    const seam = await prepareWorkspace()
+    const server = await startServe(seam)
+    const child = spawn(process.execPath, [CLI_PATH, 'serve', '--port', String(server.port)], {
+      cwd: seam.workspace,
+      env: seam.env,
+    })
+    let stderr = ''
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    const code = await new Promise<number | null>((resolveCode) => child.on('exit', resolveCode))
+    expect(code).toBe(1)
+    expect(stderr).toContain('CONSOLE_PORT_IN_USE')
+    expect(stderr).toContain(`Port ${server.port} is already in use`)
+    expect(stderr).toMatch(/why:/)
+    expect(stderr).toMatch(/fix:/)
+    expect(stderr).toMatch(/preserved:/)
+    expect(stderr).not.toMatch(/EADDRINUSE|UnhandledPromiseRejection|node:net/)
+  })
+
   it('exits with a coded error when there is no workspace', async () => {
     const empty = mkdtempSync(join(tmpdir(), 'port-atlas-serve-empty-'))
     try {

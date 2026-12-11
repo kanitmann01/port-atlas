@@ -19,7 +19,7 @@ import { originRepository } from '../extract/git.ts'
 import { statusReport } from '../extract/status.ts'
 import { SERVER_CODES } from '../server/codes.ts'
 import { defaultConsoleDir, packageVersion } from '../server/paths.ts'
-import { startServer } from '../server/serve.ts'
+import { type RunningServer, type StartServerOptions, startServer } from '../server/serve.ts'
 import { createRunner } from '../swarm/adapters.ts'
 import { SliceCache } from '../swarm/cache.ts'
 import {
@@ -344,6 +344,22 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return EXIT_OK
 }
 
+/** Start the console server, turning a busy port into a coded error. */
+async function startConsole(options: StartServerOptions): Promise<RunningServer> {
+  try {
+    return await startServer(options)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+    throw new AtlasError({
+      code: SERVER_CODES.portInUse,
+      message: `Port ${options.port} is already in use`,
+      why: 'Another process is listening on that port',
+      fix: 'Run atlas serve --port <another port>, or stop the process using it',
+      preserved: 'No server was started; the process on that port is untouched',
+    })
+  }
+}
+
 async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertFlags(parsed, ['port'])
   const portText = stringFlag(parsed, 'port')
@@ -364,7 +380,7 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       fix: 'Run pnpm build in the Port Atlas folder, then run atlas serve again',
     })
   }
-  const running = await startServer({
+  const running = await startConsole({
     workspace,
     version: packageVersion(),
     port,
