@@ -1,8 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { git, initRepo } from '../cli/seam.test-utils.ts'
+import { ATLAS_CODES } from '../core/errors.ts'
 import {
   exportCommit,
   gitCapability,
@@ -124,6 +133,46 @@ describe('gitCapability', () => {
     expect(await capability.resolveCommit('deadbeef')).toBeNull()
     await expect(capability.touchedFiles('deadbeef')).rejects.toMatchObject({ name: 'GitError' })
   })
+
+  it('ignores environment variables that would redirect git', async () => {
+    const elsewhere = join(dir, 'elsewhere')
+    mkdirSync(elsewhere, { recursive: true })
+    const capability = gitCapability(repo, {
+      env: {
+        ...process.env,
+        GIT_DIR: elsewhere,
+        GIT_WORK_TREE: elsewhere,
+        GIT_INDEX_FILE: join(elsewhere, 'index'),
+        GIT_OBJECT_DIRECTORY: join(elsewhere, 'objects'),
+        GIT_COMMON_DIR: elsewhere,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: elsewhere,
+        GIT_NAMESPACE: 'poison',
+      },
+    })
+    const head = git(repo, 'rev-parse', 'HEAD')
+
+    expect(await capability.resolveCommit('HEAD')).toBe(head)
+    expect(await capability.touchedFiles(head)).toEqual(['src/app.py'])
+  })
+
+  it('ends a hung git with the coded timeout error', async () => {
+    const stubDir = join(dir, 'git-stub')
+    mkdirSync(stubDir)
+    writeFileSync(join(stubDir, 'sleeper.js'), 'setTimeout(() => {}, 60000)\n')
+    if (process.platform === 'win32') {
+      writeFileSync(join(stubDir, 'git.cmd'), '@node "%~dp0sleeper.js" %*\r\n')
+    } else {
+      const stub = join(stubDir, 'git')
+      writeFileSync(stub, '#!/bin/sh\nexec node "$(dirname "$0")/sleeper.js" "$@"\n')
+      chmodSync(stub, 0o755)
+    }
+    const env = { ...process.env, PATH: `${stubDir}${delimiter}${process.env.PATH ?? ''}` }
+    const capability = gitCapability(repo, { env, timeoutMs: 500 })
+
+    await expect(capability.resolveCommit('HEAD')).rejects.toMatchObject({
+      code: ATLAS_CODES.toolTimeout,
+    })
+  }, 30_000)
 
   it('refuses an argument that reads as an option, so nothing can write', async () => {
     const capability = gitCapability(repo)

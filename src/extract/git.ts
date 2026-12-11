@@ -31,6 +31,8 @@ export class ExportError extends Error {
 
 export interface GitOptions {
   env?: NodeJS.ProcessEnv | undefined
+  /** Stop a hung git after this many milliseconds (see runCommand). */
+  timeoutMs?: number | undefined
 }
 
 async function git(
@@ -38,7 +40,11 @@ async function git(
   cwd: string,
   options: GitOptions = {},
 ): Promise<string> {
-  const result = await runCommand('git', args, { cwd, env: options.env })
+  const result = await runCommand('git', args, {
+    cwd,
+    env: options.env,
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  })
   if (result.code !== 0) throw new GitError(args, result.code, result.stderr.trim())
   return result.stdout.trim()
 }
@@ -180,6 +186,28 @@ function isSafeRevision(rev: string): boolean {
   return rev !== '' && !rev.startsWith('-') && !/\s/.test(rev)
 }
 
+/** Variables that would point git at another repository, index or object store. */
+const REDIRECTING_GIT_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_COMMON_DIR',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+] as const
+
+/**
+ * The caller's environment with every variable that could redirect git
+ * removed: a capability is bound to one repository and reads only that one.
+ * Everything else, PATH and HOME included, is kept.
+ */
+function safeGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  const safe = { ...(env ?? process.env) }
+  for (const name of REDIRECTING_GIT_VARS) delete safe[name]
+  return safe
+}
+
 /**
  * The read-only plumbing extractors receive for one repository. Both methods
  * run fixed read-only commands on a checked revision, so no argument can make
@@ -187,8 +215,9 @@ function isSafeRevision(rev: string): boolean {
  * cannot be listed throws a GitError, which the extractor reports.
  */
 export function gitCapability(repoPath: string, options: GitOptions = {}): GitCapability {
-  const resolveRevision = (rev: string): Promise<string> => resolveCommit(repoPath, rev, options)
-  const listTouched = (commit: string): Promise<string[]> => touchedFiles(repoPath, commit, options)
+  const safe: GitOptions = { ...options, env: safeGitEnv(options.env) }
+  const resolveRevision = (rev: string): Promise<string> => resolveCommit(repoPath, rev, safe)
+  const listTouched = (commit: string): Promise<string[]> => touchedFiles(repoPath, commit, safe)
   return {
     async resolveCommit(rev: string): Promise<string | null> {
       if (!isSafeRevision(rev)) return null

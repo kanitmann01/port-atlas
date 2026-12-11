@@ -56,6 +56,8 @@ export interface BuildOptions {
   /** Extractors to run after the substrate; defaults to the registered list. */
   extractors?: readonly Extractor[] | undefined
   env?: NodeJS.ProcessEnv | undefined
+  /** Stop a hung external tool after this many milliseconds; unset means no limit. */
+  toolTimeoutMs?: number | undefined
   /** Optional progress reporter; the default reports nothing. */
   onProgress?: BuildProgressReporter | undefined
 }
@@ -374,7 +376,10 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         pin.repository.name,
         pin.commit,
       )
-      gitByRepository[pin.repository.name] = gitCapability(pin.path, { env: options.env })
+      gitByRepository[pin.repository.name] = gitCapability(pin.path, {
+        env: options.env,
+        ...(options.toolTimeoutMs === undefined ? {} : { timeoutMs: options.toolTimeoutMs }),
+      })
     }
 
     const extractorRuns: ExtractorRunSummary[] = []
