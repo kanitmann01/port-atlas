@@ -93,6 +93,41 @@ describe('ontology slice planning', () => {
     store.close()
   })
 
+  it('leaves the root screen out: it is the shell, and every file it reaches belongs to a sub-screen', () => {
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/root', 'Screen', 'navigation.json', 1),
+        node('agent-desk:Screen/inbox', 'Screen', 'navigation.json', 3),
+        node('agent-desk:File/frontend/src/inbox/Inbox.tsx', 'File', 'frontend/src/inbox/Inbox.tsx'),
+      ],
+      [
+        contains('agent-desk:Screen/root', 'agent-desk:File/frontend/src/inbox/Inbox.tsx'),
+        contains('agent-desk:Screen/inbox', 'agent-desk:File/frontend/src/inbox/Inbox.tsx'),
+      ],
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'navigation.json': '{}\n' }),
+    })
+    expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Screen/inbox'])
+    store.close()
+  })
+
+  it('falls back to module areas when the only screen is the root', () => {
+    const store = storeWith([node('agent-desk:Screen/root', 'Screen', 'navigation.json', 1)])
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'navigation.json': '{}\n' }),
+    })
+    expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Area/(root)'])
+    store.close()
+  })
+
+
   it('counts a contains target that resolves to neither a File nor a Module node', () => {
     const store = storeWith(
       [
