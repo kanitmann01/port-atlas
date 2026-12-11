@@ -54,12 +54,16 @@ export type Edge = z.infer<typeof edgeSchema>
 const repoBuildSchema = z.object({
   commit: z.string().min(1),
   exportedAt: z.iso.datetime({ offset: true }),
+  /** How this repository's part of the build ended; absent on older records. */
+  outcome: z.enum(['built', 'failed']).optional(),
 })
 
 /** What produced a build of the graph and from which repo snapshots. */
 export const buildMetadataSchema = z.object({
   builtAt: z.iso.datetime({ offset: true }),
   substrate: z.enum(['graphify', 'graphify-ts']),
+  /** Version the substrate tool reported, when it reports one. */
+  substrateVersion: z.string().min(1).optional(),
   repos: z.strictObject({
     'agent-desk': repoBuildSchema.optional(),
     'nexuus-bot': repoBuildSchema.optional(),

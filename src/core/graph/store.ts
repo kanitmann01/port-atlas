@@ -53,6 +53,12 @@ export interface GraphStats {
   }
 }
 
+/** Node and edge counts for one repository's share of the current build. */
+export interface RepoCounts {
+  nodes: number
+  edges: number
+}
+
 const CURRENT_BUILD_KEY = 'current_build_id'
 const MAX_REPORTED_DANGLING = 10
 const SQL_CHUNK = 500
@@ -113,6 +119,28 @@ export class GraphStore {
       .get(CURRENT_BUILD_KEY) as { id: string; metadata: string } | undefined
     if (row === undefined) return null
     return { id: row.id, metadata: JSON.parse(row.metadata) as BuildMetadata }
+  }
+
+  /** Every stored build, oldest first. */
+  listBuilds(): BuildRecord[] {
+    const rows = this.db.prepare('SELECT id, metadata FROM builds ORDER BY rowid ASC').all() as {
+      id: string
+      metadata: string
+    }[]
+    return rows.map((row) => ({ id: row.id, metadata: JSON.parse(row.metadata) as BuildMetadata }))
+  }
+
+  /**
+   * Delete a build and its graph. The current build cannot be deleted: set a
+   * newer build as current first, so reads never point at a missing build.
+   */
+  deleteBuild(buildId: string): void {
+    const current = this.db
+      .prepare('SELECT 1 AS ok FROM app_state WHERE key = ? AND value = ?')
+      .get(CURRENT_BUILD_KEY, buildId)
+    if (current !== undefined) throw new GraphStoreError(`Cannot delete the current build: ${buildId}`)
+    const result = this.db.prepare('DELETE FROM builds WHERE id = ?').run(buildId)
+    if (result.changes === 0) throw new GraphStoreError(`Unknown build: ${buildId}`)
   }
 
   /**
@@ -353,6 +381,36 @@ export class GraphStore {
         byProvenance: countBy('edges', 'provenance'),
       },
     }
+  }
+
+  /**
+   * Node and edge counts per repository in the current build. An edge counts
+   * for the repository of its source node, so a cross-repo edge is attributed
+   * once, to where it starts.
+   */
+  countsByRepo(): Record<string, RepoCounts> {
+    const buildId = this.requireCurrentBuildId()
+    const counts: Record<string, RepoCounts> = {}
+    const entry = (repo: string): RepoCounts => {
+      const existing = counts[repo]
+      if (existing !== undefined) return existing
+      const created: RepoCounts = { nodes: 0, edges: 0 }
+      counts[repo] = created
+      return created
+    }
+    const nodeRows = this.db
+      .prepare('SELECT repo, COUNT(*) AS n FROM nodes WHERE build_id = ? GROUP BY repo')
+      .all(buildId) as Array<{ repo: string; n: number }>
+    for (const row of nodeRows) entry(row.repo).nodes = row.n
+    const edgeRows = this.db
+      .prepare(
+        `SELECT n.repo AS repo, COUNT(*) AS n
+         FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source
+         WHERE e.build_id = ? GROUP BY n.repo`,
+      )
+      .all(buildId) as Array<{ repo: string; n: number }>
+    for (const row of edgeRows) entry(row.repo).edges = row.n
+    return counts
   }
 
   private requireCurrentBuildId(): string {

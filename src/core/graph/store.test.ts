@@ -295,6 +295,50 @@ describe('GraphStore queries', () => {
   })
 })
 
+describe('GraphStore builds', () => {
+  it('lists builds oldest first and deletes a non-current build with its graph', () => {
+    const store = new GraphStore(':memory:')
+    try {
+      const first = store.createBuild(META)
+      const second = store.createBuild({ ...META, substrate: 'graphify' })
+      store.setCurrentBuild(second.id)
+      store.writeGraph(first.id, [makeNode('nexuus-bot:Module/old', { kind: 'Module' })], [])
+
+      expect(store.listBuilds().map((build) => build.id)).toEqual([first.id, second.id])
+      expect(() => store.deleteBuild(second.id)).toThrow(GraphStoreError)
+      store.deleteBuild(first.id)
+      expect(store.listBuilds().map((build) => build.id)).toEqual([second.id])
+      expect(() => store.deleteBuild(first.id)).toThrow(GraphStoreError)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('counts nodes and edges per repository, attributing an edge to its source', () => {
+    const store = openStore()
+    try {
+      store.writeGraph(
+        currentBuildId(store),
+        [
+          makeNode('agent-desk:Module/a', { kind: 'Module' }),
+          makeNode('agent-desk:Symbol/b', { kind: 'Symbol' }),
+          makeNode('nexuus-bot:Route/c', { kind: 'Route' }),
+        ],
+        [
+          makeEdge('agent-desk:Module/a', 'agent-desk:Symbol/b', { id: 'e1' }),
+          makeEdge('agent-desk:Symbol/b', 'nexuus-bot:Route/c', { id: 'e2', relation: 'ports_to' }),
+        ],
+      )
+      expect(store.countsByRepo()).toEqual({
+        'agent-desk': { nodes: 2, edges: 2 },
+        'nexuus-bot': { nodes: 1, edges: 0 },
+      })
+    } finally {
+      store.close()
+    }
+  })
+})
+
 describe('GraphStore integrity', () => {
   it('rejects dangling edges with a typed error and writes nothing', () => {
     const store = openStore()

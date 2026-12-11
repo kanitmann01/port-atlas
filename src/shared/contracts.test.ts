@@ -108,6 +108,18 @@ describe('buildMetadataSchema', () => {
     expect(buildMetadataSchema.parse(meta).repos['agent-desk']?.commit).toBe('a1b2c3d')
   })
 
+  it('accepts a substrate version and a per-repo outcome', () => {
+    const meta = {
+      builtAt: ISO,
+      substrate: 'graphify',
+      substrateVersion: '0.9.63',
+      repos: { 'nexuus-bot': { commit: 'a1b2c3d', exportedAt: ISO, outcome: 'built' } },
+    }
+    const parsed = buildMetadataSchema.parse(meta)
+    expect(parsed.substrateVersion).toBe('0.9.63')
+    expect(parsed.repos['nexuus-bot']?.outcome).toBe('built')
+  })
+
   it('accepts no repo snapshots', () => {
     const meta = { builtAt: ISO, substrate: 'graphify', repos: {} }
     expect(buildMetadataSchema.parse(meta).substrate).toBe('graphify')
