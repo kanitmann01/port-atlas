@@ -701,6 +701,17 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+        source: 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
+        target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+        relation: 'references',
+        props: {
+          citation: 'src/main/plugins/odd-backticks.ts:2',
+          token: 'nexuusbot/plugins/render.py',
+        },
+        provenance: 'parsed',
+      },
+      {
         id: 'references|nexuus-bot:File/src/main/plugins/render-twice.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
         source: 'nexuus-bot:File/src/main/plugins/render-twice.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
@@ -735,6 +746,17 @@ describe('extractDecisions', () => {
         props: { citation: 'src/main/plugins/trust.ts:3', token: 'nexuusbot/trust' },
         provenance: 'parsed',
       },
+      {
+        id: 'references|nexuus-bot:File/src/renderer/src/face/face.test.ts|agent-desk:File/frontend/src/test/face.test.ts',
+        source: 'nexuus-bot:File/src/renderer/src/face/face.test.ts',
+        target: 'agent-desk:File/frontend/src/test/face.test.ts',
+        relation: 'references',
+        props: {
+          citation: 'src/renderer/src/face/face.test.ts:1',
+          token: 'frontend/src/test/face.test.ts',
+        },
+        provenance: 'parsed',
+      },
     ]
 
     expect(result.edges).toEqual(expected)
@@ -743,6 +765,16 @@ describe('extractDecisions', () => {
         path: 'docs/engagement/face-port-exceptions.md',
         line: 9,
         message: 'Exception location BrowserWindow is not in either export',
+      },
+      {
+        path: 'src/main/calendar/calendar-store.ts',
+        line: 1,
+        message: 'Provenance comment cites no path',
+      },
+      {
+        path: 'src/main/plugins/legacy.ts',
+        line: 1,
+        message: 'Provenance comment cites no path',
       },
       {
         path: 'src/main/mail/mail-core.ts',
@@ -760,7 +792,7 @@ describe('extractDecisions', () => {
       exceptionTableNodes: 5,
       docNodes: 2,
       documentedInEdges: 8,
-      provenanceEdges: 4,
+      provenanceEdges: 6,
       commitEdges: 0,
       exceptionEdges: 6,
       missingCitations: 1,
@@ -770,7 +802,8 @@ describe('extractDecisions', () => {
       unresolvedCommits: 0,
       missingCommitFiles: 0,
       unresolvedExceptionItems: 1,
-      issues: 3,
+      proseOnlyComments: 2,
+      issues: 5,
     })
   })
 
@@ -804,7 +837,7 @@ describe('extractDecisions', () => {
     expect(result.nodes).toContainEqual(d1)
   })
 
-  it('emits nothing for a ported comment that names no path', () => {
+  it('emits no edge for a ported comment that names no path', () => {
     const result = extractDecisions({
       exportDir: goldenExport(),
       sourceExportDir: goldenSource(),
@@ -814,7 +847,6 @@ describe('extractDecisions', () => {
     expect(
       result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/legacy.ts'),
     ).toEqual([])
-    expect(result.issues.filter((issue) => issue.path === 'src/main/plugins/legacy.ts')).toEqual([])
   })
 
   it('reads document content from the export, never from the live repository', () => {
@@ -940,7 +972,16 @@ describe('extractDecisions', () => {
       result.edges.filter(
         (edge) => edge.source === 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
       ),
-    ).toEqual([])
+    ).toEqual([
+      {
+        id: 'references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+        source: 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
+        target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+        relation: 'references',
+        props: { citation: 'src/main/plugins/odd-backticks.ts:2', token: 'nexuusbot/plugins/render.py' },
+        provenance: 'parsed',
+      },
+    ])
     expect(result.issues.filter((issue) => issue.path === 'src/main/plugins/odd-backticks.ts'))
       .toEqual([])
   })
@@ -953,7 +994,7 @@ describe('extractDecisions', () => {
     })
 
     // render-twice cites render.py twice, so it contributes one edge, not two.
-    expect(result.summary.provenanceEdges).toBe(4)
+    expect(result.summary.provenanceEdges).toBe(6)
   })
 
   it('does not treat "exported from" as a port provenance comment', () => {
@@ -966,6 +1007,47 @@ describe('extractDecisions', () => {
     expect(
       result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/exported.ts'),
     ).toEqual([])
+  })
+
+  it('accepts a path-like provenance citation without backticks', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter(
+        (edge) => edge.source === 'nexuus-bot:File/src/renderer/src/face/face.test.ts',
+      ),
+    ).toEqual([
+      {
+        id: 'references|nexuus-bot:File/src/renderer/src/face/face.test.ts|agent-desk:File/frontend/src/test/face.test.ts',
+        source: 'nexuus-bot:File/src/renderer/src/face/face.test.ts',
+        target: 'agent-desk:File/frontend/src/test/face.test.ts',
+        relation: 'references',
+        props: {
+          citation: 'src/renderer/src/face/face.test.ts:1',
+          token: 'frontend/src/test/face.test.ts',
+        },
+        provenance: 'parsed',
+      },
+    ])
+  })
+
+  it('records a ported comment that cites no path as an issue', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(result.issues).toContainEqual({
+      path: 'src/main/calendar/calendar-store.ts',
+      line: 1,
+      message: 'Provenance comment cites no path',
+    })
+    expect(result.summary.proseOnlyComments).toBe(2)
   })
 
   it('expands a merge commit against its first parent only', () => {

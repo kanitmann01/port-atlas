@@ -48,6 +48,7 @@ interface DecisionsSummary extends Record<string, number> {
   missingCitations: number
   ambiguousCitations: number
   uncheckedCitations: number
+  proseOnlyComments: number
   resolvedCommits: number
   unresolvedCommits: number
   missingCommitFiles: number
@@ -67,6 +68,7 @@ function emptySummary(): DecisionsSummary {
     missingCitations: 0,
     ambiguousCitations: 0,
     uncheckedCitations: 0,
+    proseOnlyComments: 0,
     resolvedCommits: 0,
     unresolvedCommits: 0,
     missingCommitFiles: 0,
@@ -521,6 +523,14 @@ function listTree(root: string): ExportTree {
 const PORTED_FROM = /\bported from/i
 // One line only: an odd backtick count must not pair across lines.
 const BACKTICKED = /`([^`\n]+)`/g
+// A path-like word in prose: `a/b.ts` or `settings.py`.
+const PROSE_TOKEN = /[A-Za-z0-9_@.+-]+(?:\/[A-Za-z0-9_@.+-]+)+|[A-Za-z0-9_@-]+\.[A-Za-z0-9]+/g
+const SOURCE_FILE = /\.(?:py|pyi|ts|tsx|js|jsx|css|md|json|svg|html)$/i
+
+/** A citation candidate: it has a path separator or a known code extension. */
+function isCitationToken(value: string): boolean {
+  return value.includes('/') || SOURCE_FILE.test(value)
+}
 
 interface Comment {
   text: string
@@ -588,9 +598,16 @@ interface Citation {
   token: string
 }
 
+interface ProvenanceScan {
+  citations: Citation[]
+  /** Ported comments that name no path at all, so nothing can be linked. */
+  pathless: { file: string; line: number }[]
+}
+
 /** Comments in target files that say they were ported, with each path they cite. */
-function provenanceCitations(exportDir: string): Citation[] {
+function provenanceCitations(exportDir: string): ProvenanceScan {
   const citations: Citation[] = []
+  const pathless: { file: string; line: number }[] = []
   for (const file of listTree(exportDir).files) {
     if (!/\.tsx?$/.test(file)) continue
     let text: string
@@ -601,19 +618,25 @@ function provenanceCitations(exportDir: string): Citation[] {
     }
     for (const comment of scanComments(text)) {
       if (!PORTED_FROM.test(comment.text)) continue
-      for (const token of comment.text.matchAll(BACKTICKED)) {
-        const value = token[1] ?? ''
-        if (/\s/.test(value)) continue
-        if (!value.includes('/') && !/\.pyi?$/i.test(value)) continue
-        citations.push({
-          file,
-          line: lineAt(text, comment.start + (token.index ?? 0) + 1),
-          token: value,
-        })
+      const before = citations.length
+      const add = (raw: string, index: number): void => {
+        const value = raw.replace(/[.,;:]+$/, '')
+        if (value === '' || /\s/.test(value) || !isCitationToken(value)) return
+        citations.push({ file, line: lineAt(text, index), token: value })
       }
+      // Backticked spans first; the prose scan sees them blanked out so one
+      // citation is not read twice.
+      for (const token of comment.text.matchAll(BACKTICKED)) {
+        add(token[1] ?? '', comment.start + (token.index ?? 0) + 1)
+      }
+      const prose = comment.text.replace(BACKTICKED, (span) => ' '.repeat(span.length))
+      for (const token of prose.matchAll(PROSE_TOKEN)) {
+        add(token[0], comment.start + (token.index ?? 0))
+      }
+      if (citations.length === before) pathless.push({ file, line: lineAt(text, comment.start) })
     }
   }
-  return citations
+  return { citations, pathless }
 }
 
 type Resolution =
@@ -658,7 +681,15 @@ function provenanceEdges(
   issues: DecisionsIssue[],
   summary: DecisionsSummary,
 ): Edge[] {
-  const citations = provenanceCitations(exportDir)
+  const { citations, pathless } = provenanceCitations(exportDir)
+  for (const comment of pathless) {
+    issues.push({
+      path: comment.file,
+      line: comment.line,
+      message: 'Provenance comment cites no path',
+    })
+    summary.proseOnlyComments += 1
+  }
   if (sourceTree === null) {
     for (const citation of citations) {
       issues.push({
