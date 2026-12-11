@@ -102,7 +102,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   items: {
     title: 'No port items yet',
-    body: 'Items arrive with feature mining, which is not built yet.',
+    body: 'The item registry is empty.',
     action: {
       label: 'Mine features',
       kind: 'unavailable',

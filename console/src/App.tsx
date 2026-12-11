@@ -299,10 +299,10 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
             data-density={density === 'default' ? undefined : density}
             className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           >
+            {status === null ? null : (
+              <StaleBanner status={status} job={job} onRebuild={startBuild} />
+            )}
             <div className="min-h-0 flex-1 overflow-auto">
-              {status === null ? null : (
-                <StaleBanner status={status} job={job} onRebuild={startBuild} />
-              )}
               {focused !== null ? (
                 <NodePage
                   detail={focused.detail}

@@ -25,11 +25,10 @@ export function StaleBanner({
         `${repository.name} built ${shortCommit(repository.pinnedCommit)}, now ${shortCommit(repository.head)}`,
     )
     .join('. ')
-  const rebuilding = job !== null && (job.state === 'queued' || job.state === 'running')
   return (
     <section
       aria-label="Stale graph"
-      className="mb-4 flex flex-wrap items-start gap-3 rounded-card border border-rule-strong bg-surface-2 px-3.5 py-2"
+      className="mx-6 mt-4 flex flex-wrap items-start gap-3 rounded-card border border-rule-strong bg-surface-2 px-3.5 py-2 max-[1000px]:mx-4"
     >
       <Icon name="alert" className="mt-1 text-text" />
       <div className="min-w-[16rem] grow">
@@ -41,7 +40,7 @@ export function StaleBanner({
           </div>
         )}
       </div>
-      {rebuilding ? null : (
+      {job !== null ? null : (
         <Button onClick={onRebuild} className="mt-1">
           Rebuild graph
         </Button>
