@@ -509,6 +509,25 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
         extractor: 'decisions',
       },
+      {
+        id: 'shared:Decision/EX-3',
+        repo: 'shared',
+        kind: 'Decision',
+        label: 'EX-3',
+        file: 'docs/engagement/face-port-exceptions.md',
+        line: 7,
+        props: {
+          source: 'exception_table',
+          row: 3,
+          item: '`face-pass.test.ts`',
+          where: '`frontend/src/test/`',
+          decision: 'not carried',
+          reason: 'the source dashboard does not exist in the target',
+          pinnedCommit: PIN,
+        },
+        provenance: 'parsed',
+        extractor: 'decisions',
+      },
     ]
 
     expect(result.nodes).toEqual(expected)
@@ -553,6 +572,14 @@ describe('extractDecisions', () => {
         provenance: 'parsed',
       },
       {
+        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.ts|shared:Decision/EX-3',
+        source: 'agent-desk:File/frontend/src/test/face-pass.test.ts',
+        target: 'shared:Decision/EX-3',
+        relation: 'decided_by',
+        props: { citation: 'docs/engagement/face-port-exceptions.md:7', token: 'frontend/src/test' },
+        provenance: 'parsed',
+      },
+      {
         id: 'documented_in|shared:Decision/D1|nexuus-bot:Doc/docs/engagement/decisions.md',
         source: 'shared:Decision/D1',
         target: 'nexuus-bot:Doc/docs/engagement/decisions.md',
@@ -590,6 +617,14 @@ describe('extractDecisions', () => {
         target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
         relation: 'documented_in',
         props: { citation: 'docs/engagement/face-port-exceptions.md:6' },
+        provenance: 'parsed',
+      },
+      {
+        id: 'documented_in|shared:Decision/EX-3|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        source: 'shared:Decision/EX-3',
+        target: 'nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
+        relation: 'documented_in',
+        props: { citation: 'docs/engagement/face-port-exceptions.md:7' },
         provenance: 'parsed',
       },
       {
@@ -644,12 +679,12 @@ describe('extractDecisions', () => {
     ])
     expect(result.summary).toEqual({
       decisionsLogNodes: 3,
-      exceptionTableNodes: 2,
+      exceptionTableNodes: 3,
       docNodes: 2,
-      documentedInEdges: 5,
+      documentedInEdges: 6,
       provenanceEdges: 5,
       commitEdges: 0,
-      exceptionEdges: 3,
+      exceptionEdges: 4,
       missingCitations: 1,
       ambiguousCitations: 1,
       uncheckedCitations: 0,
@@ -672,7 +707,7 @@ describe('extractDecisions', () => {
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
-      line: 7,
+      line: 8,
       message: 'Exception row has 2 cells; expected 4',
     })
     expect(result.nodes.some((node) => node.id === 'shared:Decision/EX-1')).toBe(true)
@@ -762,6 +797,28 @@ describe('extractDecisions', () => {
       provenance: 'parsed',
       extractor: 'decisions',
     })
+  })
+
+  it('narrows a directory exception to the file its item names', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-3')).toEqual([
+      {
+        id: 'decided_by|agent-desk:File/frontend/src/test/face-pass.test.ts|shared:Decision/EX-3',
+        source: 'agent-desk:File/frontend/src/test/face-pass.test.ts',
+        target: 'shared:Decision/EX-3',
+        relation: 'decided_by',
+        props: {
+          citation: 'docs/engagement/face-port-exceptions.md:7',
+          token: 'frontend/src/test',
+        },
+        provenance: 'parsed',
+      },
+    ])
   })
 
   it('expands a merge commit against its first parent only', () => {

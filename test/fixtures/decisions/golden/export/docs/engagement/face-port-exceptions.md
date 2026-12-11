@@ -4,3 +4,4 @@
 |---|---|---|---|
 | `sheet.tsx` + `sheet.css` | `frontend/src/face/sheet.*` | not carried | dev-only review harness |
 | Phone-strip rules | `shell.css:110-112` | not carried | the target has no phone strip |
+| `face-pass.test.ts` | `frontend/src/test/` | not carried | the source dashboard does not exist in the target |

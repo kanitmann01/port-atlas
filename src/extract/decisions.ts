@@ -399,7 +399,7 @@ function exceptionCodeEdges(
         summary.unresolvedExceptionItems += 1
         continue
       }
-      for (const file of resolution.files) {
+      for (const file of narrowToItem(resolution.files, String(node.props.item ?? ''))) {
         const repo =
           roots.find((root) => root.files.includes(file)) === sourceTree
             ? 'agent-desk'
@@ -416,6 +416,25 @@ function exceptionCodeEdges(
     }
   }
   return edges
+}
+
+/**
+ * A row whose item names a file links only that file, even when the location
+ * is a directory (`face-pass.test.ts` inside `frontend/src/test/`). When the
+ * item names no file, a directory expands to every file under it: the
+ * exception covers the directory.
+ */
+function narrowToItem(files: readonly string[], item: string): string[] {
+  const names: string[] = []
+  for (const match of item.matchAll(BACKTICKED)) {
+    const token = (match[1] ?? '').trim()
+    if (/\.[A-Za-z0-9]+$/.test(token)) names.push(token)
+  }
+  if (names.length === 0) return [...files]
+  const matched = files.filter((file) =>
+    names.some((name) => file === name || file.endsWith(`/${name}`)),
+  )
+  return matched.length > 0 ? matched : [...files]
 }
 
 function rootsFor(
