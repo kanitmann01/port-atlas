@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createSeam, type Seam, stubCalls, withoutSubstrate } from '../../cli/seam.test-utils.ts'
-import { ExecutableNotFoundError } from '../exec/exec.ts'
+import { ExecutableNotFoundError } from '../../core/exec/exec.ts'
 import { createSubstrateAdapter, parseToolVersion, SubstrateError } from './adapter.ts'
 
 const seams: Seam[] = []

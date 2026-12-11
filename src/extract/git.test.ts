@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { git, initRepo } from '../../cli/seam.test-utils.ts'
+import { git, initRepo } from '../cli/seam.test-utils.ts'
 import {
   exportCommit,
   gitHead,

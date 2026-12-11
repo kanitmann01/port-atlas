@@ -1,5 +1,5 @@
+import type { RunResult } from '../../core/exec/exec.ts'
 import type { SubstrateName } from '../../shared/contracts.ts'
-import type { RunResult } from '../exec/exec.ts'
 import { GraphifyAdapter } from './graphify.ts'
 import { GraphifyTsAdapter } from './graphify-ts.ts'
 

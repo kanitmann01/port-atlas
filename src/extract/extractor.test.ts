@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createSeam, openSeamStore, type Seam } from '../cli/seam.test-utils.ts'
-import { buildGraph } from '../core/build/build.ts'
-import { statusReport } from '../core/build/status.ts'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
+import { buildGraph } from './build.ts'
 import type { Extractor, ExtractorResult } from './extractor.ts'
+import { statusReport } from './status.ts'
 
 const seams: Seam[] = []
 
@@ -24,7 +24,6 @@ async function workspaceOf(s: Seam): Promise<Workspace> {
     source: s.source,
     target: s.target,
     owner: 'acme',
-    env: s.env,
   })
   return loadWorkspace(s.workspace)
 }

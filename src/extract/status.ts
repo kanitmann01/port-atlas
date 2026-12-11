@@ -1,15 +1,15 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SubstrateName } from '../../shared/contracts.ts'
-import { gitHead } from '../git/git.ts'
-import { GraphStore } from '../graph/store.ts'
+import { GraphStore } from '../core/graph/store.ts'
 import {
   DB_FILE,
   type RepositoryRole,
   repositoryPath,
   type Workspace,
-} from '../workspace/config.ts'
+} from '../core/workspace/config.ts'
+import type { SubstrateName } from '../shared/contracts.ts'
 import { pinnedCommit } from './build.ts'
+import { gitHead } from './git.ts'
 
 export interface StatusOptions {
   env?: NodeJS.ProcessEnv | undefined

@@ -1,21 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type {
-  Extractor,
-  ExtractorIssue,
-  ExtractorKind,
-  ExtractorResult,
-} from '../../extract/extractor.ts'
-import type { BuildMetadata, Edge, Node, SubstrateName } from '../../shared/contracts.ts'
-import { buildMetadataSchema } from '../../shared/contracts.ts'
-import type { Repo } from '../../shared/ids.ts'
-import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { ExecutableNotFoundError } from '../exec/exec.ts'
-import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from '../git/git.ts'
-import type { BuildRecord, RepoCounts } from '../graph/store.ts'
-import { GraphStore } from '../graph/store.ts'
-import { createSubstrateAdapter, SubstrateError } from '../substrate/adapter.ts'
-import { mapRawGraph, parseRawGraph } from '../substrate/map.ts'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { ExecutableNotFoundError } from '../core/exec/exec.ts'
+import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
+import { GraphStore } from '../core/graph/store.ts'
 import {
   DB_FILE,
   type RepositoryConfig,
@@ -23,7 +11,14 @@ import {
   repositoryByRole,
   repositoryPath,
   type Workspace,
-} from '../workspace/config.ts'
+} from '../core/workspace/config.ts'
+import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
+import { buildMetadataSchema } from '../shared/contracts.ts'
+import type { Repo } from '../shared/ids.ts'
+import type { Extractor, ExtractorIssue, ExtractorKind, ExtractorResult } from './extractor.ts'
+import { ExportError, exportCommit, GitError, isGitRepository, resolveCommit } from './git.ts'
+import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
+import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
 
 /**
  * The single ordered registration point for registry and document extractors.

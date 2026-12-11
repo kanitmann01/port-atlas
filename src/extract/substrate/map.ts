@@ -1,10 +1,10 @@
 import { basename } from 'node:path'
 import { z } from 'zod'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import type { Edge, Node } from '../../shared/contracts.ts'
 import type { Json, JsonObject } from '../../shared/json.ts'
 import { jsonSchema } from '../../shared/json.ts'
 import type { Provenance } from '../../shared/vocab.ts'
-import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 const rawNodeSchema = z.looseObject({ id: z.string().min(1) })
 const rawEdgeSchema = z.looseObject({ source: z.string().min(1), target: z.string().min(1) })

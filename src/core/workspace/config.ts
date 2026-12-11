@@ -3,7 +3,6 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { originRepository } from '../git/git.ts'
 
 /** Tracked workspace config at the workspace root. */
 export const CONFIG_FILE = 'atlas.config.json'
@@ -146,6 +145,12 @@ export function repositoryByRole(config: WorkspaceConfig, role: RepositoryRole):
   return found
 }
 
+/**
+ * Reads a repository's GitHub origin. Injected by the CLI so this module
+ * stays free of repository access (the extract module owns that).
+ */
+export type OriginReader = (repositoryPath: string) => Promise<GithubRepository | null>
+
 export interface InitOptions {
   root: string
   source?: string | undefined
@@ -153,7 +158,7 @@ export interface InitOptions {
   owner?: string | undefined
   substrate?: SubstrateName | undefined
   runner?: string | undefined
-  env?: NodeJS.ProcessEnv | undefined
+  readOrigin?: OriginReader | undefined
 }
 
 export interface InitResult {
@@ -214,7 +219,7 @@ async function repositoryEntry(
       fix: `Pass an existing path, for example atlas init --${role} <path>`,
     })
   }
-  const origin = await originRepository(repositoryAbs, { env: options.env })
+  const origin = options.readOrigin === undefined ? null : await options.readOrigin(repositoryAbs)
   const directoryName = basename(repositoryAbs)
   const owner = options.owner ?? origin?.owner
   if (owner === undefined) {

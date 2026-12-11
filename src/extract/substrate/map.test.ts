@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { nodeSchema } from '../../shared/contracts.ts'
 import { parseNodeId } from '../../shared/ids.ts'
-import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { mapRawGraph, parseRawGraph, type RawGraph, sanitizeRelation } from './map.ts'
 
 const REPOS = ['agent-desk', 'nexuus-bot']

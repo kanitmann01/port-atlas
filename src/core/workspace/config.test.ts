@@ -125,22 +125,27 @@ describe('initWorkspace and loadWorkspace', () => {
     expect(loadWorkspace(dir).config).toEqual(first.workspace.config)
   })
 
-  it('lets --owner override the owner read from the remote', async () => {
+  it('reads the GitHub owner from the injected origin reader, letting --owner win', async () => {
     const source = makeRepo('agent-desk')
     const target = makeRepo('nexuus-bot')
-    const { execFileSync } = await import('node:child_process')
-    for (const path of [source, target]) {
-      execFileSync('git', ['init', '-q'], { cwd: path })
-      execFileSync(
-        'git',
-        ['remote', 'add', 'origin', `https://github.com/remote/${path.split(/[\\/]/).at(-1)}.git`],
-        {
-          cwd: path,
-        },
-      )
-    }
-    const { workspace } = await initWorkspace({ root: dir, source, target, owner: 'acme' })
-    expect(workspace.config.repositories.map((repo) => repo.github.owner)).toEqual(['acme', 'acme'])
+    const readOrigin = async (path: string) => ({
+      owner: 'remote-owner',
+      name: path.split(/[\\/]/).at(-1) ?? 'remote',
+    })
+    const overridden = await initWorkspace({ root: dir, source, target, owner: 'acme', readOrigin })
+    expect(overridden.workspace.config.repositories.map((repo) => repo.github.owner)).toEqual([
+      'acme',
+      'acme',
+    ])
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    makeRepo('agent-desk')
+    makeRepo('nexuus-bot')
+    const read = await initWorkspace({ root: dir, source, target, readOrigin })
+    expect(read.workspace.config.repositories.map((repo) => repo.github.owner)).toEqual([
+      'remote-owner',
+      'remote-owner',
+    ])
   })
 
   it('reports a missing workspace with a code and a fix', () => {

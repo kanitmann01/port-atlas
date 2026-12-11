@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { runCommand } from '../exec/exec.ts'
+import { runCommand } from '../../core/exec/exec.ts'
 import type { AdapterOptions, ExtractInput, MergeInput, SubstrateAdapter } from './adapter.ts'
 import { parseToolVersion, SubstrateError } from './adapter.ts'
 

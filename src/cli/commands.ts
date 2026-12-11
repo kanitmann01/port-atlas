@@ -1,5 +1,3 @@
-import { buildGraph } from '../core/build/build.ts'
-import { statusReport } from '../core/build/status.ts'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import {
   CACHE_DIR,
@@ -8,6 +6,9 @@ import {
   loadWorkspace,
   REGISTRY_DIR,
 } from '../core/workspace/config.ts'
+import { buildGraph } from '../extract/build.ts'
+import { originRepository } from '../extract/git.ts'
+import { statusReport } from '../extract/status.ts'
 import { assertFlags, type ParsedArgs, parseArgs, stringFlag, UsageError } from './args.ts'
 import { type CliIo, cell, errorPayload, errorText, shortCommit } from './render.ts'
 import { usageText } from './usage.ts'
@@ -95,7 +96,7 @@ async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     owner: stringFlag(parsed, 'owner'),
     substrate,
     runner: stringFlag(parsed, 'runner'),
-    env: io.env,
+    readOrigin: (repositoryPath) => originRepository(repositoryPath, { env: io.env }),
   })
   if (parsed.json) {
     io.stdout(

@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import { runCommand } from '../exec/exec.ts'
+import { runCommand } from '../core/exec/exec.ts'
 
 /** A git command that exited non-zero. */
 export class GitError extends Error {
