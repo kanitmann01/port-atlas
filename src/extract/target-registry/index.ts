@@ -472,6 +472,7 @@ function emitScreenChannelEdges(
 function emitViewPaths(
   graph: Graph,
   facts: Facts,
+  calls: ResolvedCall[],
   apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
@@ -492,7 +493,7 @@ function emitViewPaths(
       entry,
       view,
       componentFile,
-      facts.callSites,
+      calls,
       apiName,
       channelByMethod,
       issues,
@@ -500,14 +501,52 @@ function emitViewPaths(
   }
 }
 
+interface ResolvedCall {
+  api: string
+  method: string
+  file: string
+  line: number
+}
+
+const aliasKey = (file: string, name: string): string => `${file}\0${name}`
+
+/** The API each one-level alias stands for; an alias of an alias is an issue. */
+function resolveAliases(facts: Facts, issues: TargetRegistryIssue[]): Map<string, string> {
+  const aliasApi = new Map<string, string>()
+  for (const alias of facts.aliases) {
+    if (alias.api !== undefined) {
+      const key = aliasKey(alias.file, alias.name)
+      if (!aliasApi.has(key)) aliasApi.set(key, alias.api)
+      continue
+    }
+    if (alias.from === undefined) continue
+    issues.push({
+      path: alias.file,
+      ...(alias.line === undefined ? {} : { line: alias.line }),
+      message: `cannot follow alias ${alias.name} = ${alias.from}`,
+    })
+  }
+  return aliasApi
+}
+
+function resolvedCalls(facts: Facts, aliasApi: Map<string, string>): ResolvedCall[] {
+  const calls: ResolvedCall[] = [...facts.callSites]
+  for (const call of facts.aliasedCalls) {
+    const api = aliasApi.get(aliasKey(call.file, call.alias))
+    if (api === undefined) continue
+    calls.push({ api, method: call.method, file: call.file, line: call.line })
+  }
+  return calls
+}
+
 function emitCallSites(
   graph: Graph,
-  facts: Facts,
+  calls: ResolvedCall[],
   apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
 ): void {
-  for (const call of facts.callSites) {
+  for (const call of calls) {
     if (apiName === null || call.api !== apiName) continue
     const channel = channelByMethod.get(call.method)
     if (channel === undefined) {
@@ -556,13 +595,14 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
   const graph: Graph = { nodes: new Map(), edges: new Map() }
   const channelByKey = indexChannels(facts)
   const apiName = resolveApiName(facts, issues)
+  const calls = resolvedCalls(facts, resolveAliases(facts, issues))
   const channelByMethod = emitChannels(graph, facts, channelByKey, apiName, issues)
   emitSettings(graph, facts, issues)
   emitScreens(graph, facts, issues)
   emitTables(graph, facts, issues)
   emitHandlers(graph, facts, channelByKey, issues)
-  emitViewPaths(graph, facts, apiName, channelByMethod, issues)
-  emitCallSites(graph, facts, apiName, channelByMethod, issues)
+  emitViewPaths(graph, facts, calls, apiName, channelByMethod, issues)
+  emitCallSites(graph, calls, apiName, channelByMethod, issues)
 
   const nodeList = [...graph.nodes.values()].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,

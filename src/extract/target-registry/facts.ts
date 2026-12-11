@@ -98,6 +98,23 @@ interface ComponentFact {
   file: string
 }
 
+/** `const desk = window.desk` (api) or `const second = desk` (from). */
+interface AliasFact {
+  name: string
+  api?: string
+  from?: string
+  file: string
+  line?: number
+}
+
+/** A call on a probable alias, `desk.getVersion()`, resolved by the builder. */
+interface AliasedCallFact {
+  alias: string
+  method: string
+  file: string
+  line: number
+}
+
 interface ExposeFact {
   name: string
   file: string
@@ -116,6 +133,8 @@ export interface Facts {
   handlers: HandlerFact[]
   paths: PathFact[]
   components: ComponentFact[]
+  aliases: AliasFact[]
+  aliasedCalls: AliasedCallFact[]
   /** Identifiers used to index VIEWS, i.e. the ones that select a rail view. */
   viewSelectorNames: string[]
   /** The file that declares the rail VIEWS, where the view chain lives. */
@@ -243,6 +262,25 @@ function recordCallSite(
   const site = callSiteOf(callee)
   if (site === null) return
   facts.callSites.push({ ...site, file, line })
+}
+
+/** A member call on an identifier, `desk.getVersion()`, kept for alias resolution. */
+function recordAliasedCall(
+  facts: Facts,
+  callee: unknown,
+  file: string,
+  line: number | undefined,
+): void {
+  if (line === undefined || !isNode(callee)) return
+  if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return
+  const object = field(callee, 'object')
+  const method = field(callee, 'property')
+  if (!isNode(object) || object.type !== 'Identifier') return
+  if (!isNode(method) || method.type !== 'Identifier') return
+  const alias = field(object, 'name')
+  const methodName = field(method, 'name')
+  if (typeof alias !== 'string' || typeof methodName !== 'string') return
+  facts.aliasedCalls.push({ alias, method: methodName, file, line })
 }
 
 /** The method a callee names on `ipcMain`, or null for anything else. */
@@ -427,6 +465,8 @@ function emptyFacts(): Facts {
     handlers: [],
     paths: [],
     components: [],
+    aliases: [],
+    aliasedCalls: [],
     viewSelectorNames: [],
   }
 }
@@ -690,9 +730,39 @@ function callSiteVisitor(facts: Facts, source: SourceFile): Visitor {
         return
       }
       recordCallSite(facts, callee, source.path, path.node.loc?.start.line)
+      recordAliasedCall(facts, callee, source.path, path.node.loc?.start.line)
     },
     OptionalCallExpression(path) {
       recordCallSite(facts, path.node.callee, source.path, path.node.loc?.start.line)
+      recordAliasedCall(facts, path.node.callee, source.path, path.node.loc?.start.line)
+    },
+  }
+}
+
+/**
+ * One alias level: `const desk = window.desk` is recorded as an API alias,
+ * and `const second = desk` is recorded as unfollowable when `desk` is one.
+ */
+function aliasVisitor(facts: Facts, source: SourceFile): Visitor {
+  const known = new Set<string>()
+  return {
+    VariableDeclarator(path) {
+      const { id, init } = path.node
+      if (id.type !== 'Identifier' || !init) return
+      const value = unwrapExpression(init)
+      const line = path.node.loc?.start.line
+      const base = { name: id.name, file: source.path, ...(line === undefined ? {} : { line }) }
+      if (
+        value.type === 'MemberExpression' &&
+        value.object.type === 'Identifier' &&
+        value.object.name === 'window' &&
+        value.property.type === 'Identifier'
+      ) {
+        facts.aliases.push({ ...base, api: value.property.name })
+        known.add(id.name)
+      } else if (value.type === 'Identifier' && known.has(value.name)) {
+        facts.aliases.push({ ...base, from: value.name })
+      }
     },
   }
 }
@@ -789,6 +859,7 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
     traverse(source.ast, preloadVisitor(facts, source))
     traverse(source.ast, tableVisitor(facts, source))
     traverse(source.ast, handlerVisitor(facts, source))
+    traverse(source.ast, aliasVisitor(facts, source))
     traverse(source.ast, callSiteVisitor(facts, source))
     traverse(source.ast, viewPathVisitor(facts, source))
   }

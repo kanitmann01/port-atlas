@@ -726,4 +726,21 @@ describe('target registry adapter', () => {
     ])
     expect(output.edges.filter((edge) => edge.relation === 'invokes')).toEqual([])
   })
+
+  it('follows one alias level and reports the ones it cannot follow', async () => {
+    const output = await run({ exportDir: fixture('aliased-call'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => node.id)).toEqual([
+      'nexuus-bot:Action/call/desk.getVersion@src/renderer/src/use-desk.ts:2',
+      'nexuus-bot:IpcChannel/app:get-version',
+      'nexuus-bot:IpcChannel/inbox:list',
+    ])
+    expect(output.issues).toEqual([
+      {
+        path: 'src/renderer/src/use-desk.ts',
+        line: 4,
+        message: 'cannot follow alias second = desk',
+      },
+    ])
+  })
 })
