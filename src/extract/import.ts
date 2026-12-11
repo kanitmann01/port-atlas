@@ -257,6 +257,19 @@ function mapImport(
     extractor: `${input.adapter.extractor}-import`,
     importRepo: request.repository,
   })
+  if (mapped.foreignTags.length > 0) {
+    const tags = [...new Set(mapped.foreignTags.map((entry) => entry.tag))]
+    const ids = mapped.foreignTags.map((entry) => entry.id)
+    throw new AtlasError({
+      code: ATLAS_CODES.importInvalid,
+      message: `The import for ${request.repository} holds nodes tagged ${tags.join(', ')}`,
+      why:
+        `${file.path} tags ${ids.slice(0, 3).join(', ')}${ids.length > 3 ? ` and ${ids.length - 3} more` : ''} ` +
+        `as ${tags.join(', ')}, but --import names ${request.repository}`,
+      fix: 'Import each repository graph under its own name, or drop the tags from the file',
+      preserved: input.preserved,
+    })
+  }
   if (mapped.dropped.length === 0) return mapped
   const first = mapped.dropped[0]
   const edge =

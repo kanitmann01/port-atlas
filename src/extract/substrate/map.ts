@@ -83,6 +83,8 @@ export interface MappedGraph {
   skippedIds: string[]
   /** File nodes with no usable source path, which kept the tool's key. */
   fileNodesWithoutPath: number
+  /** Nodes whose own tag names a repository other than the one being imported. */
+  foreignTags: Array<{ id: string; tag: string }>
 }
 
 /** An edge the mapping left out, kept for the error that reports it. */
@@ -224,6 +226,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   let fileNodesWithoutPath = 0
 
   const skippedIds: string[] = []
+  const foreignTags: Array<{ id: string; tag: string }> = []
   for (const entry of raw.nodes) {
     const tag = importMode ? options.importRepo : tagOf(entry)
     const parsedRepo = tag === null || tag === undefined ? null : nodeRepoSchema.safeParse(tag)
@@ -236,6 +239,12 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     ) {
       skippedNodes += 1
       continue
+    }
+    if (importMode) {
+      const ownTag = tagOf(entry)
+      if (ownTag !== null && ownTag !== tag && foreignTags.length < MAX_REPORTED_DROPPED) {
+        foreignTags.push({ id: entry.id, tag: ownTag })
+      }
     }
     const kind = importMode ? importKindOf(entry) : kindOf(entry)
     const file = typeof entry.source_file === 'string' ? entry.source_file : ''
@@ -342,6 +351,7 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
     skippedEdges,
     skippedIds,
     fileNodesWithoutPath,
+    foreignTags,
   }
 }
 

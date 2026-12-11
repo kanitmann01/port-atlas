@@ -45,7 +45,18 @@ interface BuildJson {
     proposedNodes: number
     proposedEdges: number
     hyperedges: number
+    hyperedgeIds: string[]
+    skippedNodes: number
+    skippedEdges: number
+    skippedIds: string[]
+    merge: {
+      nodes: { kept: number; merged: number; replaced: number; displaced: number }
+      edges: { kept: number; merged: number; replaced: number; displaced: number }
+    }
+    displacedIds: string[]
+    replacedIds: string[]
   }>
+  warnings?: Array<{ what: string; count: number; ids: string[] }>
 }
 
 interface StatusJson {
@@ -754,6 +765,33 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
       'warning    import agent-desk: kept 3/2 nodes/edges, merged 3/1 (base kept 3/1, import replaced 0/0)',
     )
     expect(result.stderr).toContain('warning    import agent-desk: 1 hyperedge skipped')
+
+    const json = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(json.code, json.stderr).toBe(0)
+    expect(parseJson<BuildJson>(json).warnings).toEqual([
+      {
+        what: 'import agent-desk: hyperedges have no binary edge form',
+        count: 1,
+        ids: ['idea_group'],
+      },
+      {
+        what: 'import agent-desk: records already in the build kept their code-only record',
+        count: 4,
+        ids: [
+          'agent-desk:File/src/app.py',
+          'agent-desk:File/src/util.py',
+          'agent-desk:Symbol/src_app_py_symbol',
+          'agent-desk:File/src/app.py|imports|agent-desk:File/src/util.py',
+        ],
+      },
+    ])
   })
 
   it('counts imported rows separately, and a build without the import drops them', async () => {
@@ -1007,6 +1045,54 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     expect(payload.error.code).toBe('ATLAS_IMPORT_INVALID')
     expect(payload.error.message).toContain('not valid JSON')
     expect(payload.error.why).toContain('broken.json')
+    expect(payload.error.preserved).toContain('nothing: there was no previous build')
+  })
+
+  it('accepts an import file that starts with a byte order mark', async () => {
+    const s = seam()
+    await init(s)
+    writeFileSync(
+      join(s.root, 'bom.json'),
+      `\uFEFF${JSON.stringify({
+        nodes: [{ id: 'bom_node', label: 'bom()', _callable: true, _origin: 'ast' }],
+        links: [],
+      })}`,
+    )
+    const payload = await build(s, [
+      '--import',
+      'agent-desk=../bom.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(payload.imports?.[0]).toMatchObject({ repository: 'agent-desk', nodes: 1, edges: 0 })
+  })
+
+  it('refuses an import file whose own nodes are tagged with another repository', async () => {
+    const s = seam()
+    await init(s)
+    writeFileSync(
+      join(s.root, 'foreign.json'),
+      JSON.stringify({
+        nodes: [{ id: 'nexuus-bot::x', repo: 'nexuus-bot', label: 'x' }],
+        links: [],
+      }),
+    )
+    const result = await runInProcess(s, [
+      'build',
+      '--json',
+      '--import',
+      'agent-desk=../foreign.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; message: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_IMPORT_INVALID')
+    expect(payload.error.message).toContain('agent-desk')
+    expect(payload.error.message).toContain('nexuus-bot')
+    expect(payload.error.why).toContain('nexuus-bot::x')
     expect(payload.error.preserved).toContain('nothing: there was no previous build')
   })
 
