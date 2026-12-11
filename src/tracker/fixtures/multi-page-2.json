@@ -1,0 +1,1593 @@
+[
+  {
+    "number": 154,
+    "title": "feat(learning): reuse beliefs and skills...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #48\n\n## Day-2 evidence and safety...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/154",
+    "created_at": "2026-12-09T12:39:11Z",
+    "updated_at": "2026-12-09T19:28:27Z",
+    "closed_at": "2026-12-09T19:28:27Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T19:28:27Z"
+    }
+  },
+  {
+    "number": 153,
+    "title": "test(e2e): prove statement 6 across work...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #54\n\n## What\n\nOne packaged Playwr...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/153",
+    "created_at": "2026-12-09T11:51:45Z",
+    "updated_at": "2026-12-09T12:31:38Z",
+    "closed_at": "2026-12-09T12:31:37Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T12:31:37Z"
+    }
+  },
+  {
+    "number": 152,
+    "title": "feat(learning): accept/dismiss changes t...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #47\n\n## What changed\n\nOwner decis...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/152",
+    "created_at": "2026-12-09T11:21:08Z",
+    "updated_at": "2026-12-09T12:20:27Z",
+    "closed_at": "2026-12-09T12:20:27Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T12:20:27Z"
+    }
+  },
+  {
+    "number": 151,
+    "title": "fix(view): keep each source's failure to...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What\n\nThe combined view reported each...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/151",
+    "created_at": "2026-12-09T10:59:45Z",
+    "updated_at": "2026-12-09T11:34:42Z",
+    "closed_at": "2026-12-09T11:34:42Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T11:34:42Z"
+    }
+  },
+  {
+    "number": 150,
+    "title": "test(eval): add the shared learning runn...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Part of #46\n\n## What was built\n\n- **Shar...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/150",
+    "created_at": "2026-12-09T10:16:45Z",
+    "updated_at": "2026-12-09T10:41:10Z",
+    "closed_at": "2026-12-09T10:41:10Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T10:41:10Z"
+    }
+  },
+  {
+    "number": 149,
+    "title": "feat(memory): separate the user origin f...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Refs #45, #8\n\n## What changed\n- Added a ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/149",
+    "created_at": "2026-12-09T09:59:48Z",
+    "updated_at": "2026-12-09T10:23:21Z",
+    "closed_at": "2026-12-09T10:23:21Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T10:23:21Z"
+    }
+  },
+  {
+    "number": 148,
+    "title": "feat(memory): name used memories and cor...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #45\n\n## What changed\n- Ask names ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/148",
+    "created_at": "2026-12-09T09:24:20Z",
+    "updated_at": "2026-12-09T09:46:19Z",
+    "closed_at": "2026-12-09T09:46:19Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T09:46:19Z"
+    }
+  },
+  {
+    "number": 147,
+    "title": "feat(view): combine workbook, calendar a...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What this does\n\nPools the three sourc...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/147",
+    "created_at": "2026-12-09T09:20:34Z",
+    "updated_at": "2026-12-09T10:37:34Z",
+    "closed_at": "2026-12-09T10:37:34Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T10:37:34Z"
+    }
+  },
+  {
+    "number": 146,
+    "title": "feat(mail): mail store + limit tests (#5...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #51\n\n## Ruling applied\n\nSame waiv...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/146",
+    "created_at": "2026-12-09T09:06:35Z",
+    "updated_at": "2026-12-09T09:20:39Z",
+    "closed_at": "2026-12-09T09:20:39Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T09:20:39Z"
+    }
+  },
+  {
+    "number": 145,
+    "title": "feat(calendar): calendar store + limit t...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #50\n\n## Ruling applied\n\nThe Chief...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/145",
+    "created_at": "2026-12-09T08:06:51Z",
+    "updated_at": "2026-12-09T08:50:34Z",
+    "closed_at": "2026-12-09T08:50:34Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T08:50:34Z"
+    }
+  },
+  {
+    "number": 144,
+    "title": "feat(ask): preference changes the next a...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #44\n\n## What\n\nAsk now reads memor...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/144",
+    "created_at": "2026-12-09T08:05:39Z",
+    "updated_at": "2026-12-09T08:32:16Z",
+    "closed_at": "2026-12-09T08:32:15Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T08:32:15Z"
+    }
+  },
+  {
+    "number": 143,
+    "title": "feat(memory): memory gate with 0006 stor...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## Summary\nImplements #43: a main-proces...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/143",
+    "created_at": "2026-12-09T07:14:44Z",
+    "updated_at": "2026-12-09T07:46:21Z",
+    "closed_at": "2026-12-09T07:46:21Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T07:46:21Z"
+    }
+  },
+  {
+    "number": 142,
+    "title": "test(ask): packaged ask e2e with approva...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #42\n\n## What\n\nAdds `e2e/ask.spec....",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/142",
+    "created_at": "2026-12-09T06:05:37Z",
+    "updated_at": "2026-12-09T06:31:04Z",
+    "closed_at": "2026-12-09T06:31:04Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T06:31:04Z"
+    }
+  },
+  {
+    "number": 141,
+    "title": "test: packaged e2e for update diff, roll...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #62\n\n## What this proves\n\nStateme...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/141",
+    "created_at": "2026-12-09T02:29:03Z",
+    "updated_at": "2026-12-09T05:44:46Z",
+    "closed_at": "2026-12-09T05:44:46Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T05:44:46Z"
+    }
+  },
+  {
+    "number": 140,
+    "title": "feat: approval card for proposed actions...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #41\n\n## What\n\nShips the one close...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/140",
+    "created_at": "2026-12-09T02:24:41Z",
+    "updated_at": "2026-12-09T05:15:38Z",
+    "closed_at": "2026-12-09T05:15:38Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T05:15:38Z"
+    }
+  },
+  {
+    "number": 139,
+    "title": "feat: roll back to the previous working ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What changed\n\nSettings is one React s...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/139",
+    "created_at": "2026-12-09T01:05:18Z",
+    "updated_at": "2026-12-09T01:45:40Z",
+    "closed_at": "2026-12-09T01:45:40Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T01:45:40Z"
+    }
+  },
+  {
+    "number": 138,
+    "title": "docs: North Star section 7 becomes agent...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What\n\nThe owner's decision (2026-12-0...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/138",
+    "created_at": "2026-12-08T22:53:51Z",
+    "updated_at": "2026-12-09T15:08:54Z",
+    "closed_at": "2026-12-09T06:50:26Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T06:50:26Z"
+    }
+  },
+  {
+    "number": 137,
+    "title": "feat: name the inputs an answer read (#4...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What\n\nAnswers now name the inputs the...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/137",
+    "created_at": "2026-12-08T22:52:02Z",
+    "updated_at": "2026-12-09T06:30:29Z",
+    "closed_at": "2026-12-09T02:05:05Z",
+    "pull_request": {
+      "merged_at": "2026-12-09T02:05:05Z"
+    }
+  },
+  {
+    "number": 136,
+    "title": "docs: decisions D78-D81 and spec correct...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What\n\nRecords **D78-D81** and correct...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/136",
+    "created_at": "2026-12-08T22:49:37Z",
+    "updated_at": "2026-12-08T22:53:10Z",
+    "closed_at": "2026-12-08T22:53:07Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T22:53:07Z"
+    }
+  },
+  {
+    "number": 135,
+    "title": "docs: decisions D78-D81 and spec correct...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Docs-only. No product code, tests, `pack...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/135",
+    "created_at": "2026-12-08T22:44:59Z",
+    "updated_at": "2026-12-08T22:46:36Z",
+    "closed_at": "2026-12-08T22:46:36Z",
+    "pull_request": {
+      "merged_at": null
+    }
+  },
+  {
+    "number": 134,
+    "title": "docs: decisions D71-D77 and refreshed di...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Docs-only. Records the decisions produce...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/134",
+    "created_at": "2026-12-08T22:18:04Z",
+    "updated_at": "2026-12-08T22:38:27Z",
+    "closed_at": "2026-12-08T22:38:24Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T22:38:24Z"
+    }
+  },
+  {
+    "number": 133,
+    "title": "Unify the ask/stream deadlines and tidy ...",
+    "state": "closed",
+    "state_reason": "not_planned",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "Follow-ups from PR #132 (#39). None bloc...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/133",
+    "created_at": "2026-12-08T22:17:42Z",
+    "updated_at": "2026-12-08T22:38:54Z",
+    "closed_at": "2026-12-08T22:38:54Z",
+    "pull_request": null
+  },
+  {
+    "number": 132,
+    "title": "feat: ask box plus streaming answer with...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #39\n\n## What ships\n\nAsk box + str...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/132",
+    "created_at": "2026-12-08T22:17:22Z",
+    "updated_at": "2026-12-08T22:38:12Z",
+    "closed_at": "2026-12-08T22:38:08Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T22:38:08Z"
+    }
+  },
+  {
+    "number": 131,
+    "title": "test: packaged e2e for the unasked openi...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #38\n\n## What this proves\n\nStateme...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/131",
+    "created_at": "2026-12-08T21:46:54Z",
+    "updated_at": "2026-12-08T22:17:39Z",
+    "closed_at": "2026-12-08T22:17:35Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T22:17:35Z"
+    }
+  },
+  {
+    "number": 130,
+    "title": "feat: degraded desk states with a visibl...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #37.\n\n## What changed\n\n`src/rende...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/130",
+    "created_at": "2026-12-08T21:12:55Z",
+    "updated_at": "2026-12-08T21:20:28Z",
+    "closed_at": "2026-12-08T21:20:23Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T21:20:23Z"
+    }
+  },
+  {
+    "number": 129,
+    "title": "docs: reconcile the six North Star inter...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## What this is\n\nThe six per-ticket spec...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/129",
+    "created_at": "2026-12-08T21:11:54Z",
+    "updated_at": "2026-12-08T21:20:20Z",
+    "closed_at": "2026-12-08T21:20:16Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T21:20:16Z"
+    }
+  },
+  {
+    "number": 128,
+    "title": "fix: key workbook snapshots by data sour...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #104.\n\n## The bug\n\nSnapshots were...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/128",
+    "created_at": "2026-12-08T21:11:39Z",
+    "updated_at": "2026-12-08T21:15:43Z",
+    "closed_at": "2026-12-08T21:15:39Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T21:15:39Z"
+    }
+  },
+  {
+    "number": 127,
+    "title": "Prune workbook snapshots for data source...",
+    "state": "closed",
+    "state_reason": "not_planned",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## Where this comes from\n\nFound during t...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/127",
+    "created_at": "2026-12-08T21:10:08Z",
+    "updated_at": "2026-12-08T22:39:04Z",
+    "closed_at": "2026-12-08T22:39:04Z",
+    "pull_request": null
+  },
+  {
+    "number": 126,
+    "title": "Model-written opening brief (narrative) ...",
+    "state": "closed",
+    "state_reason": "not_planned",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## Parent\n\n#6 (statement 2). Split out b...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/126",
+    "created_at": "2026-12-08T20:59:37Z",
+    "updated_at": "2026-12-08T22:55:51Z",
+    "closed_at": "2026-12-08T22:39:10Z",
+    "pull_request": null
+  },
+  {
+    "number": 125,
+    "title": "docs(engagement): adopt the manager brie...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Records the manager brief that supersede...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/125",
+    "created_at": "2026-12-08T20:34:28Z",
+    "updated_at": "2026-12-08T20:45:06Z",
+    "closed_at": "2026-12-08T20:45:03Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T20:45:03Z"
+    }
+  },
+  {
+    "number": 124,
+    "title": "refactor: split face/brain.ts along its ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #115. Part of the #106 face work ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/124",
+    "created_at": "2026-12-08T20:19:40Z",
+    "updated_at": "2026-12-08T20:33:33Z",
+    "closed_at": "2026-12-08T20:33:29Z",
+    "pull_request": {
+      "merged_at": null
+    }
+  },
+  {
+    "number": 123,
+    "title": "fix: cap and speed up workbook CSV reads...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #112.\n\n## What this does\n\nA 20 Mi...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/123",
+    "created_at": "2026-12-08T20:15:30Z",
+    "updated_at": "2026-12-08T20:53:20Z",
+    "closed_at": "2026-12-08T20:53:16Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T20:53:16Z"
+    }
+  },
+  {
+    "number": 122,
+    "title": "Add a real coverage gate with honest inc...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## Problem\n\n`docs/agents/rules/testing.m...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/122",
+    "created_at": "2026-12-08T20:14:41Z",
+    "updated_at": "2026-12-10T05:04:54Z",
+    "closed_at": "2026-12-10T05:04:54Z",
+    "pull_request": null
+  },
+  {
+    "number": 121,
+    "title": "Investigate Linux getFileIcon failure fo...",
+    "state": "open",
+    "state_reason": null,
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## Problem\nThe full packaged Linux Playw...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/121",
+    "created_at": "2026-12-08T20:07:32Z",
+    "updated_at": "2026-12-08T20:24:50Z",
+    "closed_at": null,
+    "pull_request": null
+  },
+  {
+    "number": 120,
+    "title": "Parse the workbook CSV off the main thre...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## What\n\n`#112` moves the workbook CSV *...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/120",
+    "created_at": "2026-12-08T20:03:47Z",
+    "updated_at": "2026-12-10T04:24:10Z",
+    "closed_at": "2026-12-10T04:24:10Z",
+    "pull_request": null
+  },
+  {
+    "number": 119,
+    "title": "feat: show the agent face in the rail an...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Part of #106 (slice C)\n\n## Changes\n- `Ap...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/119",
+    "created_at": "2026-12-08T19:59:49Z",
+    "updated_at": "2026-12-08T20:33:51Z",
+    "closed_at": "2026-12-08T20:33:47Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T20:33:47Z"
+    }
+  },
+  {
+    "number": 118,
+    "title": "Run packaged e2e suite on Linux CI",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #117\n\n## Changes\n- Adds an Ubuntu...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/118",
+    "created_at": "2026-12-08T19:49:18Z",
+    "updated_at": "2026-12-08T20:33:45Z",
+    "closed_at": "2026-12-08T20:33:41Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T20:33:41Z"
+    }
+  },
+  {
+    "number": 117,
+    "title": "Run the packaged e2e suite on Linux in C...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## What\n\nThe packaged Playwright e2e sui...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/117",
+    "created_at": "2026-12-08T19:46:17Z",
+    "updated_at": "2026-12-08T20:33:43Z",
+    "closed_at": "2026-12-08T20:33:43Z",
+    "pull_request": null
+  },
+  {
+    "number": 116,
+    "title": "docs(engagement): slice C of #106 wires ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Docs only. Rewrites slice C of `spec-106...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/116",
+    "created_at": "2026-12-08T19:39:53Z",
+    "updated_at": "2026-12-08T20:33:56Z",
+    "closed_at": "2026-12-08T20:33:54Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T20:33:54Z"
+    }
+  },
+  {
+    "number": 115,
+    "title": "Split face/brain.ts under the brain-trac...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## What\n\n`src/renderer/src/face/brain.ts...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/115",
+    "created_at": "2026-12-08T19:32:48Z",
+    "updated_at": "2026-12-08T20:33:34Z",
+    "closed_at": "2026-12-08T20:33:34Z",
+    "pull_request": null
+  },
+  {
+    "number": 114,
+    "title": "feat: port the face behaviour (#106)",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Part of #106 (slice B2)\n\n## Port and all...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/114",
+    "created_at": "2026-12-08T18:13:09Z",
+    "updated_at": "2026-12-08T19:36:52Z",
+    "closed_at": "2026-12-08T19:36:48Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T19:36:48Z"
+    }
+  },
+  {
+    "number": 113,
+    "title": "Desk health signal so the face can show ...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## What\n\nThe face can show `blocked` onl...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/113",
+    "created_at": "2026-12-08T18:00:53Z",
+    "updated_at": "2026-12-10T23:24:42Z",
+    "closed_at": "2026-12-10T23:24:42Z",
+    "pull_request": null
+  },
+  {
+    "number": 112,
+    "title": "Cap and speed up workbook CSV reads on t...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## What\n\n`readWorkbookDelta` reads the w...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/112",
+    "created_at": "2026-12-08T18:00:52Z",
+    "updated_at": "2026-12-08T20:53:17Z",
+    "closed_at": "2026-12-08T20:53:17Z",
+    "pull_request": null
+  },
+  {
+    "number": 111,
+    "title": "feat: app icon from the face, no build-t...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Part of #106 (slice A)\n\n## Changes\n- Add...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/111",
+    "created_at": "2026-12-08T17:49:22Z",
+    "updated_at": "2026-12-08T18:00:46Z",
+    "closed_at": "2026-12-08T18:00:42Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T18:00:42Z"
+    }
+  },
+  {
+    "number": 110,
+    "title": "feat: port the face tables, tokens and p...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Part of #106 (slice B1)\n\n## Port\n- `src/...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/110",
+    "created_at": "2026-12-08T17:44:49Z",
+    "updated_at": "2026-12-08T18:00:37Z",
+    "closed_at": "2026-12-08T18:00:33Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T18:00:33Z"
+    }
+  },
+  {
+    "number": 109,
+    "title": "Move the renderer shell to semantic toke...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "needs-triage"
+      }
+    ],
+    "body": "## What\n\nThe renderer shell still paints...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/109",
+    "created_at": "2026-12-08T17:10:16Z",
+    "updated_at": "2026-12-09T19:14:31Z",
+    "closed_at": "2026-12-09T19:14:31Z",
+    "pull_request": null
+  },
+  {
+    "number": 108,
+    "title": "feat: unasked opening brief on the desk ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #36\n\n## What and why\nThe desk ope...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/108",
+    "created_at": "2026-12-08T17:04:57Z",
+    "updated_at": "2026-12-08T17:42:45Z",
+    "closed_at": "2026-12-08T17:42:41Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T17:42:41Z"
+    }
+  },
+  {
+    "number": 107,
+    "title": "feat: update panel with version, changes...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #60\n\n## What and why\n- Adds an ex...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/107",
+    "created_at": "2026-12-08T16:57:01Z",
+    "updated_at": "2026-12-08T17:55:17Z",
+    "closed_at": "2026-12-08T17:55:12Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T17:55:12Z"
+    }
+  },
+  {
+    "number": 106,
+    "title": "Keep the agent face: app icon and person...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#1\n\n## What to build\n\nKeep th...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/106",
+    "created_at": "2026-12-08T16:54:25Z",
+    "updated_at": "2026-12-08T20:34:38Z",
+    "closed_at": "2026-12-08T20:34:38Z",
+    "pull_request": null
+  },
+  {
+    "number": 105,
+    "title": "docs(engagement): wave 2 plan rev 4, spe...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Engagement documents only. No source, co...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/105",
+    "created_at": "2026-12-08T16:38:10Z",
+    "updated_at": "2026-12-08T19:37:10Z",
+    "closed_at": "2026-12-08T19:37:07Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T19:37:07Z"
+    }
+  },
+  {
+    "number": 104,
+    "title": "Key workbook snapshots by data source pa...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "needs-triage"
+      },
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#6 (statement 2, opening brie...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/104",
+    "created_at": "2026-12-08T16:38:01Z",
+    "updated_at": "2026-12-08T21:15:40Z",
+    "closed_at": "2026-12-08T21:15:40Z",
+    "pull_request": null
+  },
+  {
+    "number": 103,
+    "title": "feat: sample workbook and 24h delta (#35...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #35\n\n## Summary\n- Read the synthe...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/103",
+    "created_at": "2026-12-08T15:34:24Z",
+    "updated_at": "2026-12-08T16:09:49Z",
+    "closed_at": "2026-12-08T16:09:44Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T16:09:44Z"
+    }
+  },
+  {
+    "number": 102,
+    "title": "feat: updater against a test feed (#59)",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #59\n\n## Summary\n- Add a thin, fak...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/102",
+    "created_at": "2026-12-08T15:32:05Z",
+    "updated_at": "2026-12-08T16:24:39Z",
+    "closed_at": "2026-12-08T16:24:35Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T16:24:35Z"
+    }
+  },
+  {
+    "number": 101,
+    "title": "feat(model): settings-driven model clien...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #34\n\n## What\n- Shared model contr...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/101",
+    "created_at": "2026-12-08T14:26:22Z",
+    "updated_at": "2026-12-08T14:45:17Z",
+    "closed_at": "2026-12-08T14:45:14Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T14:45:14Z"
+    }
+  },
+  {
+    "number": 100,
+    "title": "test(e2e): packaged Arrival with the two...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #33\n\n## What\n- `e2e/arrival.spec....",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/100",
+    "created_at": "2026-12-08T13:59:24Z",
+    "updated_at": "2026-12-08T14:09:45Z",
+    "closed_at": "2026-12-08T14:09:42Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T14:09:42Z"
+    }
+  },
+  {
+    "number": 99,
+    "title": "test: key persists across restart and is...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #32\n\n## What\n- New packaged E2E `...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/99",
+    "created_at": "2026-12-08T13:33:14Z",
+    "updated_at": "2026-12-08T13:38:30Z",
+    "closed_at": "2026-12-08T13:38:28Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T13:38:27Z"
+    }
+  },
+  {
+    "number": 98,
+    "title": "chore(ci): stop electron-builder from at...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "## Why\nEvery push to `main` ran the Pack...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/98",
+    "created_at": "2026-12-08T13:09:50Z",
+    "updated_at": "2026-12-08T13:10:58Z",
+    "closed_at": "2026-12-08T13:10:56Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T13:10:56Z"
+    }
+  },
+  {
+    "number": 97,
+    "title": "feat: first-run Arrival asking only for ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #31\n\n## What\n- `FirstRunGate`: ch...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/97",
+    "created_at": "2026-12-08T13:09:12Z",
+    "updated_at": "2026-12-08T13:25:55Z",
+    "closed_at": "2026-12-08T13:25:53Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T13:25:52Z"
+    }
+  },
+  {
+    "number": 96,
+    "title": "test(harness): shadow run against real d...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #30\n\n## What\n- `harness/shadow/ru...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/96",
+    "created_at": "2026-12-08T12:31:13Z",
+    "updated_at": "2026-12-08T12:50:38Z",
+    "closed_at": "2026-12-08T12:50:36Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T12:50:36Z"
+    }
+  },
+  {
+    "number": 95,
+    "title": "test(harness): TS runner, diff report an...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #29\n\n## What\n- TS harness runner ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/95",
+    "created_at": "2026-12-08T11:45:23Z",
+    "updated_at": "2026-12-08T11:59:00Z",
+    "closed_at": "2026-12-08T11:58:58Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T11:58:58Z"
+    }
+  },
+  {
+    "number": 94,
+    "title": "test(harness): shared corpus, canonical ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #28\n\n## What\n- Canonical JSON v1 ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/94",
+    "created_at": "2026-12-08T11:08:14Z",
+    "updated_at": "2026-12-08T11:24:27Z",
+    "closed_at": "2026-12-08T11:24:24Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T11:24:24Z"
+    }
+  },
+  {
+    "number": 93,
+    "title": "feat: encrypt secrets with Electron safe...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #27\n\n## What\n- Drizzle `secrets` ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/93",
+    "created_at": "2026-12-08T10:36:50Z",
+    "updated_at": "2026-12-08T10:48:57Z",
+    "closed_at": "2026-12-08T10:48:55Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T10:48:55Z"
+    }
+  },
+  {
+    "number": 92,
+    "title": "feat: first store read through IPC into ...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #26\n\n## What\n- `inbox_items` stor...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/92",
+    "created_at": "2026-12-08T10:23:25Z",
+    "updated_at": "2026-12-08T10:25:43Z",
+    "closed_at": "2026-12-08T10:25:41Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T10:25:41Z"
+    }
+  },
+  {
+    "number": 91,
+    "title": "feat: SQLite + Drizzle data layer with i...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #25\n\n## What\n- better-sqlite3 + d...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/91",
+    "created_at": "2026-12-08T10:12:08Z",
+    "updated_at": "2026-12-08T10:15:07Z",
+    "closed_at": "2026-12-08T10:15:05Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T10:15:05Z"
+    }
+  },
+  {
+    "number": 90,
+    "title": "test: IPC round-trip E2E in the packaged...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #24\n\n## What\n- The packaged-app s...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/90",
+    "created_at": "2026-12-08T10:01:44Z",
+    "updated_at": "2026-12-08T10:04:16Z",
+    "closed_at": "2026-12-08T10:04:13Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T10:04:13Z"
+    }
+  },
+  {
+    "number": 89,
+    "title": "feat: typed IPC error envelopes surfaced...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #23\n\n## What\n- Typed error envelo...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/89",
+    "created_at": "2026-12-08T09:55:58Z",
+    "updated_at": "2026-12-08T09:59:10Z",
+    "closed_at": "2026-12-08T09:59:08Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:59:08Z"
+    }
+  },
+  {
+    "number": 88,
+    "title": "feat: named preload API with zod-validat...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #22\n\n## What\n- Shared IPC contrac...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/88",
+    "created_at": "2026-12-08T09:45:25Z",
+    "updated_at": "2026-12-08T09:51:08Z",
+    "closed_at": "2026-12-08T09:51:06Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:51:06Z"
+    }
+  },
+  {
+    "number": 87,
+    "title": "test: packaged-app smoke E2E with Playwr...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #21\n\n## What\n- Playwright `_elect...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/87",
+    "created_at": "2026-12-08T09:31:21Z",
+    "updated_at": "2026-12-08T09:38:53Z",
+    "closed_at": "2026-12-08T09:38:51Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:38:51Z"
+    }
+  },
+  {
+    "number": 86,
+    "title": "feat: adopt Tailwind CSS in the renderer...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #84\n\n## What\n- tailwindcss v4 + @...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/86",
+    "created_at": "2026-12-08T09:23:06Z",
+    "updated_at": "2026-12-08T09:24:57Z",
+    "closed_at": "2026-12-08T09:24:55Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:24:54Z"
+    }
+  },
+  {
+    "number": 85,
+    "title": "feat: package the desk shell for Windows...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #20\n\n## What\n- electron-builder 2...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/85",
+    "created_at": "2026-12-08T09:13:06Z",
+    "updated_at": "2026-12-08T09:21:01Z",
+    "closed_at": "2026-12-08T09:20:58Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:20:58Z"
+    }
+  },
+  {
+    "number": 84,
+    "title": "Adopt Tailwind CSS in the renderer",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#2\n\n## What to build\n\nMigrate...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/84",
+    "created_at": "2026-12-08T09:02:13Z",
+    "updated_at": "2026-12-08T09:24:56Z",
+    "closed_at": "2026-12-08T09:24:56Z",
+    "pull_request": null
+  },
+  {
+    "number": 83,
+    "title": "ci: add GitHub Actions gate for tsc, Bio...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #19\n\n## What\n- Adds `.github/work...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/83",
+    "created_at": "2026-12-08T08:59:06Z",
+    "updated_at": "2026-12-08T22:47:30Z",
+    "closed_at": "2026-12-08T09:01:14Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T09:01:14Z"
+    }
+  },
+  {
+    "number": 82,
+    "title": "chore: scaffold Electron + React 19 with...",
+    "state": "closed",
+    "state_reason": null,
+    "labels": [],
+    "body": "Closes #18\n\n## What\n- pnpm project with ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/pull/82",
+    "created_at": "2026-12-08T08:39:57Z",
+    "updated_at": "2026-12-08T22:47:29Z",
+    "closed_at": "2026-12-08T08:51:01Z",
+    "pull_request": {
+      "merged_at": "2026-12-08T08:51:01Z"
+    }
+  },
+  {
+    "number": 81,
+    "title": "Freeze old repo + docs",
+    "state": "open",
+    "state_reason": null,
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#17\n\n## What to build\n\nThe ol...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/81",
+    "created_at": "2026-12-08T08:15:59Z",
+    "updated_at": "2026-12-08T08:26:36Z",
+    "closed_at": null,
+    "pull_request": null
+  },
+  {
+    "number": 80,
+    "title": "Remove sidecar, flags, facade branches",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#17\n\n## What to build\n\nNo run...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/80",
+    "created_at": "2026-12-08T08:15:58Z",
+    "updated_at": "2026-12-10T20:56:15Z",
+    "closed_at": "2026-12-10T20:56:15Z",
+    "pull_request": null
+  },
+  {
+    "number": 79,
+    "title": "Archive the oracle",
+    "state": "open",
+    "state_reason": null,
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#17\n\n## What to build\n\nThe Py...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/79",
+    "created_at": "2026-12-08T08:15:56Z",
+    "updated_at": "2026-12-08T20:28:46Z",
+    "closed_at": null,
+    "pull_request": null
+  },
+  {
+    "number": 78,
+    "title": "List every v0.1.2 surface dropped in the...",
+    "state": "open",
+    "state_reason": null,
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#16\n\n## What to build\n\nNothin...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/78",
+    "created_at": "2026-12-08T08:15:28Z",
+    "updated_at": "2026-12-08T20:28:45Z",
+    "closed_at": null,
+    "pull_request": null
+  },
+  {
+    "number": 77,
+    "title": "Activity/ledger + settings",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#16\n\n## What to build\n\nActivi...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/77",
+    "created_at": "2026-12-08T08:15:22Z",
+    "updated_at": "2026-12-10T02:21:27Z",
+    "closed_at": "2026-12-10T02:21:27Z",
+    "pull_request": null
+  },
+  {
+    "number": 76,
+    "title": "Full workbook reading",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#16\n\n## What to build\n\nWorkbo...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/76",
+    "created_at": "2026-12-08T08:15:16Z",
+    "updated_at": "2026-12-10T01:20:39Z",
+    "closed_at": "2026-12-10T01:20:39Z",
+    "pull_request": null
+  },
+  {
+    "number": 75,
+    "title": "Digest/commitments surface",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#16\n\n## What to build\n\nThe di...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/75",
+    "created_at": "2026-12-08T08:15:09Z",
+    "updated_at": "2026-12-10T02:40:58Z",
+    "closed_at": "2026-12-10T02:40:58Z",
+    "pull_request": null
+  },
+  {
+    "number": 74,
+    "title": "Inbox/mail feeder surface",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#16\n\n## What to build\n\nMail a...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/74",
+    "created_at": "2026-12-08T08:15:02Z",
+    "updated_at": "2026-12-10T02:06:49Z",
+    "closed_at": "2026-12-10T02:06:49Z",
+    "pull_request": null
+  },
+  {
+    "number": 73,
+    "title": "Authoring flow E2E",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#15\n\n## What to build\n\nA user...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/73",
+    "created_at": "2026-12-08T08:14:59Z",
+    "updated_at": "2026-12-10T03:07:17Z",
+    "closed_at": "2026-12-10T03:07:17Z",
+    "pull_request": null
+  },
+  {
+    "number": 72,
+    "title": "Studio stores + corpus",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#15\n\n## What to build\n\nStudio...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/72",
+    "created_at": "2026-12-08T08:14:54Z",
+    "updated_at": "2026-12-10T00:00:32Z",
+    "closed_at": "2026-12-10T00:00:32Z",
+    "pull_request": null
+  },
+  {
+    "number": 71,
+    "title": "Yank/quarantine/kill-switch preserved",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#14\n\n## What to build\n\nThe sa...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/71",
+    "created_at": "2026-12-08T08:14:51Z",
+    "updated_at": "2026-12-10T03:49:45Z",
+    "closed_at": "2026-12-10T03:49:45Z",
+    "pull_request": null
+  },
+  {
+    "number": 70,
+    "title": "Marketplace browse/install/enable E2E",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#14\n\n## What to build\n\nA user...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/70",
+    "created_at": "2026-12-08T08:14:47Z",
+    "updated_at": "2026-12-10T03:16:30Z",
+    "closed_at": "2026-12-10T03:16:30Z",
+    "pull_request": null
+  },
+  {
+    "number": 69,
+    "title": "Plugin runner + registry with trust corp...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#14\n\n## What to build\n\nPlugin...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/69",
+    "created_at": "2026-12-08T08:14:44Z",
+    "updated_at": "2026-12-10T01:16:11Z",
+    "closed_at": "2026-12-10T01:16:11Z",
+    "pull_request": null
+  },
+  {
+    "number": 68,
+    "title": "Verify latest + updater sees next alpha",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nThe ch...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/68",
+    "created_at": "2026-12-08T08:14:41Z",
+    "updated_at": "2026-12-09T19:06:46Z",
+    "closed_at": "2026-12-09T19:06:46Z",
+    "pull_request": null
+  },
+  {
+    "number": 67,
+    "title": "Release 0.2.0-alpha.1 prerelease",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nThe al...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/67",
+    "created_at": "2026-12-08T08:14:37Z",
+    "updated_at": "2026-12-09T20:50:20Z",
+    "closed_at": "2026-12-09T20:50:20Z",
+    "pull_request": null
+  },
+  {
+    "number": 66,
+    "title": "Path recorded on Linux",
+    "state": "closed",
+    "state_reason": "not_planned",
+    "labels": [
+      {
+        "name": "duplicate"
+      },
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nAll ei...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/66",
+    "created_at": "2026-12-08T08:14:34Z",
+    "updated_at": "2026-12-08T20:28:40Z",
+    "closed_at": "2026-12-08T20:27:28Z",
+    "pull_request": null
+  },
+  {
+    "number": 65,
+    "title": "Path recorded on macOS",
+    "state": "closed",
+    "state_reason": "not_planned",
+    "labels": [
+      {
+        "name": "duplicate"
+      },
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nAll ei...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/65",
+    "created_at": "2026-12-08T08:14:31Z",
+    "updated_at": "2026-12-08T20:28:38Z",
+    "closed_at": "2026-12-08T20:27:26Z",
+    "pull_request": null
+  },
+  {
+    "number": 64,
+    "title": "Record the 8-statement path on Windows, ...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nAll ei...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/64",
+    "created_at": "2026-12-08T08:14:28Z",
+    "updated_at": "2026-12-09T19:56:55Z",
+    "closed_at": "2026-12-09T19:56:54Z",
+    "pull_request": null
+  },
+  {
+    "number": 63,
+    "title": "Write the North Star path doc, dogfood c...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#13\n\n## What to build\n\nThe pr...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/63",
+    "created_at": "2026-12-08T08:14:24Z",
+    "updated_at": "2026-12-09T18:05:42Z",
+    "closed_at": "2026-12-09T18:05:42Z",
+    "pull_request": null
+  },
+  {
+    "number": 62,
+    "title": "E2E: an update shows its diff and rollba...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#12\n\n## What to build\n\nStatem...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/62",
+    "created_at": "2026-12-08T08:14:21Z",
+    "updated_at": "2026-12-09T05:44:47Z",
+    "closed_at": "2026-12-09T05:44:47Z",
+    "pull_request": null
+  },
+  {
+    "number": 61,
+    "title": "Rollback restores the previous version",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#12\n\n## What to build\n\nA bad ...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/61",
+    "created_at": "2026-12-08T08:14:17Z",
+    "updated_at": "2026-12-09T22:46:18Z",
+    "closed_at": "2026-12-09T19:06:44Z",
+    "pull_request": null
+  },
+  {
+    "number": 60,
+    "title": "Update UI: version, changes, rollback of...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#12\n\n## What to build\n\nThe us...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/60",
+    "created_at": "2026-12-08T08:14:14Z",
+    "updated_at": "2026-12-08T17:55:14Z",
+    "closed_at": "2026-12-08T17:55:14Z",
+    "pull_request": null
+  },
+  {
+    "number": 59,
+    "title": "Updater against a test feed",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#12\n\n## What to build\n\nThe ap...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/59",
+    "created_at": "2026-12-08T08:14:04Z",
+    "updated_at": "2026-12-08T16:24:36Z",
+    "closed_at": "2026-12-08T16:24:36Z",
+    "pull_request": null
+  },
+  {
+    "number": 58,
+    "title": "E2E: the outbound ledger shows what was ...",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#11\n\n## What to build\n\nStatem...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/58",
+    "created_at": "2026-12-08T08:14:01Z",
+    "updated_at": "2026-12-09T18:05:39Z",
+    "closed_at": "2026-12-09T18:05:39Z",
+    "pull_request": null
+  },
+  {
+    "number": 57,
+    "title": "No-call-without-ledger test",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#11\n\n## What to build\n\nThe le...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/57",
+    "created_at": "2026-12-08T08:13:57Z",
+    "updated_at": "2026-12-09T18:05:36Z",
+    "closed_at": "2026-12-09T18:05:36Z",
+    "pull_request": null
+  },
+  {
+    "number": 56,
+    "title": "Unconfigured endpoint blocks",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Parent\n\n#11\n\n## What to build\n\nNo cal...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/56",
+    "created_at": "2026-12-08T08:13:54Z",
+    "updated_at": "2026-12-09T18:05:33Z",
+    "closed_at": "2026-12-09T18:05:33Z",
+    "pull_request": null
+  },
+  {
+    "number": 55,
+    "title": "Outbound ledger + UI",
+    "state": "closed",
+    "state_reason": "completed",
+    "labels": [
+      {
+        "name": "ready-for-agent"
+      }
+    ],
+    "body": "## Outcome\nThe opening brief is authored...",
+    "html_url": "https://github.com/kanitmann01/nexuus-bot/issues/55",
+    "created_at": "2026-12-08T08:13:50Z",
+    "updated_at": "2026-12-09T16:33:32Z",
+    "closed_at": "2026-12-09T16:33:32Z",
+    "pull_request": null
+  }
+]

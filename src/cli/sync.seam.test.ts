@@ -182,6 +182,69 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
     }
   })
 
+  it('keeps the cache and the watermark when page three fails, and a full sync recovers', () => {
+    const s = seam()
+    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    const env = {
+      ...s.env,
+      ATLAS_GH_FIRST_PAGE: fixturePath('multi-page-1.json'),
+      ATLAS_GH_SECOND_PAGE: fixturePath('multi-page-2.json'),
+      ATLAS_GH_THIRD_PAGE: fixturePath('multi-page-3.json'),
+      ATLAS_GH_FAIL_PAGE: '3',
+    }
+
+    const failed = runAsProcess(s, ['sync', '--json'], env)
+    expect(failed.code).toBe(1)
+    const payload = JSON.parse(failed.stderr) as {
+      error: { code: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_SYNC_FAILED')
+    expect(payload.error.why).toContain('HTTP 500')
+    expect(payload.error.preserved).toContain('watermark')
+
+    // Counted by hand: page one and page two hold 100 records each.
+    let store = openStore(s)
+    try {
+      expect(store.ticketCounts(REPO).total).toBe(200)
+      expect(store.syncState(REPO)).toBeNull()
+    } finally {
+      store.close()
+    }
+    expect(stubCalls(s).map((call) => call.argv[call.argv.length - 1])).toEqual([
+      `repos/${REPO}/issues?state=all&per_page=100`,
+      `repos/${REPO}/issues?state=all&per_page=100&page=2`,
+      `repos/${REPO}/issues?state=all&per_page=100&page=3`,
+    ])
+
+    const recovered = runAsProcess(s, ['sync', '--json', '--full'], {
+      ...env,
+      ATLAS_GH_FAIL_PAGE: '',
+    })
+    expect(recovered.code, recovered.stderr).toBe(0)
+    // Counted by hand from the three recorded pages: 254 records, 8 open,
+    // 116 closed, 130 merged, the latest updated_at 2026-12-10T23:24:42Z.
+    expect(parseJson<SyncSummary>(recovered)).toMatchObject({
+      full: true,
+      requests: 3,
+      fetched: 254,
+      tickets: { total: 254, open: 8, closed: 116, merged: 130 },
+      removed: 0,
+      watermark: '2026-12-10T23:24:42Z',
+    })
+    store = openStore(s)
+    try {
+      expect(store.ticketCounts(REPO)).toEqual({ total: 254, open: 8, closed: 116, merged: 130 })
+      expect(store.syncState(REPO)?.watermark).toBe('2026-12-10T23:24:42Z')
+    } finally {
+      store.close()
+    }
+    const calls = stubCalls(s)
+    expect(calls).toHaveLength(6)
+    expect(calls[3]?.argv[calls[3].argv.length - 1]).toBe(
+      `repos/${REPO}/issues?state=all&per_page=100`,
+    )
+  })
+
   it('prints the full error anatomy when a page fails, keeping the cache', () => {
     const s = seam()
     expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
