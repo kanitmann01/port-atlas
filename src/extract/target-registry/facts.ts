@@ -127,11 +127,7 @@ function exportPath(exportDir: string, full: string): string {
   return relative(exportDir, full).split(sep).join('/') || '.'
 }
 
-function listSourceFiles(
-  dir: string,
-  exportDir: string,
-  issues: TargetRegistryIssue[],
-): string[] {
+function listSourceFiles(dir: string, exportDir: string, issues: TargetRegistryIssue[]): string[] {
   const files: string[] = []
   let entries: Dirent[]
   try {
@@ -618,7 +614,11 @@ export function collect(exportDir: string, issues: TargetRegistryIssue[]): { fac
       },
       ConditionalExpression(path) {
         const parent = path.parentPath?.node
-        if (isNode(parent) && parent.type === 'ConditionalExpression' && field(parent, 'alternate') === path.node) {
+        if (
+          isNode(parent) &&
+          parent.type === 'ConditionalExpression' &&
+          field(parent, 'alternate') === path.node
+        ) {
           return
         }
         let current: unknown = path.node

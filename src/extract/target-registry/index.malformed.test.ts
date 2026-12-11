@@ -151,9 +151,7 @@ describe('target registry adapter on malformed input', () => {
     try {
       const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
 
-      expect(output.nodes.map((node) => node.id)).toEqual([
-        'nexuus-bot:IpcChannel/app:get-version',
-      ])
+      expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/app:get-version'])
       expect(output.issues).toHaveLength(1)
       expect(output.issues[0]).toMatchObject({ path: 'src/shared/unreadable.ts' })
       expect(output.issues[0]?.message).toMatch(/^could not read: /)
@@ -167,15 +165,37 @@ describe('target registry adapter on malformed input', () => {
     try {
       const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
 
-      expect(output.nodes.map((node) => node.id)).toEqual([
-        'nexuus-bot:IpcChannel/app:get-version',
-      ])
+      expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/app:get-version'])
       expect(output.issues).toHaveLength(1)
       expect(output.issues[0]).toMatchObject({ path: 'src/shared/locked' })
       expect(output.issues[0]?.message).toMatch(/^could not read directory: /)
     } finally {
       failing.path = null
     }
+  })
+
+  it('records an issue and drops a node whose id is not valid', async () => {
+    const output = await run({ exportDir: fixture('malformed-id'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/good:channel'])
+    expect(output.issues).toHaveLength(1)
+    expect(output.issues[0]).toMatchObject({ path: 'src/shared/ipc-channels.ts', line: 3 })
+    expect(output.issues[0]?.message).toMatch(/^invalid node nexuus-bot:IpcChannel\/has space: /)
+  })
+
+  it('records an issue when two facts share an id but disagree', async () => {
+    const output = await run({ exportDir: fixture('conflicting-channel'), commit: COMMIT })
+
+    expect(output.nodes.map((node) => [node.id, node.props])).toEqual([
+      ['nexuus-bot:IpcChannel/same:channel', { key: 'first', channel: 'same:channel' }],
+    ])
+    expect(output.issues).toEqual([
+      {
+        path: 'src/shared/ipc-channels.ts',
+        line: 3,
+        message: 'conflicting node nexuus-bot:IpcChannel/same:channel',
+      },
+    ])
   })
 
   describe('file access', () => {

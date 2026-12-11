@@ -1,8 +1,24 @@
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { edgeSchema, nodeSchema } from '../../shared/contracts.ts'
 import { run } from './index.ts'
 
 const COMMIT = '4f1c2ab9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3'
+
+const GOLDEN_FIXTURES = [
+  'ipc-channels',
+  'preload',
+  'call-sites',
+  'settings',
+  'rail-views',
+  'db-tables',
+  'handlers',
+  'path-predicates',
+  'screen-channels',
+  'view-scope',
+  'handler-on',
+  'optional-call',
+] as const
 
 const fixture = (name: string): string =>
   fileURLToPath(new URL(`../../../test/fixtures/target-registry/${name}`, import.meta.url))
@@ -208,6 +224,7 @@ describe('target registry adapter', () => {
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/App.tsx:6'],
       },
       {
         id: 'nexuus-bot:Action/call/desk.listInbox@src/renderer/src/App.tsx:9|invokes|nexuus-bot:IpcChannel/inbox:list',
@@ -216,6 +233,7 @@ describe('target registry adapter', () => {
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/App.tsx:9'],
       },
     ])
     expect(output.issues).toEqual([])
@@ -437,6 +455,7 @@ describe('target registry adapter', () => {
         relation: 'handles',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/main/ipc.ts:5'],
       },
       {
         id: 'nexuus-bot:IpcChannel/settings:set|handles|nexuus-bot:Action/handler/settings:set',
@@ -445,6 +464,7 @@ describe('target registry adapter', () => {
         relation: 'handles',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/main/ipc.ts:6'],
       },
       {
         id: 'nexuus-bot:IpcChannel/update:check|handles|nexuus-bot:Action/handler/update:check',
@@ -453,6 +473,7 @@ describe('target registry adapter', () => {
         relation: 'handles',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/main/ipc.ts:13'],
       },
       {
         id: 'nexuus-bot:IpcChannel/update:state|handles|nexuus-bot:Action/handler/update:state',
@@ -461,6 +482,7 @@ describe('target registry adapter', () => {
         relation: 'handles',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/main/ipc.ts:13'],
       },
     ])
     expect(output.issues).toEqual([])
@@ -555,6 +577,7 @@ describe('target registry adapter', () => {
         relation: 'triggers',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/App.tsx:19'],
       },
       {
         id: 'nexuus-bot:Action/view/inbox|triggers|nexuus-bot:Screen/inbox',
@@ -563,6 +586,7 @@ describe('target registry adapter', () => {
         relation: 'triggers',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/App.tsx:19'],
       },
       {
         id: 'nexuus-bot:Action/view/settings|triggers|nexuus-bot:Screen/settings',
@@ -571,6 +595,7 @@ describe('target registry adapter', () => {
         relation: 'triggers',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/App.tsx:19'],
       },
     ])
     expect(output.issues).toEqual([])
@@ -598,6 +623,7 @@ describe('target registry adapter', () => {
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/desk-view.tsx:6'],
       },
       {
         id: 'nexuus-bot:Screen/inbox|invokes|nexuus-bot:IpcChannel/inbox:list',
@@ -606,6 +632,7 @@ describe('target registry adapter', () => {
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/inbox-view.tsx:5'],
       },
       {
         id: 'nexuus-bot:Screen/settings|invokes|nexuus-bot:IpcChannel/settings:list',
@@ -614,6 +641,7 @@ describe('target registry adapter', () => {
         relation: 'invokes',
         props: {},
         provenance: 'parsed',
+        evidence: ['src/renderer/src/settings-view.tsx:5'],
       },
     ])
     expect(output.issues).toEqual([])
@@ -622,6 +650,25 @@ describe('target registry adapter', () => {
       expect(nodeIds.has(edge.source)).toBe(true)
       expect(nodeIds.has(edge.target)).toBe(true)
     }
+  })
+
+  it.each(GOLDEN_FIXTURES)('emits schema-valid nodes and edges from %s', async (name) => {
+    const output = await run({ exportDir: fixture(name), commit: COMMIT })
+
+    for (const node of output.nodes) expect(() => nodeSchema.parse(node)).not.toThrow()
+    for (const edge of output.edges) expect(() => edgeSchema.parse(edge)).not.toThrow()
+  })
+
+  it('records an issue for a rendered element with no component file', async () => {
+    const output = await run({ exportDir: fixture('missing-component'), commit: COMMIT })
+
+    expect(output.issues).toEqual([
+      {
+        path: 'src/renderer/src/App.tsx',
+        line: 16,
+        message: 'no component file for GhostView',
+      },
+    ])
   })
 
   it('ignores ternaries that are not the view-selection chain', async () => {

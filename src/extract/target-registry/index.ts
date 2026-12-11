@@ -1,4 +1,4 @@
-import type { Edge, Node } from '../../shared/contracts.ts'
+import { type Edge, edgeSchema, type Node, nodeSchema } from '../../shared/contracts.ts'
 import type { Relation } from '../../shared/vocab.ts'
 import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts.ts'
 import type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
@@ -20,10 +20,86 @@ interface Graph {
 
 const nodeId = (nodeKind: string, key: string): string => `${repo}:${nodeKind}/${key}`
 
-function addEdge(graph: Graph, source: string, relation: Relation, target: string): void {
+/** JSON with object keys sorted, so two facts compare by content, not key order. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    )
+    return `{${entries.map(([key, child]) => `${JSON.stringify(key)}:${stableStringify(child)}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+/** Keep a valid, non-conflicting node; an invalid or disagreeing fact is an issue. */
+function emitNode(graph: Graph, node: Node, issues: TargetRegistryIssue[]): void {
+  const parsed = nodeSchema.safeParse(node)
+  if (!parsed.success) {
+    issues.push({
+      path: node.file ?? '.',
+      ...(node.line === undefined ? {} : { line: node.line }),
+      message: `invalid node ${node.id}: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
+    })
+    return
+  }
+  const existing = graph.nodes.get(node.id)
+  if (existing === undefined) {
+    graph.nodes.set(node.id, node)
+    return
+  }
+  if (stableStringify(existing) !== stableStringify(node)) {
+    issues.push({
+      path: node.file ?? '.',
+      ...(node.line === undefined ? {} : { line: node.line }),
+      message: `conflicting node ${node.id}`,
+    })
+  }
+}
+
+/** Keep a valid edge, merging the evidence of repeated facts with the same id. */
+function emitEdge(graph: Graph, edge: Edge, issues: TargetRegistryIssue[]): void {
+  const parsed = edgeSchema.safeParse(edge)
+  if (!parsed.success) {
+    issues.push({
+      path: '.',
+      message: `invalid edge ${edge.id}: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
+    })
+    return
+  }
+  for (const endpoint of [edge.source, edge.target]) {
+    if (graph.nodes.has(endpoint)) continue
+    issues.push({ path: '.', message: `edge ${edge.id} has a missing endpoint ${endpoint}` })
+    return
+  }
+  const existing = graph.edges.get(edge.id)
+  if (existing === undefined) {
+    graph.edges.set(edge.id, edge)
+    return
+  }
+  const evidence = [...new Set([...(existing.evidence ?? []), ...(edge.evidence ?? [])])].sort()
+  graph.edges.set(edge.id, { ...existing, evidence })
+}
+
+/** A fact's citation: its export-relative path and line. */
+function citation(file: string, line?: number): string {
+  return line === undefined ? file : `${file}:${line}`
+}
+
+function addEdge(
+  graph: Graph,
+  issues: TargetRegistryIssue[],
+  source: string,
+  relation: Relation,
+  target: string,
+  evidence: string,
+): void {
   const id = `${source}|${relation}|${target}`
-  if (graph.edges.has(id)) return
-  graph.edges.set(id, { id, source, target, relation, props: {}, provenance: 'parsed' })
+  emitEdge(
+    graph,
+    { id, source, target, relation, props: {}, provenance: 'parsed', evidence: [evidence] },
+    issues,
+  )
 }
 
 function countSummary(
@@ -102,33 +178,36 @@ function emitChannels(
 
   for (const channel of channelByKey.values()) {
     const id = nodeId('IpcChannel', channel.channel)
-    if (graph.nodes.has(id)) continue
     const preload = preloadByChannelKey.get(channel.key)
-    graph.nodes.set(id, {
-      id,
-      repo,
-      kind: 'IpcChannel',
-      label: channel.channel,
-      file: channel.file,
-      ...(channel.line === undefined ? {} : { line: channel.line }),
-      props: {
-        key: channel.key,
-        channel: channel.channel,
-        ...(preload === undefined
-          ? {}
-          : {
-              preload: {
-                ...(apiName === null ? {} : { api: apiName }),
-                method: preload.method,
-                direction: preload.direction,
-                file: preload.file,
-                ...(preload.line === undefined ? {} : { line: preload.line }),
-              },
-            }),
+    emitNode(
+      graph,
+      {
+        id,
+        repo,
+        kind: 'IpcChannel',
+        label: channel.channel,
+        file: channel.file,
+        ...(channel.line === undefined ? {} : { line: channel.line }),
+        props: {
+          key: channel.key,
+          channel: channel.channel,
+          ...(preload === undefined
+            ? {}
+            : {
+                preload: {
+                  ...(apiName === null ? {} : { api: apiName }),
+                  method: preload.method,
+                  direction: preload.direction,
+                  file: preload.file,
+                  ...(preload.line === undefined ? {} : { line: preload.line }),
+                },
+              }),
+        },
+        provenance: 'parsed',
+        extractor: EXTRACTOR,
       },
-      provenance: 'parsed',
-      extractor: EXTRACTOR,
-    })
+      issues,
+    )
   }
   return channelByMethod
 }
@@ -146,60 +225,67 @@ function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[])
   }
   for (const setting of facts.settings) {
     const id = nodeId('Setting', setting.key)
-    if (graph.nodes.has(id)) continue
-    graph.nodes.set(id, {
-      id,
-      repo,
-      kind: 'Setting',
-      label: setting.key,
-      file: setting.file,
-      ...(setting.line === undefined ? {} : { line: setting.line }),
-      props: {
-        kind: setting.kind,
-        defaultValue: setting.defaultValue,
-        ...(setting.options === undefined ? {} : { options: setting.options }),
-        ...(setting.secretName === undefined ? {} : { secretName: setting.secretName }),
-        inEffect: inEffectKeys.has(setting.key),
+    emitNode(
+      graph,
+      {
+        id,
+        repo,
+        kind: 'Setting',
+        label: setting.key,
+        file: setting.file,
+        ...(setting.line === undefined ? {} : { line: setting.line }),
+        props: {
+          kind: setting.kind,
+          defaultValue: setting.defaultValue,
+          ...(setting.options === undefined ? {} : { options: setting.options }),
+          ...(setting.secretName === undefined ? {} : { secretName: setting.secretName }),
+          inEffect: inEffectKeys.has(setting.key),
+        },
+        provenance: 'parsed',
+        extractor: EXTRACTOR,
       },
-      provenance: 'parsed',
-      extractor: EXTRACTOR,
-    })
+      issues,
+    )
   }
 }
 
-function emitScreens(graph: Graph, facts: Facts): void {
+function emitScreens(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
   for (const screen of facts.screens) {
-    const id = nodeId('Screen', screen.key)
-    if (graph.nodes.has(id)) continue
-    graph.nodes.set(id, {
-      id,
-      repo,
-      kind: 'Screen',
-      label: screen.label,
-      file: screen.file,
-      ...(screen.line === undefined ? {} : { line: screen.line }),
-      props: { ...(screen.hint === undefined ? {} : { hint: screen.hint }), order: screen.order },
-      provenance: 'parsed',
-      extractor: EXTRACTOR,
-    })
+    emitNode(
+      graph,
+      {
+        id: nodeId('Screen', screen.key),
+        repo,
+        kind: 'Screen',
+        label: screen.label,
+        file: screen.file,
+        ...(screen.line === undefined ? {} : { line: screen.line }),
+        props: { ...(screen.hint === undefined ? {} : { hint: screen.hint }), order: screen.order },
+        provenance: 'parsed',
+        extractor: EXTRACTOR,
+      },
+      issues,
+    )
   }
 }
 
-function emitTables(graph: Graph, facts: Facts): void {
+function emitTables(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
   for (const table of facts.tables) {
-    const id = nodeId('DbTable', table.name)
-    if (graph.nodes.has(id)) continue
-    graph.nodes.set(id, {
-      id,
-      repo,
-      kind: 'DbTable',
-      label: table.name,
-      file: table.file,
-      ...(table.line === undefined ? {} : { line: table.line }),
-      props: { columns: table.columns },
-      provenance: 'parsed',
-      extractor: EXTRACTOR,
-    })
+    emitNode(
+      graph,
+      {
+        id: nodeId('DbTable', table.name),
+        repo,
+        kind: 'DbTable',
+        label: table.name,
+        file: table.file,
+        ...(table.line === undefined ? {} : { line: table.line }),
+        props: { columns: table.columns },
+        provenance: 'parsed',
+        extractor: EXTRACTOR,
+      },
+      issues,
+    )
   }
 }
 
@@ -220,8 +306,9 @@ function emitHandlers(
       continue
     }
     const id = nodeId('Action', `handler/${channel.channel}`)
-    if (!graph.nodes.has(id)) {
-      graph.nodes.set(id, {
+    emitNode(
+      graph,
+      {
         id,
         repo,
         kind: 'Action',
@@ -231,9 +318,17 @@ function emitHandlers(
         props: { channel: channel.channel, method: handler.method, role: 'handler' },
         provenance: 'parsed',
         extractor: EXTRACTOR,
-      })
-    }
-    addEdge(graph, nodeId('IpcChannel', channel.channel), 'handles', id)
+      },
+      issues,
+    )
+    addEdge(
+      graph,
+      issues,
+      nodeId('IpcChannel', channel.channel),
+      'handles',
+      id,
+      citation(handler.file, handler.line),
+    )
   }
 }
 
@@ -282,23 +377,34 @@ function emitViewPaths(
 
   for (const entry of facts.paths) {
     if (facts.viewsFile !== undefined && entry.file !== facts.viewsFile) continue
-    const view = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
-    if (view === null || !screenKeys.has(view)) continue
-    const id = nodeId('Action', `view/${view}`)
-    if (!graph.nodes.has(id)) {
-      graph.nodes.set(id, {
+    const derived = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
+    const view = derived !== null && screenKeys.has(derived) ? derived : null
+    if (view !== null) {
+      const id = nodeId('Action', `view/${view}`)
+      emitNode(
+        graph,
+        {
+          id,
+          repo,
+          kind: 'Action',
+          label: entry.predicate,
+          file: entry.file,
+          ...(entry.line === undefined ? {} : { line: entry.line }),
+          props: { predicate: entry.predicate, role: 'view-predicate' },
+          provenance: 'parsed',
+          extractor: EXTRACTOR,
+        },
+        issues,
+      )
+      addEdge(
+        graph,
+        issues,
         id,
-        repo,
-        kind: 'Action',
-        label: entry.predicate,
-        file: entry.file,
-        ...(entry.line === undefined ? {} : { line: entry.line }),
-        props: { predicate: entry.predicate, role: 'view-predicate' },
-        provenance: 'parsed',
-        extractor: EXTRACTOR,
-      })
+        'triggers',
+        nodeId('Screen', view),
+        citation(entry.file, entry.line),
+      )
     }
-    addEdge(graph, id, 'triggers', nodeId('Screen', view))
     for (const element of entry.elements) {
       const file = componentFile.get(element)
       if (file === undefined) {
@@ -311,11 +417,19 @@ function emitViewPaths(
         }
         continue
       }
+      if (view === null) continue
       for (const call of facts.callSites) {
         if (call.file !== file) continue
         const channel = channelByMethod.get(call.method)
         if (channel === undefined) continue
-        addEdge(graph, nodeId('Screen', view), 'invokes', nodeId('IpcChannel', channel))
+        addEdge(
+          graph,
+          issues,
+          nodeId('Screen', view),
+          'invokes',
+          nodeId('IpcChannel', channel),
+          citation(call.file, call.line),
+        )
       }
     }
   }
@@ -340,8 +454,9 @@ function emitCallSites(
       continue
     }
     const id = nodeId('Action', `call/${call.api}.${call.method}@${call.file}:${call.line}`)
-    if (!graph.nodes.has(id)) {
-      graph.nodes.set(id, {
+    emitNode(
+      graph,
+      {
         id,
         repo,
         kind: 'Action',
@@ -351,9 +466,17 @@ function emitCallSites(
         props: { api: call.api, method: call.method, role: 'call-site' },
         provenance: 'parsed',
         extractor: EXTRACTOR,
-      })
-    }
-    addEdge(graph, id, 'invokes', nodeId('IpcChannel', channel))
+      },
+      issues,
+    )
+    addEdge(
+      graph,
+      issues,
+      id,
+      'invokes',
+      nodeId('IpcChannel', channel),
+      citation(call.file, call.line),
+    )
   }
 }
 
@@ -370,8 +493,8 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
   const apiName = resolveApiName(facts, issues)
   const channelByMethod = emitChannels(graph, facts, channelByKey, apiName, issues)
   emitSettings(graph, facts, issues)
-  emitScreens(graph, facts)
-  emitTables(graph, facts)
+  emitScreens(graph, facts, issues)
+  emitTables(graph, facts, issues)
   emitHandlers(graph, facts, channelByKey, issues)
   emitViewPaths(graph, facts, channelByMethod, issues)
   emitCallSites(graph, facts, apiName, channelByMethod, issues)
