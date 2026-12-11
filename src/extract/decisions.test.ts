@@ -956,6 +956,18 @@ describe('extractDecisions', () => {
     expect(result.summary.provenanceEdges).toBe(4)
   })
 
+  it('does not treat "exported from" as a port provenance comment', () => {
+    const result = extractDecisions({
+      exportDir: goldenExport(),
+      sourceExportDir: goldenSource(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter((edge) => edge.source === 'nexuus-bot:File/src/main/plugins/exported.ts'),
+    ).toEqual([])
+  })
+
   it('expands a merge commit against its first parent only', () => {
     const repoDir = tempDir()
     git(repoDir, 'init', '-q', '-b', 'main')

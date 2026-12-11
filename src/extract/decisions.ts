@@ -518,7 +518,7 @@ function listTree(root: string): ExportTree {
   return { files: files.sort(), dirs: dirs.sort() }
 }
 
-const PORTED_FROM = /ported from/i
+const PORTED_FROM = /\bported from/i
 // One line only: an odd backtick count must not pair across lines.
 const BACKTICKED = /`([^`\n]+)`/g
 
