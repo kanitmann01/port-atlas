@@ -5,6 +5,23 @@ import {
   ontologyAnswerSchema,
   ontologyProposalSchema,
 } from './ontology.ts'
+import type { PlannedSlice } from './planning.ts'
+
+/** A planned slice with an empty report: these tests never read the planning report. */
+function testSlice(fields: Omit<PlannedSlice, 'report' | 'aliases'>): PlannedSlice {
+  return {
+    ...fields,
+    report: {
+      filesIncluded: 0,
+      filesCut: 0,
+      charsIncluded: 0,
+      charsCut: 0,
+      missingPaths: [],
+      pastEndCitations: [],
+    },
+    aliases: [],
+  }
+}
 
 describe('the ontology task', () => {
   it('accepts an answer of types and relations and rejects one that does not match', () => {
@@ -78,7 +95,12 @@ describe('the ontology task', () => {
     const pending = buildOntologyProposal({
       id: 'P-001',
       runId: 'run-1',
-      slice: { key: 'ontology:agent-desk:Area/(root)', title: '(root)', nodeIds: [], files: [] },
+      slice: testSlice({
+        key: 'ontology:agent-desk:Area/(root)',
+        title: '(root)',
+        nodeIds: [],
+        files: [],
+      }),
       answer: { types: [{ name: 'Screen', definition: 'A product surface' }], relations: [] },
       createdAt: '2026-12-11T10:00:00.000Z',
     })
@@ -101,12 +123,12 @@ describe('the ontology task', () => {
     const proposal = buildOntologyProposal({
       id: 'P-001',
       runId: 'run-1',
-      slice: {
+      slice: testSlice({
         key: 'ontology:agent-desk:Area/agent_desk/gui',
         title: 'agent_desk/gui',
         nodeIds: ['agent-desk:File/agent_desk/gui/main.py'],
         files: [{ path: 'agent_desk/gui/main.py', text: 'class MainWindow:\n    pass\n' }],
-      },
+      }),
       answer: {
         types: [{ name: 'Screen', definition: 'A product surface', evidence: ['main.py'] }],
         relations: [],
