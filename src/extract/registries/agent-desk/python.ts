@@ -1,10 +1,18 @@
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type RunResult, resolveExecutable, runCommand } from '../../../core/exec/exec.ts'
 import { errorMessage } from './support.ts'
 import { type AstOutput, astOutputSchema, type PythonFacts } from './types.ts'
 
-/** The AST script next to this module, run by the Python interpreter. */
-const SCRIPT_PATH = fileURLToPath(new URL('./agent-desk-ast.py', import.meta.url))
+/**
+ * The AST script next to this module, resolved when it runs and never at
+ * load: a console test runs under jsdom, where the global URL resolves
+ * relative paths against the document base, so `new URL(..., import.meta.url)`
+ * is not the file URL it looks like. fileURLToPath on the string is safe.
+ */
+function scriptPath(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), 'agent-desk-ast.py')
+}
 
 /** The Python interpreter to run the AST script with: python3, then python. */
 export function findPython(): string | null {
@@ -39,7 +47,7 @@ export async function readPythonFacts(
   try {
     // -I isolates the interpreter from the user site directory and PYTHON*
     // variables: the export it reads is untrusted input.
-    result = await runCommand(interpreter, ['-I', SCRIPT_PATH, exportDir])
+    result = await runCommand(interpreter, ['-I', scriptPath(), exportDir])
   } catch (error) {
     return {
       ...empty,
