@@ -37,17 +37,9 @@ export function TopBar({
       {tabs.length === 0 ? null : (
         <div className="flex flex-none gap-0.5 rounded-control border border-rule p-0.5">
           {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={tab.onSelect}
-              aria-pressed={tab.active}
-              className={`min-h-6 rounded-inner px-2.5 text-body-sm ${
-                tab.active ? 'bg-surface-3 text-text' : 'text-muted hover:text-text'
-              }`}
-            >
+            <Button key={tab.id} variant="tab" onClick={tab.onSelect} aria-pressed={tab.active}>
               {tab.label}
-            </button>
+            </Button>
           ))}
         </div>
       )}

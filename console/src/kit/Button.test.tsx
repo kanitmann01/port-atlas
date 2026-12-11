@@ -119,4 +119,19 @@ describe('Button', () => {
     expect(size.height).toBeGreaterThanOrEqual(24)
     expect(size.width).toBeGreaterThanOrEqual(24)
   })
+
+  it('tab: is a segmented-control tab whose pressed state comes from aria-pressed', () => {
+    render(
+      <Button variant="tab" aria-pressed>
+        Map
+      </Button>,
+    )
+    const tab = screen.getByRole('button', { name: 'Map' })
+    expect(tab).toHaveAttribute('aria-pressed', 'true')
+    expect(tab.className).toContain('aria-pressed:bg-surface-3')
+    expect(tab.className).toContain('aria-pressed:text-text')
+    const size = minTarget(tab.className)
+    expect(size.height).toBeGreaterThanOrEqual(24)
+    expect(size.width).toBeGreaterThanOrEqual(24)
+  })
 })

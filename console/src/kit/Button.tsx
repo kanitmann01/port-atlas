@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes } from 'react'
 
-export type ButtonVariant = 'default' | 'primary' | 'quiet' | 'nav'
+export type ButtonVariant = 'default' | 'primary' | 'quiet' | 'nav' | 'tab'
 
 // Display, type size and padding live in the variants: a nav row inherits the
 // rail's text instead of the control's, and must stay a block-level flex box.
@@ -14,6 +14,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
     'inline-flex justify-center gap-1.5 min-h-8 px-3 rounded-control border border-transparent bg-transparent text-body-sm text-muted hover:bg-surface-2 hover:text-text',
   // The rail's row: a full-width destination, quiet until hovered or current.
   nav: 'flex w-full justify-start gap-2.5 min-h-8 rounded-control px-2 text-left text-text-2 hover:bg-surface-2 hover:text-text aria-[current=page]:bg-surface-3 aria-[current=page]:text-text aria-[current=page]:hover:bg-surface-3',
+  // One tab of a segmented control; its selected state is aria-pressed.
+  tab: 'inline-flex justify-center min-h-6 rounded-inner px-2.5 text-body-sm text-muted hover:text-text aria-pressed:bg-surface-3 aria-pressed:text-text',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
