@@ -294,6 +294,16 @@ async function buildCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
           `warning    import ${imported.repository}: ${imported.skippedNodes} node(s) and ${imported.skippedEdges} edge(s) skipped (the same id mapped twice)`,
         )
       }
+      const displaced = imported.merge.nodes.displaced + imported.merge.edges.displaced
+      const replaced = imported.merge.nodes.replaced + imported.merge.edges.replaced
+      if (displaced > 0 || replaced > 0) {
+        io.stderr(
+          `warning    import ${imported.repository}: kept ${imported.merge.nodes.kept}/${imported.merge.edges.kept} nodes/edges, ` +
+            `merged ${imported.merge.nodes.merged}/${imported.merge.edges.merged} ` +
+            `(base kept ${imported.merge.nodes.displaced}/${imported.merge.edges.displaced}, ` +
+            `import replaced ${imported.merge.nodes.replaced}/${imported.merge.edges.replaced})`,
+        )
+      }
     }
   }
   return EXIT_OK

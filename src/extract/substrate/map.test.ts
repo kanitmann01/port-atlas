@@ -25,8 +25,8 @@ function map(value: unknown, repos: string[] = REPOS) {
 describe('parseRawGraph', () => {
   it('counts hyperedges so an import can report them', () => {
     const graph = raw({ nodes: [], hyperedges: [{ id: 'h', nodes: ['a', 'b'], relation: 'form' }] })
-    expect(graph.hyperedges).toBe(1)
-    expect(raw({ nodes: [] }).hyperedges).toBe(0)
+    expect(graph.hyperedges).toHaveLength(1)
+    expect(raw({ nodes: [] }).hyperedges).toHaveLength(0)
   })
 
   it('reads edges and networkx links, refusing anything else', () => {
@@ -498,7 +498,7 @@ describe('mapRawGraph for an import', () => {
       importRepo: 'agent-desk',
     })
 
-    expect(rawGraph.hyperedges).toBe(2)
+    expect(rawGraph.hyperedges).toHaveLength(2)
     expect(mapped).toMatchObject({ droppedEdges: 0, skippedNodes: 0 })
     expect(mapped.nodes).toHaveLength(16)
     expect(mapped.edges).toHaveLength(10)

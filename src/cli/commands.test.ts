@@ -710,8 +710,21 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
         proposedNodes: 2,
         proposedEdges: 1,
         hyperedges: 1,
+        hyperedgeIds: ['idea_group'],
         skippedNodes: 0,
         skippedEdges: 0,
+        skippedIds: [],
+        merge: {
+          nodes: { kept: 3, merged: 3, replaced: 0, displaced: 3 },
+          edges: { kept: 2, merged: 1, replaced: 0, displaced: 1 },
+        },
+        displacedIds: [
+          'agent-desk:File/src/app.py',
+          'agent-desk:File/src/util.py',
+          'agent-desk:Symbol/src_app_py_symbol',
+          'agent-desk:File/src/app.py|imports|agent-desk:File/src/util.py',
+        ],
+        replacedIds: [],
       },
     ])
 
@@ -723,6 +736,24 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
     } finally {
       store.close()
     }
+  })
+
+  it('prints one warning for the records an import merge set aside', async () => {
+    const s = seam()
+    await init(s)
+    const relative = placeImport(s)
+    const result = await runInProcess(s, [
+      'build',
+      '--import',
+      `agent-desk=${relative}`,
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stderr).toContain(
+      'warning    import agent-desk: kept 3/2 nodes/edges, merged 3/1 (base kept 3/1, import replaced 0/0)',
+    )
+    expect(result.stderr).toContain('warning    import agent-desk: 1 hyperedge skipped')
   })
 
   it('counts imported rows separately, and a build without the import drops them', async () => {
@@ -838,6 +869,63 @@ describe('atlas build --import', { timeout: 30_000 }, () => {
         .filter((edge) => edge.provenance === 'proposed')
       expect(proposedEdges).toHaveLength(1)
       expect(proposedEdges[0]?.relation).toBe('documented_in')
+    } finally {
+      store.close()
+    }
+  })
+
+  it('keeps an imported edge attached when its endpoint loses to a code-only node', async () => {
+    const s = seam()
+    await init(s)
+    writeFileSync(
+      join(s.root, 'attach.json'),
+      JSON.stringify({
+        nodes: [
+          { id: 'src_app_py', label: 'app.py', source_file: 'src/app.py', _origin: 'ast' },
+          {
+            id: 'login_helper',
+            label: 'login_helper()',
+            source_file: 'src/auth.py',
+            _callable: true,
+            _origin: 'ast',
+          },
+        ],
+        links: [
+          {
+            source: 'login_helper',
+            target: 'src_app_py',
+            relation: 'references',
+            confidence: 'EXTRACTED',
+            _origin: 'ast',
+          },
+        ],
+      }),
+    )
+    await build(s, [
+      '--import',
+      'agent-desk=../attach.json',
+      '--import-commit',
+      `agent-desk=${head(s.source)}`,
+    ])
+
+    const store = openSeamStore(s)
+    try {
+      // The import's File record lost to the code-only one.
+      const file = store.getNodes(['agent-desk:File/src/app.py'])
+      expect(file).toHaveLength(1)
+      expect(file[0]?.extractor).toBe('graphify')
+      // Its edge is still attached to the surviving node.
+      expect(store.getEdgesOf('agent-desk:File/src/app.py', 'in')).toEqual([
+        expect.objectContaining({
+          source: 'agent-desk:Symbol/login_helper',
+          target: 'agent-desk:File/src/app.py',
+          relation: 'references',
+          provenance: 'parsed',
+        }),
+      ])
+      expect(store.importedCountsByRepo()).toEqual({
+        'agent-desk': { importedNodes: 1, importedEdges: 1 },
+      })
     } finally {
       store.close()
     }
