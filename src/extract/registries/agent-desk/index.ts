@@ -1,5 +1,5 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
-import { shellEdges, shellNodes } from './app-shell.ts'
+import { shellFacts } from './app-shell.ts'
 import { loopFacts } from './loop-steps.ts'
 import { screenNodes } from './navigation.ts'
 import { readPythonFacts } from './python.ts'
@@ -25,14 +25,16 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
   const python = await readPythonFacts(exportDir, files)
   issues.push(...python.issues)
 
+  const screens = screenNodes(exportDir, files, issues)
+  const shell = shellFacts(screens, exportDir, files, issues)
   const loop = loopFacts(python.astFiles)
   const baseNodes = [
-    ...screenNodes(exportDir, files, issues),
+    ...screens,
+    ...shell.nodes,
     ...routeNodes(python.astFiles),
     ...settingNodes(python.astFiles),
     ...preferenceNodes(python.astFiles),
     ...loop.nodes,
-    ...shellNodes(exportDir, files, issues),
   ]
   const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes)].sort(byId)
   const edges: Edge[] = [
@@ -40,7 +42,7 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
     ...triggerEdges(nodes),
     ...containsEdges(nodes),
     ...loop.edges,
-    ...shellEdges(nodes),
+    ...shell.edges,
   ].sort(byId)
   issues.sort(sortIssues)
 
@@ -51,8 +53,7 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
     actions: count('Action'),
     settings: count('Setting'),
     preferences: count('Preference'),
-    flows: count('Flow'),
-    flowSteps: count('FlowStep'),
+    modules: count('Module'),
     loopSteps: count('LoopStep'),
     nodes: nodes.length,
     edges: edges.length,

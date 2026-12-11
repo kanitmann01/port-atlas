@@ -5,7 +5,7 @@ import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 afterEach(cleanupDirs)
 
 describe('the registered loop steps', () => {
-  it('emits a LoopStep per registered step, ordered in the agent loop flow', async () => {
+  it('hangs every LoopStep under one agent loop Module', async () => {
     const exportDir = tempExport()
     writeFile(
       exportDir,
@@ -26,17 +26,6 @@ describe('the registered loop steps', () => {
     const result = await run({ exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
-      {
-        id: 'agent-desk:Flow/agent-loop',
-        repo: 'agent-desk',
-        kind: 'Flow',
-        label: 'Agent loop pass',
-        file: 'src/app/loop.py',
-        line: 7,
-        props: {},
-        provenance: 'parsed',
-        extractor: 'agent-desk-registry',
-      },
       {
         id: 'agent-desk:LoopStep/deskcheck',
         repo: 'agent-desk',
@@ -59,28 +48,57 @@ describe('the registered loop steps', () => {
         provenance: 'parsed',
         extractor: 'agent-desk-registry',
       },
+      {
+        id: 'agent-desk:Module/agent-loop',
+        repo: 'agent-desk',
+        kind: 'Module',
+        label: 'Agent loop',
+        file: 'src/app/loop.py',
+        line: 7,
+        props: {},
+        provenance: 'parsed',
+        extractor: 'agent-desk-registry',
+      },
     ])
     expect(result.edges).toEqual([
       {
-        id: 'agent-desk:LoopStep/deskcheck|step_of|agent-desk:Flow/agent-loop',
+        id: 'agent-desk:LoopStep/deskcheck|step_of|agent-desk:Module/agent-loop',
         source: 'agent-desk:LoopStep/deskcheck',
-        target: 'agent-desk:Flow/agent-loop',
+        target: 'agent-desk:Module/agent-loop',
         relation: 'step_of',
         props: {},
         provenance: 'parsed',
         evidence: ['agent-desk:src/app/loop.py:7'],
       },
       {
-        id: 'agent-desk:LoopStep/update|step_of|agent-desk:Flow/agent-loop',
+        id: 'agent-desk:LoopStep/update|step_of|agent-desk:Module/agent-loop',
         source: 'agent-desk:LoopStep/update',
-        target: 'agent-desk:Flow/agent-loop',
+        target: 'agent-desk:Module/agent-loop',
         relation: 'step_of',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/app/loop.py:8'],
+      },
+      {
+        id: 'agent-desk:Module/agent-loop|contains|agent-desk:LoopStep/deskcheck',
+        source: 'agent-desk:Module/agent-loop',
+        target: 'agent-desk:LoopStep/deskcheck',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/app/loop.py:7'],
+      },
+      {
+        id: 'agent-desk:Module/agent-loop|contains|agent-desk:LoopStep/update',
+        source: 'agent-desk:Module/agent-loop',
+        target: 'agent-desk:LoopStep/update',
+        relation: 'contains',
         props: {},
         provenance: 'parsed',
         evidence: ['agent-desk:src/app/loop.py:8'],
       },
     ])
     expect(result.summary.loopSteps).toBe(2)
-    expect(result.summary.flows).toBe(1)
+    expect(result.summary.modules).toBe(1)
   })
 })

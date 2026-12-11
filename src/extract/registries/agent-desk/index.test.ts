@@ -18,8 +18,7 @@ const SUMMARY_ZERO = {
   actions: 0,
   settings: 0,
   preferences: 0,
-  flows: 0,
-  flowSteps: 0,
+  modules: 0,
   loopSteps: 0,
   nodes: 0,
   edges: 0,
@@ -118,7 +117,7 @@ describe('the agent-desk registry adapter', () => {
     )
     writeFile(exportDir, 'src/app/settings.py', 'TOGGLES = {"mail_enabled": False}\n')
     // If the live repository were opened these would change the graph: one
-    // extra toggle, a FlowStep, and a manifest that cannot be read.
+    // extra toggle, a shell branch, and a manifest that cannot be read.
     writeFile(liveDir, 'src/app/settings.py', 'TOGGLES = {"live_only_toggle": True}\n')
     writeFile(liveDir, 'frontend/src/App.tsx', 'if (isLivePath(pathname)) return <LiveApp />\n')
     writeFile(liveDir, 'src/app/server/static/navigation.json', 'not json')
@@ -143,14 +142,9 @@ describe('the agent-desk registry adapter', () => {
       ['agent-desk:Action/_inbox_snooze', 'Action'],
       ['agent-desk:Action/_send_inbox', 'Action'],
       ['agent-desk:Action/_send_index', 'Action'],
-      ['agent-desk:Flow/agent-loop', 'Flow'],
-      ['agent-desk:Flow/app-shell', 'Flow'],
-      ['agent-desk:FlowStep/assistant', 'FlowStep'],
-      ['agent-desk:FlowStep/dashboard', 'FlowStep'],
-      ['agent-desk:FlowStep/inbox', 'FlowStep'],
-      ['agent-desk:FlowStep/marketplace', 'FlowStep'],
       ['agent-desk:LoopStep/deskcheck', 'LoopStep'],
       ['agent-desk:LoopStep/update', 'LoopStep'],
+      ['agent-desk:Module/agent-loop', 'Module'],
       ['agent-desk:Preference/daily_cap', 'Preference'],
       ['agent-desk:Route/GET:/', 'Route'],
       ['agent-desk:Route/GET:/agents/templates/:prefix:arg=rest', 'Route'],
@@ -168,16 +162,10 @@ describe('the agent-desk registry adapter', () => {
     ])
 
     expect(result.edges.map((e) => [e.source, e.relation, e.target])).toEqual([
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/assistant'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/dashboard'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/inbox'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/marketplace'],
-      ['agent-desk:FlowStep/assistant', 'navigates_to', 'agent-desk:Screen/assistant'],
-      ['agent-desk:FlowStep/dashboard', 'navigates_to', 'agent-desk:Screen/root'],
-      ['agent-desk:FlowStep/inbox', 'navigates_to', 'agent-desk:Screen/inbox'],
-      ['agent-desk:FlowStep/marketplace', 'navigates_to', 'agent-desk:Screen/marketplace'],
-      ['agent-desk:LoopStep/deskcheck', 'step_of', 'agent-desk:Flow/agent-loop'],
-      ['agent-desk:LoopStep/update', 'step_of', 'agent-desk:Flow/agent-loop'],
+      ['agent-desk:LoopStep/deskcheck', 'step_of', 'agent-desk:Module/agent-loop'],
+      ['agent-desk:LoopStep/update', 'step_of', 'agent-desk:Module/agent-loop'],
+      ['agent-desk:Module/agent-loop', 'contains', 'agent-desk:LoopStep/deskcheck'],
+      ['agent-desk:Module/agent-loop', 'contains', 'agent-desk:LoopStep/update'],
       [
         'agent-desk:Route/GET:/agents/templates/:prefix:arg=rest',
         'contains',
@@ -198,6 +186,10 @@ describe('the agent-desk registry adapter', () => {
       ['agent-desk:Route/GET:/', 'renders', 'agent-desk:Screen/root'],
       ['agent-desk:Route/GET:/', 'triggers', 'agent-desk:Action/_send_index'],
       ['agent-desk:Route/POST:/api/inbox/snooze', 'triggers', 'agent-desk:Action/_inbox_snooze'],
+      ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/assistant'],
+      ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/inbox'],
+      ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/marketplace'],
+      ['agent-desk:Screen/root', 'navigates_to', 'agent-desk:Screen/root'],
     ])
 
     expect(result.summary).toEqual({
@@ -206,16 +198,14 @@ describe('the agent-desk registry adapter', () => {
       actions: 5,
       settings: 4,
       preferences: 1,
-      flows: 2,
-      flowSteps: 4,
+      modules: 1,
       loopSteps: 2,
-      nodes: 27,
-      edges: 18,
+      nodes: 22,
+      edges: 16,
       issues: 0,
     })
     expect(result.issues).toEqual([])
   })
-
   it('loads into the graph store, which rejects a dangling edge', async () => {
     const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
     const store = new GraphStore(':memory:')
@@ -232,9 +222,8 @@ describe('the agent-desk registry adapter', () => {
 
       expect(store.stats().nodes.byKind).toEqual({
         Action: 5,
-        Flow: 2,
-        FlowStep: 4,
         LoopStep: 2,
+        Module: 1,
         Preference: 1,
         Route: 5,
         Screen: 4,

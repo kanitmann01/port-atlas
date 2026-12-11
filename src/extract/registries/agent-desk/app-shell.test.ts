@@ -5,7 +5,7 @@ import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 afterEach(cleanupDirs)
 
 describe('the app shell', () => {
-  it('turns the app shell path predicates into navigation steps', async () => {
+  it('navigates from the root screen to each surface a path predicate selects', async () => {
     const exportDir = tempExport()
     writeFile(
       exportDir,
@@ -64,68 +64,24 @@ describe('the app shell', () => {
 
     const result = await run({ exportDir, commit: 'abc1234' })
 
-    expect(
-      result.nodes
-        .filter((n) => n.kind === 'Flow' || n.kind === 'FlowStep')
-        .map((n) => [n.id, n.kind, n.label, n.line, n.props]),
-    ).toEqual([
-      ['agent-desk:Flow/app-shell', 'Flow', 'App shell routing', 11, {}],
-      [
-        'agent-desk:FlowStep/assistant',
-        'FlowStep',
-        'Assistant',
-        12,
-        {
-          predicate: 'isAssistantPath',
-          path: '/assistant',
-          component: 'AssistantApp',
-          order: 2,
-          branch: 'if',
-        },
-      ],
-      [
-        'agent-desk:FlowStep/dashboard',
-        'FlowStep',
-        'Dashboard',
-        13,
-        { path: '/', component: 'DashboardApp', order: 4, branch: 'default' },
-      ],
-      [
-        'agent-desk:FlowStep/inbox',
-        'FlowStep',
-        'Inbox',
-        11,
-        { predicate: 'isInboxPath', path: '/inbox', component: 'InboxApp', order: 1, branch: 'if' },
-      ],
-      [
-        'agent-desk:FlowStep/marketplace',
-        'FlowStep',
-        'Marketplace',
-        13,
-        {
-          predicate: 'isMarketplacePath',
-          path: '/marketplace',
-          component: 'MarketplaceApp',
-          order: 3,
-          branch: 'ternary',
-        },
-      ],
-    ])
+    expect(result.nodes.filter((n) => n.kind === 'Flow' || n.kind === 'FlowStep')).toEqual([])
     expect(
       result.edges
-        .filter((e) => e.relation === 'contains' || e.relation === 'navigates_to')
-        .map((e) => [e.source, e.relation, e.target]),
+        .filter((e) => e.relation === 'navigates_to')
+        .map((e) => [e.source, e.target, e.evidence]),
     ).toEqual([
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/assistant'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/dashboard'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/inbox'],
-      ['agent-desk:Flow/app-shell', 'contains', 'agent-desk:FlowStep/marketplace'],
-      ['agent-desk:FlowStep/assistant', 'navigates_to', 'agent-desk:Screen/assistant'],
-      ['agent-desk:FlowStep/dashboard', 'navigates_to', 'agent-desk:Screen/root'],
-      ['agent-desk:FlowStep/inbox', 'navigates_to', 'agent-desk:Screen/inbox'],
-      ['agent-desk:FlowStep/marketplace', 'navigates_to', 'agent-desk:Screen/marketplace'],
+      [
+        'agent-desk:Screen/root',
+        'agent-desk:Screen/assistant',
+        ['agent-desk:frontend/src/App.tsx:12'],
+      ],
+      ['agent-desk:Screen/root', 'agent-desk:Screen/inbox', ['agent-desk:frontend/src/App.tsx:11']],
+      [
+        'agent-desk:Screen/root',
+        'agent-desk:Screen/marketplace',
+        ['agent-desk:frontend/src/App.tsx:13'],
+      ],
+      ['agent-desk:Screen/root', 'agent-desk:Screen/root', ['agent-desk:frontend/src/App.tsx:13']],
     ])
-    expect(result.summary.flows).toBe(1)
-    expect(result.summary.flowSteps).toBe(4)
   })
 })

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from '@babel/parser'
 import type { Edge, Node } from '../../../shared/contracts.ts'
-import type { JsonObject } from '../../../shared/json.ts'
-import { byId, citation, errorLine, errorMessage, normalizePath } from './support.ts'
+import { screenKey } from './navigation.ts'
+import { byId, errorLine, errorMessage, normalizePath } from './support.ts'
 import { NAME, REPO, type RegistryIssue } from './types.ts'
 
 /** A node of the Babel AST, read structurally so no extra types are needed. */
@@ -177,12 +177,17 @@ function predicatePaths(
   return paths
 }
 
-/** The routing steps of every App.tsx, as one app-shell Flow of FlowSteps. */
-export function shellNodes(
+/**
+ * The shell's routing branches as navigation: the root Screen navigates to the
+ * Screen each branch selects. A branch whose screen is not in the manifest
+ * creates one, so a path predicate always becomes a Screen.
+ */
+export function shellFacts(
+  screens: readonly Node[],
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
-): Node[] {
+): { nodes: Node[]; edges: Edge[] } {
   const appFiles = files.filter((file) => file === 'App.tsx' || file.endsWith('/App.tsx'))
   const found: Array<{ file: string; branch: ShellBranch }> = []
   for (const file of appFiles) {
@@ -201,83 +206,53 @@ export function shellNodes(
     }
     for (const branch of shellBranches(ast)) found.push({ file, branch })
   }
-  const first = found[0]
-  if (first === undefined) return []
+  if (found.length === 0) return { nodes: [], edges: [] }
 
   const names = new Set(
     found.flatMap(({ branch }) => (branch.predicate === null ? [] : [branch.predicate])),
   )
   const paths = predicatePaths(exportDir, files, names, issues)
 
-  const nodes = new Map<string, Node>()
-  nodes.set(`${REPO}:Flow/app-shell`, {
-    id: `${REPO}:Flow/app-shell`,
-    repo: REPO,
-    kind: 'Flow',
-    label: 'App shell routing',
-    file: first.file,
-    ...(first.branch.line === undefined ? {} : { line: first.branch.line }),
-    props: {},
-    provenance: 'parsed',
-    extractor: NAME,
-  })
-  found.forEach(({ file, branch }, index) => {
-    const surface = branch.component.replace(/App$/, '')
-    const id = `${REPO}:FlowStep/${surface.toLowerCase()}`
-    if (nodes.has(id)) return
-    const path = branch.predicate === null ? '/' : paths.get(branch.predicate)
-    const props: JsonObject = {}
-    if (branch.predicate !== null) props.predicate = branch.predicate
-    if (path !== undefined) props.path = path
-    props.component = branch.component
-    props.order = index + 1
-    props.branch = branch.branch
-    nodes.set(id, {
-      id,
-      repo: REPO,
-      kind: 'FlowStep',
-      label: surface,
-      file,
-      ...(branch.line === undefined ? {} : { line: branch.line }),
-      props,
-      provenance: 'parsed',
-      extractor: NAME,
-    })
-  })
-  return [...nodes.values()]
-}
+  const byHref = new Map<string, Node>()
+  for (const screen of screens) {
+    const href = normalizePath(String(screen.props.href))
+    if (!byHref.has(href)) byHref.set(href, screen)
+  }
+  const root = byHref.get('/')
+  if (root === undefined) return { nodes: [], edges: [] }
 
-/** The shell Flow contains its steps, and each step navigates to its screen. */
-export function shellEdges(nodes: readonly Node[]): Edge[] {
-  const flow = nodes.find((node) => node.id === `${REPO}:Flow/app-shell`)
-  if (flow === undefined) return []
-  const screens = nodes.filter((node) => node.kind === 'Screen')
-  const edges: Edge[] = []
-  for (const step of nodes) {
-    if (step.kind !== 'FlowStep') continue
-    edges.push({
-      id: `${flow.id}|contains|${step.id}`,
-      source: flow.id,
-      target: step.id,
-      relation: 'contains',
+  const created = new Map<string, Node>()
+  const edges = new Map<string, Edge>()
+  for (const { file, branch } of found) {
+    const path = branch.predicate === null ? '/' : paths.get(branch.predicate)
+    if (path === undefined) continue
+    const href = normalizePath(path)
+    let destination = byHref.get(href)
+    if (destination === undefined) {
+      destination = {
+        id: `${REPO}:Screen/${screenKey(path)}`,
+        repo: REPO,
+        kind: 'Screen',
+        label: branch.component.replace(/App$/, '') || path,
+        file,
+        ...(branch.line === undefined ? {} : { line: branch.line }),
+        props: { href: path },
+        provenance: 'parsed',
+        extractor: NAME,
+      }
+      byHref.set(href, destination)
+      created.set(destination.id, destination)
+    }
+    const edge: Edge = {
+      id: `${root.id}|navigates_to|${destination.id}`,
+      source: root.id,
+      target: destination.id,
+      relation: 'navigates_to',
       props: {},
       provenance: 'parsed',
-      evidence: citation(step),
-    })
-    const path = step.props.path
-    if (typeof path !== 'string') continue
-    for (const screen of screens) {
-      if (normalizePath(String(screen.props.href)) !== normalizePath(path)) continue
-      edges.push({
-        id: `${step.id}|navigates_to|${screen.id}`,
-        source: step.id,
-        target: screen.id,
-        relation: 'navigates_to',
-        props: {},
-        provenance: 'parsed',
-        evidence: citation(step),
-      })
+      evidence: [`agent-desk:${file}${branch.line === undefined ? '' : `:${branch.line}`}`],
     }
+    if (!edges.has(edge.id)) edges.set(edge.id, edge)
   }
-  return edges.sort(byId)
+  return { nodes: [...created.values()], edges: [...edges.values()].sort(byId) }
 }
