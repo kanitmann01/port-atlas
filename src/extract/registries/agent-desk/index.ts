@@ -4,7 +4,7 @@ import { loopFacts } from './loop-steps.ts'
 import { screenNodes } from './navigation.ts'
 import { readPythonFacts } from './python.ts'
 import { actionNodes, containsEdges, rendersEdges, routeNodes, triggerEdges } from './routes.ts'
-import { preferenceNodes, settingNodes } from './settings.ts'
+import { registryNodes } from './settings.ts'
 import { byId, sortIssues } from './support.ts'
 import type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
 import { walkFiles } from './walk.ts'
@@ -32,8 +32,7 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
     ...screens,
     ...shell.nodes,
     ...routeNodes(python.astFiles),
-    ...settingNodes(python.astFiles),
-    ...preferenceNodes(python.astFiles),
+    ...registryNodes(python.astFiles),
     ...loop.nodes,
   ]
   const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes, python.handlers)].sort(byId)
