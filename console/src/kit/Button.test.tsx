@@ -162,4 +162,17 @@ describe('Button', () => {
     expect(button.className).toContain('min-h-6')
     expect(button.className).toContain('min-w-6')
   })
+
+  // jsdom runs no default action for a key press, so Enter and Space cannot be
+  // observed activating anything here. What can be proved is the contract that
+  // gives them that behaviour for free: a native button, with no ARIA role and
+  // no key handler of its own. The browser does the activation.
+  it.each(['Enter', ' '])('keyboard: stays a native button, activated by %s in the browser', () => {
+    render(<Button>Build the graph</Button>)
+    const button = screen.getByRole('button', { name: 'Build the graph' })
+    expect(button.tagName).toBe('BUTTON')
+    expect(button).toHaveAttribute('type', 'button')
+    expect(button).not.toHaveAttribute('role')
+    expect(button).not.toHaveAttribute('onkeydown')
+  })
 })
