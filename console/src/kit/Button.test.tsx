@@ -103,4 +103,20 @@ describe('Button', () => {
     fireEvent.click(button)
     expect(onClick).not.toHaveBeenCalled()
   })
+
+  it('nav: is a full-width rail row that takes its current state from aria-current', () => {
+    render(
+      <Button variant="nav" aria-current="page">
+        Port map
+      </Button>,
+    )
+    const button = screen.getByRole('button', { name: 'Port map' })
+    expect(button).toHaveAttribute('aria-current', 'page')
+    expect(button.className).toContain('aria-[current=page]:bg-surface-3')
+    expect(button.className).toContain('aria-[current=page]:text-text')
+    expect(button.className).toContain('w-full')
+    const size = minTarget(button.className)
+    expect(size.height).toBeGreaterThanOrEqual(24)
+    expect(size.width).toBeGreaterThanOrEqual(24)
+  })
 })

@@ -1,13 +1,19 @@
 import type { ButtonHTMLAttributes } from 'react'
 
-export type ButtonVariant = 'default' | 'primary' | 'quiet'
+export type ButtonVariant = 'default' | 'primary' | 'quiet' | 'nav'
 
-const BASE =
-  'inline-flex items-center justify-center gap-1.5 min-h-8 min-w-6 px-3 rounded-control border text-body-sm transition-colors duration-[var(--dur)]'
+// Display, type size and padding live in the variants: a nav row inherits the
+// rail's text instead of the control's, and must stay a block-level flex box.
+const BASE = 'items-center min-w-6 transition-colors duration-[var(--dur)]'
 const VARIANTS: Record<ButtonVariant, string> = {
-  default: 'border-rule-strong bg-surface-2 text-text hover:bg-surface-3 hover:border-muted',
-  primary: 'border-accent bg-accent text-on-accent font-semibold hover:border-text',
-  quiet: 'border-transparent bg-transparent text-muted hover:bg-surface-2 hover:text-text',
+  default:
+    'inline-flex justify-center gap-1.5 min-h-8 px-3 rounded-control border border-rule-strong bg-surface-2 text-body-sm text-text hover:bg-surface-3 hover:border-muted',
+  primary:
+    'inline-flex justify-center gap-1.5 min-h-8 px-3 rounded-control border border-accent bg-accent text-body-sm text-on-accent font-semibold hover:border-text',
+  quiet:
+    'inline-flex justify-center gap-1.5 min-h-8 px-3 rounded-control border border-transparent bg-transparent text-body-sm text-muted hover:bg-surface-2 hover:text-text',
+  // The rail's row: a full-width destination, quiet until hovered or current.
+  nav: 'flex w-full justify-start gap-2.5 min-h-8 rounded-control px-2 text-left text-text-2 hover:bg-surface-2 hover:text-text aria-[current=page]:bg-surface-3 aria-[current=page]:text-text aria-[current=page]:hover:bg-surface-3',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -17,9 +23,9 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 /**
- * The one button primitive: default, primary (the screen's single accent) or
- * quiet. A pending button keeps its name and adds the dot beside it, so the
- * label never changes while the action runs.
+ * The one button primitive: default, primary (the screen's single accent),
+ * quiet, or nav (a rail row). A pending button keeps its name and adds the
+ * dot beside it, so the label never changes while the action runs.
  */
 export function Button({
   variant = 'default',

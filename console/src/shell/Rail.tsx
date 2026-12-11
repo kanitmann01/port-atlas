@@ -1,3 +1,4 @@
+import { Button } from '../kit/Button.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { abbreviateCount, exactCount } from './counts.ts'
 import type { DestinationId } from './destination-ids.ts'
@@ -54,20 +55,16 @@ export function Rail({
         {DESTINATIONS.map((destination) => {
           const count = counts[destination.id]
           const known = typeof count === 'number'
-          const currentClass =
-            current === destination.id
-              ? 'bg-surface-3 text-text'
-              : 'text-text-2 hover:bg-surface-2 hover:text-text'
           return (
             <li key={destination.id}>
-              <button
-                type="button"
+              <Button
+                variant="nav"
                 onClick={() => onNavigate(destination.id)}
                 aria-current={current === destination.id ? 'page' : undefined}
                 aria-label={
                   known ? `${destination.label}, ${exactCount(count)}` : destination.label
                 }
-                className={`flex min-h-8 w-full items-center gap-2.5 rounded-control px-2 text-left transition-colors duration-[var(--dur)] max-[1000px]:justify-center max-[1000px]:px-0 ${currentClass}`}
+                className="max-[1000px]:justify-center max-[1000px]:px-0"
               >
                 <Icon name={destination.id} />
                 <span className="max-[1000px]:hidden">{destination.label}</span>
@@ -80,7 +77,7 @@ export function Rail({
                     <span className="hidden max-[1000px]:inline">{abbreviateCount(count)}</span>
                   </span>
                 ) : null}
-              </button>
+              </Button>
             </li>
           )
         })}
