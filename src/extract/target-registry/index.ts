@@ -2,7 +2,7 @@ import { type Edge, edgeSchema, type Node, nodeSchema } from '../../shared/contr
 import { TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { Relation } from '../../shared/vocab.ts'
 import type { Extractor } from '../extractor.ts'
-import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts.ts'
+import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts/index.ts'
 import type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
 
 export type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } from './types.ts'
