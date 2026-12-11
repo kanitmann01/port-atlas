@@ -44,8 +44,9 @@ export interface PlanSlicesInput {
  */
 export function moduleArea(file: string): string {
   const parts = file.split('/').filter((part) => part !== '' && part !== '.')
-  if (parts.length <= 1) return '(root)'
-  return parts.slice(0, 2).join('/')
+  const directory = parts.slice(0, -1)
+  if (directory.length === 0) return '(root)'
+  return directory.slice(0, 2).join('/')
 }
 
 /** Read a slice's excerpts from the export, sorted, bounded, never escaping it. */

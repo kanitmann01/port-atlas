@@ -1,8 +1,10 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { resolveExecutable } from '../core/exec/exec.ts'
+import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
-import { createSeam, runAsProcess, type Seam } from './seam.test-utils.ts'
+import { createSeam, parseJson, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const seams: Seam[] = []
 
@@ -15,6 +17,12 @@ function seam(): Seam {
 afterEach(() => {
   while (seams.length > 0) seams.pop()?.cleanup()
 })
+
+/** A valid ontology answer, said the way OpenCode's JSON output says it. */
+const VALID_ANSWER_BEHAVIOUR = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: [{ name: 'Screen', definition: 'A product surface' }], relations: [{ name: 'renders', definition: 'A screen draws a panel' }], rationale: 'The GUI has screens.' }) } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', reason: 'stop', tokens: { input: 100, output: 20 } } }))
+`
 
 /** A runner stub on the seam PATH, so the CLI finds it first. */
 function withRunner(seam: Seam, stub: RunnerStub): NodeJS.ProcessEnv {
@@ -40,4 +48,177 @@ describe('atlas run', { timeout: 60_000 }, () => {
     expect(result.stdout).toContain('40,000 tokens per slice')
     expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
   })
+
+  it('runs with --yes, writes one proposal per slice and logs every call', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const result = runAsProcess(s, ['run', 'ontology', '--yes'], withRunner(s, stub))
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('succeeded')
+
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'ontology')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    expect(runDirs[0]).toMatch(/^run-/)
+    expect(readdirSync(join(proposalsRoot, runDirs[0] ?? ''))).toEqual(['P-001.json'])
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as { kind: string; decision: string; types: Array<{ name: string }> }
+    expect(proposal.kind).toBe('ontology')
+    expect(proposal.decision).toBe('pending')
+    expect(proposal.types[0]?.name).toBe('Screen')
+
+    const events = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (line) =>
+          JSON.parse(line) as { kind: string; subjectId: string; tokens?: { total?: number } },
+      )
+    expect(events.map((event) => event.kind)).toEqual(['run.started', 'swarm.call', 'run.finished'])
+    expect(events[1]?.subjectId).toContain('ontology:agent-desk:')
+    expect(events[1]?.tokens?.total).toBe(120)
+  })
+
+  it('skips cached slices on a second run and makes no CLI call for them', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const env = withRunner(s, stub)
+    expect(runAsProcess(s, ['run', 'ontology', '--yes'], env).code).toBe(0)
+    const callsAfterFirst = stub.calls().length
+    expect(callsAfterFirst).toBeGreaterThan(0)
+
+    const second = runAsProcess(s, ['run', 'ontology', '--yes'], env)
+    expect(second.code, second.stderr).toBe(0)
+    expect(second.stdout).toContain('cached')
+    expect(stub.calls()).toHaveLength(callsAfterFirst)
+  })
+
+  it('answers --json with the same facts', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const result = runAsProcess(s, ['run', 'ontology', '--yes', '--json'], withRunner(s, stub))
+    expect(result.code, result.stderr).toBe(0)
+    const payload = parseJson<{
+      outcome: string
+      slices: number
+      cached: number
+      proposals: string[]
+      tokensUsed: number
+      failed: string[]
+    }>(result)
+    expect(payload.outcome).toBe('succeeded')
+    expect(payload.slices).toBe(1)
+    expect(payload.cached).toBe(0)
+    expect(payload.proposals).toEqual(['P-001'])
+    expect(payload.tokensUsed).toBe(120)
+    expect(payload.failed).toEqual([])
+  })
+
+  it('prints the preflight and exits 2 without a terminal and without --yes', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub()
+    const result = runAsProcess(s, ['run', 'ontology'], withRunner(s, stub))
+    expect(result.code).toBe(2)
+    expect(result.stdout).toContain('slices')
+    expect(result.stderr).toContain('--yes')
+    expect(result.stderr).toContain('--dry-run')
+    expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
+  })
+
+  it('answers the coded errors: no runner, an unknown override, no build', () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub()
+
+    const noRunner = runAsProcess(s, ['run', 'ontology', '--dry-run', '--json'], withoutRunners(s))
+    expect(noRunner.code).toBe(1)
+    expect(errorCode(noRunner)).toBe('ATLAS_RUNNER_MISSING')
+
+    const unknown = runAsProcess(
+      s,
+      ['run', 'ontology', '--dry-run', '--json', '--runner', 'nope'],
+      withRunner(s, stub),
+    )
+    expect(unknown.code).toBe(1)
+    expect(errorCode(unknown)).toBe('ATLAS_RUNNER_UNKNOWN')
+    expect(unknown.stderr).toContain('nope')
+
+    const fresh = seam()
+    expect(runAsProcess(fresh, ['init', '--owner', 'acme']).code).toBe(0)
+    const noBuild = runAsProcess(
+      fresh,
+      ['run', 'ontology', '--dry-run', '--json'],
+      withRunner(fresh, stub),
+    )
+    expect(noBuild.code).toBe(1)
+    expect(errorCode(noBuild)).toBe('ATLAS_NO_BUILD')
+  })
 })
+
+describe('atlas run in process', { timeout: 60_000 }, () => {
+  it('prints the preflight as text and as JSON, and refuses without confirmation', async () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub()
+    const env = withRunner(s, stub)
+
+    const text = await runInProcess(s, ['run', 'ontology', '--dry-run'], env)
+    expect(text.code, text.stderr).toBe(0)
+    expect(text.stdout).toContain('runner      opencode')
+
+    const json = await runInProcess(s, ['run', 'ontology', '--dry-run', '--json'], env)
+    expect(json.code).toBe(0)
+    expect((JSON.parse(json.stdout) as { dryRun: boolean }).dryRun).toBe(true)
+
+    const noConfirm = await runInProcess(s, ['run', 'ontology'], env)
+    expect(noConfirm.code).toBe(2)
+
+    const unknownTask = await runInProcess(s, ['run', 'bogus'], env)
+    expect(unknownTask.code).toBe(2)
+
+    const unimplemented = await runInProcess(s, ['run', 'mining'], env)
+    expect(unimplemented.code).toBe(1)
+    expect(unimplemented.stderr).toContain('ATLAS_TASK_UNSUPPORTED')
+
+    const badConcurrency = await runInProcess(
+      s,
+      ['run', 'ontology', '--dry-run', '--concurrency', '99'],
+      env,
+    )
+    expect(badConcurrency.code).toBe(2)
+
+    const badFlag = await runInProcess(s, ['run', 'ontology', '--dry-run', '--nope'], env)
+    expect(badFlag.code).toBe(2)
+  })
+
+  it('runs in process with --yes and prints each settled slice', async () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const result = await runInProcess(s, ['run', 'ontology', '--yes'], withRunner(s, stub))
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('slice 1 of 1')
+    expect(result.stdout).toContain('outcome     succeeded')
+  })
+})
+
+function errorCode(result: { stderr: string }): string {
+  return (JSON.parse(result.stderr) as { error: { code: string } }).error.code
+}
+
+/** The seam environment without any runner CLI: the real machine's ones are dropped too. */
+function withoutRunners(s: Seam): NodeJS.ProcessEnv {
+  const dirs = (s.env.PATH ?? '')
+    .split(delimiter)
+    .filter((entry) =>
+      RUNNER_ORDER.every(
+        (runner) => resolveExecutable(runner.executable, { path: entry }) === null,
+      ),
+    )
+  return { ...s.env, PATH: dirs.join(delimiter) }
+}

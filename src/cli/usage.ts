@@ -11,6 +11,7 @@ Commands:
   status  Show pins, live heads, counts, staleness and the last sync
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
+  run     Run a swarm task over the graph: atlas run ontology
 
 Global options:
   --json  Print the result as JSON (every command)
@@ -32,6 +33,12 @@ sync options:
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one
+
+run options:
+  --runner <name>       Runner to use, wins over detection (only opencode has an adapter)
+  --concurrency <n>     How many CLIs run at once (default 2, at most 8)
+  --yes                 Start without asking
+  --dry-run             Print the preflight (slices, cached, estimate) and stop
 
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
