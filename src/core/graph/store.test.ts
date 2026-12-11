@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -139,6 +139,21 @@ describe('GraphStore round trip', () => {
     } finally {
       store.close()
     }
+  })
+
+  it('closes the handle when a migration fails after the file is open', () => {
+    const path = tempDbPath()
+    // A real database migration 1 cannot apply to, because builds already exists.
+    const raw = new Database(path)
+    raw.pragma('journal_mode = WAL')
+    raw.exec('CREATE TABLE builds (x TEXT)')
+    raw.close()
+    expect(existsSync(`${path}-wal`)).toBe(false)
+
+    expect(() => new GraphStore(path)).toThrow()
+    // WAL side files exist while a connection is open; a closed handle removes them.
+    expect(existsSync(`${path}-wal`)).toBe(false)
+    expect(existsSync(`${path}-shm`)).toBe(false)
   })
 })
 
