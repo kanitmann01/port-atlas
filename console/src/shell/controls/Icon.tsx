@@ -14,6 +14,7 @@ export type IconName =
   | 'search'
   | 'close'
   | 'chevron'
+  | 'caret'
   | 'arrowLeft'
   | 'arrowRight'
   | 'check'
@@ -83,6 +84,7 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   close: <path d="M4 4l8 8M12 4l-8 8" />,
   chevron: <path d="M6 4l4 4-4 4" />,
+  caret: <path d="M5.5 3.5L10.5 8l-5 4.5z" />,
   arrowLeft: <path d="M13 8H3M7 4L3 8l4 4" />,
   arrowRight: <path d="M3 8h10M9 4l4 4-4 4" />,
   check: <path d="M3 8.5l3 3 7-7" />,

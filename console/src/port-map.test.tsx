@@ -130,6 +130,16 @@ describe('the Port map list', () => {
     expect(await screen.findByText('200 of 309 loaded, more load on scroll')).toBeVisible()
   })
 
+  it('marks the selected row with a shape, not only a background tint', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(1))
+    expect(rowsOf(list)[0]?.querySelector('svg')).not.toBeNull()
+    expect(rowsOf(list)[1]?.querySelector('svg')).toBeNull()
+    fireEvent.keyDown(window, { key: 'j' })
+    await waitFor(() => expect(rowsOf(list)[1]?.querySelector('svg')).not.toBeNull())
+    expect(rowsOf(list)[0]?.querySelector('svg')).toBeNull()
+  })
+
   it('virtualises: only the visible window is in the DOM', async () => {
     const list = await openMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(5))

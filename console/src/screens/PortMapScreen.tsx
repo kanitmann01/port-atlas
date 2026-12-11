@@ -2,6 +2,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiError } from '../api/client.ts'
 import type { CountOption, GraphNode } from '../api/types.ts'
+import { Icon } from '../shell/controls/Icon.tsx'
 import { SearchField } from '../shell/controls/SearchField.tsx'
 import { Select } from '../shell/controls/Select.tsx'
 import { exactCount } from '../shell/counts.ts'
@@ -276,6 +277,7 @@ export function PortMapScreen({
             aria-hidden="true"
             className="flex items-center gap-3 border-b border-rule px-[var(--cell-x)] pb-1 text-caption tracking-wide text-muted uppercase"
           >
+            <span className="w-3 flex-none" />
             <span className="min-w-0 flex-1">Node</span>
             <span className="w-24">Kind</span>
             <span className="w-24">Repository</span>
@@ -310,6 +312,12 @@ export function PortMapScreen({
                     }`}
                     style={{ height: item.size, transform: `translateY(${item.start}px)` }}
                   >
+                    <span
+                      aria-hidden="true"
+                      className="flex w-3 flex-none justify-center text-accent"
+                    >
+                      {isSelected ? <Icon name="caret" /> : null}
+                    </span>
                     <span className="min-w-0 flex-1 truncate text-text" title={node.label}>
                       {node.label}
                     </span>
