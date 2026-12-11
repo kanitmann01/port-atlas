@@ -76,6 +76,8 @@ export function writeProposalFixture(cacheDir: string, fixture: ProposalFixture)
           slice: 'ontology:agent-desk:Area/(root)',
           types: fixture.types ?? [{ name: 'Screen', definition: 'A product surface' }],
           relations: fixture.relations ?? [],
+          // The swarm records what its merge dropped; this fixture merges nothing.
+          merged: [],
         }
       : {
           ...base,
