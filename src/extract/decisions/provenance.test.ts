@@ -110,7 +110,7 @@ describe('provenance comments', () => {
     ).toEqual([])
   })
 
-  it('does not read a citation out of a fenced example in a Markdown document', async () => {
+  it('reads no Markdown document, so a fenced example there is never a citation', async () => {
     const result = await extractDecisions({
       exportDir: goldenExport(),
       exports: exportsOf(),
@@ -120,6 +120,39 @@ describe('provenance comments', () => {
     expect(result.edges.filter((edge) => edge.source === 'nexuus-bot:File/docs/note.md')).toEqual(
       [],
     )
+  })
+
+  it('does not cite a fenced example inside a doc comment', async () => {
+    const result = await extractDecisions({
+      exportDir: goldenExport(),
+      exports: exportsOf(),
+      commit: PIN,
+    })
+
+    expect(
+      result.edges.filter(
+        (edge) =>
+          edge.source === 'nexuus-bot:File/src/main/plugins/fenced.ts' &&
+          edge.target === 'agent-desk:File/src/nexuusbot/plugins/sources.py',
+      ),
+    ).toEqual([])
+  })
+
+  it('still cites a real comment outside a fence in the same file', async () => {
+    const result = await extractDecisions({
+      exportDir: goldenExport(),
+      exports: exportsOf(),
+      commit: PIN,
+    })
+
+    expect(result.edges).toContainEqual({
+      id: 'references|nexuus-bot:File/src/main/plugins/fenced.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+      source: 'nexuus-bot:File/src/main/plugins/fenced.ts',
+      target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+      relation: 'references',
+      props: { citation: 'src/main/plugins/fenced.ts:9', token: 'nexuusbot/plugins/render.py' },
+      provenance: 'parsed',
+    })
   })
 
   it('emits one edge when a comment cites the same file twice', async () => {
@@ -197,7 +230,7 @@ describe('provenance comments', () => {
     })
 
     // render-twice cites render.py twice, so it contributes one edge, not two.
-    expect(result.summary.provenanceEdges).toBe(7)
+    expect(result.summary.provenanceEdges).toBe(8)
   })
 
   it('does not treat "exported from" as a port provenance comment', async () => {

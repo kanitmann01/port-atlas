@@ -356,6 +356,14 @@ describe('golden fixture', () => {
         provenance: 'parsed',
       },
       {
+        id: 'references|nexuus-bot:File/src/main/plugins/fenced.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
+        source: 'nexuus-bot:File/src/main/plugins/fenced.ts',
+        target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
+        relation: 'references',
+        props: { citation: 'src/main/plugins/fenced.ts:9', token: 'nexuusbot/plugins/render.py' },
+        provenance: 'parsed',
+      },
+      {
         id: 'references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py',
         source: 'nexuus-bot:File/src/main/plugins/odd-backticks.ts',
         target: 'agent-desk:File/src/nexuusbot/plugins/render.py',
@@ -452,7 +460,7 @@ describe('golden fixture', () => {
       exceptionTableNodes: 5,
       docNodes: 2,
       documentedInEdges: 9,
-      provenanceEdges: 7,
+      provenanceEdges: 8,
       commitEdges: 0,
       exceptionEdges: 6,
       unresolvedCitations: 1,

@@ -129,7 +129,7 @@ describe('the registered decisions extractor', { timeout: 60_000 }, () => {
 
     const text = await runInProcess(s, ['build'], env)
     expect(text.code, text.stderr).toBe(0)
-    expect(text.stderr).toContain('Dropped 4 edges whose endpoints are not nodes of this build')
+    expect(text.stderr).toContain('Dropped 5 edges whose endpoints are not nodes of this build')
 
     const payload = await build(s, env)
     expect(
@@ -141,7 +141,7 @@ describe('the registered decisions extractor', { timeout: 60_000 }, () => {
         extractor: 'decisions',
         path: 'nexuus-bot:File/src/main/plugins/backslash.ts',
         message:
-          'Dropped 4 edges whose endpoints are not nodes of this build (first: references|nexuus-bot:File/src/main/plugins/backslash.ts|agent-desk:File/src/nexuusbot/plugins/render.py, references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py, references|nexuus-bot:File/src/main/plugins/render-twice.ts|agent-desk:File/src/nexuusbot/plugins/render.py)',
+          'Dropped 5 edges whose endpoints are not nodes of this build (first: references|nexuus-bot:File/src/main/plugins/backslash.ts|agent-desk:File/src/nexuusbot/plugins/render.py, references|nexuus-bot:File/src/main/plugins/fenced.ts|agent-desk:File/src/nexuusbot/plugins/render.py, references|nexuus-bot:File/src/main/plugins/odd-backticks.ts|agent-desk:File/src/nexuusbot/plugins/render.py)',
       },
     ])
 

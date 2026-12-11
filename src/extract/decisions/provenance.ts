@@ -40,6 +40,26 @@ export function scanComments(source: string): Comment[] {
   return comments
 }
 
+/**
+ * The comment with fenced code blocks blanked out (same length, newlines kept).
+ * A line is fenced when an odd number of fence lines (``` or ~~~) precedes it,
+ * so an opener with no closer still starts a fence.
+ */
+function maskFenced(text: string): string {
+  let inFence = false
+  return text
+    .split('\n')
+    .map((line) => {
+      // A block comment's lines carry a leading asterisk (` * ```` `).
+      if (/^\s*(?:\*\s*)?(?:`{3,}|~{3,})/.test(line)) {
+        inFence = !inFence
+        return ' '.repeat(line.length)
+      }
+      return inFence ? ' '.repeat(line.length) : line
+    })
+    .join('\n')
+}
+
 function skipString(source: string, start: number): number {
   const quote = source[start]
   let index = start + 1
@@ -89,7 +109,11 @@ export function provenanceCitations(exportDir: string, files: readonly string[])
       continue
     }
     for (const comment of scanComments(text)) {
-      if (!PORTED_FROM.test(comment.text)) continue
+      // A fenced example in a doc comment is documentation, not provenance:
+      // mask fenced lines first, so they cite nothing and do not even make the
+      // comment a "ported from" one.
+      const visible = maskFenced(comment.text)
+      if (!PORTED_FROM.test(visible)) continue
       const before = citations.length
       const add = (raw: string, index: number, fromProse: boolean): void => {
         const value = raw.replace(/[.,;:]+$/, '')
@@ -101,10 +125,10 @@ export function provenanceCitations(exportDir: string, files: readonly string[])
       }
       // Backticked spans first; the prose scan sees them blanked out so one
       // citation is not read twice.
-      for (const token of comment.text.matchAll(BACKTICKED)) {
+      for (const token of visible.matchAll(BACKTICKED)) {
         add(token[1] ?? '', comment.start + (token.index ?? 0) + 1, false)
       }
-      const prose = comment.text.replace(BACKTICKED, (span) => ' '.repeat(span.length))
+      const prose = visible.replace(BACKTICKED, (span) => ' '.repeat(span.length))
       for (const token of prose.matchAll(PROSE_TOKEN)) {
         add(token[0], comment.start + (token.index ?? 0), true)
       }
