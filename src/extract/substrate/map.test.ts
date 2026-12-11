@@ -23,6 +23,12 @@ function map(value: unknown, repos: string[] = REPOS) {
 }
 
 describe('parseRawGraph', () => {
+  it('counts hyperedges so an import can report them', () => {
+    const graph = raw({ nodes: [], hyperedges: [{ id: 'h', nodes: ['a', 'b'], relation: 'form' }] })
+    expect(graph.hyperedges).toBe(1)
+    expect(raw({ nodes: [] }).hyperedges).toBe(0)
+  })
+
   it('reads edges and networkx links, refusing anything else', () => {
     const graph = raw({
       nodes: [{ id: 'a' }],
@@ -58,7 +64,9 @@ describe('importProvenance', () => {
   // The rule from the graphify docs and the real graphify-out/graph.json: the
   // AST pass stamps `_origin: "ast"` on every record it reads from code, and
   // edges carry a documented confidence of EXTRACTED, INFERRED or AMBIGUOUS.
-  it.each([
+  const cases: Array<
+    [name: string, record: Record<string, unknown>, recordType: 'node' | 'edge', expected: string]
+  > = [
     ['a node the AST pass produced', { _origin: 'ast', label: 'login()' }, 'node', 'parsed'],
     ['a node with no origin', { label: 'some idea' }, 'node', 'proposed'],
     ['a node a model wrote', { _origin: 'llm', label: 'summary' }, 'node', 'proposed'],
@@ -86,7 +94,8 @@ describe('importProvenance', () => {
     ['an edge from the AST pass with no confidence', { _origin: 'ast' }, 'edge', 'parsed'],
     ['an extracted edge with no origin', { confidence: 'EXTRACTED' }, 'edge', 'proposed'],
     ['an edge with no attributes at all', {}, 'edge', 'proposed'],
-  ])('reads %s as %s', (_name, record, recordType, expected) => {
+  ]
+  it.each(cases)('reads %s as %s', (_name, record, recordType, expected) => {
     expect(importProvenance(record, recordType)).toBe(expected)
   })
 })
@@ -338,5 +347,119 @@ describe('mapRawGraph', () => {
     expect(
       mapped.nodes.find((node) => node.id === 'nexuus-bot:File/src/shared/loopback.ts'),
     ).toMatchObject({ kind: 'File', file: 'src/shared/loopback.ts' })
+  })
+})
+
+describe('mapRawGraph for an import', () => {
+  const OPTS = { repos: REPOS, extractor: 'graphify-import', importRepo: 'agent-desk' }
+
+  function mapImport(value: unknown) {
+    return mapRawGraph(raw(value), OPTS)
+  }
+
+  const GRAPH = {
+    nodes: [
+      {
+        id: 'app_py',
+        label: 'app.py',
+        source_file: 'src/app.py',
+        source_location: 'L1',
+        _origin: 'ast',
+        community: 3,
+        community_name: 'Server App Core',
+      },
+      {
+        id: 'app_py_hello',
+        label: 'hello()',
+        source_file: 'src/app.py',
+        source_location: 'L2',
+        _callable: true,
+        _origin: 'ast',
+      },
+      { id: 'idea_1', label: 'A design idea', file_type: 'concept' },
+      {
+        id: 'why_1',
+        label: 'Because it keeps one writer',
+        file_type: 'rationale',
+        _origin: 'ast',
+        source_file: 'src/app.py',
+      },
+      { id: 'doc_1', label: 'The README', file_type: 'document', source_file: 'README.md' },
+      { id: 'page_1', label: 'The entry page', file_type: 'code', source_file: 'index.html' },
+    ],
+    edges: [
+      {
+        source: 'app_py',
+        target: 'app_py_hello',
+        relation: 'contains',
+        confidence: 'EXTRACTED',
+        _origin: 'ast',
+      },
+      {
+        source: 'app_py',
+        target: 'idea_1',
+        relation: 'references',
+        confidence: 'INFERRED',
+        _origin: 'ast',
+      },
+      { source: 'idea_1', target: 'doc_1', relation: 'documented_in', confidence: 'EXTRACTED' },
+    ],
+  }
+
+  it('tags every node with the imported repository through the same mapping', () => {
+    const mapped = mapImport(GRAPH)
+    expect(mapped.nodes.map((node) => node.id)).toEqual([
+      'agent-desk:Concept/idea_1',
+      'agent-desk:Doc/doc_1',
+      'agent-desk:File/app_py',
+      'agent-desk:Module/page_1',
+      'agent-desk:Module/why_1',
+      'agent-desk:Symbol/app_py_hello',
+    ])
+    expect(mapped.nodes.every((node) => node.repo === 'agent-desk')).toBe(true)
+    expect(mapped.nodes.every((node) => node.extractor === 'graphify-import')).toBe(true)
+    expect(mapped.skippedNodes).toBe(0)
+  })
+
+  it('keeps parsed code facts and proposes model-produced records', () => {
+    const mapped = mapImport(GRAPH)
+    const byId = new Map(mapped.nodes.map((node) => [node.id, node]))
+    expect(byId.get('agent-desk:File/app_py')).toMatchObject({
+      kind: 'File',
+      provenance: 'parsed',
+      file: 'src/app.py',
+      line: 1,
+      props: { community: 3, community_name: 'Server App Core', _origin: 'ast' },
+    })
+    expect(byId.get('agent-desk:Symbol/app_py_hello')?.provenance).toBe('parsed')
+    // Read from a docstring by the AST pass: still a code fact.
+    expect(byId.get('agent-desk:Module/why_1')?.provenance).toBe('parsed')
+    expect(byId.get('agent-desk:Concept/idea_1')?.provenance).toBe('proposed')
+    expect(byId.get('agent-desk:Doc/doc_1')?.provenance).toBe('proposed')
+    // A model-written description of a code file keeps a structural kind.
+    expect(byId.get('agent-desk:Module/page_1')?.provenance).toBe('proposed')
+    // Nothing model-produced masquerades as a feature kind.
+    const featureKinds = ['Screen', 'Panel', 'Tile', 'Overlay', 'Action', 'Flow', 'FlowStep']
+    for (const node of mapped.nodes.filter((entry) => entry.provenance === 'proposed')) {
+      expect(featureKinds).not.toContain(node.kind)
+    }
+    expect(mapped.edges.map((edge) => [edge.id, edge.provenance])).toEqual([
+      ['agent-desk:Concept/idea_1|documented_in|agent-desk:Doc/doc_1', 'proposed'],
+      ['agent-desk:File/app_py|contains|agent-desk:Symbol/app_py_hello', 'parsed'],
+      ['agent-desk:File/app_py|references|agent-desk:Concept/idea_1', 'proposed'],
+    ])
+  })
+
+  it('records an edge whose endpoint is not in the import instead of dropping it silently', () => {
+    const mapped = mapImport({
+      nodes: [{ id: 'a', label: 'a()', _callable: true, _origin: 'ast' }],
+      edges: [
+        { source: 'a', target: 'gone', relation: 'calls', confidence: 'EXTRACTED', _origin: 'ast' },
+      ],
+    })
+    expect(mapped.droppedEdges).toBe(1)
+    expect(mapped.dropped).toEqual([
+      { source: 'a', target: 'gone', relation: 'calls', missing: ['gone'] },
+    ])
   })
 })
