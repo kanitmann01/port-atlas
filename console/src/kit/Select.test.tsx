@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DENSITIES } from '../shell/density.ts'
 import { Select } from './Select.tsx'
 
 afterEach(cleanup)
@@ -31,11 +32,18 @@ describe('Select', () => {
     expect(onChange).toHaveBeenCalledWith('nexuus-bot')
   })
 
-  it('default: keeps a 32 by 24 target', () => {
-    render(<Select label="Repository" value="" options={OPTIONS} onChange={() => {}} />)
-    const select = screen.getByRole('combobox', { name: 'Repository' })
-    expect(minTarget(select.className).height).toBeGreaterThanOrEqual(24)
-    expect(minTarget(select.className).width).toBeGreaterThanOrEqual(24)
+  it('density: keeps a 24 by 24 target at every tier', () => {
+    for (const tier of DENSITIES) {
+      const { container, unmount } = render(
+        <div data-density={tier}>
+          <Select label="Repository" value="" options={OPTIONS} onChange={() => {}} />
+        </div>,
+      )
+      const size = minTarget(container.querySelector('select')?.className ?? '')
+      expect(size.height, tier).toBeGreaterThanOrEqual(24)
+      expect(size.width, tier).toBeGreaterThanOrEqual(24)
+      unmount()
+    }
   })
 
   it('hover: the stylesheet hover border (jsdom does not paint :hover)', () => {

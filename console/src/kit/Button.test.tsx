@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DENSITIES } from '../shell/density.ts'
 import { Button } from './Button.tsx'
 
 afterEach(cleanup)
@@ -24,12 +25,26 @@ describe('Button', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
-  it('default: is the neutral variant, with a 32 by 24 target', () => {
+  it('default: is the neutral variant', () => {
     render(<Button>Sync GitHub</Button>)
-    const button = screen.getByRole('button', { name: 'Sync GitHub' })
-    expect(button).toHaveClass('border-rule-strong', 'bg-surface-2')
-    expect(minTarget(button.className).height).toBeGreaterThanOrEqual(24)
-    expect(minTarget(button.className).width).toBeGreaterThanOrEqual(24)
+    expect(screen.getByRole('button', { name: 'Sync GitHub' })).toHaveClass(
+      'border-rule-strong',
+      'bg-surface-2',
+    )
+  })
+
+  it('density: keeps a 24 by 24 target at every tier', () => {
+    for (const tier of DENSITIES) {
+      const { container, unmount } = render(
+        <div data-density={tier}>
+          <Button>Sync GitHub</Button>
+        </div>,
+      )
+      const size = minTarget(container.querySelector('button')?.className ?? '')
+      expect(size.height, tier).toBeGreaterThanOrEqual(24)
+      expect(size.width, tier).toBeGreaterThanOrEqual(24)
+      unmount()
+    }
   })
 
   it('primary: carries the accent fill for the one accent action', () => {

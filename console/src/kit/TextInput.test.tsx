@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DENSITIES } from '../shell/density.ts'
 import { TextInput } from './TextInput.tsx'
 
 afterEach(cleanup)
@@ -23,12 +24,20 @@ describe('TextInput', () => {
     expect(onChange).toHaveBeenCalledWith('port')
   })
 
-  it('default: keeps a 32 by 24 target on the field frame', () => {
-    const { container } = render(<TextInput label="Search nodes" value="" onChange={() => {}} />)
-    const frame = container.querySelector('label')
-    expect(frame).not.toBeNull()
-    expect(minTarget(frame?.className ?? '').height).toBeGreaterThanOrEqual(24)
-    expect(minTarget(frame?.className ?? '').width).toBeGreaterThanOrEqual(24)
+  it('density: keeps a 24 by 24 target on the field frame at every tier', () => {
+    for (const tier of DENSITIES) {
+      const { container, unmount } = render(
+        <div data-density={tier}>
+          <TextInput label="Search nodes" value="" onChange={() => {}} />
+        </div>,
+      )
+      const frame = container.querySelector('label')
+      expect(frame, tier).not.toBeNull()
+      const size = minTarget(frame?.className ?? '')
+      expect(size.height, tier).toBeGreaterThanOrEqual(24)
+      expect(size.width, tier).toBeGreaterThanOrEqual(24)
+      unmount()
+    }
   })
 
   it('hover: the stylesheet hover border (jsdom does not paint :hover)', () => {
