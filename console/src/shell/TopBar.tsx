@@ -1,5 +1,5 @@
 import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import type { DestinationMeta } from './destinations.tsx'
 import type { FilterChip } from './screen-props.ts'

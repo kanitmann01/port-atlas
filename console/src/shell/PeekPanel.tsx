@@ -1,7 +1,7 @@
 import type { ApiError } from '../api/client.ts'
 import type { NodeDetail } from '../api/types.ts'
 import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { ErrorPanel } from './ErrorPanel.tsx'
 import { NodeFacts } from './NodeFacts.tsx'
 import { SkeletonList } from './SkeletonList.tsx'

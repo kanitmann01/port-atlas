@@ -1,4 +1,4 @@
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { abbreviateCount, exactCount } from './counts.ts'
 import type { DestinationId } from './destination-ids.ts'
 import { DESTINATIONS } from './destinations.tsx'

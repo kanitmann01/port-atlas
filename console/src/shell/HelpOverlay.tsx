@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useRef } from 'react'
 import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 
 /** The keys that exist in this console today; later tickets append theirs. */

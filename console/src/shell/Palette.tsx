@@ -1,5 +1,5 @@
 import { Command } from 'cmdk'
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { Kbd } from './controls/Kbd.tsx'
 import type { DestinationId } from './destination-ids.ts'
 import { DESTINATIONS } from './destinations.tsx'

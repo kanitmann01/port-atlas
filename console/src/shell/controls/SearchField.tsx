@@ -1,5 +1,5 @@
 import type { InputHTMLAttributes } from 'react'
-import { Icon } from './Icon.tsx'
+import { Icon } from '../../kit/Icon.tsx'
 
 export interface SearchFieldProps
   extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'onChange' | 'value'> {

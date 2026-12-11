@@ -1,6 +1,6 @@
 import type { Job, StatusReport } from '../api/types.ts'
 import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
+import { Icon } from '../kit/Icon.tsx'
 import { JobProgress, shortCommit } from './JobProgress.tsx'
 
 /**
