@@ -76,7 +76,8 @@ export interface Workspace {
   cacheDir: string
 }
 
-function issuesText(error: z.ZodError): string {
+/** One line of zod issues, for an error's `why`: `path: message; path: message`. */
+export function issuesText(error: z.ZodError): string {
   return error.issues
     .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
     .join('; ')

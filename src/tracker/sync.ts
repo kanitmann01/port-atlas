@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
-import { DB_FILE, repositoryByRole, type Workspace } from '../core/workspace/config.ts'
+import { DB_FILE, issuesText, repositoryByRole, type Workspace } from '../core/workspace/config.ts'
 import {
   buildIssuesRequest,
   createGhClient,
@@ -78,12 +78,6 @@ export function openTrackerStore(workspace: Workspace): TrackerStore {
       preserved: 'nothing was changed: the existing cache is left in place until you delete it',
     })
   }
-}
-
-function issuesText(error: { issues: Array<{ path: PropertyKey[]; message: string }> }): string {
-  return error.issues
-    .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-    .join('; ')
 }
 
 /** One page of gh JSON, validated as a whole before anything is stored. */

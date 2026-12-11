@@ -535,7 +535,11 @@ describe('syncTickets', () => {
     const fake = fakeClient([page])
     await expect(
       syncTickets({ workspace, client: fake.client, now: () => NOW }),
-    ).rejects.toMatchObject({ code: ATLAS_CODES.ghInvalid })
+    ).rejects.toMatchObject({
+      code: ATLAS_CODES.ghInvalid,
+      // The shared issuesText helper names the failing field.
+      ...('json' in page ? { why: expect.stringContaining('0.number') } : {}),
+    })
     const store = openStore(workspace)
     try {
       expect(store.listTickets(REPO)).toEqual([])
