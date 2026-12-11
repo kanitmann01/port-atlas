@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BACKTICKED, isCitationToken, PROSE_TOKEN } from './tokens.ts'
+import { BACKTICKED, isCitationToken, PROSE_TOKEN, SOURCE_FILE } from './tokens.ts'
 
 const PORTED_FROM = /\bported from/i
 
@@ -91,19 +91,22 @@ export function provenanceCitations(exportDir: string, files: readonly string[])
     for (const comment of scanComments(text)) {
       if (!PORTED_FROM.test(comment.text)) continue
       const before = citations.length
-      const add = (raw: string, index: number): void => {
+      const add = (raw: string, index: number, fromProse: boolean): void => {
         const value = raw.replace(/[.,;:]+$/, '')
-        if (value === '' || /\s/.test(value) || !isCitationToken(value)) return
+        if (value === '' || /\s/.test(value)) return
+        // A bare word in prose counts only when it names a file: otherwise an
+        // ordinary slash word (`key/value`) would be reported as a broken path.
+        if (fromProse ? !SOURCE_FILE.test(value) : !isCitationToken(value)) return
         citations.push({ file, line: lineAt(text, index), token: value })
       }
       // Backticked spans first; the prose scan sees them blanked out so one
       // citation is not read twice.
       for (const token of comment.text.matchAll(BACKTICKED)) {
-        add(token[1] ?? '', comment.start + (token.index ?? 0) + 1)
+        add(token[1] ?? '', comment.start + (token.index ?? 0) + 1, false)
       }
       const prose = comment.text.replace(BACKTICKED, (span) => ' '.repeat(span.length))
       for (const token of prose.matchAll(PROSE_TOKEN)) {
-        add(token[0], comment.start + (token.index ?? 0))
+        add(token[0], comment.start + (token.index ?? 0), true)
       }
       if (citations.length === before) pathless.push({ file, line: lineAt(text, comment.start) })
     }

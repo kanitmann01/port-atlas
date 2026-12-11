@@ -1,2 +1,1 @@
-/** The calendar bridge's state store, ported from the legacy calendar store. */
-export const store = (): string => 'ok'
+/** The calendar bridge state store with a key/value table, ported from the legacy calendar store. */

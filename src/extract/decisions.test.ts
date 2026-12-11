@@ -1185,6 +1185,24 @@ describe('extractDecisions', () => {
     expect(result.summary.proseOnlyComments).toBe(2)
   })
 
+  it('does not report a bare prose word as a citation', async () => {
+    const result = await extractDecisions({
+      exportDir: goldenExport(),
+      exports: exportsOf(),
+      commit: PIN,
+    })
+
+    expect(
+      result.issues.filter((issue) => issue.path === 'src/main/calendar/calendar-store.ts'),
+    ).toEqual([
+      {
+        path: 'src/main/calendar/calendar-store.ts',
+        line: 1,
+        message: 'Provenance comment cites no path',
+      },
+    ])
+  })
+
   it('records a file path that cannot form a node id as an issue', async () => {
     const result = await extractDecisions({
       exportDir: goldenExport(),
