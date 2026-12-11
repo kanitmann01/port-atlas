@@ -9,11 +9,27 @@ import type { PlannedSlice } from './planning.ts'
 import { MAX_CONCURRENCY, type RunProgress, startRun, workerCount } from './run.ts'
 import { createRunnerStub } from './stub.test-utils.ts'
 
-const SLICE: PlannedSlice = {
+const SLICE: PlannedSlice = testSlice({
   key: 'ontology:agent-desk:Area/(root)',
   title: '(root)',
   nodeIds: ['agent-desk:File/app.py'],
   files: [{ path: 'app.py', text: 'class App:\n    pass\n' }],
+})
+
+/** A planned slice with an empty report: these tests never read the planning report. */
+function testSlice(fields: Omit<PlannedSlice, 'report' | 'aliases'>): PlannedSlice {
+  return {
+    ...fields,
+    report: {
+      filesIncluded: 0,
+      filesCut: 0,
+      charsIncluded: 0,
+      charsCut: 0,
+      missingPaths: [],
+      pastEndCitations: [],
+    },
+    aliases: [],
+  }
 }
 
 function workspaceDir(): string {
@@ -181,12 +197,14 @@ setTimeout(() => {
 }, 150)
 `,
     })
-    const slices = [1, 2, 3, 4].map((n) => ({
-      key: `ontology:agent-desk:Area/area-${n}`,
-      title: `area-${n}`,
-      nodeIds: [`agent-desk:File/area-${n}.py`],
-      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
-    }))
+    const slices = [1, 2, 3, 4].map((n) =>
+      testSlice({
+        key: `ontology:agent-desk:Area/area-${n}`,
+        title: `area-${n}`,
+        nodeIds: [`agent-desk:File/area-${n}.py`],
+        files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+      }),
+    )
     const result = await startRun({
       runId: 'run-1',
       task: 'ontology',
@@ -233,12 +251,14 @@ if (calls === 1) {
 }
 `,
     })
-    const slices = [1, 2, 3].map((n) => ({
-      key: `ontology:agent-desk:Area/area-${n}`,
-      title: `area-${n}`,
-      nodeIds: [`agent-desk:File/area-${n}.py`],
-      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
-    }))
+    const slices = [1, 2, 3].map((n) =>
+      testSlice({
+        key: `ontology:agent-desk:Area/area-${n}`,
+        title: `area-${n}`,
+        nodeIds: [`agent-desk:File/area-${n}.py`],
+        files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+      }),
+    )
     const handle = startRun({
       runId: 'run-1',
       task: 'ontology',
@@ -289,12 +309,14 @@ const answer = calls === 1
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
 `,
     })
-    const slices = [1, 2].map((n) => ({
-      key: `ontology:agent-desk:Area/area-${n}`,
-      title: `area-${n}`,
-      nodeIds: [`agent-desk:File/area-${n}.py`],
-      files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
-    }))
+    const slices = [1, 2].map((n) =>
+      testSlice({
+        key: `ontology:agent-desk:Area/area-${n}`,
+        title: `area-${n}`,
+        nodeIds: [`agent-desk:File/area-${n}.py`],
+        files: [{ path: `area-${n}.py`, text: `# area ${n}\n` }],
+      }),
+    )
     const snapshots: RunProgress[] = []
     const result = await startRun({
       runId: 'run-1',
