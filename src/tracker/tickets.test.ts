@@ -166,6 +166,17 @@ describe('TrackerStore', () => {
     expect(s.linkedCount(REPO)).toBe(1)
   })
 
+  it('deletes only the tickets it is not told to keep', () => {
+    const s = store()
+    s.upsertTickets(REPO, page)
+    s.upsertTickets('acme/other', page.slice(0, 2))
+    expect(s.deleteTicketsNotIn(REPO, [219, 236])).toBe(4)
+    expect(s.listTickets(REPO).map((record) => record.number)).toEqual([219, 236])
+    expect(s.ticketCounts('acme/other').total).toBe(2)
+    expect(s.deleteTicketsNotIn(REPO, [])).toBe(2)
+    expect(s.ticketCounts(REPO).total).toBe(0)
+  })
+
   it('keeps two repositories apart', () => {
     const s = store()
     s.upsertTickets(REPO, page)

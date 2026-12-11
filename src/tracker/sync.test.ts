@@ -346,6 +346,43 @@ describe('syncTickets', () => {
     expect(summary.watermark).toBe(WATERMARK)
   })
 
+  it('--full removes cached tickets the read no longer returns, an incremental sync never does', async () => {
+    const workspace = makeWorkspace()
+    await syncTickets({
+      workspace,
+      client: fakeClient([{ json: RAW_PAGE }]).client,
+      now: () => NOW,
+    })
+    const kept = RAW_PAGE.filter((record) => record.number !== 219)
+    const full = await syncTickets({
+      workspace,
+      client: fakeClient([{ json: kept }]).client,
+      full: true,
+      now: () => NOW,
+    })
+    expect(full.removed).toBe(1)
+    let store = openStore(workspace)
+    try {
+      expect(store.ticketCounts(REPO).total).toBe(5)
+      expect(store.getTicket(REPO, 219)).toBeNull()
+    } finally {
+      store.close()
+    }
+
+    await syncTickets({
+      workspace,
+      client: fakeClient([{ json: kept.filter((record) => record.number !== 236) }]).client,
+      now: () => NOW,
+    })
+    store = openStore(workspace)
+    try {
+      expect(store.ticketCounts(REPO).total).toBe(5)
+      expect(store.getTicket(REPO, 236)).not.toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+
   it('re-reads five minutes before the watermark so a mid-sync update is not lost', async () => {
     const workspace = makeWorkspace()
     await syncTickets({

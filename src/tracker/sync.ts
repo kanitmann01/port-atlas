@@ -41,6 +41,8 @@ export interface SyncSummary {
   shortCircuited: boolean
   /** The ETag was refused by the tool, so the page was read without it. */
   conditionalSkipped: boolean
+  /** Cached tickets deleted because a full read did not return them. */
+  removed: number
   /** Problems that did not stop the sync, such as a damaged stored watermark. */
   warnings: string[]
   durationMs: number
@@ -165,6 +167,8 @@ interface PageRun {
   shortCircuited: boolean
   /** The conditional header was refused by the tool and the page was read without it. */
   conditionalSkipped: boolean
+  /** Cached tickets deleted because a full read did not return them. */
+  removed: number
 }
 
 interface ReadPagesOptions {
@@ -176,6 +180,8 @@ interface ReadPagesOptions {
   store: TrackerStore
   repository: string
   fetchedAt: string
+  /** A full read: delete cached tickets it did not return. */
+  prune: boolean
 }
 
 /**
@@ -193,6 +199,7 @@ async function readPages(options: ReadPagesOptions): Promise<PageRun> {
   let etag: string | null = options.etag ?? null
   let shortCircuited = false
   let conditionalSkipped = false
+  const seen = new Set<number>()
 
   while (true) {
     const base = {
@@ -234,12 +241,20 @@ async function readPages(options: ReadPagesOptions): Promise<PageRun> {
         records.map((raw) => mapGithubIssue(raw, options.fetchedAt)),
       )
       fetched += records.length
-      for (const record of records) watermark = laterOf(watermark, record.updated_at)
+      for (const record of records) {
+        seen.add(record.number)
+        watermark = laterOf(watermark, record.updated_at)
+      }
     }
     if (records.length < ISSUES_PER_PAGE) break
     page += 1
   }
-  return { requests, fetched, watermark, etag, shortCircuited, conditionalSkipped }
+  // Only a complete full read knows what is gone; a 304 or a failure never prunes.
+  const removed =
+    options.prune && !shortCircuited
+      ? options.store.deleteTicketsNotIn(options.repository, [...seen])
+      : 0
+  return { requests, fetched, watermark, etag, shortCircuited, conditionalSkipped, removed }
 }
 
 /**
@@ -280,6 +295,7 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
       store,
       repository,
       fetchedAt: at,
+      prune: full,
     })
     store.saveSyncState({ repository, watermark: run.watermark, lastSyncAt: at, etag: run.etag })
     return {
@@ -292,6 +308,7 @@ export async function syncTickets(options: SyncOptions): Promise<SyncSummary> {
       watermark: run.watermark,
       shortCircuited: run.shortCircuited,
       conditionalSkipped: run.conditionalSkipped,
+      removed: run.removed,
       warnings,
       durationMs: Date.now() - started,
     }

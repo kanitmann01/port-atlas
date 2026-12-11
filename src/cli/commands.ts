@@ -299,6 +299,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       `requests   ${summary.requests}`,
       `fetched    ${summary.fetched} records${summary.shortCircuited ? ' (nothing changed: the conditional request answered 304)' : ''}${summary.conditionalSkipped ? ' (the ETag was refused by the tool, so the page was read without it)' : ''}`,
       `tickets    open ${tickets.open}, closed ${tickets.closed}, merged ${tickets.merged} (${tickets.total} total)`,
+      ...(summary.full ? [`removed    ${summary.removed} cached tickets no longer on GitHub`] : []),
       `linked     ${summary.linked} tickets linked to an item`,
       `watermark  ${summary.watermark ?? 'none'}`,
       `took       ${summary.durationMs} ms`,

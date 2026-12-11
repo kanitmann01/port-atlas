@@ -283,6 +283,26 @@ export class TrackerStore {
     write()
   }
 
+  /**
+   * Delete the repository's tickets whose numbers are not in `keep`, one
+   * transaction; returns how many were deleted. A full read uses it to drop
+   * tickets GitHub no longer has.
+   */
+  deleteTicketsNotIn(repository: string, keep: readonly number[]): number {
+    const write = this.db.transaction(() => {
+      this.db.exec('CREATE TEMP TABLE IF NOT EXISTS kept_ticket (number INTEGER PRIMARY KEY)')
+      this.db.exec('DELETE FROM kept_ticket')
+      const insert = this.db.prepare('INSERT OR IGNORE INTO kept_ticket (number) VALUES (?)')
+      for (const number of keep) insert.run(number)
+      return this.db
+        .prepare(
+          'DELETE FROM tickets WHERE repository = ? AND number NOT IN (SELECT number FROM kept_ticket)',
+        )
+        .run(repository).changes
+    })
+    return write()
+  }
+
   getTicket(repository: string, number: number): TicketRecord | null {
     const row = this.db
       .prepare('SELECT * FROM tickets WHERE repository = ? AND number = ?')
