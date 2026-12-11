@@ -302,8 +302,17 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
-    const extractorRuns: ExtractorRunSummary[] = []
     const warnings: ExtractorWarning[] = []
+    if (mapped.fileNodesWithoutPath > 0) {
+      const count = mapped.fileNodesWithoutPath
+      warnings.push({
+        extractor: adapter.name,
+        path: mergedFile,
+        message: `${count} File node${count === 1 ? '' : 's'} had no source path and kept the tool key`,
+      })
+    }
+
+    const extractorRuns: ExtractorRunSummary[] = []
     const extractorNodes: Node[] = []
     const extractorEdges: Edge[] = []
     for (const extractor of options.extractors ?? REGISTERED_EXTRACTORS) {

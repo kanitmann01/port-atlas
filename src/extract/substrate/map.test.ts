@@ -89,7 +89,7 @@ describe('mapRawGraph', () => {
     )
     expect(mapped.nodes).toEqual([
       expect.objectContaining({
-        id: 'shared:File/src_app_py',
+        id: 'shared:File/src/app.py',
         kind: 'File',
         file: 'src/app.py',
         line: 1,
@@ -121,6 +121,38 @@ describe('mapRawGraph', () => {
     )
     expect(mapped.nodes.map((node) => node.id)).toEqual(['shared:Module/my_symbol'])
     expect(mapped.skippedNodes).toBe(1)
+  })
+
+  it('keys File nodes by their path, so two files with one stem stay two nodes', () => {
+    const mapped = map(
+      {
+        nodes: [
+          { id: 'shared::index', repo: 'shared', label: 'index.ts', source_file: 'src/index.ts' },
+          {
+            id: 'shared::index_css',
+            repo: 'shared',
+            label: 'index.css',
+            source_file: 'src/index.css',
+          },
+        ],
+      },
+      ['shared'],
+    )
+    expect(mapped.nodes.map((node) => node.id)).toEqual([
+      'shared:File/src/index.css',
+      'shared:File/src/index.ts',
+    ])
+    expect(mapped.skippedNodes).toBe(0)
+    expect(mapped.fileNodesWithoutPath).toBe(0)
+  })
+
+  it('falls back to the tool key for a File node with a blank path and counts it', () => {
+    const mapped = map(
+      { nodes: [{ id: 'shared::mystery', repo: 'shared', label: ' ', source_file: ' ' }] },
+      ['shared'],
+    )
+    expect(mapped.nodes.map((node) => node.id)).toEqual(['shared:File/mystery'])
+    expect(mapped.fileNodesWithoutPath).toBe(1)
   })
 
   it('skips a tag the shared repository grammar does not allow', () => {
@@ -205,7 +237,11 @@ describe('mapRawGraph', () => {
       extractor: 'graphify',
     })
 
-    expect(mapped).toMatchObject({ droppedEdges: 0, skippedNodes: 0 })
+    expect(mapped).toMatchObject({
+      droppedEdges: 0,
+      skippedNodes: 0,
+      fileNodesWithoutPath: 0,
+    })
     expect(mapped.nodes).toHaveLength(59)
     expect(mapped.edges).toHaveLength(95)
     for (const node of mapped.nodes) {
@@ -222,7 +258,7 @@ describe('mapRawGraph', () => {
     expect(mapped.nodes.filter((node) => node.repo === 'agent-desk').length).toBe(43)
     expect(mapped.nodes.filter((node) => node.repo === 'nexuus-bot').length).toBe(16)
     expect(
-      mapped.nodes.find((node) => node.id === 'agent-desk:File/src_nexuusbot_calendar_core'),
+      mapped.nodes.find((node) => node.id === 'agent-desk:File/src/nexuusbot/calendar/core.py'),
     ).toMatchObject({
       kind: 'File',
       label: 'core.py',
@@ -240,7 +276,7 @@ describe('mapRawGraph', () => {
       line: 22,
     })
     expect(
-      mapped.nodes.find((node) => node.id === 'nexuus-bot:File/src_shared_loopback'),
+      mapped.nodes.find((node) => node.id === 'nexuus-bot:File/src/shared/loopback.ts'),
     ).toMatchObject({ kind: 'File', file: 'src/shared/loopback.ts' })
   })
 })

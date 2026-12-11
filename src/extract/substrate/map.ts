@@ -56,6 +56,8 @@ export interface MappedGraph {
   droppedEdges: number
   /** Nodes left out because no repository matched their tag or their id was taken. */
   skippedNodes: number
+  /** File nodes with no usable source path, which kept the tool's key. */
+  fileNodesWithoutPath: number
 }
 
 function tagOf(raw: RawNode): string | null {
@@ -124,15 +126,17 @@ function provenanceOf(confidence: unknown): Provenance {
 
 /**
  * Map a merged substrate graph into the shared contracts. Every node id is
- * `<repo>:<Kind>/<local id>`, so the same local id in two repositories stays
- * two nodes. Edges whose endpoints are not mapped nodes are dropped and
- * counted rather than loaded dangling.
+ * `<repo>:<Kind>/<key>`: a File's key is its path relative to the export root,
+ * a Symbol's or Module's is the tool's local id. The same local id in two
+ * repositories stays two nodes. Edges whose endpoints are not mapped nodes are
+ * dropped and counted rather than loaded dangling.
  */
 export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
   const nodes: Node[] = []
   const byRawId = new Map<string, Node>()
   const takenIds = new Set<string>()
   let skippedNodes = 0
+  let fileNodesWithoutPath = 0
 
   for (const entry of raw.nodes) {
     const tag = tagOf(entry)
@@ -146,8 +150,14 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       skippedNodes += 1
       continue
     }
-    const local = sanitizeLocal(localIdOf(entry), entry.id)
     const kind = kindOf(entry)
+    const file = typeof entry.source_file === 'string' ? entry.source_file : ''
+    let local = sanitizeLocal(localIdOf(entry), entry.id)
+    if (kind === 'File') {
+      // A file's key is its path, so index.ts and index.css never share an id.
+      if (file.trim() !== '') local = sanitizeLocal(file, entry.id)
+      else fileNodesWithoutPath += 1
+    }
     const label = typeof entry.label === 'string' && entry.label !== '' ? entry.label : local
     const id = `${tag}:${kind}/${local}`
     // Two raw nodes can clean up to one id; the first wins and the rest are counted.
@@ -165,7 +175,6 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
       provenance: 'parsed',
       extractor: options.extractor,
     }
-    const file = typeof entry.source_file === 'string' ? entry.source_file : ''
     if (file !== '') node.file = file
     const line = lineOf(entry)
     if (line !== undefined) node.line = line
@@ -206,5 +215,5 @@ export function mapRawGraph(raw: RawGraph, options: MapOptions): MappedGraph {
 
   nodes.sort((a, b) => a.id.localeCompare(b.id))
   edges.sort((a, b) => a.id.localeCompare(b.id))
-  return { nodes, edges, droppedEdges, skippedNodes }
+  return { nodes, edges, droppedEdges, skippedNodes, fileNodesWithoutPath }
 }
