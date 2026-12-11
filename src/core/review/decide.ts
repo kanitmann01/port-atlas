@@ -15,7 +15,13 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventRecord } from '../events/log.ts'
 import { type Ontology, readOntology, writeOntology } from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
-import { findProposal, issuesText, type ReviewQueueOptions, recordedDecisions } from './queue.ts'
+import {
+  effectiveDecision,
+  findProposal,
+  issuesText,
+  type ReviewQueueOptions,
+  recordedDecisions,
+} from './queue.ts'
 
 export interface ReviewDecisionOptions extends ReviewQueueOptions {
   registryDir: string
@@ -76,15 +82,11 @@ function pendingProposal(
 ): { stored: ReturnType<typeof findProposal>; before: ProposalRecord } {
   const stored = findProposal(options.cacheDir, key)
   const before = stored.proposal
-  const recorded = recordedDecisions(options.eventLog).get(key)
-  const current = recorded?.decision ?? before.decision
+  const decisions = recordedDecisions(options.eventLog)
+  const current = effectiveDecision(before, decisions)
   if (isDecided(current)) {
-    throw alreadyDecided(
-      key,
-      current,
-      recorded?.decidedAt ?? before.decidedAt,
-      recorded?.decidedBy ?? before.decidedBy,
-    )
+    const recorded = decisions.get(key)
+    throw alreadyDecided(key, current, recorded?.decidedAt, recorded?.decidedBy)
   }
   return { stored, before }
 }

@@ -121,7 +121,35 @@ describe('the review queue', () => {
     })
   })
 
-  it('leaves a proposal whose file already carries a decision out of the queue', () => {
+  it('reads the decision from the log, not from a hand-edited proposal file', () => {
+    const workspace = reviewWorkspace()
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN_A,
+      id: 'P-001',
+      kind: 'feature',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      decision: 'pending',
+    })
+    const time = '2026-12-11T12:00:00.000Z'
+    workspace.eventLog.append({
+      kind: 'review.rejected',
+      subjectId: `${RUN_A}/P-001`,
+      actor: 'owner',
+      time,
+      before: { decision: 'pending' },
+      after: { decision: 'rejected', decidedAt: time, decidedBy: 'owner' },
+    })
+
+    // The file says pending, but the log is the record: no queue, one decision.
+    expect(
+      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items,
+    ).toEqual([])
+    expect(
+      getProposal({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }, `${RUN_A}/P-001`),
+    ).toMatchObject({ decision: 'rejected', decidedAt: time, decidedBy: 'owner' })
+  })
+
+  it('does not treat a decision that only a file carries as a record', () => {
     const workspace = reviewWorkspace()
     writeProposalFixture(workspace.cacheDir, {
       runId: RUN_A,
@@ -134,8 +162,16 @@ describe('the review queue', () => {
         decidedBy: 'owner',
       },
     })
-    const queue = reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog })
-    expect(queue.items).toEqual([])
+
+    // Nothing in the log decided it, so it is still pending for both readers.
+    expect(
+      reviewQueue({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).items.map(
+        (item) => item.key,
+      ),
+    ).toEqual([`${RUN_A}/P-001`])
+    expect(
+      getProposal({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }, `${RUN_A}/P-001`),
+    ).toMatchObject({ decision: 'pending', decidedAt: null, decidedBy: null })
   })
 
   it('shows one proposal with its excerpt, content, rationale, confidence and run', () => {

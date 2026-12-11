@@ -144,12 +144,15 @@ export function recordedDecisions(eventLog: EventLog): Map<string, RecordedDecis
   return decisions
 }
 
-/** The decision for a proposal: its file first, then the event log. */
+/**
+ * The one effective decision, for every reader: the event log is the record
+ * of decisions and the proposal file is only their content, so a hand-edited
+ * file never decides anything.
+ */
 export function effectiveDecision(
   proposal: ProposalRecord,
   decisions: Map<string, RecordedDecision>,
 ): ProposalDecision {
-  if (proposal.decision !== 'pending') return proposal.decision
   return decisions.get(proposalKey(proposal.runId, proposal.id))?.decision ?? 'pending'
 }
 
@@ -175,8 +178,12 @@ export function orderProposals(proposals: readonly ProposalRecord[]): ProposalRe
   })
 }
 
-/** Normalise a proposal file into what the screen shows. */
-export function reviewItem(proposal: ProposalRecord, recorded?: RecordedDecision): ReviewItem {
+/** Normalise a proposal file into what the screen shows, decided by the log. */
+export function reviewItem(
+  proposal: ProposalRecord,
+  decisions: Map<string, RecordedDecision>,
+): ReviewItem {
+  const recorded = decisions.get(proposalKey(proposal.runId, proposal.id))
   const content =
     proposal.kind === 'ontology'
       ? { types: proposal.types, relations: proposal.relations }
@@ -197,10 +204,10 @@ export function reviewItem(proposal: ProposalRecord, recorded?: RecordedDecision
     note: proposal.note ?? null,
     confidence: proposal.confidence ?? null,
     parity: proposal.parity ?? null,
-    decision: recorded?.decision ?? proposal.decision,
-    decidedAt: recorded?.decidedAt ?? proposal.decidedAt ?? null,
-    decidedBy: recorded?.decidedBy ?? proposal.decidedBy ?? null,
-    duplicateOf: recorded?.duplicateOf ?? proposal.duplicateOf ?? null,
+    decision: effectiveDecision(proposal, decisions),
+    decidedAt: recorded?.decidedAt ?? null,
+    decidedBy: recorded?.decidedBy ?? null,
+    duplicateOf: recorded?.duplicateOf ?? null,
     createdAt: proposal.createdAt,
   }
 }
@@ -211,9 +218,7 @@ export function reviewQueue(options: ReviewQueueOptions): ReviewQueue {
   const pending = loadProposals(options.cacheDir)
     .map((stored) => stored.proposal)
     .filter((proposal) => effectiveDecision(proposal, decisions) === 'pending')
-  const items = orderProposals(pending).map((proposal) =>
-    reviewItem(proposal, decisions.get(proposalKey(proposal.runId, proposal.id))),
-  )
+  const items = orderProposals(pending).map((proposal) => reviewItem(proposal, decisions))
   const remaining = Object.fromEntries(
     PROPOSAL_KINDS.map((kind) => [kind, items.filter((item) => item.kind === kind).length]),
   ) as Record<ProposalKind, number>
@@ -247,5 +252,5 @@ export function findProposal(cacheDir: string, key: string): StoredProposal {
 /** One proposal with everything the screen shows, decided or not. */
 export function getProposal(options: ReviewQueueOptions, key: string): ReviewItem {
   const stored = findProposal(options.cacheDir, key)
-  return reviewItem(stored.proposal, recordedDecisions(options.eventLog).get(key))
+  return reviewItem(stored.proposal, recordedDecisions(options.eventLog))
 }
