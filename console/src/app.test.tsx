@@ -34,6 +34,24 @@ function pressChord(letter: string): void {
   fireEvent.keyDown(window, { key: letter })
 }
 
+/**
+ * Every capability the empty-state copy may name, with the console action that
+ * would make it real (none when the console cannot do it). The test below
+ * checks both directions, so gaining an action forces this table to change.
+ */
+const CAPABILITIES: Array<{ name: string; pattern: RegExp; action?: string }> = [
+  { name: 'building the graph', pattern: /build (the|a) graph/i, action: 'Build the graph' },
+  { name: 'rebuilding the graph', pattern: /rebuild/i, action: 'Rebuild the graph' },
+  { name: 'opening the Port map', pattern: /port map/i, action: 'Open the Port map' },
+  { name: 'feature mining', pattern: /feature mining|mine features/i },
+  { name: 'adding content by hand', pattern: /by hand/i },
+  { name: 'swarm runs', pattern: /swarm/i },
+  { name: 'ticket sync', pattern: /sync/i },
+  { name: 'mapping the port', pattern: /map the port/i },
+  { name: 'accepting, editing or rejecting', pattern: /accept, edit or reject/i },
+  { name: 'adding a checklist entry', pattern: /add an entry/i },
+]
+
 describe('the console shell', () => {
   let fixture: ConsoleFixture
 
@@ -107,6 +125,38 @@ describe('the console shell', () => {
         expect(actionless, `${id} is listed, so it may not gain an action`).toHaveLength(2)
       } else {
         expect(actionless, `${id} is not listed, so every state needs an action`).toHaveLength(0)
+      }
+    }
+  })
+
+  it('promises only content sources the console really offers', () => {
+    const actions = new Set(
+      [...Object.values(FIRST_RUN), ...Object.values(BUILT_EMPTY)]
+        .map((config) => config.action?.label)
+        .filter((label): label is string => label !== undefined),
+    )
+    for (const capability of CAPABILITIES) {
+      if (capability.action === undefined) {
+        expect(
+          [...actions].filter((label) => capability.pattern.test(label)),
+          `${capability.name} is listed as unoffered but an action now offers it`,
+        ).toEqual([])
+      } else {
+        expect(actions.has(capability.action), capability.name).toBe(true)
+      }
+    }
+    for (const [state, configs] of [
+      ['first run', FIRST_RUN],
+      ['built', BUILT_EMPTY],
+    ] as const) {
+      for (const [view, config] of Object.entries(configs)) {
+        for (const capability of CAPABILITIES) {
+          if (!capability.pattern.test(config.body)) continue
+          expect(
+            capability.action,
+            `${state} ${view} promises ${capability.name}, which the console does not offer`,
+          ).toBeDefined()
+        }
       }
     }
   })

@@ -46,11 +46,11 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   items: {
     title: 'No port items yet',
-    body: 'Items are the features of the port, each with its status and owner. They appear after feature mining, or when you add one by hand.',
+    body: 'Items are the features of the port, each with its status and owner. They come from the graph of both repositories.',
   },
   board: {
     title: 'No cards yet',
-    body: 'Cards show port items grouped by status, so you can see what is moving and what is stuck.',
+    body: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
   },
   map: {
     title: 'No graph yet',
@@ -64,7 +64,7 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   checklist: {
     title: 'No checklist yet',
-    body: 'The checklist holds the requirements agents tick with evidence.',
+    body: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
   },
   tickets: {
     title: 'No tickets synced',
@@ -72,12 +72,12 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   review: {
     title: 'Nothing to review',
-    body: 'Proposed mappings appear here after a swarm run.',
+    body: 'Proposed mappings pair each source node with the target node it may correspond to, for you to review.',
     action: { label: 'Build the graph', kind: 'build' },
   },
   runs: {
     title: 'No runs yet',
-    body: 'A run starts when you build the graph, sync tickets or map the port.',
+    body: 'A run starts when you build the graph; each run records what started it and its result.',
     action: { label: 'Build the graph', kind: 'build' },
   },
 }
@@ -95,11 +95,11 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   items: {
     title: 'No port items yet',
-    body: 'The item registry is empty. Items appear after feature mining, or when you add one by hand.',
+    body: 'The item registry is empty. Items are the features of the port, each with its status and owner, from the graph of both repositories.',
   },
   board: {
     title: 'No cards yet',
-    body: 'Cards appear when port items exist, grouped by their status.',
+    body: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
   },
   map: {
     title: 'The graph is empty',
@@ -113,7 +113,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   checklist: {
     title: 'No checklist entries yet',
-    body: 'The checklist holds the requirements agents tick with evidence.',
+    body: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
   },
   tickets: {
     title: 'No tickets synced',
@@ -121,12 +121,12 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   review: {
     title: 'Nothing to review',
-    body: 'Proposed mappings appear here for you to accept, edit or reject.',
+    body: 'Proposed mappings pair each source node with the target node it may correspond to, for you to review.',
     action: { label: 'Open the Port map', kind: 'navigate', to: 'map' },
   },
   runs: {
     title: 'No runs listed yet',
-    body: 'Runs appear here once a swarm run has been made; each shows what started it and its result.',
+    body: 'Runs list each job the console starts, with what started it and its result.',
     action: { label: 'Rebuild the graph', kind: 'build' },
   },
 }

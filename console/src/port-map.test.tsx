@@ -219,17 +219,26 @@ describe('the Port map list', () => {
     const expected: Record<string, { text: string; buttons: number }> = {
       o: { text: 'The overview shows how far the port has come and what needs you.', buttons: 1 },
       i: { text: 'The item registry is empty.', buttons: 0 },
-      b: { text: 'Cards appear when port items exist, grouped by their status.', buttons: 0 },
+      b: {
+        text: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
+        buttons: 0,
+      },
       f: {
         text: 'Flows show how a feature is used, step by step across both repositories.',
         buttons: 1,
       },
-      c: { text: 'The checklist holds the requirements agents tick with evidence.', buttons: 0 },
+      c: {
+        text: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
+        buttons: 0,
+      },
       t: {
         text: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
         buttons: 0,
       },
-      r: { text: 'Proposed mappings appear here for you to accept, edit or reject.', buttons: 1 },
+      r: {
+        text: 'Proposed mappings pair each source node with the target node it may correspond to, for you to review.',
+        buttons: 1,
+      },
     }
     for (const [chord, { text, buttons }] of Object.entries(expected)) {
       fireEvent.keyDown(window, { key: 'g' })
@@ -247,9 +256,7 @@ describe('the Port map list', () => {
     fireEvent.keyDown(window, { key: 'g' })
     fireEvent.keyDown(window, { key: 'n' })
     const main = screen.getByRole('main')
-    await waitFor(() =>
-      expect(main).toHaveTextContent('Runs appear here once a swarm run has been made'),
-    )
+    await waitFor(() => expect(main).toHaveTextContent('Runs list each job the console starts'))
     const buttons = within(main).getAllByRole('button')
     expect(buttons).toHaveLength(1)
     expect(buttons[0]).toHaveAccessibleName('Rebuild the graph')
