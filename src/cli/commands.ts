@@ -262,3 +262,47 @@ async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   }
   return EXIT_OK
 }
+
+async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, ['port'])
+  const portText = stringFlag(parsed, 'port')
+  let port = 0
+  if (portText !== undefined) {
+    if (!/^\d+$/.test(portText) || Number(portText) > 65535) {
+      throw new UsageError(`--port must be a number from 0 to 65535, got ${portText}`)
+    }
+    port = Number(portText)
+  }
+  const workspace = loadWorkspace(io.cwd)
+  const consoleDir = defaultConsoleDir()
+  if (!existsSync(join(consoleDir, 'index.html'))) {
+    throw new AtlasError({
+      code: SERVER_CODES.consoleMissing,
+      message: 'The console is not built',
+      why: `${consoleDir} has no index.html`,
+      fix: 'Run pnpm build in the Port Atlas folder, then run atlas serve again',
+    })
+  }
+  const running = await startServer({
+    workspace,
+    version: packageVersion(),
+    port,
+    env: io.env,
+    status: () => statusReport(workspace, { env: io.env }),
+    runBuild: (onProgress) => buildGraph({ workspace, env: io.env, onProgress }),
+  })
+  if (parsed.json) {
+    io.stdout(JSON.stringify({ url: running.url, host: '127.0.0.1', port: running.port }, null, 2))
+  } else {
+    io.stdout(`console  ${running.url}`)
+    io.stdout('Press Ctrl+C to stop.')
+  }
+  await new Promise<void>((resolveStop) => {
+    const stop = (): void => {
+      void running.close().finally(() => resolveStop())
+    }
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+  })
+  return EXIT_OK
+}

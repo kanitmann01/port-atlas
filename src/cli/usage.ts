@@ -9,6 +9,7 @@ Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts and staleness per repository
+  serve   Start the local console on 127.0.0.1 and print its URL
 
 Global options:
   --json  Print the result as JSON (every command)
@@ -24,6 +25,9 @@ init options:
 build options:
   --source-commit <rev>  Pin the source repository at this commit (default HEAD)
   --target-commit <rev>  Pin the target repository at this commit (default HEAD)
+
+serve options:
+  --port <n>             Bind this port instead of an ephemeral one
 
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
