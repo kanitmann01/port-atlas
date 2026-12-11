@@ -162,9 +162,11 @@ function ghFailure(code: number, stderr: string, stdout: string): AtlasError {
   if (authLike) {
     return new AtlasError({
       code: ATLAS_CODES.ghAuth,
-      message: 'gh is not logged in or has no access to the repository',
-      why: detail === '' ? `gh exited with code ${code}` : detail,
-      fix: 'Run gh auth login (or ask for access to the repository), then atlas sync again',
+      message: 'gh could not read the repository',
+      why:
+        `${detail === '' ? `gh exited with code ${code}` : detail}. ` +
+        'Either the gh account has no access to the repository, or the repository is misspelled or was renamed',
+      fix: 'Check the GitHub owner and name in atlas.config.json, and run gh auth status (or gh auth login), then atlas sync again',
     })
   }
   return new AtlasError({

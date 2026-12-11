@@ -209,8 +209,15 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
       ATLAS_GH_FAIL: 'auth',
     })
     expect(result.code).toBe(1)
-    const payload = JSON.parse(result.stderr) as { error: { code: string; why: string } }
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; why: string; fix: string }
+    }
     expect(payload.error.code).toBe('ATLAS_GH_AUTH')
     expect(payload.error.why).toContain('Bad credentials')
+    // A 404 may mean no access, or a misspelled or renamed repository.
+    expect(payload.error.why).toContain('no access')
+    expect(payload.error.why).toContain('renamed')
+    expect(payload.error.fix).toContain('atlas.config.json')
+    expect(payload.error.fix).toContain('gh auth status')
   })
 })
