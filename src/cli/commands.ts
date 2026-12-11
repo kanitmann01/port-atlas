@@ -456,6 +456,7 @@ function prepareRun(
       message: 'No graph build yet',
       why: 'The swarm reads the current build of the graph',
       fix: 'Run atlas build first',
+      preserved: 'nothing was changed: the run did not start',
     })
   }
   const source = repositoryByRole(workspace.config, 'source')
@@ -468,6 +469,7 @@ function prepareRun(
       why:
         commit === null ? 'The current build records no pin for it' : `${exportDir} does not exist`,
       fix: 'Run atlas build again',
+      preserved: 'nothing was changed: the run did not start',
     })
   }
   const slices = planOntologySlices({

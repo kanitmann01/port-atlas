@@ -106,6 +106,7 @@ function noAdapter(entry: RunnerEntry): AtlasError {
     message: `The ${entry.name} CLI has no adapter yet`,
     why: `${entry.name} was found, but only the OpenCode adapter exists in this build; the ${entry.name} adapter arrives with issue #13`,
     fix: 'Choose OpenCode for now with --runner opencode',
+    preserved: 'nothing was changed: the run did not start',
   })
 }
 
@@ -115,6 +116,7 @@ function preferredNoAdapter(entry: RunnerEntry): AtlasError {
     message: `The workspace's preferred runner ${entry.name} has no adapter yet`,
     why: `atlas.config.json prefers ${entry.name}, but only the OpenCode adapter exists in this build; the ${entry.name} adapter arrives with issue #13`,
     fix: 'Pass --runner opencode to override the preference, or change the runner in atlas.config.json',
+    preserved: 'nothing was changed: the run did not start',
   })
 }
 
@@ -124,6 +126,7 @@ function preferredUnavailable(entry: RunnerEntry): AtlasError {
     message: `The workspace's preferred runner ${entry.name} is not installed`,
     why: `${entry.executable} was not found on PATH (PATHEXT included), and atlas.config.json prefers it`,
     fix: 'Pass --runner opencode to override the preference, or change the runner in atlas.config.json',
+    preserved: 'nothing was changed: the run did not start',
   })
 }
 
@@ -134,6 +137,7 @@ export function unknownRunnerError(name: string): AtlasError {
     message: `Unknown runner "${name}"`,
     why: `Known runners: ${RUNNER_ORDER.map((candidate) => candidate.name).join(', ')}`,
     fix: 'Pass --runner with one of the known names',
+    preserved: 'nothing was changed: the run did not start',
   })
 }
 
@@ -166,6 +170,7 @@ export function selectRunner(options: SelectRunnerOptions = {}): RunnerEntry {
         message: `The ${entry.name} CLI is not installed`,
         why: `${entry.executable} was not found on PATH (PATHEXT included)`,
         fix: `Install ${entry.name}, or pick an installed runner with --runner <name>`,
+        preserved: 'nothing was changed: the run did not start',
       })
     }
     if (!entry.adapter) throw noAdapter(entry)

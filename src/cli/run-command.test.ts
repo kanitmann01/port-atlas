@@ -233,13 +233,14 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     const result = runAsProcess(s, ['run', 'ontology', '--yes', '--json'], env)
     expect(result.code).toBe(1)
     const payload = JSON.parse(result.stderr) as {
-      error: { code: string; message: string; why: string; fix: string }
+      error: { code: string; message: string; why: string; fix: string; preserved: string }
     }
     expect(payload.error.code).toBe('ATLAS_RUNNER_UNAVAILABLE')
     expect(payload.error.message).toContain('hermes')
     expect(payload.error.message).toContain('preferred')
     expect(payload.error.fix).toContain('--runner opencode')
     expect(payload.error.fix).toContain('preference')
+    expect(payload.error.preserved).toContain('nothing was changed')
   })
 })
 
