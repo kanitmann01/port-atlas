@@ -43,6 +43,7 @@ serve options:
 run options:
   --runner <name>       Runner to use, wins over detection (only opencode has an adapter)
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
+  --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias
   --yes                 Start without asking
   --dry-run             Print the preflight (slices, cached, estimate) and stop
 

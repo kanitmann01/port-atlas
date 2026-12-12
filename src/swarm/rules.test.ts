@@ -95,16 +95,19 @@ describe('slice keys and input digests', () => {
 })
 
 describe('the preflight', () => {
-  it('counts the slices, the cached ones it will skip, and estimates the tokens', () => {
-    const plan = preflight({ sliceCount: 50, cached: 0 })
-    // The spec estimates about 50 slices and under 2 million tokens for a full pass.
-    expect(plan.estimatedTokens).toBe(2_000_000)
-    const rerun = preflight({ sliceCount: 10, cached: 2 })
+  it('counts the slices, the cached ones it will skip, and estimates the tokens from content', () => {
+    const plan = preflight({ sliceCount: 2, cached: 0, charsToRun: [40_000, 20_000] })
+    expect(plan.estimatedTokens).toBe(15_000)
+    const rerun = preflight({
+      sliceCount: 10,
+      cached: 2,
+      charsToRun: Array.from({ length: 8 }, () => 4_000),
+    })
     expect(rerun.slices).toBe(10)
     expect(rerun.cached).toBe(2)
     expect(rerun.toRun).toBe(8)
-    expect(rerun.estimatedTokens).toBe(320_000)
-    expect(rerun.basis).toContain('per slice')
+    expect(rerun.estimatedTokens).toBe(8_000)
+    expect(rerun.basis).toContain('content-based')
   })
 })
 

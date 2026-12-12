@@ -31,7 +31,7 @@ import {
   unknownRunnerError,
 } from '../swarm/detect.ts'
 import { ontologyTaskDefinition } from '../swarm/ontology.ts'
-import { planOntologySlices, sliceContent } from '../swarm/planning.ts'
+import { planOntologySlices, selectOnly, sliceChars, sliceContent } from '../swarm/planning.ts'
 import { type Preflight, preflight, sliceInputDigest } from '../swarm/rules.ts'
 import {
   DEFAULT_CONCURRENCY,
@@ -61,6 +61,7 @@ const VALUE_FLAGS = [
   'port',
   'concurrency',
   ...importCli.IMPORT_VALUE_FLAGS,
+  'only',
 ] as const
 
 /** The tasks `atlas run` knows; only the ontology is implemented in this build. */
@@ -443,6 +444,7 @@ function runTask(parsed: ParsedArgs): 'ontology' {
       message: `The ${task} task is not implemented yet`,
       why: 'This build runs the ontology task only',
       fix: 'Run atlas run ontology',
+      preserved: 'nothing was changed: the run did not start',
     })
   }
   return 'ontology'
@@ -474,14 +476,21 @@ function prepareRun(
   const concurrency = parseConcurrency(parsed)
   const runner = chooseRunnerForRun(parsed, io, workspace)
   const build = readBuild(workspace, store)
-  const slices = planOntologySlices({
+  const only = stringFlag(parsed, 'only')
+  const planned = planOntologySlices({
     store,
     task,
     sourceRepository: build.sourceName,
     sourceExportDir: build.exportDir,
   })
+  const slices = only === undefined ? planned : selectOnly(planned, only)
+  if (only !== undefined && slices.length === 0) {
+    throw new UsageError(
+      `No slice matches --only "${only}": use a slice key, its tail (Screen/main) or an alias`,
+    )
+  }
   const digests = digestSlices(task, slices)
-  const cached = countCachedSlices(workspace, task, slices, digests, dryRun)
+  const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
   return {
     workspace,
     task,
@@ -489,7 +498,11 @@ function prepareRun(
     runnerLabel: describeRunner(runner),
     concurrency,
     slices,
-    plan: preflight({ sliceCount: slices.length, cached }),
+    plan: preflight({
+      sliceCount: slices.length,
+      cached: cachedKeys.size,
+      charsToRun: slices.filter((slice) => !cachedKeys.has(slice.key)).map(sliceChars),
+    }),
     digests,
     buildId: build.id,
     sourceLine: `${build.sourceName}@${build.commit.slice(0, 7)}`,
@@ -560,21 +573,55 @@ function digestSlices(
   )
 }
 
-/** How many slices a rerun skips: those whose input digest already succeeded. */
-function countCachedSlices(
+/** The keys of slices a rerun skips: those whose input digest already succeeded. */
+function cachedSliceKeys(
   workspace: ReturnType<typeof loadWorkspace>,
   task: 'ontology',
   slices: ReturnType<typeof planOntologySlices>,
   digests: Map<string, string>,
   dryRun: boolean,
-): number {
+): Set<string> {
   const cache = new SliceCache(join(workspace.cacheDir, DB_FILE), { readonly: dryRun })
   try {
-    return slices.filter((slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null)
-      .length
+    return new Set(
+      slices
+        .filter((slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null)
+        .map((slice) => slice.key),
+    )
   } finally {
     cache.close()
   }
+}
+
+/** The short form of a slice key: `Screen/main` instead of `ontology:agent-desk:Screen/main`. */
+function shortSliceKey(key: string): string {
+  return key.split(':').slice(2).join(':')
+}
+
+/**
+ * One line per slice: the files and characters included and cut, and whether
+ * the slice bound truncated it. A bound-hit slice is never silent.
+ */
+function sliceLines(prepared: PreparedRun): string[] {
+  return prepared.slices.map((slice, index) => {
+    const files = slice.report.filesIncluded + slice.report.filesCut
+    const chars = slice.report.charsIncluded + slice.report.charsCut
+    const parts = [
+      `  ${String(index + 1).padStart(2, ' ')} ${shortSliceKey(slice.key).padEnd(28, ' ')}`,
+      `files ${slice.report.filesIncluded}/${files}`,
+      `chars ${slice.report.charsIncluded.toLocaleString('en-US')}/${chars.toLocaleString('en-US')}`,
+    ]
+    if (slice.report.truncated) parts.push('truncated')
+    if (slice.report.missingPaths.length > 0)
+      parts.push(`missing ${slice.report.missingPaths.length}`)
+    if (slice.report.pastEndCitations.length > 0) {
+      parts.push(`past-end ${slice.report.pastEndCitations.length}`)
+    }
+    if (slice.aliases.length > 0) {
+      parts.push(`serves ${slice.aliases.map(shortSliceKey).join(', ')}`)
+    }
+    return parts.join('  ')
+  })
 }
 
 function preflightText(prepared: PreparedRun): string {
@@ -586,6 +633,7 @@ function preflightText(prepared: PreparedRun): string {
     `cached      ${prepared.plan.cached} (skipped on this run)`,
     `estimate    ${prepared.plan.estimatedTokens.toLocaleString('en-US')} tokens (${prepared.plan.basis})`,
     `concurrency ${prepared.concurrency}`,
+    ...sliceLines(prepared),
   ].join('\n')
 }
 
@@ -602,6 +650,17 @@ function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
     estimatedTokens: prepared.plan.estimatedTokens,
     basis: prepared.plan.basis,
     concurrency: prepared.concurrency,
+    sliceReports: prepared.slices.map((slice) => ({
+      key: slice.key,
+      aliases: slice.aliases,
+      filesIncluded: slice.report.filesIncluded,
+      filesCut: slice.report.filesCut,
+      charsIncluded: slice.report.charsIncluded,
+      charsCut: slice.report.charsCut,
+      truncated: slice.report.truncated,
+      missingPaths: slice.report.missingPaths,
+      pastEndCitations: slice.report.pastEndCitations,
+    })),
     dryRun,
   })
 }
@@ -615,13 +674,14 @@ function openReadOnlyStore(workspace: ReturnType<typeof loadWorkspace>): GraphSt
       message: 'No graph build yet',
       why: 'There is no graph database in the workspace',
       fix: 'Run atlas build first',
+      preserved: 'nothing was changed: the run did not start',
     })
   }
   return new GraphStore(dbPath, { readonly: true })
 }
 
 async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const allowed = new Set(['runner', 'concurrency', 'yes', 'dry-run', 'json', 'help'])
+  const allowed = new Set(['runner', 'concurrency', 'yes', 'dry-run', 'json', 'help', 'only'])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
   }

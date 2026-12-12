@@ -103,16 +103,15 @@ export function sliceInputDigest(input: SliceDigestInput): string {
   return createHash('sha256').update(canonical, 'utf8').digest('hex')
 }
 
-/**
- * Tokens assumed per uncached slice. The spec estimates a full pass at about
- * 50 slices and under 2 million tokens, so 40,000 per slice is the basis.
- */
-export const ESTIMATED_TOKENS_PER_SLICE = 40_000
+/** Characters per token: the estimate assumes four characters of excerpt per token. */
+export const CHARS_PER_TOKEN = 4
 
 export interface PreflightInput {
   sliceCount: number
   /** Slices whose input digest is already in the cache; they will be skipped. */
   cached: number
+  /** Characters of each slice that will run, in slice order: the estimate's basis. */
+  charsToRun: readonly number[]
 }
 
 export interface Preflight {
@@ -128,12 +127,15 @@ export interface Preflight {
 /** The preflight a run prints before anything starts. */
 export function preflight(input: PreflightInput): Preflight {
   const toRun = Math.max(0, input.sliceCount - input.cached)
+  const estimatedTokens = input.charsToRun
+    .slice(0, toRun)
+    .reduce((sum, chars) => sum + Math.ceil(chars / CHARS_PER_TOKEN), 0)
   return {
     slices: input.sliceCount,
     cached: input.cached,
     toRun,
-    estimatedTokens: toRun * ESTIMATED_TOKENS_PER_SLICE,
-    basis: `About ${ESTIMATED_TOKENS_PER_SLICE.toLocaleString('en-US')} tokens per slice, uncached ones only (the spec's full pass: about 50 slices, under 2 million tokens); an estimate, not a cap.`,
+    estimatedTokens,
+    basis: `About 1 token per ${CHARS_PER_TOKEN} characters of the excerpts each uncached slice carries, content-based; an estimate, not a cap.`,
   }
 }
 
