@@ -102,8 +102,8 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
     action: { label: 'Rebuild the graph', kind: 'build' },
   },
   flows: {
-    title: 'No flows recorded',
-    body: 'Flows show how a feature is used, step by step across both repositories.',
+    title: 'Flows, step by step',
+    body: 'Flows show how a feature is used, step by step across both repositories. When the graph has them, open the Port map to read them.',
     action: { label: 'Open the Port map', kind: 'navigate', to: 'map' },
   },
   checklist: {
