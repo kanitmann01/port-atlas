@@ -52,7 +52,8 @@ describe('atlas run', { timeout: 60_000 }, () => {
     expect(result.code, result.stderr).toBe(0)
     expect(result.stdout).toContain('ontology')
     expect(result.stdout).toContain('slices')
-    expect(result.stdout).toContain('40,000 tokens per slice')
+    expect(result.stdout).toContain('content-based')
+    expect(result.stdout).toMatch(/files \d+\/\d+ {2}chars [\d,]+\/[\d,]+/)
     expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
 
     // Nothing was written: no migration, no run folder, no event log.
@@ -258,6 +259,21 @@ describe('atlas run in process', { timeout: 60_000 }, () => {
     const json = await runInProcess(s, ['run', 'ontology', '--dry-run', '--json'], env)
     expect(json.code).toBe(0)
     expect((JSON.parse(json.stdout) as { dryRun: boolean }).dryRun).toBe(true)
+
+    // --only narrows the plan to one slice by key tail; a miss is a usage error.
+    const plan = JSON.parse(json.stdout) as { sliceReports: Array<{ key: string }> }
+    const tail = (plan.sliceReports[0]?.key ?? '').split(':').slice(2).join(':')
+    expect(tail).not.toBe('')
+    const only = await runInProcess(s, ['run', 'ontology', '--dry-run', '--only', tail], env)
+    expect(only.code, only.stderr).toBe(0)
+    expect(only.stdout).toContain('slices      1')
+    const none = await runInProcess(
+      s,
+      ['run', 'ontology', '--dry-run', '--only', 'Screen/nope'],
+      env,
+    )
+    expect(none.code).toBe(2)
+    expect(none.stderr).toContain('No slice matches')
 
     const noConfirm = await runInProcess(s, ['run', 'ontology'], env)
     expect(noConfirm.code).toBe(2)

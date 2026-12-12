@@ -27,6 +27,7 @@ function testSlice(fields: Omit<PlannedSlice, 'report' | 'aliases'>): PlannedSli
       charsCut: 0,
       missingPaths: [],
       pastEndCitations: [],
+      truncated: false,
     },
     aliases: [],
   }

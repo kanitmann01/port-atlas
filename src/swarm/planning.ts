@@ -23,7 +23,7 @@ export interface SliceFile {
 export interface SliceReport {
   /** Files whose whole bounded excerpt fit in the slice. */
   filesIncluded: number
-  /** Files partly or not at all included. */
+  /** Files the slice bound cut into or left out entirely. */
   filesCut: number
   charsIncluded: number
   /** Characters of the candidate files that were not sent: over both bounds. */
@@ -32,6 +32,8 @@ export interface SliceReport {
   missingPaths: string[]
   /** Files whose citation is past their last line; the excerpt is clamped and said so. */
   pastEndCitations: string[]
+  /** True when the slice bound (characters or file count) left something out. */
+  truncated: boolean
 }
 
 export interface PlannedSlice {
@@ -39,7 +41,7 @@ export interface PlannedSlice {
   title: string
   /** The graph nodes this slice covers. */
   nodeIds: string[]
-  /** Bounded export excerpts, sorted by path. */
+  /** Bounded export excerpts in budget order: the cited file first, then contains targets. */
   files: SliceFile[]
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
@@ -55,6 +57,12 @@ export interface PlanSlicesInput {
   sourceExportDir: string
 }
 
+/** A file a slice wants, with the line the graph cites for it when it cites one. */
+interface SlicePath {
+  path: string
+  line?: number
+}
+
 function emptyReport(): SliceReport {
   return {
     filesIncluded: 0,
@@ -63,6 +71,7 @@ function emptyReport(): SliceReport {
     charsCut: 0,
     missingPaths: [],
     pastEndCitations: [],
+    truncated: false,
   }
 }
 
@@ -97,6 +106,16 @@ function pathIndex(nodes: readonly Node[]): Map<string, Node> {
   return index
 }
 
+/** Add a path once, keeping the smallest cited line when several nodes cite it. */
+function addPath(paths: SlicePath[], path: string, line?: number): void {
+  const existing = paths.find((entry) => entry.path === path)
+  if (existing === undefined) {
+    paths.push({ path, ...(line === undefined ? {} : { line }) })
+  } else if (line !== undefined && (existing.line === undefined || line < existing.line)) {
+    existing.line = line
+  }
+}
+
 /**
  * The files a Screen covers: its own cited file first, then every `contains`
  * target resolved by path against the index, in target-id order. A target that
@@ -107,8 +126,9 @@ function screenPaths(
   store: GraphStore,
   screen: Node,
   index: ReadonlyMap<string, Node>,
-): { paths: string[]; missing: string[] } {
-  const paths: string[] = screen.file === undefined ? [] : [screen.file]
+): { paths: SlicePath[]; missing: string[] } {
+  const paths: SlicePath[] = []
+  if (screen.file !== undefined) addPath(paths, screen.file, screen.line)
   const missing: string[] = []
   const targets = store
     .getEdgesOf(screen.id, 'out')
@@ -117,46 +137,93 @@ function screenPaths(
     .sort()
   const nodes = new Map(store.getNodes(targets).map((node) => [node.id, node]))
   for (const target of targets) {
-    const path = nodes.get(target)?.file
+    const node = nodes.get(target)
+    const path = node?.file
     if (path === undefined) {
       missing.push(target)
     } else if (!index.has(path)) {
       missing.push(path)
     } else {
-      paths.push(path)
+      addPath(paths, path, node?.line)
     }
   }
-  return { paths: [...new Set(paths)], missing }
+  return { paths, missing }
 }
 
-/** Read excerpts from the export in the given order, bounded, never escaping it. */
+/** How many lines a text has; a trailing newline does not start another line. */
+function lineCountOf(text: string): number {
+  if (text === '') return 0
+  const parts = text.split('\n')
+  return parts.length - (parts[parts.length - 1] === '' ? 1 : 0)
+}
+
+/**
+ * One file's bounded excerpt. With a cited line, the window is centred on it
+ * (about half before, half after) instead of starting at the file's first
+ * character; a citation past the last line is clamped to the end and reported.
+ */
+function excerptOf(
+  text: string,
+  line: number | undefined,
+  maxChars: number,
+): { text: string; pastEnd: boolean } {
+  if (line === undefined) return { text: text.slice(0, maxChars), pastEnd: false }
+  const lineCount = lineCountOf(text)
+  const pastEnd = line > lineCount
+  if (text.length <= maxChars) return { text, pastEnd }
+  const clamped = Math.max(1, Math.min(line, Math.max(1, lineCount)))
+  const parts = text.split('\n')
+  let lineStart = 0
+  for (let index = 0; index < clamped - 1 && index < parts.length; index += 1) {
+    lineStart += (parts[index]?.length ?? 0) + 1
+  }
+  const start = Math.max(0, Math.min(lineStart - Math.floor(maxChars / 2), text.length - maxChars))
+  return { text: text.slice(start, start + maxChars), pastEnd }
+}
+
+/**
+ * Read excerpts from the export in the given order, bounded, never escaping
+ * it. Every candidate file is measured even when the budget is spent, so the
+ * report can say what was cut and why.
+ */
 function readExcerpts(
   exportDir: string,
-  paths: readonly string[],
+  paths: readonly SlicePath[],
 ): { files: SliceFile[]; report: SliceReport } {
   const root = resolve(exportDir)
   const files: SliceFile[] = []
   const report = emptyReport()
   let budget = MAX_SLICE_CHARS
-  for (const file of paths) {
-    if (files.length >= MAX_FILES_PER_SLICE || budget <= 0) break
-    const full = resolve(join(root, file))
+  for (const entry of paths) {
+    const full = resolve(join(root, entry.path))
     const inside = relative(root, full)
     if (inside.startsWith('..') || isAbsolute(inside) || inside.split(sep).includes('..')) {
-      report.missingPaths.push(file)
+      report.missingPaths.push(entry.path)
       continue
     }
     let text: string
     try {
       text = readFileSync(full, 'utf8')
     } catch {
-      report.missingPaths.push(file)
+      report.missingPaths.push(entry.path)
       continue
     }
-    const bounded = text.slice(0, Math.min(MAX_CHARS_PER_FILE, budget))
-    budget -= bounded.length
-    files.push({ path: file.split(sep).join('/'), text: bounded })
+    const excerpt = excerptOf(text, entry.line, MAX_CHARS_PER_FILE)
+    if (excerpt.pastEnd) report.pastEndCitations.push(entry.path)
+    if (files.length >= MAX_FILES_PER_SLICE || budget <= 0) {
+      report.filesCut += 1
+      report.charsCut += text.length
+      continue
+    }
+    const sent = excerpt.text.slice(0, Math.min(excerpt.text.length, budget))
+    if (sent.length < excerpt.text.length) report.filesCut += 1
+    else report.filesIncluded += 1
+    budget -= sent.length
+    report.charsIncluded += sent.length
+    report.charsCut += text.length - sent.length
+    files.push({ path: entry.path.split(sep).join('/'), text: sent })
   }
+  report.truncated = report.filesCut > 0
   return { files, report }
 }
 
@@ -177,6 +244,49 @@ export function sliceContent(slice: { files: readonly SliceFile[] }): string {
   return canonicalJson(slice.files as unknown as Json)
 }
 
+/** Characters of excerpts a slice carries: the content the token estimate reads. */
+export function sliceChars(slice: { files: readonly SliceFile[] }): number {
+  return slice.files.reduce((sum, file) => sum + file.text.length, 0)
+}
+
+/** The slices --only selects: an exact key, an alias, or a key's tail (`Screen/main`). */
+export function selectOnly(slices: readonly PlannedSlice[], only: string): PlannedSlice[] {
+  const matches = (key: string): boolean => key === only || key.endsWith(`:${only}`)
+  return slices.filter((slice) => matches(slice.key) || slice.aliases.some(matches))
+}
+
+/**
+ * Slices whose bundle content is identical are served from the first one (in
+ * key order): the alias keys are recorded on it and its node cover grows, so
+ * one CLI call answers for all of them.
+ */
+function collapseIdentical(slices: PlannedSlice[]): PlannedSlice[] {
+  const byContent = new Map<string, PlannedSlice>()
+  const collapsed: PlannedSlice[] = []
+  for (const slice of slices) {
+    // An empty bundle is not collapsed: its slice report (missing paths) differs per slice.
+    if (slice.files.length === 0) {
+      collapsed.push(slice)
+      continue
+    }
+    const kept = byContent.get(sliceContent(slice))
+    if (kept === undefined) {
+      byContent.set(sliceContent(slice), slice)
+      collapsed.push(slice)
+      continue
+    }
+    kept.aliases.push(slice.key)
+    kept.nodeIds = [...new Set([...kept.nodeIds, ...slice.nodeIds])].sort()
+    for (const path of slice.report.missingPaths) {
+      if (!kept.report.missingPaths.includes(path)) kept.report.missingPaths.push(path)
+    }
+    for (const path of slice.report.pastEndCitations) {
+      if (!kept.report.pastEndCitations.includes(path)) kept.report.pastEndCitations.push(path)
+    }
+  }
+  return collapsed
+}
+
 /**
  * Plan the ontology task's slices: one per `Screen` node of the source
  * repository when the graph has them, otherwise one per module area. Works on
@@ -189,21 +299,23 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
   const screens = nodes.filter((node) => node.kind === 'Screen' && screenName(node) !== ROOT_SCREEN)
   if (screens.length > 0) {
     const index = pathIndex(nodes)
-    return screens
-      .map((node) => {
-        const gathered = screenPaths(input.store, node, index)
-        const { files, report } = readExcerpts(input.sourceExportDir, gathered.paths)
-        report.missingPaths.push(...gathered.missing)
-        return {
-          key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
-          title: node.label,
-          nodeIds: [node.id],
-          files,
-          report,
-          aliases: [],
-        }
-      })
-      .sort((a, b) => a.key.localeCompare(b.key))
+    return collapseIdentical(
+      screens
+        .map((node) => {
+          const gathered = screenPaths(input.store, node, index)
+          const { files, report } = readExcerpts(input.sourceExportDir, gathered.paths)
+          report.missingPaths.push(...gathered.missing)
+          return {
+            key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
+            title: node.label,
+            nodeIds: [node.id],
+            files,
+            report,
+            aliases: [],
+          }
+        })
+        .sort((a, b) => a.key.localeCompare(b.key)),
+    )
   }
 
   const byArea = new Map<string, Node[]>()
@@ -213,18 +325,23 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
     group.push(node)
     byArea.set(area, group)
   }
-  return [...byArea.entries()]
-    .map(([area, group]) => {
-      const paths = group.flatMap((node) => (node.file === undefined ? [] : [node.file]))
-      const { files, report } = readExcerpts(input.sourceExportDir, [...new Set(paths)])
-      return {
-        key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
-        title: area,
-        nodeIds: group.map((node) => node.id).sort(),
-        files,
-        report,
-        aliases: [],
-      }
-    })
-    .sort((a, b) => a.key.localeCompare(b.key))
+  return collapseIdentical(
+    [...byArea.entries()]
+      .map(([area, group]) => {
+        const entries: SlicePath[] = []
+        for (const node of [...group].sort((a, b) => a.id.localeCompare(b.id))) {
+          if (node.file !== undefined) addPath(entries, node.file, node.line)
+        }
+        const { files, report } = readExcerpts(input.sourceExportDir, entries)
+        return {
+          key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
+          title: area,
+          nodeIds: group.map((node) => node.id).sort(),
+          files,
+          report,
+          aliases: [],
+        }
+      })
+      .sort((a, b) => a.key.localeCompare(b.key)),
+  )
 }

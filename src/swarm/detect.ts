@@ -187,5 +187,6 @@ export function selectRunner(options: SelectRunnerOptions = {}): RunnerEntry {
     message: 'No coding-agent CLI was found',
     why: `Looked for ${RUNNER_ORDER.map((entry) => entry.executable).join(', ')} on PATH, in that order`,
     fix: 'Install OpenCode (https://opencode.ai), then run again',
+    preserved: 'nothing was changed: the run did not start',
   })
 }
