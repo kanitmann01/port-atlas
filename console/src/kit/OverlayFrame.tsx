@@ -1,7 +1,43 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Only rendered matches count: a CSS-hidden control cannot take focus. */
+const isVisible = (element: HTMLElement): boolean => element.getClientRects().length > 0
+
+const focusableIn = (panel: HTMLElement): HTMLElement[] =>
+  [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(isVisible)
+
+/** Tab is trapped by the dialog, wherever focus sits when the key is pressed. */
+function trapTab(event: KeyboardEvent, panel: HTMLElement): void {
+  if (event.key !== 'Tab') return
+  const items = focusableIn(panel)
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (first === undefined || last === undefined) {
+    event.preventDefault()
+    panel.focus()
+    return
+  }
+  const active = document.activeElement
+  const outside = active === null || !panel.contains(active)
+  const wraps = event.shiftKey
+    ? outside || active === first || active === panel
+    : outside || active === last
+  if (!wraps) return
+  event.preventDefault()
+  if (event.shiftKey) last.focus()
+  else first.focus()
+}
+
+/** Focus that lands outside the open dialog is pulled back into it. */
+function guardFocus(event: FocusEvent, panel: HTMLElement): void {
+  if (event.target instanceof Node && panel.contains(event.target)) return
+  const first = focusableIn(panel)[0]
+  if (first !== undefined) first.focus()
+  else panel.focus()
+}
 
 /**
  * The frame every overlay shares: a scrim over the whole view and a centred
@@ -27,36 +63,21 @@ export function OverlayFrame({
   useEffect(() => {
     if (!open) return
     const panel = panelRef.current
+    if (panel === null) return
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const focusables = (): HTMLElement[] =>
-      panel === null ? [] : [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)]
-    const first = focusables()[0]
+    const first = focusableIn(panel)[0]
     if (first !== undefined) first.focus()
-    else panel?.focus()
+    else panel.focus()
+    const onKeyDown = (event: KeyboardEvent): void => trapTab(event, panel)
+    const onFocusIn = (event: FocusEvent): void => guardFocus(event, panel)
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('focusin', onFocusIn)
     return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('focusin', onFocusIn)
       if (previous !== null && document.contains(previous)) previous.focus()
     }
   }, [open])
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== 'Tab') return
-    const items = [...(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])]
-    const first = items[0]
-    const last = items[items.length - 1]
-    if (first === undefined || last === undefined) {
-      event.preventDefault()
-      panelRef.current?.focus()
-      return
-    }
-    const active = document.activeElement
-    if (event.shiftKey && (active === first || active === panelRef.current)) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
 
   if (!open) return null
   return (
@@ -68,7 +89,6 @@ export function OverlayFrame({
         aria-label={label}
         aria-labelledby={labelledBy}
         tabIndex={-1}
-        onKeyDown={onKeyDown}
         className="w-full max-w-[640px] overflow-hidden rounded-modal border border-rule-strong bg-surface"
       >
         {children}
