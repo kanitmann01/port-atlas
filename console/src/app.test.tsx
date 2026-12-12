@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { StatusReport } from './api/types.ts'
 import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
@@ -11,7 +11,10 @@ import { DESTINATION_IDS } from './shell/destination-ids.ts'
 import { DESTINATIONS as DESTINATION_META } from './shell/destinations.tsx'
 import { bootConsole, type ConsoleFixture, renderConsole, seedRunningJob } from './test/harness.tsx'
 
-afterEach(cleanup)
+afterEach(() => {
+  vi.restoreAllMocks()
+  cleanup()
+})
 
 const DESTINATIONS: Array<{ chord: string; label: string }> = [
   { chord: 'o', label: 'Overview' },
@@ -191,6 +194,13 @@ describe('the console shell', () => {
   })
 
   it('wraps Tab inside the help overlay and returns focus to the Keys button on Escape', async () => {
+    // jsdom never lays out, so every control reports no client rects and would
+    // look hidden to OverlayFrame's focus trap. Count each one as rendered.
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return [this.getBoundingClientRect()] as unknown as DOMRectList
+    })
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     const trigger = screen.getByRole('button', { name: /Keys/ })

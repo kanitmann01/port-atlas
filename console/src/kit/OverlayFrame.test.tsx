@@ -2,10 +2,26 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OverlayFrame } from './OverlayFrame.tsx'
 
-afterEach(cleanup)
+beforeEach(() => {
+  // jsdom never lays out, so every element reports no client rects. Treat an
+  // element as rendered unless it carries the hidden attribute, which stands
+  // in here for a CSS-hidden control.
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return (this.hasAttribute('hidden')
+      ? []
+      : [this.getBoundingClientRect()]) as unknown as DOMRectList
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  cleanup()
+})
 
 describe('OverlayFrame', () => {
   it('default: renders nothing while closed', () => {
@@ -95,6 +111,97 @@ describe('OverlayFrame', () => {
     dialog.focus()
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Last' }))
+  })
+
+  it('focus: Tab from the page body stays inside the dialog', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'First' }))
+  })
+
+  it('focus: Shift+Tab from the page body wraps to the last control', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(document.body, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Last' }))
+  })
+
+  it('focus: Tab from the scrim stays inside the dialog', () => {
+    const { container } = render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+      </OverlayFrame>,
+    )
+    const scrim = container.firstElementChild as HTMLElement
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.keyDown(scrim, { key: 'Tab' })
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'First' }))
+  })
+
+  it('focus: opening skips a hidden first control', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button" hidden>
+          Hidden
+        </button>
+        <button type="button">Visible</button>
+      </OverlayFrame>,
+    )
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Visible' }))
+  })
+
+  it('focus: cycling skips hidden controls', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+        <button type="button" hidden>
+          Hidden
+        </button>
+        <button type="button">Last</button>
+      </OverlayFrame>,
+    )
+    const first = screen.getByRole('button', { name: 'First' })
+    const last = screen.getByRole('button', { name: 'Last' })
+    first.focus()
+    fireEvent.keyDown(first, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+    fireEvent.keyDown(last, { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('focus: focus that escapes to the page is pulled back into the dialog', () => {
+    render(
+      <>
+        <button type="button">Outside</button>
+        <OverlayFrame open label="Keyboard">
+          <button type="button">First</button>
+        </OverlayFrame>
+      </>,
+    )
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    outside.focus()
+    fireEvent.focusIn(outside)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'First' }))
+  })
+
+  it('focus: Escape is still left to the shell', () => {
+    render(
+      <OverlayFrame open label="Keyboard">
+        <button type="button">First</button>
+      </OverlayFrame>,
+    )
+    expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(true)
   })
 
   it('focus: any key but Tab is left to the shell', () => {
