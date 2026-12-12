@@ -611,6 +611,9 @@ function sliceLines(prepared: PreparedRun): string[] {
       `files ${slice.report.filesIncluded}/${files}`,
       `chars ${slice.report.charsIncluded.toLocaleString('en-US')}/${chars.toLocaleString('en-US')}`,
     ]
+    if (slice.report.charsWindowCut > 0) {
+      parts.push(`window-cut ${slice.report.charsWindowCut.toLocaleString('en-US')}`)
+    }
     if (slice.report.truncated) parts.push('truncated')
     if (slice.report.missingPaths.length > 0)
       parts.push(`missing ${slice.report.missingPaths.length}`)
@@ -657,6 +660,7 @@ function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       filesCut: slice.report.filesCut,
       charsIncluded: slice.report.charsIncluded,
       charsCut: slice.report.charsCut,
+      charsWindowCut: slice.report.charsWindowCut,
       truncated: slice.report.truncated,
       missingPaths: slice.report.missingPaths,
       pastEndCitations: slice.report.pastEndCitations,
