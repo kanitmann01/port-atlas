@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { GraphStore } from '../core/graph/store.ts'
 import type { Edge, Node } from '../shared/contracts.ts'
-import { planOntologySlices, selectOnly } from './planning.ts'
+import { MAX_FILES_PER_SLICE, MAX_SLICE_CHARS, planOntologySlices, selectOnly } from './planning.ts'
 
 function node(id: string, kind: string, file?: string, line?: number): Node {
   return {
@@ -254,6 +254,39 @@ describe('slice excerpts and reports', () => {
     expect(report?.filesCut).toBe(1)
     expect(report?.charsIncluded).toBe(30_000)
     expect(report?.charsCut).toBe(2_000)
+    expect(report?.charsWindowCut).toBe(0)
+    expect(report?.truncated).toBe(true)
+    store.close()
+  })
+
+  it('counts the slice bound and the per-file window apart', () => {
+    const paths = Array.from({ length: 7 }, (_, index) => `f${index}.ts`)
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/main', 'Screen'),
+        node('agent-desk:File/big.ts', 'File', 'big.ts'),
+        ...paths.map((path) => node(`agent-desk:File/${path}`, 'File', path)),
+      ],
+      [
+        contains('agent-desk:Screen/main', 'agent-desk:File/big.ts'),
+        ...paths.map((path) => contains('agent-desk:Screen/main', `agent-desk:File/${path}`)),
+      ],
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({
+        'big.ts': 'x'.repeat(5_000),
+        ...Object.fromEntries(paths.map((path) => [path, 'x'.repeat(4_000)])),
+      }),
+    })
+    const report = slices[0]?.report
+    expect(report?.filesIncluded).toBe(7)
+    expect(report?.filesCut).toBe(1)
+    expect(report?.charsIncluded).toBe(MAX_SLICE_CHARS)
+    expect(report?.charsCut).toBe(2_000)
+    expect(report?.charsWindowCut).toBe(1_000)
     expect(report?.truncated).toBe(true)
     store.close()
   })
@@ -279,6 +312,51 @@ describe('slice excerpts and reports', () => {
     expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Screen/a'])
     expect(slices[0]?.aliases).toEqual(['ontology:agent-desk:Screen/b'])
     expect(slices[0]?.nodeIds).toEqual(['agent-desk:Screen/a', 'agent-desk:Screen/b'])
+    store.close()
+  })
+
+  it('keeps an aliased bundle truncated and merges its cut candidates once each', () => {
+    const shared = Array.from({ length: MAX_FILES_PER_SLICE }, (_, index) => `f${index}.ts`)
+    const extraA = 'zz-a.ts'
+    const extraB = 'zz-b.ts'
+    const screens: Array<[string, string[]]> = [
+      ['a', []],
+      ['b', [extraA]],
+      ['c', [extraB]],
+      ['d', [extraA]],
+      ['e', [extraB]],
+    ]
+    const store = storeWith(
+      [
+        ...screens.map(([name]) => node(`agent-desk:Screen/${name}`, 'Screen')),
+        ...shared.map((path) => node(`agent-desk:File/${path}`, 'File', path)),
+        node(`agent-desk:File/${extraA}`, 'File', extraA),
+        node(`agent-desk:File/${extraB}`, 'File', extraB),
+      ],
+      screens.flatMap(([name, extras]) =>
+        [...shared, ...extras].map((path) =>
+          contains(`agent-desk:Screen/${name}`, `agent-desk:File/${path}`),
+        ),
+      ),
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith(
+        Object.fromEntries([...shared, extraA, extraB].map((path) => [path, 'x'.repeat(10)])),
+      ),
+    })
+    expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Screen/a'])
+    expect(slices[0]?.aliases).toEqual(
+      screens.slice(1).map(([name]) => `ontology:agent-desk:Screen/${name}`),
+    )
+    const report = slices[0]?.report
+    expect(report?.filesIncluded).toBe(MAX_FILES_PER_SLICE)
+    expect(report?.filesCut).toBe(2)
+    expect(report?.charsIncluded).toBe(MAX_FILES_PER_SLICE * 10)
+    expect(report?.charsCut).toBe(20)
+    expect(report?.truncated).toBe(true)
     store.close()
   })
 })

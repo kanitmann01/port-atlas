@@ -19,15 +19,23 @@ export interface SliceFile {
   text: string
 }
 
-/** What a slice's excerpts kept and left out, for the dry run and the run report. */
+/**
+ * What a slice's excerpts kept and left out, for the dry run and the run report.
+ * The cut counters keep the two bounds apart: `charsIncluded + charsCut` is the
+ * slice's attainable capacity (the bounded excerpts of every candidate, which an
+ * unlimited slice bound could send), while `charsWindowCut` is outside it because
+ * MAX_CHARS_PER_FILE caps one file's excerpt no matter the slice bound.
+ */
 export interface SliceReport {
   /** Files whose whole bounded excerpt fit in the slice. */
   filesIncluded: number
   /** Files the slice bound cut into or left out entirely. */
   filesCut: number
   charsIncluded: number
-  /** Characters of the candidate files that were not sent: over both bounds. */
+  /** Characters the slice bound left out: excerpt characters of candidates not sent. */
   charsCut: number
+  /** Characters beyond the per-file excerpt window: no slice bound could include them. */
+  charsWindowCut: number
   /** Paths or node ids a slice wanted but the graph or the export does not have. */
   missingPaths: string[]
   /** Files whose citation is past their last line; the excerpt is clamped and said so. */
@@ -69,6 +77,7 @@ function emptyReport(): SliceReport {
     filesCut: 0,
     charsIncluded: 0,
     charsCut: 0,
+    charsWindowCut: 0,
     missingPaths: [],
     pastEndCitations: [],
     truncated: false,
@@ -181,18 +190,50 @@ function excerptOf(
   return { text: text.slice(start, start + maxChars), pastEnd }
 }
 
+/** One candidate file's characters left out, by path: over both bounds. */
+interface CutChars {
+  /** Excerpt characters the slice bound left out. */
+  slice: number
+  /** Characters past the per-file excerpt window, which no slice bound could include. */
+  window: number
+}
+
+/**
+ * Write the cut counters a slice's candidate files imply into its report:
+ * filesCut counts candidates the slice bound cut into or left out, charsCut the
+ * excerpt characters it left out, and charsWindowCut the characters past the
+ * per-file window. Recomputing from the merged map keeps a collapsed slice's
+ * counters exact.
+ */
+function applyCutChars(report: SliceReport, cutChars: ReadonlyMap<string, CutChars>): void {
+  let filesCut = 0
+  let charsCut = 0
+  let charsWindowCut = 0
+  for (const entry of cutChars.values()) {
+    if (entry.slice > 0) filesCut += 1
+    charsCut += entry.slice
+    charsWindowCut += entry.window
+  }
+  report.filesCut = filesCut
+  report.charsCut = charsCut
+  report.charsWindowCut = charsWindowCut
+  report.truncated = filesCut > 0
+}
+
 /**
  * Read excerpts from the export in the given order, bounded, never escaping
  * it. Every candidate file is measured even when the budget is spent, so the
- * report can say what was cut and why.
+ * report can say what was cut and why, and the per-file cut entries come back
+ * for collapseIdentical to merge exactly.
  */
 function readExcerpts(
   exportDir: string,
   paths: readonly SlicePath[],
-): { files: SliceFile[]; report: SliceReport } {
+): { files: SliceFile[]; report: SliceReport; cutChars: Map<string, CutChars> } {
   const root = resolve(exportDir)
   const files: SliceFile[] = []
   const report = emptyReport()
+  const cutChars = new Map<string, CutChars>()
   let budget = MAX_SLICE_CHARS
   for (const entry of paths) {
     const full = resolve(join(root, entry.path))
@@ -210,21 +251,20 @@ function readExcerpts(
     }
     const excerpt = excerptOf(text, entry.line, MAX_CHARS_PER_FILE)
     if (excerpt.pastEnd) report.pastEndCitations.push(entry.path)
+    const window = text.length - excerpt.text.length
     if (files.length >= MAX_FILES_PER_SLICE || budget <= 0) {
-      report.filesCut += 1
-      report.charsCut += text.length
+      cutChars.set(entry.path, { slice: excerpt.text.length, window })
       continue
     }
     const sent = excerpt.text.slice(0, Math.min(excerpt.text.length, budget))
-    if (sent.length < excerpt.text.length) report.filesCut += 1
-    else report.filesIncluded += 1
+    if (sent.length === excerpt.text.length) report.filesIncluded += 1
     budget -= sent.length
     report.charsIncluded += sent.length
-    report.charsCut += text.length - sent.length
+    cutChars.set(entry.path, { slice: excerpt.text.length - sent.length, window })
     files.push({ path: entry.path.split(sep).join('/'), text: sent })
   }
-  report.truncated = report.filesCut > 0
-  return { files, report }
+  applyCutChars(report, cutChars)
+  return { files, report, cutChars }
 }
 
 function screenName(node: Node): string {
@@ -258,9 +298,14 @@ export function selectOnly(slices: readonly PlannedSlice[], only: string): Plann
 /**
  * Slices whose bundle content is identical are served from the first one (in
  * key order): the alias keys are recorded on it and its node cover grows, so
- * one CLI call answers for all of them.
+ * one CLI call answers for all of them. Cut counters describe the candidate
+ * files, not the sent bundle, so they are merged per path: a candidate two
+ * aliases share counts once, and a candidate only an alias wanted counts too.
  */
-function collapseIdentical(slices: PlannedSlice[]): PlannedSlice[] {
+function collapseIdentical(
+  slices: PlannedSlice[],
+  cutCharsOf: ReadonlyMap<PlannedSlice, Map<string, CutChars>>,
+): PlannedSlice[] {
   const byContent = new Map<string, PlannedSlice>()
   const collapsed: PlannedSlice[] = []
   for (const slice of slices) {
@@ -283,8 +328,37 @@ function collapseIdentical(slices: PlannedSlice[]): PlannedSlice[] {
     for (const path of slice.report.pastEndCitations) {
       if (!kept.report.pastEndCitations.includes(path)) kept.report.pastEndCitations.push(path)
     }
+    const keptCut = cutCharsOf.get(kept)
+    const sliceCut = cutCharsOf.get(slice)
+    if (keptCut === undefined || sliceCut === undefined) continue
+    for (const [path, entry] of sliceCut) {
+      const prior = keptCut.get(path)
+      keptCut.set(path, {
+        slice: Math.max(prior?.slice ?? 0, entry.slice),
+        window: Math.max(prior?.window ?? 0, entry.window),
+      })
+    }
+    applyCutChars(kept.report, keptCut)
   }
   return collapsed
+}
+
+/**
+ * Read one slice's excerpts, record its per-file cut entries for the collapse
+ * merge, and note any paths or node ids the graph or the export does not have.
+ */
+function makeSlice(
+  exportDir: string,
+  cutCharsOf: Map<PlannedSlice, Map<string, CutChars>>,
+  fields: { key: string; title: string; nodeIds: string[] },
+  paths: readonly SlicePath[],
+  missing: readonly string[] = [],
+): PlannedSlice {
+  const { files, report, cutChars } = readExcerpts(exportDir, paths)
+  report.missingPaths.push(...missing)
+  const slice: PlannedSlice = { ...fields, files, report, aliases: [] }
+  cutCharsOf.set(slice, cutChars)
+  return slice
 }
 
 /**
@@ -299,22 +373,25 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
   const screens = nodes.filter((node) => node.kind === 'Screen' && screenName(node) !== ROOT_SCREEN)
   if (screens.length > 0) {
     const index = pathIndex(nodes)
+    const cutCharsOf = new Map<PlannedSlice, Map<string, CutChars>>()
     return collapseIdentical(
       screens
         .map((node) => {
           const gathered = screenPaths(input.store, node, index)
-          const { files, report } = readExcerpts(input.sourceExportDir, gathered.paths)
-          report.missingPaths.push(...gathered.missing)
-          return {
-            key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
-            title: node.label,
-            nodeIds: [node.id],
-            files,
-            report,
-            aliases: [],
-          }
+          return makeSlice(
+            input.sourceExportDir,
+            cutCharsOf,
+            {
+              key: sliceKey({ task: input.task, repo, kind: 'Screen', name: screenName(node) }),
+              title: node.label,
+              nodeIds: [node.id],
+            },
+            gathered.paths,
+            gathered.missing,
+          )
         })
         .sort((a, b) => a.key.localeCompare(b.key)),
+      cutCharsOf,
     )
   }
 
@@ -325,6 +402,7 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
     group.push(node)
     byArea.set(area, group)
   }
+  const cutCharsOf = new Map<PlannedSlice, Map<string, CutChars>>()
   return collapseIdentical(
     [...byArea.entries()]
       .map(([area, group]) => {
@@ -332,16 +410,18 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
         for (const node of [...group].sort((a, b) => a.id.localeCompare(b.id))) {
           if (node.file !== undefined) addPath(entries, node.file, node.line)
         }
-        const { files, report } = readExcerpts(input.sourceExportDir, entries)
-        return {
-          key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
-          title: area,
-          nodeIds: group.map((node) => node.id).sort(),
-          files,
-          report,
-          aliases: [],
-        }
+        return makeSlice(
+          input.sourceExportDir,
+          cutCharsOf,
+          {
+            key: sliceKey({ task: input.task, repo, kind: 'Area', name: area }),
+            title: area,
+            nodeIds: group.map((node) => node.id).sort(),
+          },
+          entries,
+        )
       })
       .sort((a, b) => a.key.localeCompare(b.key)),
+    cutCharsOf,
   )
 }
