@@ -68,10 +68,20 @@ describe('Select', () => {
     expect(select).toHaveAttribute('disabled')
   })
 
-  it('invalid: marks the select invalid and draws the bad rule', () => {
-    render(<Select label="Repository" value="" options={OPTIONS} onChange={() => {}} invalid />)
+  it('invalid: marks the select invalid, draws the bad rule and links the error text', () => {
+    render(
+      <Select
+        label="Repository"
+        value=""
+        options={OPTIONS}
+        onChange={() => {}}
+        invalid
+        error="Pick a repository"
+      />,
+    )
     const select = screen.getByRole('combobox', { name: 'Repository' })
     expect(select).toHaveAttribute('aria-invalid', 'true')
     expect(select.className).toContain('border-bad')
+    expect(select).toHaveAttribute('aria-describedby', screen.getByText('Pick a repository').id)
   })
 })

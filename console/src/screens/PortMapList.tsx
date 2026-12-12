@@ -130,7 +130,7 @@ function PortMapRows(props: PortMapRowsProps) {
       aria-activedescendant={`port-map-row-${selected}`}
       tabIndex={0}
       onScroll={(event) => onScroll(event.currentTarget)}
-      className="min-h-0 flex-1 overflow-auto outline-none"
+      className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
     >
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {

@@ -61,15 +61,20 @@ describe('TextInput', () => {
     expect(input).toHaveAttribute('disabled')
   })
 
-  it('invalid: marks the field invalid and draws the bad rule', () => {
+  it('invalid: marks the field invalid, draws the bad rule and links the error text', () => {
     const { container } = render(
-      <TextInput label="Search nodes" value="?" onChange={() => {}} invalid />,
+      <TextInput
+        label="Search nodes"
+        value="?"
+        onChange={() => {}}
+        invalid
+        error="Ports must be numbers"
+      />,
     )
-    expect(screen.getByRole('textbox', { name: 'Search nodes' })).toHaveAttribute(
-      'aria-invalid',
-      'true',
-    )
+    const input = screen.getByRole('textbox', { name: 'Search nodes' })
+    expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(container.querySelector('label')?.className).toContain('border-bad')
+    expect(input).toHaveAttribute('aria-describedby', screen.getByText('Ports must be numbers').id)
   })
 
   it('default: draws the optional leading icon, hidden from assistive tech', () => {

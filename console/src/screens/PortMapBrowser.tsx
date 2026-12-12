@@ -32,6 +32,7 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
           <ErrorPanel
             error={page.error}
             onRetry={() => void page.fetchPage(0, 'reset')}
+            retrying={page.loading}
             title="The Port map list did not load"
           />
         </div>

@@ -34,7 +34,9 @@ export function StatusLine({
 }) {
   return (
     <footer className="flex min-h-8 min-w-0 items-center gap-4 overflow-hidden border-t border-rule px-6 text-body-sm text-muted max-[1000px]:px-4">
-      <span className="truncate">{summary}</span>
+      <span className="truncate" aria-live="polite">
+        {summary}
+      </span>
       <span className="grow" />
       <JobTray job={job} now={now} onOpenRuns={onOpenRuns} />
       <Select
