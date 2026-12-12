@@ -1,0 +1,56 @@
+import type { ComponentType } from 'react'
+import type { Job, StatusReport } from '../api/types.ts'
+import { NodePage } from '../screens/NodePage.tsx'
+import type { Density } from './density.ts'
+import { PeekPanel } from './PeekPanel.tsx'
+import { StaleBanner } from './StaleBanner.tsx'
+import type { ScreenProps } from './screen-props.ts'
+import type { Peek } from './use-peek.ts'
+
+export interface WorkAreaProps {
+  screen: ComponentType<ScreenProps>
+  screenProps: ScreenProps
+  status: StatusReport | null
+  job: Job | null
+  startBuild(): void
+  density: Density
+  peek: Peek
+}
+
+/** The work area: the stale banner, the active screen or the focused node, and the peek. */
+export function WorkArea(props: WorkAreaProps) {
+  const { screen: ActiveScreen, screenProps, status, job, startBuild, density } = props
+  const { peek, focused, setPeek, setFocused, fetchNode, openFocused } = props.peek
+  return (
+    <div className="relative flex min-h-0 min-w-0">
+      <main
+        data-density={density === 'default' ? undefined : density}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        {status === null ? null : <StaleBanner status={status} job={job} onRebuild={startBuild} />}
+        <div className="min-h-0 flex-1 overflow-auto">
+          {focused !== null ? (
+            <NodePage
+              detail={focused.detail}
+              error={focused.error}
+              onBack={() => setFocused(null)}
+              onOpen={openFocused}
+              onRetry={() => void fetchNode(focused.id, setFocused)}
+            />
+          ) : (
+            <ActiveScreen {...screenProps} />
+          )}
+        </div>
+      </main>
+      {peek === null ? null : (
+        <PeekPanel
+          state={peek}
+          onClose={() => setPeek(null)}
+          onOpen={(id) => void fetchNode(id, setPeek)}
+          onRetry={() => void fetchNode(peek.id, setPeek)}
+          onPromote={() => openFocused(peek.id)}
+        />
+      )}
+    </div>
+  )
+}

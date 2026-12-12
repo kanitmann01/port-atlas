@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { join } from 'node:path'
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, configure, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GraphStore } from '../../src/core/graph/store.ts'
 import { DB_FILE, type Workspace } from '../../src/core/workspace/config.ts'
 import { bootConsole, type ConsoleFixture, renderConsole } from './test/harness.tsx'
+
+// The console boots a real in-process server; under parallel load a fetch and
+// its render can take longer than the one second Testing Library waits by default.
+configure({ asyncUtilTimeout: 5000 })
 
 afterEach(cleanup)
 
@@ -167,7 +171,8 @@ describe('the Port map list', () => {
 
     fireEvent.keyDown(window, { key: ' ' })
     const peek = await screen.findByRole('complementary', { name: 'Details' })
-    expect(within(peek).getByText('agent-desk')).toBeVisible()
+    // The panel opens before its detail loads: wait for the loaded content.
+    expect(await within(peek).findByText('agent-desk')).toBeVisible()
     expect(within(peek).getByText('src/app.py')).toBeVisible()
     expect(within(peek).getAllByText('File').length).toBeGreaterThan(0)
     expect(within(peek).getByText('contains')).toBeVisible()
@@ -228,7 +233,7 @@ describe('the Port map list', () => {
         buttons: 1,
       },
       c: {
-        text: 'The checklist holds the requirements the port must meet, each ticked with evidence.',
+        text: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
         buttons: 0,
       },
       t: {
@@ -275,9 +280,10 @@ describe('the Port map list', () => {
     )
     fireEvent.keyDown(window, { key: ' ' })
     const peek = await screen.findByRole('complementary', { name: 'Details' })
-    expect(within(peek).getByText('Zodiac')).toBeVisible()
+    // The panel opens before its detail loads: wait for the loaded content.
+    expect(await within(peek).findByText('Zodiac')).toBeVisible()
     expect(within(peek).getByText('Orion constellation')).toBeVisible()
-  })
+  }, 20000)
 
   it('keeps keyboard focus on the list after moving', async () => {
     const list = await openMap()
@@ -337,8 +343,6 @@ describe('the Port map list', () => {
       expect(screen.getAllByRole('option').length).toBeGreaterThan(0)
     } finally {
       cleanup()
-      // Let the last request settle before the workspace is removed.
-      await new Promise((resolveWait) => setTimeout(resolveWait, 200))
       flaky.cleanup()
     }
   }, 60000)

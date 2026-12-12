@@ -1,10 +1,10 @@
 import type { ApiError } from '../api/client.ts'
 import type { NodeDetail } from '../api/types.ts'
-import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
-import { ErrorPanel } from './ErrorPanel.tsx'
+import { Button } from '../kit/Button.tsx'
+import { ErrorPanel } from '../kit/ErrorPanel.tsx'
+import { Icon } from '../kit/Icon.tsx'
+import { Skeleton } from '../kit/Skeleton.tsx'
 import { NodeFacts } from './NodeFacts.tsx'
-import { SkeletonList } from './SkeletonList.tsx'
 
 /** What the peek is showing: a node id, and its detail or its error. */
 export interface PeekState {
@@ -53,7 +53,7 @@ export function PeekPanel({
           </div>
         ) : state.detail === null ? (
           <div className="p-4">
-            <SkeletonList rows={4} label="Loading the details" />
+            <Skeleton rows={4} label="Loading the details" />
           </div>
         ) : (
           <NodeFacts detail={state.detail} onOpen={onOpen} />

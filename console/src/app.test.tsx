@@ -5,12 +5,8 @@ import { resolve } from 'node:path'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { StatusReport } from './api/types.ts'
-import {
-  BUILT_EMPTY,
-  buildSentence,
-  FIRST_RUN,
-  NO_ACTION_EXCEPTION,
-} from './screens/FirstRunScreen.tsx'
+import { buildSentence } from './screens/FirstRunScreen.tsx'
+import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
 import { DESTINATION_IDS } from './shell/destination-ids.ts'
 import { DESTINATIONS as DESTINATION_META } from './shell/destinations.tsx'
 import { bootConsole, type ConsoleFixture, renderConsole, seedRunningJob } from './test/harness.tsx'
@@ -164,7 +160,7 @@ describe('the console shell', () => {
   it('opens the palette from its trigger and from Ctrl K, listing the nine destinations only', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
-    fireEvent.click(screen.getByRole('button', { name: /Go to/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Open palette/ }))
     let dialog = screen.getByRole('dialog', { name: 'Go to a destination' })
     expect(within(dialog).getAllByRole('option')).toHaveLength(9)
     fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'runs' } })

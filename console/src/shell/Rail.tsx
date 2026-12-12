@@ -1,7 +1,6 @@
-import { Icon } from './controls/Icon.tsx'
-import { abbreviateCount, exactCount } from './counts.ts'
 import type { DestinationId } from './destination-ids.ts'
 import { DESTINATIONS } from './destinations.tsx'
+import { RailDestination } from './RailDestination.tsx'
 
 /** The brand mark: two columns of a port and the links between them. */
 function AtlasMark() {
@@ -51,39 +50,15 @@ export function Rail({
         agent-desk to nexuus-bot
       </p>
       <ul className="flex w-full flex-col gap-0.5">
-        {DESTINATIONS.map((destination) => {
-          const count = counts[destination.id]
-          const known = typeof count === 'number'
-          const currentClass =
-            current === destination.id
-              ? 'bg-surface-3 text-text'
-              : 'text-text-2 hover:bg-surface-2 hover:text-text'
-          return (
-            <li key={destination.id}>
-              <button
-                type="button"
-                onClick={() => onNavigate(destination.id)}
-                aria-current={current === destination.id ? 'page' : undefined}
-                aria-label={
-                  known ? `${destination.label}, ${exactCount(count)}` : destination.label
-                }
-                className={`flex min-h-8 w-full items-center gap-2.5 rounded-control px-2 text-left transition-colors duration-[var(--dur)] max-[1000px]:justify-center max-[1000px]:px-0 ${currentClass}`}
-              >
-                <Icon name={destination.id} />
-                <span className="max-[1000px]:hidden">{destination.label}</span>
-                {known ? (
-                  <span
-                    aria-hidden="true"
-                    className="ml-auto text-body-sm text-muted tabular-nums max-[1000px]:ml-0 max-[1000px]:text-caption"
-                  >
-                    <span className="max-[1000px]:hidden">{exactCount(count)}</span>
-                    <span className="hidden max-[1000px]:inline">{abbreviateCount(count)}</span>
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          )
-        })}
+        {DESTINATIONS.map((destination) => (
+          <RailDestination
+            key={destination.id}
+            destination={destination}
+            count={counts[destination.id] ?? null}
+            current={current === destination.id}
+            onNavigate={onNavigate}
+          />
+        ))}
       </ul>
       <div className="mt-auto px-2 text-caption leading-relaxed text-muted max-[1000px]:hidden">
         Local only. Binds 127.0.0.1.

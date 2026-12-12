@@ -1,7 +1,8 @@
 import { useId } from 'react'
 import type { NodeDetail } from '../api/types.ts'
-import { Chip } from './controls/Chip.tsx'
+import { Chip } from '../kit/Chip.tsx'
 import { shortCommit } from './JobProgress.tsx'
+import { NodeEdges } from './NodeEdges.tsx'
 
 /**
  * The provenance and edges of one graph node, rendered from whatever the
@@ -14,13 +15,13 @@ export function NodeFacts({
   detail: NodeDetail
   onOpen(nodeId: string): void
 }) {
-  const edgesId = useId()
+  const factsId = useId()
   const { node, commit, edges } = detail
   return (
     <>
-      <section aria-labelledby={`${edgesId}-facts`} className="border-b border-rule p-4">
+      <section aria-labelledby={factsId} className="border-b border-rule p-4">
         <p className="font-mono text-caption break-all text-muted">{node.id}</p>
-        <h2 id={`${edgesId}-facts`} className="text-title font-semibold break-words text-text">
+        <h2 id={factsId} className="text-title font-semibold break-words text-text">
           {node.label}
         </h2>
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-body-sm">
@@ -38,31 +39,7 @@ export function NodeFacts({
           <dd className="text-text-2">{node.provenance}</dd>
         </dl>
       </section>
-      <section aria-labelledby={edgesId} className="p-4">
-        <h3 id={edgesId} className="mb-2 text-body font-semibold text-text">
-          Edges, {edges.length}
-        </h3>
-        {edges.length === 0 ? (
-          <p className="text-body-sm text-muted">No edges for this node.</p>
-        ) : (
-          <ul className="grid gap-1.5">
-            {edges.map((edge) => (
-              <li key={edge.id} className="flex flex-wrap items-center gap-1.5 text-body-sm">
-                <span className="text-muted">{edge.direction === 'out' ? 'to' : 'from'}</span>
-                <Chip muted>{edge.relation}</Chip>
-                <button
-                  type="button"
-                  onClick={() => onOpen(edge.other.id)}
-                  className="min-h-6 min-w-6 rounded-inner text-left text-text underline decoration-rule-strong underline-offset-4 hover:decoration-muted"
-                >
-                  {edge.other.label}
-                </button>
-                <Chip muted>{edge.other.kind}</Chip>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <NodeEdges edges={edges} onOpen={onOpen} />
     </>
   )
 }

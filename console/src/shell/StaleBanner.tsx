@@ -1,7 +1,8 @@
 import type { Job, StatusReport } from '../api/types.ts'
-import { Button } from './controls/Button.tsx'
-import { Icon } from './controls/Icon.tsx'
-import { JobProgress, shortCommit } from './JobProgress.tsx'
+import { Button } from '../kit/Button.tsx'
+import { Icon } from '../kit/Icon.tsx'
+import { JobProgress } from './JobProgress.tsx'
+import { shouldShowStaleBanner, staleDetail } from './stale-banner.ts'
 
 /**
  * The stale banner, in the shell so it shows on every screen: the built commit
@@ -17,14 +18,8 @@ export function StaleBanner({
   job: Job | null
   onRebuild(): void
 }) {
-  if (status.build === null || !status.stale) return null
-  const stale = status.repositories.filter((repository) => repository.stale)
-  const detail = stale
-    .map(
-      (repository) =>
-        `${repository.name} built ${shortCommit(repository.pinnedCommit)}, now ${shortCommit(repository.head)}`,
-    )
-    .join('. ')
+  if (!shouldShowStaleBanner(status)) return null
+  const detail = staleDetail(status)
   return (
     <section
       aria-label="Stale graph"

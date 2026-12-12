@@ -3,7 +3,7 @@
 // tokens. This file is its own exception (it contains the banned patterns
 // as data), and fixtures are excluded because they pin values verbatim.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const consoleSrc = resolve('console/src')
@@ -90,6 +90,11 @@ function namedColourHits(text: string): string[] {
 describe('console sources carry no literal design values', () => {
   it('finds at least the shell sources to lint', () => {
     expect(sources.length).toBeGreaterThan(0)
+  })
+
+  it('walks the kit folder, so every primitive is held to the same rules', () => {
+    const kit = sources.filter((file) => relative(consoleSrc, file).startsWith(`kit${sep}`))
+    expect(kit.length).toBeGreaterThan(0)
   })
 
   it('uses tokens only across console sources', () => {
