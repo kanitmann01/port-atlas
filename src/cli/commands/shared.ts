@@ -1,0 +1,29 @@
+import type { AtlasError } from '../../core/errors.ts'
+import * as importCli from '../import.ts'
+import { type CliIo, errorPayload, errorText } from '../render.ts'
+
+export const EXIT_OK = 0
+export const EXIT_FAILURE = 1
+export const EXIT_USAGE = 2
+
+export const VALUE_FLAGS = [
+  'source',
+  'target',
+  'owner',
+  'substrate',
+  'runner',
+  'source-commit',
+  'target-commit',
+  'port',
+  'concurrency',
+  ...importCli.IMPORT_VALUE_FLAGS,
+  'only',
+] as const
+
+export function jsonRequested(argv: readonly string[]): boolean {
+  return argv.includes('--json')
+}
+
+export function printError(error: AtlasError, io: CliIo, json: boolean): void {
+  io.stderr(json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
+}
