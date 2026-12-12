@@ -1,0 +1,68 @@
+import { loadWorkspace } from '../../core/workspace/config.ts'
+import { statusReport } from '../../extract/status.ts'
+import { formatAge, type SyncStatus, syncStatus } from '../../tracker/sync.ts'
+import { assertFlags, type ParsedArgs } from '../args.ts'
+import * as importCli from '../import.ts'
+import { type CliIo, cell, shortCommit } from '../render.ts'
+import { EXIT_OK } from './shared.ts'
+
+/** The sync section of the status output: never synced, or its last state. */
+function syncText(sync: SyncStatus | null): string {
+  if (sync === null) return 'sync       never (run atlas sync)'
+  const { tickets } = sync
+  return (
+    `sync       ${formatAge(sync.ageMs)} ago (${sync.lastSyncAt}), ` +
+    `watermark ${sync.watermark ?? 'none'}, ` +
+    `${tickets.total} tickets (open ${tickets.open}, closed ${tickets.closed}, ` +
+    `merged ${tickets.merged}), ${sync.linked} linked`
+  )
+}
+
+export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertFlags(parsed, [])
+  const workspace = loadWorkspace(io.cwd)
+  const report = await statusReport(workspace, { env: io.env })
+  // The graph report comes from extract; the sync section from the tracker,
+  // combined here because neither module may import the other.
+  const sync = syncStatus(workspace)
+  if (parsed.json) {
+    io.stdout(JSON.stringify({ ...report, sync }, null, 2))
+  } else {
+    const lines = [`workspace  ${report.workspace}`]
+    if (report.build === null) {
+      lines.push('build      none (run atlas build)')
+    } else {
+      lines.push(
+        `build      ${report.build.id.slice(0, 8)}  ${report.build.substrate} ${report.build.substrateVersion ?? 'unknown'}  ${report.build.builtAt}`,
+      )
+    }
+    for (const repository of report.repositories) {
+      lines.push(
+        `${cell(repository.role, 7)} ${cell(repository.name, 14)} ` +
+          `pinned ${cell(shortCommit(repository.pinnedCommit), 7)}  ` +
+          `head ${cell(shortCommit(repository.head), 7)}  ` +
+          `nodes ${cell(String(repository.nodes), 6)} edges ${cell(String(repository.edges), 6)} ` +
+          `${importCli.importCountNote(repository)}${repository.stale ? 'stale' : 'fresh'}`,
+      )
+      for (const [extractor, counts] of Object.entries(repository.byExtractor)) {
+        lines.push(
+          `  ${cell(extractor, 24)} nodes ${cell(String(counts.nodes), 6)} edges ${counts.edges}`,
+        )
+      }
+    }
+    lines.push(
+      `${cell('shared', 7)} ${cell('shared', 14)} nodes ${cell(String(report.shared.nodes), 6)} edges ${report.shared.edges}`,
+    )
+    for (const [extractor, counts] of Object.entries(report.shared.byExtractor)) {
+      lines.push(
+        `  ${cell(extractor, 24)} nodes ${cell(String(counts.nodes), 6)} edges ${counts.edges}`,
+      )
+    }
+    lines.push(
+      `graph      ${report.totals.nodes} nodes, ${report.totals.edges} edges, ${report.stale ? 'stale' : 'fresh'}`,
+    )
+    lines.push(syncText(sync))
+    io.stdout(lines.join('\n'))
+  }
+  return EXIT_OK
+}
