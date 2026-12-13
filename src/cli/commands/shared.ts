@@ -9,6 +9,8 @@ export const EXIT_USAGE = 2
 export const VALUE_FLAGS = [
   'source',
   'target',
+  'source-name',
+  'target-name',
   'owner',
   'substrate',
   'runner',

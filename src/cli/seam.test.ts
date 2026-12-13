@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -48,6 +48,98 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
     )
     expect(report.stale).toBe(false)
     expect(report.repositories.every((repository) => repository.pinnedCommit !== null)).toBe(true)
+  })
+
+  it('initialises a renamed throwaway pair and records its settings', () => {
+    const s = seam()
+    const init = runAsProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--source-name',
+      'legacy-app',
+      '--target-name',
+      'shiny-app',
+      '--substrate',
+      'graphify-ts',
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(init.code, init.stderr).toBe(0)
+    const payload = parseJson<{
+      created: boolean
+      repositories: Array<{ name: string; role: string; github: unknown }>
+      adapters: { substrate: string }
+    }>(init)
+    expect(payload.created).toBe(true)
+    expect(payload.repositories.map((item) => [item.role, item.name])).toEqual([
+      ['source', 'legacy-app'],
+      ['target', 'shiny-app'],
+    ])
+    expect(payload.repositories.map((item) => item.github)).toEqual([
+      { owner: 'acme', name: 'legacy-app' },
+      { owner: 'acme', name: 'shiny-app' },
+    ])
+    expect(payload.adapters).toEqual({ substrate: 'graphify-ts' })
+    const recorded = JSON.parse(readFileSync(join(s.workspace, 'atlas.config.json'), 'utf8')) as {
+      repositories: Array<{ name: string; role: string }>
+      adapters: { substrate: string }
+    }
+    expect(recorded.repositories.map((item) => [item.role, item.name])).toEqual([
+      ['source', 'legacy-app'],
+      ['target', 'shiny-app'],
+    ])
+    expect(recorded.adapters).toEqual({ substrate: 'graphify-ts' })
+  })
+
+  it('keeps the built-in pair and its defaults when no names are given', () => {
+    const s = seam()
+    const init = runAsProcess(s, ['init', '--owner', 'acme', '--json'])
+    expect(init.code, init.stderr).toBe(0)
+    const payload = parseJson<{
+      repositories: Array<{ name: string; path: string; role: string }>
+      adapters: { substrate: string }
+      runner: string
+    }>(init)
+    expect(payload.repositories).toEqual([
+      {
+        name: 'agent-desk',
+        path: '../agent-desk',
+        role: 'source',
+        github: { owner: 'acme', name: 'agent-desk' },
+      },
+      {
+        name: 'nexuus-bot',
+        path: '../nexuus-bot',
+        role: 'target',
+        github: { owner: 'acme', name: 'nexuus-bot' },
+      },
+    ])
+    expect(payload.adapters).toEqual({ substrate: 'graphify' })
+    expect(payload.runner).toBe('hermes')
+  })
+
+  it('rejects an invalid repository name at init and writes no config', () => {
+    const s = seam()
+    const result = runAsProcess(s, [
+      'init',
+      '--source-name',
+      'bad:name',
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; why: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
+    expect(payload.error.why).toContain('name')
+    expect(payload.error.preserved).toContain('nothing was changed')
+    expect(existsSync(join(s.workspace, 'atlas.config.json'))).toBe(false)
   })
 
   it('prints usage and exits 2 without arguments', () => {

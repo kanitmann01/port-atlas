@@ -20,6 +20,8 @@ Global options:
 init options:
   --source <path>        Source repository (default ../agent-desk)
   --target <path>        Target repository (default ../nexuus-bot)
+  --source-name <name>   Source repository name (default agent-desk)
+  --target-name <name>   Target repository name (default nexuus-bot)
   --owner <owner>        GitHub owner when a repository has no origin remote
   --substrate <name>     Substrate adapter: graphify (default) or graphify-ts
   --runner <name>        Preferred swarm runner (default hermes)
@@ -53,8 +55,8 @@ never instead of it.
 
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
-The source repository is always named agent-desk and the target nexuus-bot,
-whatever their folders are called.
+Unless renamed with --source-name and --target-name, the source repository is
+named agent-desk and the target nexuus-bot, whatever their folders are called.
 
 Exit codes: 0 success, 1 failure, 2 usage.`
 }

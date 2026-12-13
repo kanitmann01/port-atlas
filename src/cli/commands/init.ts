@@ -7,7 +7,15 @@ import { type CliIo, cell } from '../render.ts'
 import { EXIT_OK } from './shared.ts'
 
 export async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertFlags(parsed, ['source', 'target', 'owner', 'substrate', 'runner'])
+  assertFlags(parsed, [
+    'source',
+    'target',
+    'source-name',
+    'target-name',
+    'owner',
+    'substrate',
+    'runner',
+  ])
   const substrate = stringFlag(parsed, 'substrate')
   if (substrate !== undefined && substrate !== 'graphify' && substrate !== 'graphify-ts') {
     throw new UsageError(
@@ -18,6 +26,8 @@ export async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number
     root: io.cwd,
     source: stringFlag(parsed, 'source'),
     target: stringFlag(parsed, 'target'),
+    sourceName: stringFlag(parsed, 'source-name'),
+    targetName: stringFlag(parsed, 'target-name'),
     owner: stringFlag(parsed, 'owner'),
     substrate,
     runner: stringFlag(parsed, 'runner'),
