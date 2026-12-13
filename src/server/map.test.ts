@@ -714,6 +714,78 @@ describe('the map resource', () => {
     expect(after.graphTotal).toBe(before.graphTotal + 1)
   })
 
+  it('pages a both-direction parent hop matching the unpaged hop (ticket 125)', async () => {
+    const parent = encodeURIComponent('agent-desk:Symbol/fetchInbox()')
+    const all = (await (
+      await call(`/api/map?parent=${parent}&direction=both&limit=500`)
+    ).json()) as MapPage
+    // 61 contained data points out (60 hub points plus userId), one
+    // triggering file in.
+    expect(all.total).toBe(63)
+    const paged: string[] = []
+    for (const offset of [0, 20, 40, 60]) {
+      const page = (await (
+        await call(`/api/map?parent=${parent}&direction=both&limit=20&offset=${offset}`)
+      ).json()) as MapPage
+      expect(page.total).toBe(all.total)
+      paged.push(...page.nodes.map((node) => node.id))
+    }
+    expect(paged).toEqual(all.nodes.map((node) => node.id))
+    // One row per edge: the file both contains and triggers the symbol, so
+    // it appears twice among the 63 neighbours.
+    expect(paged).toHaveLength(63)
+    expect(new Set(paged).size).toBe(62)
+    expect(paged.filter((id) => id === 'agent-desk:File/src/multi.ts')).toHaveLength(2)
+  })
+
+  it('keeps the search total past the last page and at a zero limit (ticket 125)', async () => {
+    const first = (await (
+      await call(`/api/map?q=${encodeURIComponent('hub')}&limit=2`)
+    ).json()) as MapPage
+    expect(first.total).toBeGreaterThan(2)
+    const pastEnd = (await (
+      await call(`/api/map?q=${encodeURIComponent('hub')}&limit=2&offset=100000`)
+    ).json()) as MapPage
+    expect(pastEnd.nodes).toEqual([])
+    expect(pastEnd.total).toBe(first.total)
+    const zeroLimit = (await (
+      await call(`/api/map?q=${encodeURIComponent('hub')}&limit=0`)
+    ).json()) as MapPage
+    expect(zeroLimit.nodes).toEqual([])
+    expect(zeroLimit.total).toBe(first.total)
+  })
+
+  it('reads a lone tier total from the facets as the build grows (ticket 125)', async () => {
+    const before = (await (await call('/api/map?tier=tier0&limit=500')).json()) as MapPage
+    expect(before.total).toBe(before.nodes.length)
+    const store = new GraphStore(join(fixture.workspace.cacheDir, DB_FILE))
+    try {
+      const build = store.currentBuild()
+      if (build === null) throw new Error('the fixture build did not become current')
+      store.writeGraph(
+        build.id,
+        [
+          {
+            id: 'agent-desk:Capability/grown125',
+            repo: 'agent-desk',
+            kind: 'Capability',
+            label: 'Grown125',
+            props: { tier: 'tier0', section: 'grown125', counterpart: 'unknown' },
+            provenance: 'parsed',
+            extractor: 'fixture',
+          },
+        ],
+        [],
+      )
+    } finally {
+      store.close()
+    }
+    const after = (await (await call('/api/map?tier=tier0&limit=500')).json()) as MapPage
+    expect(after.total).toBe(before.total + 1)
+    expect(after.nodes.map((node) => node.id)).toContain('agent-desk:Capability/grown125')
+    expect(after.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(after.total)
+  })
+
   it('reports the status fresh, then stale after a commit', async () => {
     const fresh = (await (await call('/api/status')).json()) as {
       stale: boolean

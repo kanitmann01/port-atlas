@@ -116,6 +116,34 @@ describe('GraphStore round trip', () => {
     }
   })
 
+  it('answers both directions with a self-loop once, ordered by id (ticket 125)', () => {
+    const store = new GraphStore(tempDbPath())
+    try {
+      const buildId = store.createBuild(META).id
+      store.setCurrentBuild(buildId)
+      const a = makeNode('agent-desk:Symbol/a')
+      const b = makeNode('agent-desk:Symbol/b')
+      const selfLoop = makeEdge(a.id, a.id, { id: 'e-self' })
+      const out = makeEdge(a.id, b.id, { id: 'e-out' })
+      const into = makeEdge(b.id, a.id, { id: 'e-in' })
+      const unrelated = makeEdge(b.id, b.id, { id: 'e-other' })
+      store.writeGraph(buildId, [a, b], [out, into, selfLoop, unrelated])
+
+      // Both directions in id order; the self-loop appears once even though
+      // it is an out edge and an in edge at the same time.
+      expect(store.getEdgesOf(a.id, 'both')).toEqual([into, out, selfLoop])
+      expect(store.getEdgesOf(a.id, 'both').map((edge) => edge.id)).toEqual([
+        'e-in',
+        'e-out',
+        'e-self',
+      ])
+      expect(store.getEdgesOf(a.id, 'out')).toEqual([out, selfLoop])
+      expect(store.getEdgesOf(a.id, 'in')).toEqual([into, selfLoop])
+    } finally {
+      store.close()
+    }
+  })
+
   it('persists a build to a temporary file', () => {
     const path = tempDbPath()
     const first = new GraphStore(path)
