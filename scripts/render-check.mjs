@@ -307,7 +307,7 @@ async function capturePortMapStates(page, rail, shot) {
   await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
   // The capability entry and one drill-down hop (ticket 122), every size.
   await page
-    .getByText(/capabilit/)
+    .getByText(/^\d+ capabilit(?:y|ies)$/)
     .first()
     .waitFor({ timeout: 10000 })
   await page.mouse.move(0, 0)
