@@ -1,32 +1,25 @@
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { z } from 'zod'
-import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
-import { addTokenUsage, type TokenUsage, tokenUsageSchema } from '../core/events/log.ts'
-import { resolveExecutable, type ToolCommand, toolCommand } from '../core/exec/exec.ts'
-import { swarmEnvironment } from './env.ts'
+import { ATLAS_CODES } from '../core/errors.ts'
+import { addTokenUsage } from '../core/events/log.ts'
 import {
-  DEFAULT_RUNNER_TIMEOUT_MS,
-  type Runner,
-  type RunnerBundle,
-  type RunnerEvent,
-  type RunnerOptions,
-} from './runner.ts'
+  BUNDLE_STDIN_LIMIT_BYTES,
+  CliRunner,
+  type CliRunnerOptions,
+  type CliStreamState,
+  FILE_TRANSPORT_MESSAGE,
+  failShape,
+  failStream,
+  parseJsonLine,
+  toTokenUsage,
+} from './cli-runner.ts'
+import { swarmEnvironment } from './env.ts'
+import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
 
 export const OPENCODE_EXECUTABLE = 'opencode'
 
-/**
- * Bundles up to this size go on standard input; larger ones go to a file in
- * the run folder and are attached with --file. The threshold sits under the
- * 32,767-character Windows command-line limit, which bounds how much a future
- * adapter could ever pass as an argument, and keeps the piped input small.
- */
-export const BUNDLE_STDIN_LIMIT_BYTES = 24 * 1024
-
-/** Sent on stdin when the bundle travels as a file, so the CLI has a message. */
-export const FILE_TRANSPORT_MESSAGE = 'Read the attached bundle and follow its instructions.'
+export { BUNDLE_STDIN_LIMIT_BYTES, FILE_TRANSPORT_MESSAGE }
 
 /**
  * Tools are disabled wherever the CLI allows it: OpenCode's permission model
@@ -65,21 +58,6 @@ const tokensSchema = z
   })
   .passthrough()
 
-function toUsage(raw: z.infer<typeof tokensSchema>, cost?: number): TokenUsage {
-  const input = raw.input ?? 0
-  const output = raw.output ?? 0
-  const reasoning = raw.reasoning ?? 0
-  return tokenUsageSchema.parse({
-    input,
-    output,
-    reasoning,
-    cacheRead: raw.cache?.read ?? 0,
-    cacheWrite: raw.cache?.write ?? 0,
-    total: input + output + reasoning,
-    ...(cost === undefined ? {} : { cost }),
-  })
-}
-
 /**
  * One line of `opencode run --format json` output. Each line is
  * `{type, timestamp, sessionID, ...}`; the known kinds carry their payload
@@ -110,23 +88,7 @@ const errorLineSchema = z
   })
   .passthrough()
 
-export interface OpenCodeRunnerOptions {
-  /** The environment to inherit from (default the process environment). */
-  env?: NodeJS.ProcessEnv | undefined
-}
-
-const STDERR_LIMIT = 8 * 1024
-
-function killTree(child: ChildProcess): void {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  if (process.platform === 'win32' && child.pid !== undefined) {
-    // Windows does not deliver SIGTERM to a console child, and the CLI may have
-    // spawned helpers: terminate the whole tree.
-    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    return
-  }
-  child.kill('SIGTERM')
-}
+export type OpenCodeRunnerOptions = CliRunnerOptions
 
 /**
  * The OpenCode adapter, the first in the detection order.
@@ -143,155 +105,43 @@ function killTree(child: ChildProcess): void {
  * argument is given; above it, the bundle is written to the run folder and
  * attached with --file while a fixed short message travels on stdin.
  *
- * Output is untrusted: every stdout line must parse as openCodeEventSchema,
- * or the run ends in an error event. A non-zero exit is an error, and so is a
+ * Output is untrusted: every stdout line must parse as an OpenCode event, or
+ * the run ends in an error event. A non-zero exit is an error, and so is a
  * timeout. A crash or a timeout and a schema failure are treated the same by
  * the caller: the slice is retried once and then marked failed with its reason.
  */
 export class OpenCodeRunner implements Runner {
   readonly name = 'opencode'
-  private readonly baseEnv: NodeJS.ProcessEnv
-  private current: { controller: AbortController; child?: ChildProcess } | undefined
+  private readonly inner: CliRunner
 
   constructor(options: OpenCodeRunnerOptions = {}) {
-    this.baseEnv = options.env ?? process.env
+    this.inner = new CliRunner(
+      {
+        name: 'opencode',
+        display: 'OpenCode',
+        executable: OPENCODE_EXECUTABLE,
+        environment: openCodeEnvironment,
+        prepare: prepareInvocation,
+        parseLine: consumeLine,
+      },
+      options,
+    )
   }
 
   async detect(): Promise<boolean> {
-    return this.resolveCli() !== null
+    return this.inner.detect()
   }
 
-  /** Stops the CLI of the current run (cooperatively, keeping its output so far). */
   cancel(): void {
-    this.current?.controller.abort()
+    this.inner.cancel()
   }
 
-  private resolveCli(): string | null {
-    const path = this.baseEnv.PATH
-    if (process.platform === 'win32') {
-      // npm installs an extensionless shell shim beside the .cmd and .ps1 ones,
-      // and Windows can only spawn a file with an executable extension: prefer
-      // those before the generic resolution below.
-      for (const ext of ['.exe', '.cmd', '.bat', '.com']) {
-        const found = resolveExecutable(`${OPENCODE_EXECUTABLE}${ext}`, { path, pathext: '' })
-        if (found !== null) return found
-      }
-    }
-    return resolveExecutable(OPENCODE_EXECUTABLE, {
-      path,
-      pathext: this.baseEnv.PATHEXT,
-    })
-  }
-
-  async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncGenerator<RunnerEvent> {
-    const env = openCodeEnvironment(this.baseEnv)
-    const executable = this.resolveCli()
-    if (executable === null) {
-      yield {
-        type: 'error',
-        code: ATLAS_CODES.runnerMissing,
-        message: `${OPENCODE_EXECUTABLE} was not found on PATH (PATHEXT included)`,
-      }
-      return
-    }
-    mkdirSync(options.cwd, { recursive: true })
-    const invocation = prepareInvocation(bundle, options)
-    const tool = buildToolCommand(executable, invocation.args, env)
-    if ('error' in tool) {
-      yield tool.error
-      return
-    }
-    const child = spawnCli(tool, options.cwd, env)
-    if ('error' in child) {
-      yield child.error
-      return
-    }
-    yield* this.stream(child.process, invocation.input, options)
-  }
-
-  /** Forward one CLI's output as validated events until it ends. */
-  private async *stream(
-    child: ChildProcess,
-    input: string,
-    options: RunnerOptions,
-  ): AsyncGenerator<RunnerEvent> {
-    const session = beginSession(child, options)
-    this.current = { controller: session.controller, child }
-    try {
-      yield { type: 'started', runner: this.name }
-      session.send(input)
-      const state = createStreamState()
-      if (child.stdout !== null) {
-        for await (const line of createInterface({ input: child.stdout })) {
-          const event = consumeLine(state, line)
-          if (event !== null) yield event
-        }
-      }
-      const ending = endingEvent(state, await session.closed, session)
-      if (ending !== null) yield ending
-    } finally {
-      session.finish()
-      this.current = undefined
-    }
+  run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+    return this.inner.run(bundle, options)
   }
 }
 
-/** Build the command line, or the error event that refuses it. */
-function buildToolCommand(
-  executable: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-): ToolCommand | { error: RunnerEvent } {
-  // The shared helper builds the command line: /v:off, quoted values, and a
-  // refusal of anything cmd.exe would reinterpret.
-  try {
-    return toolCommand(executable, args, { tool: OPENCODE_EXECUTABLE, env })
-  } catch (error) {
-    if (error instanceof AtlasError) {
-      return {
-        error: {
-          type: 'error',
-          code: error.code,
-          message: `${error.message}${error.why === undefined ? '' : `: ${error.why}`}`,
-        },
-      }
-    }
-    throw error
-  }
-}
-
-function spawnCli(
-  tool: ToolCommand,
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): { process: ChildProcess } | { error: RunnerEvent } {
-  try {
-    return {
-      process: spawn(tool.command, tool.args, {
-        cwd,
-        env,
-        windowsVerbatimArguments: tool.viaCmd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }),
-    }
-  } catch (error) {
-    return {
-      error: {
-        type: 'error',
-        code: ATLAS_CODES.runnerFailed,
-        message: `${OPENCODE_EXECUTABLE} could not start: ${error instanceof Error ? error.message : String(error)}`,
-      },
-    }
-  }
-}
-
-interface Invocation {
-  args: string[]
-  /** What goes on stdin: the bundle, or the short message for the file transport. */
-  input: string
-}
-
-function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions): Invocation {
+function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
   const args = ['run', '--format', 'json']
   const byFile = Buffer.byteLength(bundle.content, 'utf8') > BUNDLE_STDIN_LIMIT_BYTES
   if (byFile) {
@@ -302,100 +152,16 @@ function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions): Invoca
   return { args, input: byFile ? FILE_TRANSPORT_MESSAGE : bundle.content }
 }
 
-/** One CLI process: its cancel and timeout controls, stderr, exit and stdin. */
-interface Session {
-  controller: AbortController
-  closed: Promise<number | null>
-  timeoutMs: number
-  cancelled(): boolean
-  timedOut(): boolean
-  stderr(): string
-  send(input: string): void
-  finish(): void
-}
-
-function beginSession(child: ChildProcess, options: RunnerOptions): Session {
-  const controller = new AbortController()
-  const timeoutMs = options.timeoutMs ?? DEFAULT_RUNNER_TIMEOUT_MS
-  let cancelled = false
-  let timedOut = false
-  const stop = (): void => killTree(child)
-  const onAbort = (): void => {
-    cancelled = true
-    stop()
-  }
-  controller.signal.addEventListener('abort', onAbort)
-  options.signal?.addEventListener('abort', onAbort)
-  const timer = setTimeout(() => {
-    timedOut = true
-    stop()
-  }, timeoutMs)
-  timer.unref()
-
-  let stderr = ''
-  child.stderr?.setEncoding('utf8')
-  child.stderr?.on('data', (chunk: string) => {
-    if (stderr.length < STDERR_LIMIT) stderr += chunk
-  })
-  const closed = new Promise<number | null>((resolve) => {
-    child.on('error', () => resolve(null))
-    child.on('close', (code) => resolve(code))
-  })
-  return {
-    controller,
-    closed,
-    timeoutMs,
-    cancelled: () => cancelled,
-    timedOut: () => timedOut,
-    stderr: () => stderr,
-    send: (input) => {
-      child.stdin?.on('error', () => {})
-      child.stdin?.end(input, 'utf8')
-    },
-    finish: () => {
-      clearTimeout(timer)
-      controller.signal.removeEventListener('abort', onAbort)
-      options.signal?.removeEventListener('abort', onAbort)
-    },
-  }
-}
-
-/** What one CLI's output stream has said so far. */
-interface StreamState {
-  text: string
-  usage: TokenUsage | undefined
-  failure: { code: string; message: string } | null
-}
-
-function createStreamState(): StreamState {
-  return { text: '', usage: undefined, failure: null }
-}
-
-function failStream(state: StreamState, code: string, message: string): void {
-  state.failure ??= { code, message }
-}
-
 /** Validate one stdout line; returns the event to yield, if any. */
-function consumeLine(state: StreamState, line: string): RunnerEvent | null {
-  const trimmed = line.trim()
-  if (trimmed === '') return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    failStream(
-      state,
-      ATLAS_CODES.runnerOutputInvalid,
-      `a line of output is not JSON: ${trimmed.slice(0, 200)}`,
-    )
-    return null
-  }
+function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
+  const parsed = parseJsonLine(state, line)
+  if (parsed === null) return null
   const envelope = openCodeEnvelopeSchema.safeParse(parsed)
   if (!envelope.success) {
     failStream(
       state,
       ATLAS_CODES.runnerOutputInvalid,
-      `a line of output is not an OpenCode event: ${trimmed.slice(0, 200)}`,
+      `a line of output is not an OpenCode event: ${line.trim().slice(0, 200)}`,
     )
     return null
   }
@@ -406,42 +172,40 @@ function consumeLine(state: StreamState, line: string): RunnerEvent | null {
   return null
 }
 
-function failShape(state: StreamState, kind: string, issues: z.ZodError['issues']): void {
-  failStream(
-    state,
-    ATLAS_CODES.runnerOutputInvalid,
-    `a line of output does not match OpenCode's event shape (${kind}): ${issues
-      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-      .join('; ')}`,
-  )
-}
-
-function consumeText(state: StreamState, parsed: unknown): RunnerEvent | null {
+function consumeText(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = textLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'text', result.error.issues)
+    failShape(state, 'OpenCode', 'text', result.error.issues)
     return null
   }
   state.text += result.data.part.text
   return { type: 'message', text: result.data.part.text }
 }
 
-function consumeStepFinish(state: StreamState, parsed: unknown): RunnerEvent | null {
+function consumeStepFinish(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = stepFinishLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'step_finish', result.error.issues)
+    failShape(state, 'OpenCode', 'step_finish', result.error.issues)
     return null
   }
   if (result.data.part.tokens === undefined) return null
-  const step = toUsage(result.data.part.tokens, result.data.part.cost)
+  const raw = result.data.part.tokens
+  const step = toTokenUsage({
+    input: raw.input,
+    output: raw.output,
+    reasoning: raw.reasoning,
+    cacheRead: raw.cache?.read,
+    cacheWrite: raw.cache?.write,
+    cost: result.data.part.cost,
+  })
   state.usage = state.usage === undefined ? step : addTokenUsage(state.usage, step)
   return { type: 'usage', tokens: step }
 }
 
-function consumeError(state: StreamState, parsed: unknown): void {
+function consumeError(state: CliStreamState, parsed: unknown): void {
   const result = errorLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'error', result.error.issues)
+    failShape(state, 'OpenCode', 'error', result.error.issues)
     return
   }
   failStream(
@@ -449,36 +213,4 @@ function consumeError(state: StreamState, parsed: unknown): void {
     ATLAS_CODES.runnerFailed,
     result.data.error?.message ?? result.data.part?.error?.message ?? 'OpenCode reported an error',
   )
-}
-
-/** The last event of a run: a result, an error, or nothing when it was cancelled. */
-function endingEvent(
-  state: StreamState,
-  exitCode: number | null,
-  session: Session,
-): RunnerEvent | null {
-  if (session.cancelled()) return null
-  if (session.timedOut()) {
-    return {
-      type: 'error',
-      code: ATLAS_CODES.runnerTimeout,
-      message: `OpenCode did not finish within ${session.timeoutMs} ms`,
-    }
-  }
-  if (state.failure !== null) {
-    return { type: 'error', code: state.failure.code, message: state.failure.message }
-  }
-  if (exitCode !== 0) {
-    const detail = session.stderr().trim()
-    return {
-      type: 'error',
-      code: ATLAS_CODES.runnerFailed,
-      message: `OpenCode exited with code ${exitCode ?? 'unknown'}${detail === '' ? '' : `: ${detail.slice(0, 2000)}`}`,
-    }
-  }
-  return {
-    type: 'result',
-    text: state.text,
-    ...(state.usage === undefined ? {} : { tokens: state.usage }),
-  }
 }
