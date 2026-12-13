@@ -158,6 +158,127 @@ describe('the build job', () => {
     expect(reread?.preserved).toMatch(/previous build is still current/i)
   })
 
+  it('lists job history newest first by default (limit 100, offset 0) with totals', async () => {
+    const made = await fixture()
+    const store = new JobStore(join(made.workspace.cacheDir, DB_FILE))
+    const ids: string[] = []
+    try {
+      for (let i = 0; i < 105; i++) {
+        const job = store.create({
+          name: `Job ${i}`,
+          type: i % 2 === 0 ? 'build' : 'swarm',
+          startedBy: 'console',
+        })
+        ids.push(job.id)
+        store.update(job.id, {
+          state: i % 3 === 0 ? 'failed' : 'succeeded',
+          startedAt: '2026-12-13T00:00:00.000Z',
+          endedAt: '2026-12-13T00:01:00.000Z',
+          ...(i % 3 === 0
+            ? {
+                error: { code: 'demo-failed', message: 'Job failed in history' },
+                preserved: 'the previous build is still current',
+              }
+            : {}),
+        })
+      }
+    } finally {
+      store.close()
+    }
+    const body = (await (await call(made, '/api/jobs')).json()) as {
+      jobs: Array<{ id: string }>
+      total: number
+      offset: number
+      limit: number
+      hasMore: boolean
+      states: Array<{ value: string; count: number }>
+    }
+    expect(body.limit).toBe(100)
+    expect(body.offset).toBe(0)
+    expect(body.total).toBe(105)
+    expect(body.hasMore).toBe(true)
+    expect(body.jobs).toHaveLength(100)
+    // Newest first: the last created job leads the default page.
+    expect(body.jobs[0]?.id).toBe(ids[104])
+    expect(body.jobs[99]?.id).toBe(ids[5])
+    expect(body.states).toContainEqual({ value: 'failed', count: 35 })
+    expect(body.states).toContainEqual({ value: 'succeeded', count: 70 })
+  })
+
+  it('pages history by limit and offset so older jobs stay reachable', async () => {
+    const made = await fixture()
+    const store = new JobStore(join(made.workspace.cacheDir, DB_FILE))
+    const ids: string[] = []
+    try {
+      for (let i = 0; i < 5; i++) {
+        const job = store.create({ name: `Job ${i}`, type: 'build', startedBy: 'console' })
+        ids.push(job.id)
+        store.update(job.id, { state: 'succeeded' })
+      }
+    } finally {
+      store.close()
+    }
+    const page = async (offset: number) =>
+      (await (await call(made, `/api/jobs?limit=2&offset=${offset}`)).json()) as {
+        jobs: Array<{ id: string }>
+        total: number
+        hasMore: boolean
+      }
+    const first = await page(0)
+    expect(first.jobs.map((job) => job.id)).toEqual([ids[4], ids[3]])
+    expect(first.total).toBe(5)
+    expect(first.hasMore).toBe(true)
+    const second = await page(2)
+    expect(second.jobs.map((job) => job.id)).toEqual([ids[2], ids[1]])
+    expect(second.hasMore).toBe(true)
+    const third = await page(4)
+    expect(third.jobs.map((job) => job.id)).toEqual([ids[0]])
+    expect(third.hasMore).toBe(false)
+    const beyond = await page(99)
+    expect(beyond.jobs).toEqual([])
+    expect(beyond.total).toBe(5)
+    expect(beyond.hasMore).toBe(false)
+  })
+
+  it('filters history by state before paging, with the filtered total', async () => {
+    const made = await fixture()
+    const store = new JobStore(join(made.workspace.cacheDir, DB_FILE))
+    try {
+      for (const state of ['succeeded', 'failed', 'failed', 'queued'] as const) {
+        const job = store.create({ name: `Job ${state}`, type: 'build', startedBy: 'console' })
+        store.update(job.id, { state })
+      }
+    } finally {
+      store.close()
+    }
+    const body = (await (await call(made, '/api/jobs?state=failed')).json()) as {
+      jobs: Array<{ state: string }>
+      total: number
+      hasMore: boolean
+    }
+    expect(body.total).toBe(2)
+    expect(body.hasMore).toBe(false)
+    expect(body.jobs.every((job) => job.state === 'failed')).toBe(true)
+    const unknown = (await (await call(made, '/api/jobs?state=bogus')).json()) as {
+      jobs: unknown[]
+      total: number
+    }
+    expect(unknown.jobs).toEqual([])
+    expect(unknown.total).toBe(0)
+  })
+
+  it('refuses page parameters past the map route caps', async () => {
+    const made = await fixture()
+    for (const path of ['/api/jobs?limit=501', '/api/jobs?limit=abc', '/api/jobs?offset=-1']) {
+      const response = await call(made, path)
+      expect(response.status, path).toBe(400)
+      const body = (await response.json()) as { error: { code: string } }
+      expect(body.error.code).toBe('CONSOLE_BAD_REQUEST')
+    }
+    const atMax = await call(made, '/api/jobs?limit=500')
+    expect(atMax.status).toBe(200)
+  })
+
   it('includes the active job in the status resource', async () => {
     const made = await fixture()
     const before = (await (await call(made, '/api/status')).json()) as { job: unknown }

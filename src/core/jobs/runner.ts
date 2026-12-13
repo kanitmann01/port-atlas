@@ -73,6 +73,11 @@ export class JobRunner {
     return this.store.active()
   }
 
+  /** Every stored job, newest first (the history the Runs list route pages). */
+  list(): JobRecord[] {
+    return this.store.list()
+  }
+
   /** Start the build job, or return the one already queued or running. */
   startBuild(startedBy = 'console'): JobRecord {
     const active = this.store.active()

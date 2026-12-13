@@ -1,7 +1,25 @@
 import type { Hono } from 'hono'
+import { JOB_STATES } from '../../core/jobs/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { failWithCode } from '../security.ts'
+
+// The page caps follow the map list route: default 100, maximum 500, offset
+// unbounded, so an older job is always reachable by paging instead of hidden.
+const DEFAULT_LIMIT = 100
+const MAX_LIMIT = 500
+
+function parseIndex(
+  value: string | undefined,
+  fallback: number,
+  max: number | null,
+): number | null {
+  if (value === undefined || value === '') return fallback
+  if (!/^\d+$/.test(value)) return null
+  const parsed = Number.parseInt(value, 10)
+  if (max !== null && parsed > max) return null
+  return parsed
+}
 
 /**
  * The job resources, all JSON:
@@ -9,6 +27,17 @@ import { failWithCode } from '../security.ts'
  *                         the same job comes back instead of a second one.
  *                         Answers { "job": JobRecord }
  * - GET  /api/jobs/active  The queued or running job, or { "job": null }
+ * - GET  /api/jobs?limit=&offset=&state=
+ *                         Stored job history, newest first (created_at and
+ *                         rowid descending, the JobStore.list order), filtered
+ *                         by one job state when `state` is a non-empty value
+ *                         (an unknown state matches nothing, like an unknown
+ *                         map kind). Answers { jobs, total, offset, limit,
+ *                         hasMore, states: [{ value, count }] } where total
+ *                         counts the filtered history, hasMore says another
+ *                         page exists, and states counts every stored job by
+ *                         state over the whole history. limit defaults to 100
+ *                         and refuses values past 500; offset defaults to 0.
  * - GET  /api/jobs/:id     One job, or 404 CONSOLE_JOB_NOT_FOUND
  *
  * JobRecord is { id, name, type, state, startedBy, done, total, phase,
@@ -19,6 +48,37 @@ import { failWithCode } from '../security.ts'
 export function jobsResource(app: Hono, context: ResourceContext): void {
   app.post('/api/jobs/build', (c) => c.json({ job: context.jobs.startBuild('console') }))
   app.get('/api/jobs/active', (c) => c.json({ job: context.jobs.active() }))
+  app.get('/api/jobs', (c) => {
+    const limit = parseIndex(c.req.query('limit'), DEFAULT_LIMIT, MAX_LIMIT)
+    const offset = parseIndex(c.req.query('offset'), 0, null)
+    if (limit === null || offset === null) {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'The page parameters are not valid',
+        why: `limit must be 0 to ${MAX_LIMIT} and offset a non-negative number`,
+        fix: 'Send limit and offset as plain numbers',
+      })
+    }
+    const history = context.jobs.list()
+    const counts = new Map<string, number>()
+    for (const job of history) counts.set(job.state, (counts.get(job.state) ?? 0) + 1)
+    const states = JOB_STATES.filter((state) => counts.has(state)).map((state) => ({
+      value: state,
+      count: counts.get(state) ?? 0,
+    }))
+    const state = c.req.query('state')
+    const filtered =
+      state === undefined || state === '' ? history : history.filter((job) => job.state === state)
+    const jobs = filtered.slice(offset, offset + limit)
+    return c.json({
+      jobs,
+      total: filtered.length,
+      offset,
+      limit,
+      hasMore: offset + jobs.length < filtered.length,
+      states,
+    })
+  })
   app.get('/api/jobs/:id', (c) => {
     const job = context.jobs.get(c.req.param('id'))
     if (job === null) {

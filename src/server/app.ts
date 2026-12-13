@@ -59,7 +59,7 @@ export interface ServerApp {
  * - session: POST /api/session (the handshake, see resources/session.ts)
  * - health:  GET /api/health (liveness, version, current build)
  * - status:  GET /api/status (the atlas status report plus the active job)
- * - jobs:    POST /api/jobs/build, GET /api/jobs/active, GET /api/jobs/:id
+ * - jobs:    POST /api/jobs/build, GET /api/jobs/active, GET /api/jobs (paged), GET /api/jobs/:id
  * - map:     GET /api/map (paged list), GET /api/map/:id (one node with edges)
  * - counts:  GET /api/counts (the rail's count slots)
  * - criteria: GET/PUT /api/items/:id/criteria, waive/convert/approve posts
