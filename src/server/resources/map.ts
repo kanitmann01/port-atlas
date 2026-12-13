@@ -143,10 +143,10 @@ function tiersByNodeId(db: Db, buildId: string, nodes: readonly RowNode[]): Map<
     const placeholders = chunk.map(() => '?').join(', ')
     const rows = db
       .prepare(
-        `SELECT source AS id FROM edges
+        `SELECT source AS id FROM edges INDEXED BY edges_by_source
          WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1' AND source IN (${placeholders})
          UNION
-         SELECT target AS id FROM edges
+         SELECT target AS id FROM edges INDEXED BY edges_by_target
          WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1' AND target IN (${placeholders})`,
       )
       .all(buildId, ...chunk, buildId, ...chunk) as Array<{ id: string }>
@@ -225,9 +225,9 @@ function facetsForBuild(store: Store, buildId: string, stamp: string): FacetCach
     )
   const tier1Rows = db
     .prepare(
-      `SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
+      `SELECT source AS id FROM edges INDEXED BY edges_by_tier_expr WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
        UNION
-       SELECT target AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'`,
+       SELECT target AS id FROM edges INDEXED BY edges_by_tier_expr WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'`,
     )
     .all(buildId, buildId) as Array<{ id: string }>
   const tier1Ids = tier1Rows.map((row) => row.id)
