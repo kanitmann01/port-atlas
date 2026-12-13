@@ -308,7 +308,10 @@ describe('the Port map list', () => {
         buttons: 1,
       },
       t: {
-        text: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
+        // Ticket 102: Tickets is a real read-only ledger once built, so its
+        // built empty state is the browser's never-synced state naming the
+        // sync step, still with no action (D10).
+        text: 'Run atlas sync to fill it',
         buttons: 0,
       },
       r: {

@@ -703,6 +703,63 @@ export interface JobListPage {
   states: CountOption[]
 }
 
+/**
+ * The tickets ledger (ticket 102, decision D24): the shapes /api/tickets
+ * answers with, over the workspace sync store. The ledger is read-only:
+ * creation stays deferred, so the client offers reads only. `closed`
+ * counts closed and merged rows together (a merged pull request is a
+ * closed pull request whose state word still says Merged), and counts
+ * always describe the whole store, never the filtered rows. Linked
+ * items are already-stored linkage: marker items from the synced body
+ * and port items whose tickets claim the number.
+ */
+export type TicketTab = 'all' | 'open' | 'closed' | 'not-linked'
+
+export interface TicketLedgerRow {
+  number: number
+  kind: 'issue' | 'pr'
+  title: string
+  state: 'open' | 'closed' | 'merged'
+  stateReason?: string
+  labels: string[]
+  url: string
+  createdAt: string
+  updatedAt: string
+  closedAt?: string
+  mergedAt?: string
+  fetchedAt: string
+  linkedItems: string[]
+  markerItemIds: string[]
+  portItemIds: string[]
+}
+
+export interface TicketSyncView {
+  repository: string
+  lastSyncAt: string
+  ageMs: number
+  watermark: string | null
+}
+
+export interface TicketsLedgerView {
+  tickets: TicketLedgerRow[]
+  counts: {
+    all: number
+    open: number
+    closed: number
+    merged: number
+    linked: number
+    notLinked: number
+  }
+  sync: TicketSyncView | null
+  neverSynced: boolean
+  order: string
+}
+
+export interface TicketDetailView {
+  ticket: TicketLedgerRow & { body: string }
+  sync: TicketSyncView | null
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

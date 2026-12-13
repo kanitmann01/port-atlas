@@ -37,6 +37,9 @@ import type {
   ReviewQueueView,
   SaveCriteriaDraftInput,
   StatusReport,
+  TicketDetailView,
+  TicketsLedgerView,
+  TicketTab,
   WaiveAdvisorNoteInput,
 } from './types.ts'
 
@@ -145,6 +148,10 @@ export interface ApiClient {
   completeProposal(key: string): Promise<ReviewCompletionResult>
   // Job history (ticket #99): additive method in its own section.
   jobs(query?: JobsQuery): Promise<JobListPage>
+  // The tickets ledger (ticket 102): additive reads in their own section.
+  // Read-only by decision D24: no create, edit or linking write exists.
+  tickets(query?: { tab?: TicketTab; q?: string }): Promise<TicketsLedgerView>
+  ticket(number: number): Promise<TicketDetailView>
 }
 
 interface ErrorBody {
@@ -373,6 +380,14 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       const suffix = params.toString()
       return request<JobListPage>(suffix === '' ? '/api/jobs' : `/api/jobs?${suffix}`)
     },
+    tickets: (query = {}) => {
+      const params = new URLSearchParams()
+      if (query.tab !== undefined && query.tab !== 'all') params.set('tab', query.tab)
+      if (query.q !== undefined && query.q.trim() !== '') params.set('q', query.q.trim())
+      const suffix = params.toString() === '' ? '' : `?${params.toString()}`
+      return request<TicketsLedgerView>(`/api/tickets${suffix}`)
+    },
+    ticket: (number) => request<TicketDetailView>(`/api/tickets/${number}`),
   }
 }
 
