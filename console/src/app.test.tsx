@@ -48,7 +48,7 @@ const CAPABILITIES: Array<{ name: string; pattern: RegExp; action?: string }> = 
   { name: 'ticket sync', pattern: /sync/i },
   { name: 'mapping the port', pattern: /map the port/i },
   { name: 'accepting, editing or rejecting', pattern: /accept, edit or reject/i },
-  { name: 'adding a checklist entry', pattern: /add an entry/i },
+  { name: 'adding a checklist entry', pattern: /add an entry/i, action: 'Add an entry' },
 ]
 
 describe('the console shell', () => {
@@ -88,7 +88,7 @@ describe('the console shell', () => {
       { chord: 'b', action: null },
       { chord: 'm', action: 'Build the graph' },
       { chord: 'f', action: 'Build the graph' },
-      { chord: 'c', action: null },
+      { chord: 'c', action: 'Add an entry' },
       { chord: 't', action: null },
       { chord: 'r', action: 'Build the graph' },
       { chord: 'n', action: 'Build the graph' },
@@ -96,10 +96,14 @@ describe('the console shell', () => {
     for (const { chord, action } of cases) {
       pressChord(chord)
       const main = screen.getByRole('main')
-      await waitFor(() => {
-        const buttons = within(main).queryAllByRole('button')
-        expect(buttons, chord).toHaveLength(action === null ? 0 : 1)
-      })
+      await waitFor(
+        () => {
+          const buttons = within(main).queryAllByRole('button')
+          expect(buttons, chord).toHaveLength(action === null ? 0 : 1)
+        },
+        // The checklist loads its entries over HTTP before its one button exists.
+        { timeout: 5000 },
+      )
       if (action !== null) {
         expect(within(main).getByRole('button'), chord).toHaveAccessibleName(action)
         expect(within(main).getByRole('button'), chord).toBeEnabled()

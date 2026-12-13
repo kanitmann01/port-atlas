@@ -1,7 +1,11 @@
 import { type MapQuery, mapQueryString } from './query.ts'
 import type {
+  AddChecklistEntryInput,
   BoardCard,
   BoardView,
+  ChecklistEntry,
+  ChecklistTicketRef,
+  ChecklistView,
   Counts,
   Health,
   Job,
@@ -51,6 +55,40 @@ export interface ApiClient {
   approveException(itemId: string, by: string, targetDifference: string): Promise<BoardCard | null>
   approveLeanness(itemId: string, by: string): Promise<BoardCard | null>
   confirmDone(itemId: string, by: string): Promise<BoardCard | null>
+  checklist(): Promise<ChecklistView>
+  addChecklistEntry(input: AddChecklistEntryInput): Promise<ChecklistEntry | null>
+  renameChecklistEntry(
+    entryId: string,
+    by: string,
+    title: string,
+    expectedRevision: number,
+  ): Promise<ChecklistEntry | null>
+  moveChecklistEntry(
+    entryId: string,
+    by: string,
+    parentId: string | null,
+    expectedRevision: number,
+  ): Promise<ChecklistEntry | null>
+  linkChecklistEntry(
+    entryId: string,
+    by: string,
+    link: { itemId?: string | null; ticket?: ChecklistTicketRef | null },
+    expectedRevision: number,
+  ): Promise<ChecklistEntry | null>
+  removeChecklistEntry(
+    entryId: string,
+    by: string,
+    expectedRevision: number,
+  ): Promise<{ removed: string }>
+  tickChecklistEntry(
+    entryId: string,
+    input: {
+      by: string
+      proofRef: string
+      expectedRevision: number
+      expectedCriteriaRevision: number
+    },
+  ): Promise<ChecklistEntry | null>
 }
 
 interface ErrorBody {
@@ -135,5 +173,46 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
           { method: 'POST', body: JSON.stringify({ by }) },
         )
       ).card,
+    checklist: () => request<ChecklistView>('/api/checklist'),
+    addChecklistEntry: async (input) =>
+      (
+        await request<{ entry: ChecklistEntry | null }>('/api/checklist', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        })
+      ).entry,
+    renameChecklistEntry: async (entryId, by, title, expectedRevision) =>
+      (
+        await request<{ entry: ChecklistEntry | null }>(
+          `/api/checklist/${encodeURIComponent(entryId)}/rename`,
+          { method: 'POST', body: JSON.stringify({ by, title, expectedRevision }) },
+        )
+      ).entry,
+    moveChecklistEntry: async (entryId, by, parentId, expectedRevision) =>
+      (
+        await request<{ entry: ChecklistEntry | null }>(
+          `/api/checklist/${encodeURIComponent(entryId)}/move`,
+          { method: 'POST', body: JSON.stringify({ by, parentId, expectedRevision }) },
+        )
+      ).entry,
+    linkChecklistEntry: async (entryId, by, link, expectedRevision) =>
+      (
+        await request<{ entry: ChecklistEntry | null }>(
+          `/api/checklist/${encodeURIComponent(entryId)}/link`,
+          { method: 'POST', body: JSON.stringify({ by, ...link, expectedRevision }) },
+        )
+      ).entry,
+    removeChecklistEntry: async (entryId, by, expectedRevision) =>
+      request<{ removed: string }>(`/api/checklist/${encodeURIComponent(entryId)}/remove`, {
+        method: 'POST',
+        body: JSON.stringify({ by, expectedRevision }),
+      }),
+    tickChecklistEntry: async (entryId, input) =>
+      (
+        await request<{ entry: ChecklistEntry | null }>(
+          `/api/checklist/${encodeURIComponent(entryId)}/tick`,
+          { method: 'POST', body: JSON.stringify(input) },
+        )
+      ).entry,
   }
 }

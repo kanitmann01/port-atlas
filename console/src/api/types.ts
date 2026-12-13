@@ -164,6 +164,51 @@ export interface BoardView {
   areas: string[]
 }
 
+export type ChecklistEntryStatus = 'open' | 'done'
+
+export interface ChecklistTicketRef {
+  number: number
+  kind: 'issue' | 'pr'
+}
+
+/** One checklist entry as GET /api/checklist returns it (ticket #74). */
+export interface ChecklistEntry {
+  id: string
+  title: string
+  parentId?: string
+  itemId?: string
+  ticket?: ChecklistTicketRef
+  criteriaRevision: number
+  doneWhen: string
+  proofRef?: string
+  status: ChecklistEntryStatus
+  rev: number
+  depth: number
+  assignee: string | null
+  currentCriteriaRevision: number | null
+  proofRefs: string[]
+}
+
+export interface ChecklistView {
+  entries: ChecklistEntry[]
+  progress: { done: number; total: number }
+}
+
+export interface AddChecklistEntryInput {
+  by?: string
+  title: string
+  parentId?: string
+  itemId?: string
+  ticket?: ChecklistTicketRef
+}
+
+export interface TickChecklistEntryInput {
+  by: string
+  proofRef: string
+  expectedRevision: number
+  expectedCriteriaRevision: number
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

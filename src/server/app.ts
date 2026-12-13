@@ -8,6 +8,7 @@ import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { defaultConsoleDir } from './paths.ts'
 import { boardResource } from './resources/board.ts'
+import { checklistResource } from './resources/checklist.ts'
 import { countsResource } from './resources/counts.ts'
 import { criteriaResource } from './resources/criteria.ts'
 import { healthResource } from './resources/health.ts'
@@ -65,6 +66,8 @@ export interface ServerApp {
  *             (job sheets, dependency order and assignment; see resources/queue.ts)
  * - board:    GET /api/board, GET /api/items, return and owner gate posts
  *             (derived columns and checking gates; see resources/board.ts)
+ * - checklist: GET/POST /api/checklist, rename/move/link/remove/tick posts
+ *             (the proof-backed checklist tree; see resources/checklist.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -115,6 +118,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     criteriaResource,
     queueResource,
     boardResource,
+    checklistResource,
   ]
   for (const register of resources) register(app, context)
 

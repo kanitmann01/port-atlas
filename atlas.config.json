@@ -23,5 +23,8 @@
   "adapters": {
     "substrate": "graphify"
   },
-  "runner": "hermes"
+  "runner": "hermes",
+  "checklist": {
+    "path": "docs/port-checklist.md"
+  }
 }

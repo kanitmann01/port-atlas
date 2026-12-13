@@ -20,7 +20,7 @@ export interface EmptyConfig {
  * soon as it has a real action, and app.test.tsx fails if a listed view gains
  * one or an unlisted view has none.
  */
-export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['items', 'checklist', 'tickets']
+export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['items', 'tickets']
 
 /**
  * First-run states, shown only when no graph build exists: what goes there,
@@ -54,8 +54,9 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
     action: { label: 'Build the graph', kind: 'build' },
   },
   checklist: {
-    title: 'No checklist yet',
-    body: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
+    title: 'No checklist entries yet',
+    body: 'Entries are added here and ticked by agents with recorded proof.',
+    action: { label: 'Add an entry', kind: 'navigate', to: 'checklist' },
   },
   tickets: {
     title: 'No tickets synced',
@@ -105,7 +106,8 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   checklist: {
     title: 'No checklist entries yet',
-    body: 'The checklist holds the requirements the port must meet, each ticked with evidence. Entries come from the port spec, ticked by agents with evidence.',
+    body: 'Entries are added here and ticked by agents with recorded proof.',
+    action: { label: 'Add an entry', kind: 'navigate', to: 'checklist' },
   },
   tickets: {
     title: 'No tickets synced',
