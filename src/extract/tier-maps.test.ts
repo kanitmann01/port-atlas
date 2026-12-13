@@ -81,6 +81,9 @@ function graphFor(exportDir) {
       nodes.push({ id: 'render_inbox', label: 'render_inbox()', file_type: 'code', source_file: file, source_location: 'L5', _callable: true, _origin: 'ast' })
       edges.push({ source: 'fetch_inbox', target: 'render_inbox', relation: 'calls', confidence: 'EXTRACTED', source_file: file, source_location: 'L3', weight: 1 })
     }
+    if (file.endsWith('feed.ts')) {
+      nodes.push({ id: 'fetchInbox', label: 'fetchInbox()', file_type: 'code', source_file: file, source_location: 'L1', _callable: true, _origin: 'ast' })
+    }
     if (file.endsWith('classes.py')) {
       nodes.push({ id: 'InboxStore', label: 'InboxStore', file_type: 'code', source_file: file, source_location: 'L1', _origin: 'ast' })
       nodes.push({ id: 'BaseStore', label: 'BaseStore', file_type: 'code', source_file: file, source_location: 'L9', _origin: 'ast' })
@@ -167,7 +170,7 @@ describe('tier 0 to 2 maps in the live build', () => {
       ]),
       'src/app/server/routes.py': ROUTES,
       'src/functions.py':
-        'def fetch_inbox():\n    return render_inbox()\n\n\ndef render_inbox():\n    return "ok"\n',
+        'def fetch_inbox(raw):\n    title = clean(raw)\n    return render_inbox(title)\n\ndef render_inbox():\n    return "ok"\n',
       'src/classes.py': 'class BaseStore:\n    pass\n\n\nclass InboxStore(BaseStore):\n    pass\n',
       'MVP.md': '## The eight steps\n\n1. Open the Dashboard\n2. Open "Inbox"\n',
     })
@@ -179,6 +182,8 @@ describe('tier 0 to 2 maps in the live build', () => {
       `${readFileSync(ipcPath, 'utf8')}\nexport const briefs = sqliteTable('briefs', { id: text('id') })\n`,
     )
     writeRepoFiles(seam.target, {
+      'src/feed.ts':
+        'export function fetchInbox(raw: string) {\n  const title = clean(raw);\n  const extra = raw.trim();\n  return renderInbox(title);\n}\n',
       'docs/engagement/todos.md': '# Dispatch\n\nWork: #10 -> #11 ships it\n',
       'e2e/smoke.spec.ts':
         "import { test } from '@playwright/test'\n\ntest('the desk opens', async () => {})\n",
@@ -285,6 +290,41 @@ describe('tier 0 to 2 maps in the live build', () => {
             edge.relation === 'inherits',
         ),
       ).toBe(true)
+
+      // Tier 3: the fixture function yields its data points in the live
+      // graph, matched old to new, with the target-only point unmatched.
+      const titlePoint = byId.get('agent-desk:DataPoint/fetch_inbox__title')
+      expect(titlePoint?.kind).toBe('DataPoint')
+      expect(titlePoint?.props).toMatchObject({
+        tier: 'tier3',
+        origin: 'assignment',
+        matchStatus: 'matched',
+      })
+      expect(titlePoint?.props.transformations).toEqual(['clean(raw)'])
+      expect(titlePoint?.props.evidence).toEqual(
+        expect.arrayContaining(['agent-desk:src/functions.py:2']),
+      )
+      expect(
+        edgesOf('agent-desk:Symbol/fetch_inbox').some(
+          (edge) =>
+            edge.source === 'agent-desk:Symbol/fetch_inbox' &&
+            edge.target === 'agent-desk:DataPoint/fetch_inbox__title' &&
+            edge.relation === 'contains',
+        ),
+      ).toBe(true)
+      expect(
+        edgesOf('agent-desk:DataPoint/fetch_inbox__title').some(
+          (edge) =>
+            edge.source === 'agent-desk:DataPoint/fetch_inbox__title' &&
+            edge.target === 'nexuus-bot:DataPoint/fetchInbox__title' &&
+            edge.relation === 'ports_to',
+        ),
+      ).toBe(true)
+      const extraPoint = byId.get('nexuus-bot:DataPoint/fetchInbox__extra')
+      expect(extraPoint?.props).toMatchObject({
+        counterpart: 'unknown',
+        matchStatus: 'unmatched',
+      })
 
       // Documented flows are criteria sources; the north star is not proof.
       expect(byId.get('agent-desk:Flow/mvp-walk')?.kind).toBe('Flow')

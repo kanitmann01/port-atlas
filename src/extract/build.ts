@@ -43,6 +43,7 @@ import { createSourceRegistryExtractor } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
 import { createTargetRegistryExtractor } from './target-registry/index.ts'
+import { applyTier3Maps } from './tier3.ts'
 import { applyTierMaps } from './tiers.ts'
 
 /**
@@ -484,7 +485,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
-    // Tier 0 to 2 maps are put into the live build here, over the combined
+    // Tier 0 to 3 maps are put into the live build here, over the combined
     // substrate and extractor graph, as part of the registered pipeline: a
     // caller that supplies its own extractors gets exactly what it asked
     // for and no tier pass on top.
@@ -497,8 +498,42 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         sourceRepo: source.name,
         targetRepo: target.name,
       })
-      finalNodes = tiered.nodes
-      finalEdges = tiered.edges
+      // Tier 3 reads the pinned export text of each substrate function file:
+      // the substrate graph carries no intra-function facts of its own.
+      const tier3Sources = new Map<string, string>()
+      for (const pin of pins) {
+        const exportDir = exportDirOf(workspace, pin.repository.name, pin.commit)
+        const files = new Set(
+          finalNodes
+            .filter(
+              (node) =>
+                node.repo === pin.repository.name &&
+                (node.kind === 'Symbol' || node.kind === 'Module') &&
+                node.label.endsWith('()') &&
+                node.file !== undefined,
+            )
+            .map((node) => node.file as string),
+        )
+        for (const file of files) {
+          try {
+            tier3Sources.set(
+              `${pin.repository.name}:${file}`,
+              readFileSync(join(exportDir, ...file.split('/')), 'utf8'),
+            )
+          } catch {
+            // A file the export does not hold contributes no Tier 3 facts.
+          }
+        }
+      }
+      const dataPoints = applyTier3Maps({
+        nodes: tiered.nodes,
+        edges: tiered.edges,
+        sourceRepo: source.name,
+        targetRepo: target.name,
+        sources: tier3Sources,
+      })
+      finalNodes = dataPoints.nodes
+      finalEdges = dataPoints.edges
       extractorRuns.push(
         {
           name: 'tier-maps',
@@ -506,6 +541,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
           kind: 'registry',
           summary: {
             ...tiered.summary,
+            ...dataPoints.summary,
             sourceCapabilities: tiered.nodes.filter(
               (node) => node.kind === 'Capability' && node.repo === source.name,
             ).length,
@@ -517,6 +553,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
           kind: 'registry',
           summary: {
             ...tiered.summary,
+            ...dataPoints.summary,
             targetCapabilities: tiered.nodes.filter(
               (node) => node.kind === 'Capability' && node.repo === target.name,
             ).length,
