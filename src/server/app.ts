@@ -19,6 +19,7 @@ import { queueResource } from './resources/queue.ts'
 import { reviewResource } from './resources/review.ts'
 import { sessionResource } from './resources/session.ts'
 import { statusResource } from './resources/status.ts'
+import { ticketsResource } from './resources/tickets.ts'
 import { failWithCode, originGuard, securityHeaders, setSecurityHeaders } from './security.ts'
 import { SessionStore } from './session.ts'
 import { lookupConsoleFile } from './static.ts'
@@ -76,6 +77,8 @@ export interface ServerApp {
  * - review:   GET /api/review, GET /api/review/:runId/:proposalId,
  *             decide/edit/complete posts (the owner proposal decision
  *             queue over core review logic; see resources/review.ts)
+ * - tickets:  GET /api/tickets, GET /api/tickets/:number (the read-only
+ *             ledger over the sync store; see resources/tickets.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -129,6 +132,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     itemResource,
     checklistResource,
     reviewResource,
+    ticketsResource,
   ]
   for (const register of resources) register(app, context)
 

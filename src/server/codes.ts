@@ -10,6 +10,7 @@ export const SERVER_CODES = {
   jobNotFound: 'CONSOLE_JOB_NOT_FOUND',
   itemNotFound: 'CONSOLE_ITEM_NOT_FOUND',
   nodeNotFound: 'CONSOLE_NODE_NOT_FOUND',
+  ticketNotFound: 'CONSOLE_TICKET_NOT_FOUND',
   badRequest: 'CONSOLE_BAD_REQUEST',
   internal: 'CONSOLE_INTERNAL',
 } as const

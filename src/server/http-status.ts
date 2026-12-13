@@ -59,6 +59,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.ontologyApproved]: 409,
   [ATLAS_CODES.proposalInvalid]: 500,
   [SERVER_CODES.nodeNotFound]: 404,
+  [SERVER_CODES.ticketNotFound]: 404,
   [SERVER_CODES.consoleMissing]: 503,
   [SERVER_CODES.internal]: 500,
 
