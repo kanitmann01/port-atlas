@@ -955,12 +955,36 @@ function enrichRows(
   })
 }
 
+/** The edges whose both ends sit in one page of nodes, for the canvas (ticket 5). */
+function edgesAmongPage(
+  db: Db,
+  buildId: string,
+  nodes: readonly RowNode[],
+): Array<{ id: string; source: string; target: string; relation: string }> {
+  if (nodes.length === 0) return []
+  const placeholders = nodes.map(() => '?').join(', ')
+  const rows = db
+    .prepare(
+      `SELECT id, source, target, relation FROM edges
+       WHERE build_id = ? AND source IN (${placeholders}) AND target IN (${placeholders})
+       ORDER BY id ASC`,
+    )
+    .all(buildId, ...nodes.map((node) => node.id), ...nodes.map((node) => node.id)) as Array<{
+    id: string
+    source: string
+    target: string
+    relation: string
+  }>
+  return rows
+}
+
 /**
  * The Port map resources:
- * - GET /api/map?repo=&kind=&tier=&q=&parent=&relation=&direction=&folder=&limit=&offset=
+ * - GET /api/map?repo=&kind=&tier=&q=&parent=&relation=&direction=&folder=&limit=&offset=&edges=1
  *     { nodes, total, offset, limit, graphTotal,
  *       kinds: [{ value, count }], repositories: [{ value, count }],
- *       tiers: [{ value, count }], folders: [{ value, count }] }
+ *       tiers: [{ value, count }], folders: [{ value, count }],
+ *       edges?: [{ id, source, target, relation }] }
  *   Paged, filtered and searched on the server; the options always describe
  *   the whole current build, so a kind no console code knows still appears.
  *   Every node carries its `tiers`, its `connectionCounts` (grouped by
@@ -971,7 +995,10 @@ function enrichRows(
  *   in `direction` (out by default), optionally one `relation`, as indexed
  *   joins with limit and offset. `folder` keeps only files whose first path
  *   segment is the folder, for the All files root. An unknown tier value
- *   matches no node, like an unknown kind.
+ *   matches no node, like an unknown kind. `edges=1` adds the edges whose
+ *   both ends are in the returned page, so the canvas (ticket 5) draws real
+ *   relations without asking for every node's detail; the page cap (500)
+ *   bounds the IN lists of that one query.
  * - GET /api/map/:id
  *     { node, commit: "<pin of the node's repo>" | null,
  *       linkedItemIds: ["F-001", ...],
@@ -1076,6 +1103,9 @@ export function mapResource(app: Hono, context: ResourceContext): void {
       }
       return c.json({
         nodes: enrichRows(db, build.id, context.workspace.registryDir, page.nodes),
+        ...(c.req.query('edges') === '1'
+          ? { edges: edgesAmongPage(db, build.id, page.nodes) }
+          : {}),
         total: page.total,
         offset,
         limit,

@@ -72,8 +72,18 @@ export interface CountOption {
   count: number
 }
 
+/** One relation edge between two graph nodes, as the canvas map answer carries it. */
+export interface MapEdgeRef {
+  id: string
+  source: string
+  target: string
+  relation: string
+}
+
 export interface MapPage {
   nodes: GraphNode[]
+  /** Edges with both ends in `nodes`, present only when the query asked for them (ticket 5). */
+  edges?: MapEdgeRef[]
   total: number
   offset: number
   limit: number

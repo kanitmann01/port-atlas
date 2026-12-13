@@ -12,6 +12,8 @@ export interface MapQuery {
   direction?: string | undefined
   /** First path segment of a file, for the All files root (ticket 122). */
   folder?: string | undefined
+  /** Ask for the page's among-node edges too, for the canvas (ticket 5). */
+  edges?: boolean | undefined
 }
 
 /** The query string for the map resource: set filters only, fixed order. */
@@ -29,6 +31,7 @@ export function mapQueryString(query: MapQuery): string {
     params.set('direction', query.direction)
   }
   if (query.folder !== undefined && query.folder !== '') params.set('folder', query.folder)
+  if (query.edges === true) params.set('edges', '1')
   params.set('limit', String(query.limit))
   params.set('offset', String(query.offset))
   return params.toString()
