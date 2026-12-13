@@ -22,7 +22,7 @@ interface Section {
 }
 
 /**
- * Read agent-desk's MVP walk (`MVP.md`): the numbered steps under
+ * Read the source repository's MVP walk (`MVP.md`): the numbered steps under
  * "The eight steps" become one flow named as the README names the document.
  */
 export function parseMvpWalk(

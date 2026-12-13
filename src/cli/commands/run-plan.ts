@@ -91,7 +91,10 @@ export function prepareRun(
       `No slice matches --only "${only}": use a slice key, its tail (Screen/main) or an alias`,
     )
   }
-  const digests = digestSlices(task, slices)
+  const digests = digestSlices(task, slices, {
+    sourceName: repositoryByRole(workspace.config, 'source').name,
+    targetName: repositoryByRole(workspace.config, 'target').name,
+  })
   const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
   return {
     workspace,
@@ -161,6 +164,7 @@ function readBuild(workspace: ReturnType<typeof loadWorkspace>, store: GraphStor
 function digestSlices(
   task: 'ontology',
   slices: ReturnType<typeof planOntologySlices>,
+  pair: { sourceName: string; targetName: string },
 ): Map<string, string> {
   return new Map(
     slices.map((slice) => [
@@ -169,7 +173,7 @@ function digestSlices(
         task,
         key: slice.key,
         content: sliceContent(slice),
-        definition: ontologyTaskDefinition(),
+        definition: ontologyTaskDefinition(pair),
       }),
     ]),
   )

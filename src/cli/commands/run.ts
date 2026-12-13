@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
-import { DB_FILE, loadWorkspace } from '../../core/workspace/config.ts'
+import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { openWorkspaceStore } from '../../extract/build.ts'
 import { createRunner } from '../../swarm/adapters.ts'
 import { SliceCache } from '../../swarm/cache.ts'
@@ -84,6 +84,10 @@ async function executeSwarm(
       cache,
       eventLog,
       runnerName,
+      pair: {
+        sourceName: repositoryByRole(prepared.workspace.config, 'source').name,
+        targetName: repositoryByRole(prepared.workspace.config, 'target').name,
+      },
       onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })
     const onSigint = (): void => handle.cancel()

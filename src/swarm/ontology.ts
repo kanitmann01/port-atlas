@@ -131,20 +131,37 @@ export function ontologyAnswerJsonSchema(): unknown {
   return z.toJSONSchema(ontologyAnswerSchema)
 }
 
-/** The instruction one ontology slice receives. */
-export const ONTOLOGY_INSTRUCTION = [
-  'You are proposing the ontology of Port Atlas, a tool that tracks the port of',
-  'agent-desk (a Python desktop app) to nexuus-bot (a TypeScript and Electron app).',
-  'Read the slice of the source repository in this bundle. Propose the types and',
-  'relations that the product itself uses, in its own vocabulary: type names are',
-  'identifiers such as Screen or Panel, relation names are snake_case such as',
-  'renders or navigates_to. The vocabulary given in the bundle is a floor, not a',
-  'closed list: reuse its names where they fit and propose new ones only when the',
-  'slice needs them. Give every type and relation a one-sentence definition and',
-  'cite the files or symbols that justify it as evidence.',
-  'Answer with one JSON object that matches the output schema, and nothing else:',
-  'no prose, no code fences.',
-].join(' ')
+/** The settings-named project pair an ontology task is about. */
+export interface OntologyPair {
+  sourceName?: string | undefined
+  targetName?: string | undefined
+}
+
+/**
+ * The instruction one ontology slice receives. It names the configured pair
+ * when the caller knows it; without settings it stays generic, so no
+ * behaviour depends on the built-in pair names.
+ */
+export function ontologyInstruction(pair: OntologyPair = {}): string {
+  const source = pair.sourceName ?? 'the source repository'
+  const target = pair.targetName ?? 'the target repository'
+  return [
+    'You are proposing the ontology of Port Atlas, a tool that tracks the port of',
+    `${source} to ${target}.`,
+    'Read the slice of the source repository in this bundle. Propose the types and',
+    'relations that the product itself uses, in its own vocabulary: type names are',
+    'identifiers such as Screen or Panel, relation names are snake_case such as',
+    'renders or navigates_to. The vocabulary given in the bundle is a floor, not a',
+    'closed list: reuse its names where they fit and propose new ones only when the',
+    'slice needs them. Give every type and relation a one-sentence definition and',
+    'cite the files or symbols that justify it as evidence.',
+    'Answer with one JSON object that matches the output schema, and nothing else:',
+    'no prose, no code fences.',
+  ].join(' ')
+}
+
+/** The instruction with no pair named: the generic wording. */
+export const ONTOLOGY_INSTRUCTION = ontologyInstruction()
 
 export interface OntologyTaskDefinition {
   instruction: string
@@ -157,9 +174,9 @@ export interface OntologyTaskDefinition {
  * instruction, the answer schema and the floor vocabulary. The bundle sends it
  * and the slice digest covers it, so changing the task never reuses a result.
  */
-export function ontologyTaskDefinition(): OntologyTaskDefinition {
+export function ontologyTaskDefinition(pair: OntologyPair = {}): OntologyTaskDefinition {
   return {
-    instruction: ONTOLOGY_INSTRUCTION,
+    instruction: ontologyInstruction(pair),
     outputSchema: ontologyAnswerJsonSchema(),
     vocabulary: { kinds: [...KNOWN_NODE_KINDS], relations: [...KNOWN_RELATIONS] },
   }

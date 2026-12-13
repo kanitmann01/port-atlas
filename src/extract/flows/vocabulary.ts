@@ -15,8 +15,8 @@ export interface NamedNode {
 
 /**
  * The Screen and Action names of the source repository, each with the node id
- * the registry adapter gives it. Only agent-desk is read: the target has no
- * registry adapter yet, so linking to a nexuus-bot node would dangle.
+ * the registry adapter gives it. Only the source repository is read: the target has no
+ * registry adapter yet, so linking to a target node would dangle.
  */
 export interface FlowVocabulary {
   screens: NamedNode[]
@@ -27,7 +27,7 @@ export interface FlowVocabulary {
 const ROUTE_ROW = /Route\(\s*"[A-Z]+"\s*,\s*"[^"]*"\s*,\s*"([^"]+)"/g
 
 /**
- * Read agent-desk's Screen and Action names from its export: the labels of
+ * Read the source repository's Screen and Action names from its export: the labels of
  * every navigation manifest and the handler of every `Route(...)` row in its
  * Python files. The ids mirror the registry adapter's (same key helpers), so a
  * link to one of them can never dangle while that adapter runs. A file that

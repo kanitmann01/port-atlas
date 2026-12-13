@@ -13,7 +13,7 @@ import type { DocumentedFlow, FlowStep, ParseIssue, ParseResult } from './shapes
 const TICKET_TOKEN = /#\d+(?:[/,]\s*#\d+)*(?:\.\.#\d+)?(?:\s*\(#\d+\))?/g
 
 /**
- * Read nexuus-bot's dispatch list (`docs/engagement/todos.md`): every run of
+ * Read the target repository's dispatch list (`docs/engagement/todos.md`): every run of
  * two or more ticket references joined by `->` is a chain, one flow per run.
  * Prose around a chain is ignored; a line whose references never form a run of
  * two is reported as a broken chain.

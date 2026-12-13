@@ -1,6 +1,6 @@
 import type { PreparedRun } from './run-plan.ts'
 
-/** The short form of a slice key: `Screen/main` instead of `ontology:agent-desk:Screen/main`. */
+/** The short form of a slice key: `Screen/main` instead of `ontology:<repository>:Screen/main`. */
 function shortSliceKey(key: string): string {
   return key.split(':').slice(2).join(':')
 }

@@ -1,6 +1,8 @@
+import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../shared/repos.ts'
+
 /** The usage text `atlas` prints with no arguments, --help or a bad command. */
 export function usageText(): string {
-  return `atlas: knowledge graph of the agent-desk to nexuus-bot port
+  return `atlas: knowledge graph of a source-to-target repository port
 
 Usage:
   atlas <command> [options]
@@ -18,10 +20,10 @@ Global options:
   --help  Print this usage
 
 init options:
-  --source <path>        Source repository (default ../agent-desk)
-  --target <path>        Target repository (default ../nexuus-bot)
-  --source-name <name>   Source repository name (default agent-desk)
-  --target-name <name>   Target repository name (default nexuus-bot)
+  --source <path>        Source repository (default ../${SOURCE_REPOSITORY})
+  --target <path>        Target repository (default ../${TARGET_REPOSITORY})
+  --source-name <name>   Source repository name (default ${SOURCE_REPOSITORY})
+  --target-name <name>   Target repository name (default ${TARGET_REPOSITORY})
   --owner <owner>        GitHub owner when a repository has no origin remote
   --substrate <name>     Substrate adapter: graphify (default) or graphify-ts
   --runner <name>        Preferred swarm runner (default hermes)
@@ -56,7 +58,8 @@ never instead of it.
 The workspace is the directory atlas runs in. init writes the tracked config
 atlas.config.json and registry folder registry/, and the ignored cache .atlas/.
 Unless renamed with --source-name and --target-name, the source repository is
-named agent-desk and the target nexuus-bot, whatever their folders are called.
+named ${SOURCE_REPOSITORY} and the target ${TARGET_REPOSITORY}, whatever their
+folders are called.
 
 Exit codes: 0 success, 1 failure, 2 usage.`
 }

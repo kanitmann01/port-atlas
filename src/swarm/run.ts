@@ -4,7 +4,12 @@ import { addTokenUsage, type EventLog, type TokenUsage } from '../core/events/lo
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
 import type { OntologyAnswer } from './ontology.ts'
-import { buildOntologyProposal, ontologyAnswerSchema, ontologyTaskDefinition } from './ontology.ts'
+import {
+  buildOntologyProposal,
+  type OntologyPair,
+  ontologyAnswerSchema,
+  ontologyTaskDefinition,
+} from './ontology.ts'
 import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
 import { writeProposal } from './proposals.ts'
@@ -90,6 +95,8 @@ export interface StartRunInput {
   cache: SliceCache
   eventLog: EventLog
   runnerName: string
+  /** The settings-named pair the ontology instruction and digest cover. */
+  pair?: OntologyPair | undefined
   model?: string | undefined
   timeoutMs?: number | undefined
   now?: (() => Date) | undefined
@@ -291,7 +298,7 @@ async function runSlice(context: RunContext, index: number): Promise<void> {
     task: context.input.task,
     key: slice.key,
     content: sliceContent(slice),
-    definition: ontologyTaskDefinition(),
+    definition: ontologyTaskDefinition(context.input.pair ?? {}),
   })
   entry.digest = digest
   if (reuseCachedSlice(context, slice, entry, digest)) return
@@ -349,7 +356,7 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
   let failure: { code: string; message: string } | undefined
   try {
     for await (const event of runner.run(
-      buildBundle({ runId: input.runId, task: input.task, slice }),
+      buildBundle({ runId: input.runId, task: input.task, slice, pair: input.pair }),
       { cwd: input.runFolder, model: input.model, timeoutMs: input.timeoutMs },
     )) {
       if (event.type === 'message') {

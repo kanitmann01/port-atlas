@@ -16,7 +16,7 @@ export type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from 
 export { KIND, NAME, REPO } from './types.ts'
 
 /**
- * Read agent-desk's registries from a pinned export: the route table, the
+ * Read the source repository's registries from a pinned export: the route table, the
  * navigation manifest, the settings registries, the registered loop steps and
  * the app shell's path predicates. Reads only under `exportDir`; a bad file
  * becomes an issue and never stops the rest of the export.

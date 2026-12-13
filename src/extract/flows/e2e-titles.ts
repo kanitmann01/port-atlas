@@ -13,7 +13,7 @@ import type { DocumentedFlow, FlowStep, ParseResult } from './shapes.ts'
 const TEST_CALL = /(?<![\w$.])test((?:\.\w+)*)\s*\(/g
 
 /**
- * Read one nexuus-bot end-to-end spec (`e2e/*.spec.ts`): its literal test
+ * Read one target end-to-end spec (`e2e/*.spec.ts`): its literal test
  * titles become the flow's steps in source order. A `test.describe` title names
  * the flow. Calls whose title is not a string literal (a variable, an
  * interpolated template) cannot be named and are skipped.

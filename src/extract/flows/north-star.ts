@@ -20,7 +20,7 @@ interface EvidenceItem {
 }
 
 /**
- * Read nexuus-bot's North Star statements (`docs/north-star-path.md`) and,
+ * Read the target repository's North Star statements (`docs/north-star-path.md`) and,
  * when given, their evidence (`docs/north-star-evidence.md`): one flow per
  * statement, its first step the statement and its second the matching
  * evidence item.

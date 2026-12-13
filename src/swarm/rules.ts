@@ -74,7 +74,7 @@ export interface SliceKeyInput {
   name: string
 }
 
-/** A slice's stable key: `task:repo:Kind/name`, e.g. `ontology:agent-desk:Screen/main`. */
+/** A slice's stable key: `task:repo:Kind/name`, e.g. `ontology:<repository>:Screen/main`. */
 export function sliceKey(input: SliceKeyInput): string {
   return `${input.task}:${input.repo}:${input.kind}/${input.name}`
 }

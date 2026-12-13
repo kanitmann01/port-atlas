@@ -1,5 +1,5 @@
 import { canonicalJson, type Json } from '../shared/json.ts'
-import { ontologyTaskDefinition } from './ontology.ts'
+import { type OntologyPair, ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice, SliceFile } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
@@ -11,6 +11,8 @@ export interface BundleInput {
   slice: PlannedSlice
   /** Overrides the task's instruction (tests use this to keep bundles small). */
   instruction?: string | undefined
+  /** The settings-named pair the instruction names; generic when absent. */
+  pair?: OntologyPair | undefined
 }
 
 /** The JSON one slice's bundle carries. */
@@ -37,7 +39,7 @@ export function bundleFileName(sliceKey: string): string {
  * and no repository path. It is the only thing the CLI reads.
  */
 export function buildBundle(input: BundleInput): RunnerBundle {
-  const definition = ontologyTaskDefinition()
+  const definition = ontologyTaskDefinition(input.pair ?? {})
   const payload: BundlePayload = {
     runId: input.runId,
     slice: input.slice.key,

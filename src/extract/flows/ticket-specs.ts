@@ -16,7 +16,7 @@ const ACCEPTANCE = /^\s*(?:\*\*)?Acceptance:?(?:\*\*)?\s*(.*)$/i
 const HEADING = /^#\s+(.*)$/
 
 /**
- * Read one agent-desk ticket spec (`docs/tickets/<group>/<n>-<slug>.md`): its
+ * Read one source ticket spec (`docs/tickets/<group>/<n>-<slug>.md`): its
  * acceptance criteria become the flow's steps. Criteria are the checkbox
  * items, or, when a ticket has none, its `Acceptance:` lines.
  */

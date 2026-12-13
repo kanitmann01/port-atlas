@@ -20,7 +20,7 @@ const ACTION_HEADING = /^##\s+5\.\s+Action inventory/i
 const ACTION_ROW = /^A\d+$/
 
 /**
- * Read agent-desk's PRD (`docs/PRD.md`): one flow per surface (its requirement
+ * Read the source repository's PRD (`docs/PRD.md`): one flow per surface (its requirement
  * bullets as steps) and one flow for the action inventory table.
  */
 export function parsePrd(

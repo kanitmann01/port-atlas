@@ -280,8 +280,8 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
     ensureWorkspaceFolders(root)
     return { workspace, created: false }
   }
-  const sourcePath = options.source ?? '../agent-desk'
-  const targetPath = options.target ?? '../nexuus-bot'
+  const sourcePath = options.source ?? `../${SOURCE_REPOSITORY}`
+  const targetPath = options.target ?? `../${TARGET_REPOSITORY}`
   const repositories = [
     await repositoryEntry(root, 'source', sourcePath, options),
     await repositoryEntry(root, 'target', targetPath, options),

@@ -624,7 +624,7 @@ function emitCallSites(
 }
 
 /**
- * Read nexuus-bot's registries from a pinned export and emit the graph facts
+ * Read the target repository's registries from a pinned export and emit the graph facts
  * they declare. Every fact is `parsed` with a citation. One unreadable file
  * becomes an issue; it never aborts the rest of the export.
  */
