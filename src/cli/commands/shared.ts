@@ -14,6 +14,7 @@ export const VALUE_FLAGS = [
   'owner',
   'substrate',
   'runner',
+  'model',
   'source-commit',
   'target-commit',
   'port',

@@ -3,6 +3,8 @@ import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveExecutable } from '../core/exec/exec.ts'
+import { JobStore } from '../core/jobs/store.ts'
+import { DB_FILE } from '../core/workspace/config.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
 import { createSeam, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
@@ -255,9 +257,71 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     expect(payload.error.code).toBe('ATLAS_RUNNER_UNAVAILABLE')
     expect(payload.error.message).toContain('hermes')
     expect(payload.error.message).toContain('preferred')
-    expect(payload.error.fix).toContain('--runner opencode')
+    expect(payload.error.fix).toContain('--runner')
     expect(payload.error.fix).toContain('preference')
     expect(payload.error.preserved).toContain('nothing was changed')
+  })
+
+  it('runs with the Hermes override and --model, and lands a job naming runner and model', () => {
+    const s = seam()
+    prepare(s)
+    const answer = JSON.stringify({
+      types: [{ name: 'Screen', definition: 'A product surface' }],
+      relations: [{ name: 'renders', definition: 'A screen draws a panel' }],
+      rationale: 'The GUI has screens.',
+    })
+    const stub = createRunnerStub({
+      names: ['hermes'],
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, text: ${JSON.stringify(answer)} }))
+console.log(JSON.stringify({ type: 'result', timestamp: 2, session_id: 's', exit_code: 0, text: ${JSON.stringify(answer)}, tokens: { input: 100, output: 20, total: 120 } }))
+`,
+    })
+    const result = runAsProcess(
+      s,
+      ['run', 'ontology', '--yes', '--runner', 'hermes', '--model', 'test-model'],
+      withRunner(s, stub),
+    )
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('hermes (--runner)')
+    expect(result.stdout).toContain('test-model')
+    expect(result.stdout).toContain('succeeded')
+
+    const calls = stub.calls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.argv).toEqual([
+      'chat',
+      '--query-file',
+      '-',
+      '--format',
+      'stream-json',
+      '--model',
+      'test-model',
+    ])
+    expect(calls[0]?.stdin).toContain('ontology')
+    expect(calls[0]?.argv.join('\n')).not.toContain('ontology')
+
+    // The run started event names the runner and the model.
+    const events = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { kind: string; after?: Record<string, unknown> })
+    const started = events.find((event) => event.kind === 'run.started')
+    expect(started?.after?.runner).toBe('hermes')
+    expect(started?.after?.model).toBe('test-model')
+
+    // And the job record the Runs screen reads carries both.
+    const jobs = new JobStore(join(s.workspace, '.atlas', DB_FILE))
+    try {
+      const swarm = jobs.list().filter((job) => job.type === 'swarm')
+      expect(swarm).toHaveLength(1)
+      expect(swarm[0]?.runner).toBe('hermes')
+      expect(swarm[0]?.model).toBe('test-model')
+      expect(swarm[0]?.state).toBe('succeeded')
+      expect(swarm[0]?.startedBy).toBe('cli')
+    } finally {
+      jobs.close()
+    }
   })
 })
 

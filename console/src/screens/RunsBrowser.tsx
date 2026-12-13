@@ -113,9 +113,9 @@ function progressText(job: Job): string {
  * and starts nothing, with one exception: a failed BUILD job's detail offers
  * the shell's user-started build action as its retry, beside its error and
  * preserved content. Other job types state that their retry arrives with the
- * job runner ticket that owns their execution. The job record carries no
- * model field, so the runner shown is `startedBy` (who or what started it)
- * beside the job type, and no model is claimed.
+ * job runner ticket that owns their execution. A swarm job's record carries
+ * the runner and model that ran it, shown in the list and the detail; a job
+ * with neither (a build) reads as not recorded, never guessed.
  */
 export function RunsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onSummary, onChips, keyHandler } = props
@@ -423,8 +423,15 @@ const COLUMNS = [
   { key: 'started', label: 'Started', width: 'w-52 flex-none' },
   { key: 'finished', label: 'Finished and duration', width: 'w-48 flex-none' },
   { key: 'progress', label: 'Phase and progress', width: 'w-64 flex-none' },
+  { key: 'runner', label: 'Runner and model', width: 'w-44 flex-none' },
   { key: 'startedBy', label: 'Started by', width: 'w-36 flex-none' },
 ]
+
+/** The runner and model a job ran under, or that none was recorded. */
+function runnerModelText(job: Job): string {
+  if (job.runner === null) return 'Not recorded'
+  return job.model === null ? job.runner : `${job.runner} · ${job.model}`
+}
 
 function toGridRow(job: Job) {
   const started = job.startedAt ?? job.createdAt
@@ -460,6 +467,9 @@ function toGridRow(job: Job) {
       </span>,
       <span key="progress" className="block truncate" title={progressText(job)}>
         {progressText(job)}
+      </span>,
+      <span key="runner" className="block truncate" title={runnerModelText(job)}>
+        {runnerModelText(job)}
       </span>,
       <span key="startedBy" className="block truncate" title={job.startedBy}>
         {job.startedBy}
@@ -497,6 +507,9 @@ function JobDetail({
       </div>
       <p className="text-body-sm break-words text-text-2">
         Type: {job.type}. Started by: {job.startedBy}.
+      </p>
+      <p className="text-body-sm break-words text-text-2">
+        Runner: {job.runner ?? 'Not recorded'}. Model: {job.model ?? 'Not recorded'}.
       </p>
       <p className="text-body-sm break-words text-text-2">
         Started: {started}. Finished: {job.endedAt ?? 'Not finished yet'}.

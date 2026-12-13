@@ -46,7 +46,9 @@ function parseIndex(
  *                         CONSOLE_JOB_NOT_FOUND. Answers { "job": JobRecord }
  *
  * JobRecord is { id, name, type, state, startedBy, done, total, phase,
- * createdAt, startedAt, endedAt, error, preserved }: state is one of queued,
+ * runner, model, createdAt, startedAt, endedAt, error, preserved }: runner
+ * and model name the coding agent a swarm job ran under, null when the job
+ * has none; state is one of queued,
  * running, succeeded, failed, partial, cancelled; total is null until a real
  * one exists; error carries the code, message, why, fix and preserved.
  */

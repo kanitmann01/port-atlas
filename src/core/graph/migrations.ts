@@ -156,6 +156,14 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX edges_by_tier_expr ON edges (build_id, json_extract(props, '$.tier'));
     `,
   },
+  {
+    version: 8,
+    name: 'job runner and model',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN runner TEXT;
+      ALTER TABLE jobs ADD COLUMN model TEXT;
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

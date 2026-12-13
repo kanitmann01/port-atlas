@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
+import { JobStore } from '../../core/jobs/store.ts'
 import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { openWorkspaceStore } from '../../extract/build.ts'
 import { createRunner } from '../../swarm/adapters.ts'
@@ -16,7 +17,16 @@ import { preflightJson, preflightText } from './run-preflight.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
 export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const allowed = new Set(['runner', 'concurrency', 'yes', 'dry-run', 'json', 'help', 'only'])
+  const allowed = new Set([
+    'runner',
+    'model',
+    'concurrency',
+    'yes',
+    'dry-run',
+    'json',
+    'help',
+    'only',
+  ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
   }
@@ -43,8 +53,9 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
       io.stdout('run         not started')
       return EXIT_OK
     }
-    const result = await executeSwarm(parsed, io, prepared, entry.name)
-    return reportRun(parsed, io, prepared, result)
+    const model = stringFlag(parsed, 'model')
+    const result = await executeSwarm(parsed, io, prepared, entry.name, model)
+    return reportRun(parsed, io, prepared, result, model)
   } finally {
     store.close()
   }
@@ -65,6 +76,7 @@ async function executeSwarm(
   io: CliIo,
   prepared: PreparedRun,
   runnerName: string,
+  model: string | undefined,
 ): Promise<RunResult> {
   const runId = newRunId()
   const eventLog = new EventLog(join(prepared.workspace.registryDir, 'events.jsonl'))
@@ -84,6 +96,7 @@ async function executeSwarm(
       cache,
       eventLog,
       runnerName,
+      model,
       pair: {
         sourceName: repositoryByRole(prepared.workspace.config, 'source').name,
         targetName: repositoryByRole(prepared.workspace.config, 'target').name,
@@ -94,12 +107,52 @@ async function executeSwarm(
     const onSigint = (): void => handle.cancel()
     process.once('SIGINT', onSigint)
     try {
-      return await handle.result
+      const result = await handle.result
+      recordRunJob(prepared, result, runnerName, model)
+      return result
     } finally {
       process.removeListener('SIGINT', onSigint)
     }
   } finally {
     cache.close()
+  }
+}
+
+/**
+ * Land the finished run as a job record naming its runner and model, so the
+ * console's Runs list and detail can show which runner and model ran it.
+ * Written once, after the run settles, in its terminal state.
+ */
+function recordRunJob(
+  prepared: PreparedRun,
+  result: RunResult,
+  runnerName: string,
+  model: string | undefined,
+): void {
+  const jobs = new JobStore(join(prepared.workspace.cacheDir, DB_FILE))
+  try {
+    const job = jobs.create({
+      name: `${prepared.task[0]?.toUpperCase()}${prepared.task.slice(1)} run`,
+      type: 'swarm',
+      startedBy: 'cli',
+      runner: runnerName,
+      model: model ?? null,
+    })
+    const done = result.slices.filter(
+      (slice) => slice.state === 'succeeded' || slice.state === 'cached',
+    ).length
+    jobs.update(job.id, {
+      state: result.outcome,
+      done,
+      total: result.slices.length,
+      phase: `Run ${result.outcome}`,
+      startedAt: result.startedAt,
+      endedAt: result.endedAt,
+      error: result.error ?? null,
+      preserved: result.error?.preserved ?? null,
+    })
+  } finally {
+    jobs.close()
   }
 }
 
@@ -129,9 +182,10 @@ function reportRun(
   io: CliIo,
   prepared: PreparedRun,
   result: RunResult,
+  model: string | undefined,
 ): number {
-  if (parsed.json) io.stdout(runJson(prepared, result, result.runId))
-  else io.stdout(runText(prepared, result, result.runId))
+  if (parsed.json) io.stdout(runJson(prepared, result, result.runId, model))
+  else io.stdout(runText(prepared, result, result.runId, model))
   if (result.outcome !== 'succeeded' && result.error !== undefined) {
     const error = new AtlasError(result.error)
     io.stderr(parsed.json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
@@ -148,7 +202,12 @@ function newRunId(): string {
   return `run-${stamp}-${randomBytes(3).toString('hex')}`
 }
 
-function runText(prepared: PreparedRun, result: RunResult, runId: string): string {
+function runText(
+  prepared: PreparedRun,
+  result: RunResult,
+  runId: string,
+  model: string | undefined,
+): string {
   const cached = result.slices.filter((slice) => slice.state === 'cached').length
   const proposals = result.slices.flatMap((slice) =>
     slice.proposalId === undefined ? [] : [slice.proposalId],
@@ -156,6 +215,7 @@ function runText(prepared: PreparedRun, result: RunResult, runId: string): strin
   const lines = [
     `run         ${runId}  ${prepared.task}`,
     `runner      ${prepared.runnerLabel}`,
+    ...(model === undefined ? [] : [`model       ${model}`]),
     `slices      ${result.slices.length} (${cached} cached)`,
     `tokens      ${result.tokensUsed.toLocaleString('en-US')} used, about ${prepared.plan.estimatedTokens.toLocaleString('en-US')} estimated`,
     `outcome     ${result.outcome}`,
@@ -173,12 +233,18 @@ function runText(prepared: PreparedRun, result: RunResult, runId: string): strin
   return lines.join('\n')
 }
 
-function runJson(prepared: PreparedRun, result: RunResult, runId: string): string {
+function runJson(
+  prepared: PreparedRun,
+  result: RunResult,
+  runId: string,
+  model: string | undefined,
+): string {
   return JSON.stringify(
     {
       runId,
       task: prepared.task,
       runner: prepared.runner.name,
+      model: model ?? null,
       outcome: result.outcome,
       build: prepared.buildId,
       source: prepared.sourceLine,

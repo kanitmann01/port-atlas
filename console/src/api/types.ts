@@ -154,6 +154,10 @@ export interface Job {
   done: number
   total: number | null
   phase: string | null
+  /** The runner a swarm job ran under; null for jobs that have none. */
+  runner: string | null
+  /** The model the run was configured with; null when none was named. */
+  model: string | null
   createdAt: string
   startedAt: string | null
   endedAt: string | null

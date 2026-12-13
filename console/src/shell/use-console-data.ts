@@ -28,6 +28,8 @@ function failedStartJob(error: ApiError): Job {
     done: 0,
     total: null,
     phase: null,
+    runner: null,
+    model: null,
     createdAt: at,
     startedAt: at,
     endedAt: at,

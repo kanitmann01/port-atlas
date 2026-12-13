@@ -23,7 +23,11 @@ export interface JobError {
   preserved?: string
 }
 
-/** One long action, persisted: the spec's Job row. */
+/**
+ * One long action, persisted: the spec's Job row. `runner` and `model` name
+ * the coding-agent CLI and model a swarm run used, when the job is one;
+ * other jobs (builds, syncs) leave both null and the Runs screen says so.
+ */
 export interface JobRecord {
   id: string
   name: string
@@ -33,6 +37,8 @@ export interface JobRecord {
   done: number
   total: number | null
   phase: string | null
+  runner: string | null
+  model: string | null
   createdAt: string
   startedAt: string | null
   endedAt: string | null
@@ -44,6 +50,10 @@ export interface NewJob {
   name: string
   type: string
   startedBy: string
+  /** The runner a swarm job runs under, when it has one. */
+  runner?: string | null
+  /** The model the run was configured with, when one was named. */
+  model?: string | null
 }
 
 export interface JobPatch {
@@ -51,6 +61,8 @@ export interface JobPatch {
   done?: number
   total?: number | null
   phase?: string | null
+  runner?: string | null
+  model?: string | null
   startedAt?: string | null
   endedAt?: string | null
   error?: JobError | null
@@ -66,6 +78,8 @@ interface JobRow {
   done: number
   total: number | null
   phase: string | null
+  runner: string | null
+  model: string | null
   created_at: string
   started_at: string | null
   ended_at: string | null
@@ -83,6 +97,8 @@ function rowToJob(row: JobRow): JobRecord {
     done: row.done,
     total: row.total,
     phase: row.phase,
+    runner: row.runner,
+    model: row.model,
     createdAt: row.created_at,
     startedAt: row.started_at,
     endedAt: row.ended_at,
@@ -123,10 +139,10 @@ export class JobStore {
     const createdAt = new Date().toISOString()
     this.db
       .prepare(
-        `INSERT INTO jobs (id, name, type, state, started_by, done, total, phase, created_at)
-         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?)`,
+        `INSERT INTO jobs (id, name, type, state, started_by, done, total, phase, runner, model, created_at)
+         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?)`,
       )
-      .run(id, job.name, job.type, job.startedBy, createdAt)
+      .run(id, job.name, job.type, job.startedBy, job.runner ?? null, job.model ?? null, createdAt)
     const created = this.get(id)
     if (created === null) throw new Error(`The job ${id} was not stored`)
     return created
@@ -167,6 +183,8 @@ export class JobStore {
     if (patch.done !== undefined) set('done', patch.done)
     if (patch.total !== undefined) set('total', patch.total)
     if (patch.phase !== undefined) set('phase', patch.phase)
+    if (patch.runner !== undefined) set('runner', patch.runner)
+    if (patch.model !== undefined) set('model', patch.model)
     if (patch.startedAt !== undefined) set('started_at', patch.startedAt)
     if (patch.endedAt !== undefined) set('ended_at', patch.endedAt)
     if (patch.error !== undefined)

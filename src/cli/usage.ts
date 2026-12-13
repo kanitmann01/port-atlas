@@ -53,7 +53,9 @@ publish-checklist and pull-checklist options:
                           checklist path, or docs/port-checklist.md)
 
 run options:
-  --runner <name>       Runner to use, wins over detection (only opencode has an adapter)
+  --runner <name>       Runner to use, wins over detection (opencode, hermes, pi,
+                          codex or claude; without it, detection tries them in that order)
+  --model <name>        Model passed to the runner, when one is named
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
   --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias
   --yes                 Start without asking

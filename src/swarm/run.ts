@@ -261,6 +261,7 @@ async function executeRun(context: RunContext): Promise<RunResult> {
     after: {
       task: input.task,
       runner: input.runnerName,
+      ...(input.model === undefined ? {} : { model: input.model }),
       slices: context.slices.length,
       concurrency: Math.max(1, Math.min(input.concurrency, MAX_CONCURRENCY)),
     },

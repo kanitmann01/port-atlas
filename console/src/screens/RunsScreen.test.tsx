@@ -36,6 +36,8 @@ interface SeedJob {
   name: string
   type: string
   startedBy: string
+  runner?: string
+  model?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'partial' | 'cancelled'
   startedAt?: string
   endedAt?: string
@@ -51,7 +53,13 @@ function seedJobs(workspace: Workspace, jobs: SeedJob[]): void {
   const store = new JobStore(join(workspace.cacheDir, DB_FILE))
   try {
     for (const seed of jobs) {
-      const job = store.create({ name: seed.name, type: seed.type, startedBy: seed.startedBy })
+      const job = store.create({
+        name: seed.name,
+        type: seed.type,
+        startedBy: seed.startedBy,
+        runner: seed.runner ?? null,
+        model: seed.model ?? null,
+      })
       store.update(job.id, {
         state: seed.state,
         ...(seed.startedAt === undefined ? {} : { startedAt: seed.startedAt }),
@@ -98,6 +106,8 @@ function historyFixture(): SeedJob[] {
       name: 'Swarm port run',
       type: 'swarm',
       startedBy: 'agent-a',
+      runner: 'hermes',
+      model: 'test-model',
       state: 'failed',
       startedAt: '2026-12-13T02:00:00.000Z',
       endedAt: '2026-12-13T02:00:45.000Z',
@@ -211,6 +221,9 @@ describe('the runs screen (real in-process handler)', () => {
     expect(rowFor(/Cancelled sync/).textContent).toContain('Cancelled')
     expect(rowFor(/Partial build/).textContent).toContain('Partial')
     expect(rowFor(/Swarm port run/).textContent).toContain('swarm-failed')
+    // The list shows the runner and model a swarm run ran under.
+    expect(rowFor(/Swarm port run/).textContent).toContain('hermes')
+    expect(rowFor(/Swarm port run/).textContent).toContain('test-model')
 
     const failedBuild = rowFor(/Build graph, Failed/)
     expect(failedBuild.textContent).toContain('ATLAS_REPO_MISSING')
@@ -229,6 +242,8 @@ describe('the runs screen (real in-process handler)', () => {
     expect(detail.textContent).toContain('restore the source repository, then retry the build')
     expect(detail.textContent).toContain('the previous build is still current')
     expect(detail.textContent).toContain('Started by: console')
+    expect(detail.textContent).toContain('Runner: Not recorded')
+    expect(detail.textContent).toContain('Model: Not recorded')
     expect(detail.textContent).toContain('2026-12-13T01:00:00.000Z')
     expect(detail.textContent).toContain('2026-12-13T01:01:30.000Z')
     expect(detail.textContent).toContain('Duration: 1m 30s')
@@ -244,6 +259,8 @@ describe('the runs screen (real in-process handler)', () => {
     fireEvent.click(rowFor(/Swarm port run/))
 
     const detail = await screen.findByRole('region', { name: /job detail for Swarm port run/i })
+    expect(detail.textContent).toContain('Runner: hermes')
+    expect(detail.textContent).toContain('Model: test-model')
     expect(detail.textContent).toContain('swarm-failed')
     expect(detail.textContent).toMatch(/job runner ticket that owns swarm execution/i)
     expect(screen.queryByRole('button', { name: 'Retry build' })).toBeNull()
