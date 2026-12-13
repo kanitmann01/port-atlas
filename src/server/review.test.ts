@@ -246,6 +246,71 @@ describe('the review resource (real builder, real handler)', () => {
     expect(queue.decidedCount).toBe(4)
   })
 
+  it('accepting a mined proposal creates its item, and a rejection keeps its reason (ticket #14)', async () => {
+    const { workspace, server, cookie } = await boot()
+    const minedEntry = {
+      tier: 'tier0',
+      title: 'Ask questions',
+      area: 'ask',
+      sourceNodeIds: ['agent-desk:Capability/ask'],
+      evidence: ['docs/ask.md:3'],
+      confidence: 0.9,
+    }
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'feature',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      title: 'Mined features for Main',
+      content: { entries: [minedEntry] },
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-002',
+      kind: 'feature',
+      createdAt: '2026-12-13T11:00:00.000Z',
+      title: 'Mined features for Other',
+      content: {
+        entries: [
+          {
+            ...minedEntry,
+            title: 'Other capability',
+            sourceNodeIds: ['agent-desk:Capability/other'],
+          },
+        ],
+      },
+    })
+
+    const accepted = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'accept',
+    })
+    expect(accepted.status).toBe(200)
+    expect(accepted.json).toMatchObject({ decision: 'accepted', createdItemIds: ['F-002'] })
+
+    const item = await call(server, cookie, '/api/items/F-002')
+    expect(item.status).toBe(200)
+    expect((item.json as unknown as { item: unknown }).item).toMatchObject({
+      id: 'F-002',
+      title: 'Ask questions',
+      area: 'ask',
+      sourceNodeIds: ['agent-desk:Capability/ask'],
+      evidence: ['docs/ask.md:3'],
+      tierPointers: [{ tier: 'tier0', pointer: 'docs/ask.md:3' }],
+    })
+
+    const rejected = await call(server, cookie, `/api/review/${RUN}/P-002/decide`, {
+      action: 'reject',
+      reason: 'Already covered by the seeded capability',
+    })
+    expect(rejected.status).toBe(200)
+    const proposal = await call(server, cookie, `/api/review/${RUN}/P-002`)
+    expect(proposal.status).toBe(200)
+    expect(
+      (proposal.json as unknown as { proposal: { decision: string; note: string | null } })
+        .proposal,
+    ).toMatchObject({ decision: 'rejected', note: 'Already covered by the seeded capability' })
+  })
+
   it('refuses a conflicting second decision, an unnamed duplicate and a bad body with the full anatomy', async () => {
     const { workspace, server, cookie } = await boot()
     feature(workspace, 'P-001')

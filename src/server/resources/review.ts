@@ -51,6 +51,8 @@ import { failWithCode } from '../security.ts'
 const decideBodySchema = z.object({
   action: z.enum(['accept', 'reject', 'duplicate', 'snooze']),
   duplicateOf: z.string().min(1).optional(),
+  /** Why a proposal is rejected; kept with the rejected proposal (ticket #14). */
+  reason: z.string().min(1).optional(),
 })
 
 const editBodySchema = z.object({
@@ -150,6 +152,7 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
       const result = decideProposal(options(), key, {
         action: parsed.data.action,
         ...(parsed.data.duplicateOf === undefined ? {} : { duplicateOf: parsed.data.duplicateOf }),
+        ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
       })
       return c.json(result)
     } catch (error) {
