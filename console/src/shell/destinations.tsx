@@ -41,7 +41,7 @@ export const DESTINATIONS: readonly Destination[] = [
     id: 'items',
     label: 'Items',
     chord: chordFor('items'),
-    context: 'What exists in agent-desk, and what to do next',
+    context: 'What exists in the source repository, and what to do next',
     component: ItemsScreen,
   },
   {

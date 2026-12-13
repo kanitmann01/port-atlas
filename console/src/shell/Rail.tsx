@@ -32,10 +32,13 @@ export function Rail({
   current,
   counts,
   onNavigate,
+  pairLabel,
 }: {
   current: DestinationId
   counts: Record<string, number | null>
   onNavigate(destination: DestinationId): void
+  /** The settings-named pair, e.g. `<source> to <target>`; generic until status loads. */
+  pairLabel?: string | undefined
 }) {
   return (
     <nav
@@ -47,7 +50,7 @@ export function Rail({
         <span className="max-[1000px]:hidden">Port Atlas</span>
       </div>
       <p className="px-2 font-mono text-body-sm text-muted max-[1000px]:hidden">
-        agent-desk to nexuus-bot
+        {pairLabel ?? 'source to target'}
       </p>
       <ul className="flex w-full flex-col gap-0.5">
         {DESTINATIONS.map((destination) => (

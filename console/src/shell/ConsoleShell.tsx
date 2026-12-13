@@ -33,7 +33,12 @@ export function ConsoleShell(props: ConsoleShellProps) {
   const { screen: ActiveScreen, screenProps } = props
   return (
     <div className="grid h-screen min-h-0 grid-cols-[232px_minmax(0,1fr)] overflow-hidden bg-canvas text-text max-[1000px]:grid-cols-[64px_minmax(0,1fr)]">
-      <Rail current={destination} counts={data.counts} onNavigate={goTo} />
+      <Rail
+        current={destination}
+        counts={data.counts}
+        onNavigate={goTo}
+        pairLabel={pairLabel(data.status?.repositories ?? [])}
+      />
       <div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto]">
         <TopBar
           destination={destinationById(destination)}
@@ -65,4 +70,11 @@ export function ConsoleShell(props: ConsoleShellProps) {
       <HelpOverlay open={keys.helpOpen} onClose={keys.closeHelp} />
     </div>
   )
+}
+
+/** The rail pair label from status repositories, or undefined until both roles report. */
+function pairLabel(repositories: readonly { name: string; role: string }[]): string | undefined {
+  const source = repositories.find((repository) => repository.role === 'source')?.name
+  const target = repositories.find((repository) => repository.role === 'target')?.name
+  return source === undefined || target === undefined ? undefined : `${source} to ${target}`
 }
