@@ -1,0 +1,401 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { EventLog } from '../core/events/log.ts'
+import { writeProposalFixture } from '../core/review/fixture.test-utils.ts'
+import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
+import { createServerApp, type ServerApp } from './app.ts'
+
+const roots: string[] = []
+const servers: ServerApp[] = []
+const ORIGIN = 'http://127.0.0.1:4397'
+const ISO = '2026-12-13T00:00:00.000Z'
+const RUN = 'run-20261211T100000Z-aaaa'
+const KEY = `${RUN}/P-001`
+const OTHER = `${RUN}/P-002`
+
+function testWorkspace(): Workspace {
+  const root = mkdtempSync(join(tmpdir(), 'port-atlas-review-'))
+  roots.push(root)
+  mkdirSync(join(root, CACHE_DIR, 'proposals'), { recursive: true })
+  mkdirSync(join(root, 'registry', 'items'), { recursive: true })
+  writeFileSync(
+    join(root, 'registry', 'items', 'F-001.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Zoom',
+      area: 'Canvas',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/zoom.py'],
+      links: [],
+      tickets: [],
+    }),
+  )
+  return workspaceFrom(root, {
+    schemaVersion: 1,
+    repositories: [
+      {
+        name: 'agent-desk',
+        path: join(root, 'agent-desk'),
+        role: 'source',
+        github: { owner: 'kanitmann01', name: 'agent-desk' },
+      },
+      {
+        name: 'nexuus-bot',
+        path: join(root, 'nexuus-bot'),
+        role: 'target',
+        github: { owner: 'kanitmann01', name: 'nexuus-bot' },
+      },
+    ],
+    adapters: { substrate: 'graphify' },
+    runner: 'hermes',
+  })
+}
+
+async function boot(): Promise<{ workspace: Workspace; server: ServerApp; cookie: string }> {
+  const workspace = testWorkspace()
+  const server = createServerApp({
+    workspace,
+    version: '0.1.0',
+    port: 4397,
+    status: async () => ({
+      workspace: workspace.root,
+      build: null,
+      stale: true,
+      nodes: 0,
+      repositories: [],
+    }),
+  })
+  servers.push(server)
+  const exchange = await server.app.request(`${ORIGIN}/api/session`, {
+    method: 'POST',
+    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    body: JSON.stringify({ token: server.session.token }),
+  })
+  const cookie = (exchange.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+  return { workspace, server, cookie }
+}
+
+function authed(cookie: string, body?: unknown): RequestInit {
+  return {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: {
+      origin: ORIGIN,
+      cookie,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }
+}
+
+async function call(
+  server: ServerApp,
+  cookie: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; json: never }> {
+  const res = await server.app.request(`${ORIGIN}${path}`, authed(cookie, body))
+  return { status: res.status, json: (await res.json()) as never }
+}
+
+interface QueueBody {
+  items: Array<Record<string, unknown> & { key: string; kind: string }>
+  next: unknown
+  total: number
+  remaining: Record<string, number>
+  incomplete: Array<{ key: string; decision: string; missing: string[] }>
+  decidedCount: number
+}
+
+interface ErrorBody {
+  error: { code: string; message: string; why?: string; fix?: string; preserved?: string }
+}
+
+function eventLog(workspace: Workspace): EventLog {
+  return new EventLog(join(workspace.registryDir, 'events.jsonl'))
+}
+
+function feature(workspace: Workspace, id: string, title = 'Ask panel'): void {
+  writeProposalFixture(workspace.cacheDir, {
+    runId: RUN,
+    id,
+    kind: 'feature',
+    createdAt: '2026-12-11T10:00:00.000Z',
+    title,
+    confidence: 0.8,
+  })
+}
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.close()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+describe('the review resource (real builder, real handler)', () => {
+  it('serves the pending queue grouped by kind, and reading it writes nothing', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    feature(workspace, 'P-002', 'Second panel')
+    const before = readFileSync(
+      join(workspace.cacheDir, 'proposals', 'feature', RUN, 'P-001.json'),
+      'utf8',
+    )
+
+    const read = await call(server, cookie, '/api/review')
+    expect(read.status).toBe(200)
+    const body = read.json as unknown as QueueBody
+    expect(body.total).toBe(2)
+    expect(body.items.map((item) => item.key)).toEqual([KEY, OTHER])
+    expect(body.remaining.feature).toBe(2)
+    expect(body.decidedCount).toBe(0)
+    expect(body.incomplete).toEqual([])
+
+    expect(
+      readFileSync(join(workspace.cacheDir, 'proposals', 'feature', RUN, 'P-001.json'), 'utf8'),
+    ).toBe(before)
+    expect(eventLog(workspace).read()).toEqual([])
+  })
+
+  it('returns one proposal with its content and evidence', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    const read = await call(server, cookie, `/api/review/${RUN}/P-001`)
+    expect(read.status).toBe(200)
+    const body = read.json as unknown as {
+      proposal: {
+        key: string
+        title: string
+        rationale: string
+        sourceEvidence: string[]
+        sourceExcerpts: string[]
+        content: unknown
+        decision: string
+      }
+    }
+    expect(body.proposal.key).toBe(KEY)
+    expect(body.proposal.title).toBe('Ask panel')
+    expect(body.proposal.sourceEvidence.length).toBeGreaterThan(0)
+    expect(body.proposal.sourceExcerpts.join(' ')).toContain('class App')
+    expect(body.proposal.content).toEqual({ summary: 'ports to the target' })
+    expect(body.proposal.decision).toBe('pending')
+
+    const missing = await call(server, cookie, `/api/review/${RUN}/P-999`)
+    expect(missing.status).toBe(404)
+    expect((missing.json as unknown as ErrorBody).error.code).toBe('ATLAS_PROPOSAL_UNKNOWN')
+  })
+
+  it('records accept, reject, duplicate and snooze in both the cache file and the event log', async () => {
+    const { workspace, server, cookie } = await boot()
+    const runs = ['run-a', 'run-b', 'run-c', 'run-d']
+    for (const [index, runId] of runs.entries()) {
+      writeProposalFixture(workspace.cacheDir, {
+        runId,
+        id: 'P-001',
+        kind: 'feature',
+        createdAt: `2026-12-11T1${index}:00:00.000Z`,
+        title: `Panel ${index}`,
+      })
+    }
+    const path = (runId: string) =>
+      join(workspace.cacheDir, 'proposals', 'feature', runId, 'P-001.json')
+
+    const accepted = await call(server, cookie, '/api/review/run-a/P-001/decide', {
+      action: 'accept',
+    })
+    expect(accepted.status).toBe(200)
+    expect(accepted.json).toMatchObject({ decision: 'accepted', decidedBy: 'owner' })
+    expect(JSON.parse(readFileSync(path('run-a'), 'utf8'))).toMatchObject({
+      decision: 'accepted',
+      provenance: 'confirmed',
+    })
+
+    expect(
+      (await call(server, cookie, '/api/review/run-b/P-001/decide', { action: 'reject' })).status,
+    ).toBe(200)
+    expect(JSON.parse(readFileSync(path('run-b'), 'utf8'))).toMatchObject({ decision: 'rejected' })
+
+    const duplicate = await call(server, cookie, '/api/review/run-c/P-001/decide', {
+      action: 'duplicate',
+      duplicateOf: 'run-d/P-001',
+    })
+    expect(duplicate.status).toBe(200)
+    expect(duplicate.json).toMatchObject({ decision: 'duplicate', duplicateOf: 'run-d/P-001' })
+
+    expect(
+      (await call(server, cookie, '/api/review/run-d/P-001/decide', { action: 'snooze' })).status,
+    ).toBe(200)
+
+    const events = eventLog(workspace).read()
+    expect(events.map((event) => event.kind)).toEqual([
+      'review.accepted',
+      'review.rejected',
+      'review.duplicate',
+      'review.snoozed',
+    ])
+    expect(events.map((event) => event.subjectId)).toEqual([
+      'run-a/P-001',
+      'run-b/P-001',
+      'run-c/P-001',
+      'run-d/P-001',
+    ])
+
+    const queue = (await call(server, cookie, '/api/review')).json as unknown as QueueBody
+    expect(queue.total).toBe(0)
+    expect(queue.decidedCount).toBe(4)
+  })
+
+  it('refuses a conflicting second decision, an unnamed duplicate and a bad body with the full anatomy', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    expect(
+      (await call(server, cookie, `/api/review/${RUN}/P-001/decide`, { action: 'accept' })).status,
+    ).toBe(200)
+
+    const conflict = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'reject',
+    })
+    expect(conflict.status).toBe(409)
+    const conflictBody = (conflict.json as unknown as ErrorBody).error
+    expect(conflictBody.code).toBe('ATLAS_PROPOSAL_DECIDED')
+    expect(conflictBody.why).toBeTruthy()
+    expect(conflictBody.fix).toBeTruthy()
+    expect(conflictBody.preserved).toContain('accepted')
+
+    feature(workspace, 'P-002', 'Other panel')
+    const unnamed = await call(server, cookie, `/api/review/${RUN}/P-002/decide`, {
+      action: 'duplicate',
+    })
+    expect(unnamed.status).toBe(400)
+    expect((unnamed.json as unknown as ErrorBody).error.code).toBe('ATLAS_DUPLICATE_INVALID')
+
+    const bad = await call(server, cookie, `/api/review/${RUN}/P-002/decide`, { action: 'maybe' })
+    expect(bad.status).toBe(400)
+    expect((bad.json as unknown as ErrorBody).error.code).toBe('CONSOLE_BAD_REQUEST')
+
+    expect(eventLog(workspace).read()).toHaveLength(1)
+  })
+
+  it('edits a pending proposal before deciding, and refuses disallowed fields and decided proposals', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    const edited = await call(server, cookie, `/api/review/${RUN}/P-001/edit`, {
+      title: 'Renamed panel',
+      note: 'Only the main window',
+    })
+    expect(edited.status).toBe(200)
+    expect(edited.json).toMatchObject({
+      proposal: { title: 'Renamed panel', note: 'Only the main window', decision: 'pending' },
+    })
+    expect(
+      eventLog(workspace)
+        .read()
+        .map((event) => event.kind),
+    ).toEqual(['review.edited'])
+
+    const disallowed = await call(server, cookie, `/api/review/${RUN}/P-001/edit`, {
+      types: [{ name: 'Screen', definition: 'A surface' }],
+    })
+    expect(disallowed.status).toBe(400)
+    expect((disallowed.json as unknown as ErrorBody).error.code).toBe('ATLAS_PROPOSAL_NOT_EDITABLE')
+
+    expect(
+      (await call(server, cookie, `/api/review/${RUN}/P-001/decide`, { action: 'accept' })).status,
+    ).toBe(200)
+    const late = await call(server, cookie, `/api/review/${RUN}/P-001/edit`, { note: 'too late' })
+    expect(late.status).toBe(409)
+    expect((late.json as unknown as ErrorBody).error.code).toBe('ATLAS_PROPOSAL_DECIDED')
+  })
+
+  it('completes an incomplete recorded decision from the log and writes no second event', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    const log = eventLog(workspace)
+    log.append({
+      kind: 'review.accepted',
+      subjectId: KEY,
+      actor: 'owner',
+      before: { decision: 'pending' },
+      after: { decision: 'accepted', decidedAt: ISO, decidedBy: 'owner' },
+      time: ISO,
+    })
+
+    const queue = (await call(server, cookie, '/api/review')).json as unknown as QueueBody
+    expect(queue.incomplete).toEqual([
+      { key: KEY, id: 'P-001', decision: 'accepted', missing: ['proposal'] },
+    ])
+
+    const done = await call(server, cookie, `/api/review/${RUN}/P-001/complete`, {})
+    expect(done.status).toBe(200)
+    expect(done.json).toMatchObject({ key: KEY, decision: 'accepted', completed: ['proposal'] })
+    expect(log.read()).toHaveLength(1)
+    expect(
+      JSON.parse(
+        readFileSync(join(workspace.cacheDir, 'proposals', 'feature', RUN, 'P-001.json'), 'utf8'),
+      ),
+    ).toMatchObject({ decision: 'accepted', provenance: 'confirmed' })
+
+    const again = (await call(server, cookie, '/api/review')).json as unknown as QueueBody
+    expect(again.incomplete).toEqual([])
+  })
+
+  it('refuses to complete a proposal with no recorded decision', async () => {
+    const { workspace, server, cookie } = await boot()
+    feature(workspace, 'P-001')
+    const refused = await call(server, cookie, `/api/review/${RUN}/P-001/complete`, {})
+    expect(refused.status).toBe(409)
+    const body = (refused.json as unknown as ErrorBody).error
+    expect(body.code).toBe('ATLAS_PROPOSAL_PENDING')
+    expect(body.why).toBeTruthy()
+    expect(body.fix).toBeTruthy()
+    expect(body.preserved).toBeTruthy()
+    expect(eventLog(workspace).read()).toEqual([])
+  })
+
+  it('records an advisor-kind acceptance only, and writes no criteria', async () => {
+    const { workspace, server, cookie } = await boot()
+    const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', RUN)
+    mkdirSync(advisorDir, { recursive: true })
+    writeFileSync(
+      join(advisorDir, 'P-001.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          id: 'P-001',
+          runId: RUN,
+          kind: 'advisor',
+          item: 'F-001',
+          title: 'Watch the zoom path',
+          module: 'agent-desk:Module/zoom',
+          slice: 'advisor:agent-desk:Area/(root)',
+          notes: [{ id: 'note-1', text: 'watch the pan race' }],
+          sourceEvidence: ['agent-desk:File/zoom.py'],
+          rationale: 'The zoom path looks tangled.',
+          quotedExcerpts: ['def zoom():\n    pass\n'],
+          decision: 'pending',
+          createdAt: '2026-12-11T10:00:00.000Z',
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+    const itemBefore = readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8')
+
+    const accepted = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'accept',
+    })
+    expect(accepted.status).toBe(200)
+    expect(accepted.json).toMatchObject({ decision: 'accepted' })
+
+    expect(readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8')).toBe(
+      itemBefore,
+    )
+    const criteria = (await call(server, cookie, '/api/items/F-001/criteria')).json as unknown as {
+      criteria: unknown
+    }
+    expect(criteria.criteria).toBeNull()
+    expect(existsSync(join(workspace.registryDir, 'events.jsonl'))).toBe(true)
+  })
+})

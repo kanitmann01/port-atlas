@@ -38,6 +38,13 @@ const TABLE: Array<[string, number]> = [
   [ATLAS_CODES.criteriaStaleRevision, 409],
   [ATLAS_CODES.criteriaGateBlocked, 409],
   [ATLAS_CODES.criteriaCriterionUnknown, 400],
+  [ATLAS_CODES.proposalUnknown, 404],
+  [ATLAS_CODES.proposalDecided, 409],
+  [ATLAS_CODES.proposalPending, 409],
+  [ATLAS_CODES.proposalNotEditable, 400],
+  [ATLAS_CODES.duplicateInvalid, 400],
+  [ATLAS_CODES.ontologyApproved, 409],
+  [ATLAS_CODES.proposalInvalid, 500],
   ['ATLAS_SOMETHING_NEW', 500],
 ]
 

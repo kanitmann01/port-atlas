@@ -16,6 +16,7 @@ import { itemResource } from './resources/item.ts'
 import { jobsResource } from './resources/jobs.ts'
 import { mapResource } from './resources/map.ts'
 import { queueResource } from './resources/queue.ts'
+import { reviewResource } from './resources/review.ts'
 import { sessionResource } from './resources/session.ts'
 import { statusResource } from './resources/status.ts'
 import { failWithCode, originGuard, securityHeaders, setSecurityHeaders } from './security.ts'
@@ -72,6 +73,9 @@ export interface ServerApp {
  *             this route solely issues; see resources/item.ts)
  * - checklist: GET/POST /api/checklist, rename/move/link/remove/tick posts
  *             (the proof-backed checklist tree; see resources/checklist.ts)
+ * - review:   GET /api/review, GET /api/review/:runId/:proposalId,
+ *             decide/edit/complete posts (the owner proposal decision
+ *             queue over core review logic; see resources/review.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -124,6 +128,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     boardResource,
     itemResource,
     checklistResource,
+    reviewResource,
   ]
   for (const register of resources) register(app, context)
 
