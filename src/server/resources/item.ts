@@ -1,10 +1,17 @@
 import type { Context, Hono } from 'hono'
+import { z } from 'zod'
 import { BOARD_COLUMN_LABELS } from '../../core/board/derive.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import { AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
+import {
+  editItemFields,
+  recordItemSkip,
+  setItemWho,
+  whoRepositoryLabel,
+} from '../../core/registry/item-writes.ts'
 import { findPortItem } from '../../core/registry/items.ts'
 import { seedTier0Items } from '../../core/registry/seed.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
@@ -46,6 +53,38 @@ import { failWithCode } from '../security.ts'
  * the same AtlasError the registry loader throws.
  */
 
+const skipBodySchema = z.object({ by: z.string().min(1), decisionRef: z.string() })
+const whoBodySchema = z.object({ by: z.string().min(1), who: z.enum(['owner', 'agent']) })
+const editItemBodySchema = z
+  .object({
+    by: z.string().min(1),
+    title: z.string().min(1).optional(),
+    area: z.string().min(1).optional(),
+    who: z.enum(['owner', 'agent']).optional(),
+  })
+  .strict()
+
+async function parseJsonBody(c: Context): Promise<unknown> {
+  const text = await c.req.text()
+  if (text.trim() === '') return {}
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  }
+}
+
+function badItemBody(c: Context, error: z.ZodError): Response {
+  return failWithCode(c, {
+    code: SERVER_CODES.badRequest,
+    message: 'The item request body is not valid',
+    why: error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; '),
+    fix: 'Send by with the documented fields; gate fields (proof, criteria, approvals) are never editable here',
+  })
+}
+
 function failFromError(c: Context, error: unknown): Response {
   if (error instanceof AtlasError) {
     return failWithCode(c, {
@@ -61,6 +100,62 @@ function failFromError(c: Context, error: unknown): Response {
 
 export function itemResource(app: Hono, context: ResourceContext): void {
   const registryDir = context.workspace.registryDir
+
+  const cardFor = (itemId: string) =>
+    loadWorkView(registryDir).rows.find((row) => row.itemId === itemId) ?? null
+
+  // Work-queue writes (ticket #16): skip with a decision reference (a skip
+  // without one is refused by the core writer), who, and non-gate edits.
+  // No route here sets a status override, and none touches gate fields.
+  app.post('/api/items/:id/skip', async (c) => {
+    const itemId = c.req.param('id')
+    const parsed = skipBodySchema.safeParse(await parseJsonBody(c))
+    if (!parsed.success) return badItemBody(c, parsed.error)
+    try {
+      recordItemSkip({
+        registryDir,
+        itemId,
+        decisionRef: parsed.data.decisionRef,
+        by: parsed.data.by,
+      })
+      return c.json({ card: cardFor(itemId) })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.post('/api/items/:id/who', async (c) => {
+    const itemId = c.req.param('id')
+    const parsed = whoBodySchema.safeParse(await parseJsonBody(c))
+    if (!parsed.success) return badItemBody(c, parsed.error)
+    try {
+      setItemWho({ registryDir, itemId, who: parsed.data.who, by: parsed.data.by })
+      return c.json({
+        card: cardFor(itemId),
+        // Label apply has no server capability yet (ticket #16 follow-up):
+        // the offer is named honestly and nothing is applied here.
+        labelOffer: {
+          label: whoRepositoryLabel(parsed.data.who),
+          applied: false,
+          note: 'Repository label apply is not available in this build; apply the label on the linked ticket in GitHub.',
+        },
+      })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.patch('/api/items/:id', async (c) => {
+    const itemId = c.req.param('id')
+    const parsed = editItemBodySchema.safeParse(await parseJsonBody(c))
+    if (!parsed.success) return badItemBody(c, parsed.error)
+    try {
+      editItemFields({ registryDir, itemId, ...parsed.data })
+      return c.json({ card: cardFor(itemId) })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
 
   // Seed port items from Tier 0 capabilities (ticket #120): one item per
   // Capability node of the configured source repository in the current

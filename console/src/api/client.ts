@@ -42,6 +42,7 @@ import type {
   TicketsLedgerView,
   TicketTab,
   WaiveAdvisorNoteInput,
+  WhoResult,
 } from './types.ts'
 
 /** A failed request, carrying the server's error anatomy. */
@@ -86,6 +87,15 @@ export interface ApiClient {
   item(itemId: string): Promise<ItemReadView>
   /** Seed port items from Tier 0 capabilities (ticket 120). */
   seedTier0Items(): Promise<SeedTier0Result>
+  /** Record a skip with its decision reference (ticket #16). */
+  skipItem(itemId: string, input: { by: string; decisionRef: string }): Promise<BoardCard | null>
+  /** Set who an item is for (ticket #16). */
+  setItemWho(itemId: string, input: { by: string; who: 'owner' | 'agent' }): Promise<WhoResult>
+  /** Edit non-gate item fields (ticket #16): title, area, who. */
+  editItem(
+    itemId: string,
+    input: { by: string; title?: string; area?: string; who?: 'owner' | 'agent' },
+  ): Promise<BoardCard | null>
   approveException(itemId: string, input: ApproveExceptionInput): Promise<BoardCard | null>
   approveLeanness(itemId: string, input: ApproveLeannessInput): Promise<BoardCard | null>
   confirmDone(itemId: string, input: ConfirmDoneInput): Promise<BoardCard | null>
@@ -233,6 +243,25 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
         method: 'POST',
         body: JSON.stringify({}),
       }),
+    skipItem: async (itemId, input) =>
+      (
+        await request<{ card: BoardCard | null }>(`/api/items/${encodeURIComponent(itemId)}/skip`, {
+          method: 'POST',
+          body: JSON.stringify(input),
+        })
+      ).card,
+    setItemWho: (itemId, input) =>
+      request<WhoResult>(`/api/items/${encodeURIComponent(itemId)}/who`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    editItem: async (itemId, input) =>
+      (
+        await request<{ card: BoardCard | null }>(`/api/items/${encodeURIComponent(itemId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify(input),
+        })
+      ).card,
     approveException: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(

@@ -136,6 +136,15 @@ export const portLinkSchema = z.object({
 })
 export type PortLink = z.infer<typeof portLinkSchema>
 
+/** Who an item is for (ticket #16): the owner works it, or an agent does. */
+export const itemWhoSchema = z.enum(['owner', 'agent'])
+export type ItemWho = z.infer<typeof itemWhoSchema>
+
+/**
+ * A stored status override is legacy display data only (ticket #16): it is
+ * shown labelled on the item and never derives a status, a board column, or
+ * Done. No action writes one.
+ */
 export const statusOverrideSchema = z.object({
   status: statusSchema,
   reason: z.string().min(1),
@@ -369,6 +378,8 @@ export const portItemSchema = z.object({
   links: z.array(portLinkSchema),
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),
+  /** Who works this item (ticket #16); absent until set with `A`. */
+  who: itemWhoSchema.optional(),
   statusOverride: statusOverrideSchema.optional(),
   proof: proofRecordSchema.optional(),
   criteria: acceptanceCriteriaSchema.optional(),

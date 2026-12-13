@@ -390,6 +390,23 @@ export interface BoardCard {
   leanness: BoardLeanness | null
   ownerConfirmation: { by: string; at: string } | null
   tickets: Array<{ number: number; kind: string }>
+  /** Who works this item (ticket #16), or null until set. */
+  who: 'owner' | 'agent' | null
+  parentId: string | null
+  decisionRefs: string[]
+  /** A stored legacy status override, display only (ticket #16). */
+  legacyOverride: { status: string; reason: string; by: string; at: string } | null
+  linkProvenances: string[]
+  criteriaRevision: number | null
+  advisorPendingCount: number
+  advisorConvertedCount: number
+  advisorWaivedCount: number
+}
+
+/** The who write answer (ticket #16): the row plus the honest label offer. */
+export interface WhoResult {
+  card: BoardCard | null
+  labelOffer: { label: string; applied: boolean; note: string }
 }
 
 export interface BoardColumnView {
@@ -551,6 +568,10 @@ export interface ItemReadView {
     title: string
     area: string
     parity: string
+    who?: 'owner' | 'agent'
+    parentId?: string
+    decisionRefs?: string[]
+    statusOverride?: { status: string; reason: string; by: string; at: string }
     sourceNodeIds?: string[]
     tierPointers?: Array<{ tier: ProofTier; pointer: string; sourceNodeId?: string }>
     evidence?: string[]

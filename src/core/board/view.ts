@@ -61,6 +61,19 @@ export interface WorkRow {
   leanness: Leanness | null
   ownerConfirmation: OwnerConfirmation | null
   tickets: TicketRef[]
+  /** Who works this item (ticket #16), or null until set. */
+  who: 'owner' | 'agent' | null
+  parentId: string | null
+  decisionRefs: string[]
+  /** A stored legacy status override, display only (ticket #16); null when none. */
+  legacyOverride: { status: Status; reason: string; by: string; at: string } | null
+  /** Link provenances on this item, for the provenance filter (ticket #16). */
+  linkProvenances: string[]
+  /** Criteria revision and advisor-note disposition counts (ticket #16). */
+  criteriaRevision: number | null
+  advisorPendingCount: number
+  advisorConvertedCount: number
+  advisorWaivedCount: number
 }
 
 export interface BoardColumnView {
@@ -129,6 +142,21 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
         ownerConfirmation:
           item.proof?.ownerConfirmation === undefined ? null : { ...item.proof.ownerConfirmation },
         tickets: item.tickets.map((ticket) => ({ ...ticket })),
+        who: item.who ?? null,
+        parentId: item.parentId ?? null,
+        decisionRefs: [...(item.decisionRefs ?? [])],
+        legacyOverride: item.statusOverride === undefined ? null : { ...item.statusOverride },
+        linkProvenances: item.links.map((link) => link.provenance),
+        criteriaRevision: item.criteria?.revision ?? null,
+        advisorPendingCount: (item.criteria?.advisorNotes ?? []).filter(
+          (note) => note.disposition === undefined,
+        ).length,
+        advisorConvertedCount: (item.criteria?.advisorNotes ?? []).filter(
+          (note) => note.disposition?.kind === 'converted',
+        ).length,
+        advisorWaivedCount: (item.criteria?.advisorNotes ?? []).filter(
+          (note) => note.disposition?.kind === 'waived',
+        ).length,
       }
     })
 

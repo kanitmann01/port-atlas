@@ -80,6 +80,8 @@ export const ATLAS_CODES = {
   itemInvalid: 'ATLAS_ITEM_INVALID',
   itemUnknown: 'ATLAS_ITEM_UNKNOWN',
   itemSeedEmpty: 'ATLAS_ITEM_SEED_EMPTY',
+  itemSkipReferenceRequired: 'ATLAS_ITEM_SKIP_REFERENCE_REQUIRED',
+  itemWhoInvalid: 'ATLAS_ITEM_WHO_INVALID',
   criteriaMissing: 'ATLAS_CRITERIA_MISSING',
   criteriaStaleRevision: 'ATLAS_CRITERIA_STALE_REVISION',
   criteriaGateBlocked: 'ATLAS_CRITERIA_GATE_BLOCKED',
