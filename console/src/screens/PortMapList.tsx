@@ -7,7 +7,14 @@ import { Skeleton } from '../kit/Skeleton.tsx'
 import { TableHeader } from '../kit/TableHeader.tsx'
 import { DENSITY_ROW_HEIGHT, type Density } from '../shell/density.ts'
 import type { ScreenKeyHandler } from '../shell/screen-props.ts'
-import { filterDescription, type PortMapViewState } from './port-map-view.ts'
+import {
+  filterDescription,
+  groupPortMapRows,
+  MAP_TIER_ORDER,
+  nodeTierLabels,
+  type PortMapViewState,
+  tierLabelOf,
+} from './port-map-view.ts'
 import { usePortMapKeys } from './use-port-map-keys.ts'
 import type { PortMapPage } from './use-port-map-page.ts'
 
@@ -15,6 +22,7 @@ const COLUMNS = [
   { key: 'caret', label: '', width: 'w-4 flex-none' },
   { key: 'node', label: 'Node', grow: true },
   { key: 'kind', label: 'Kind' },
+  { key: 'tier', label: 'Tier', width: 'w-40 flex-none' },
   { key: 'repo', label: 'Repository' },
 ]
 
@@ -35,13 +43,15 @@ export interface PortMapListProps {
 export function PortMapList(props: PortMapListProps) {
   const { page, selected, density, view, scrollRef, keyHandler } = props
   const { onSelect, onPeek, onOpen, onClear } = props
-  const virtualizer = usePortMapVirtualizer(density, page.rows.length, scrollRef)
+  const grouping = groupPortMapRows(page.rows, view.tier)
+  const virtualizer = usePortMapVirtualizer(density, grouping.items.length, scrollRef)
   usePortMapKeys({
-    rows: page.rows,
+    rows: grouping.nodes,
     selected,
     scrollRef,
     keyHandler,
-    scrollToIndex: (index) => virtualizer.scrollToIndex(index, { align: 'auto' }),
+    scrollToIndex: (index) =>
+      virtualizer.scrollToIndex(grouping.displayIndexOfNode[index] ?? index, { align: 'auto' }),
     onSelect,
     onPeek,
     onOpen,
@@ -54,6 +64,7 @@ export function PortMapList(props: PortMapListProps) {
       <TableHeader columns={COLUMNS} />
       <PortMapRows
         page={page}
+        grouping={grouping}
         selected={selected}
         virtualizer={virtualizer}
         scrollRef={scrollRef}
@@ -106,6 +117,7 @@ function PortMapEmpty({
 
 export interface PortMapRowsProps {
   page: PortMapPage
+  grouping: ReturnType<typeof groupPortMapRows>
   selected: number
   virtualizer: ReturnType<typeof usePortMapVirtualizer>
   scrollRef: RefObject<HTMLDivElement | null>
@@ -134,14 +146,26 @@ function PortMapRows(props: PortMapRowsProps) {
     >
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
-          const node = page.rows[item.index]
-          if (node === undefined) return null
+          const display = props.grouping.items[item.index]
+          if (display === undefined) return null
+          if (display.type === 'header') {
+            return (
+              <PortMapGroupHeader
+                key={`group-${display.key}`}
+                label={display.label}
+                groupKey={display.key}
+                count={display.count}
+                size={item.size}
+                start={item.start}
+              />
+            )
+          }
           return (
             <PortMapRow
-              key={node.id}
-              node={node}
-              index={item.index}
-              selected={item.index === selected}
+              key={display.node.id}
+              node={display.node}
+              index={display.nodeIndex}
+              selected={display.nodeIndex === selected}
               size={item.size}
               start={item.start}
               onSelect={onSelect}
@@ -150,6 +174,38 @@ function PortMapRows(props: PortMapRowsProps) {
           )
         })}
       </div>
+    </div>
+  )
+}
+
+/** One tier group heading inside the list: the tier glyph, its name in words, and the loaded count. */
+function PortMapGroupHeader({
+  label,
+  groupKey,
+  count,
+  size,
+  start,
+}: {
+  label: string
+  groupKey: string
+  count: number
+  size: number
+  start: number
+}) {
+  const glyph = (MAP_TIER_ORDER as readonly string[]).includes(groupKey)
+    ? (groupKey as (typeof MAP_TIER_ORDER)[number])
+    : groupKey.startsWith('tier2:')
+      ? 'tier2'
+      : null
+  return (
+    <div
+      aria-hidden="true"
+      className="absolute top-0 left-0 flex w-full items-center gap-2 border-b border-rule bg-surface-2 px-[var(--cell-x)] text-caption text-text-2"
+      style={{ height: size, transform: `translateY(${start}px)` }}
+    >
+      {glyph === null ? null : <Icon name={glyph} />}
+      <span className="font-medium">{label}</span>
+      <span className="text-muted tabular-nums">{count} loaded</span>
     </div>
   )
 }
@@ -171,6 +227,7 @@ function PortMapRow({
   onSelect(index: number): void
   onOpen(nodeId: string): void
 }) {
+  const tierLabels = nodeTierLabels(node)
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the listbox owns the keys through aria-activedescendant.
     <div
@@ -178,7 +235,7 @@ function PortMapRow({
       role="option"
       tabIndex={-1}
       aria-selected={selected}
-      aria-label={`${node.label}, ${node.kind}, ${node.repo}`}
+      aria-label={`${node.label}, ${node.kind}, ${node.repo}${tierLabels.length === 0 ? '' : `, ${tierLabels.join(', ')}`}`}
       onClick={() => onSelect(index)}
       onDoubleClick={() => onOpen(node.id)}
       className={`absolute top-0 left-0 flex w-full items-center gap-3 border-b border-rule px-[var(--cell-x)] text-body-sm ${
@@ -192,10 +249,21 @@ function PortMapRow({
       <span className="min-w-0 flex-1 truncate text-text" title={node.label}>
         {node.label}
       </span>
-      <span className="w-24 truncate text-text-2" title={node.kind}>
+      <span className="w-24 flex-none truncate text-text-2" title={node.kind}>
         {node.kind}
       </span>
-      <span className="w-24 truncate text-muted" title={node.repo}>
+      <span
+        className="flex w-40 flex-none items-center gap-1.5 truncate text-text-2"
+        title={tierLabels.join(', ')}
+      >
+        {(node.tiers ?? []).map((tier, tierIndex) => (
+          <span key={tier} className="inline-flex flex-none items-center gap-1">
+            <Icon name={tier} />
+            <span>{tierLabels[tierIndex] ?? tierLabelOf(tier)}</span>
+          </span>
+        ))}
+      </span>
+      <span className="w-24 flex-none truncate text-muted" title={node.repo}>
         {node.repo}
       </span>
     </div>

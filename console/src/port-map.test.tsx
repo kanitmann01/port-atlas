@@ -48,6 +48,72 @@ function seedGraph(workspace: Workspace): void {
   }
 }
 
+/** Tier facts written through the real store: one per tier plus a page beyond 500. */
+function seedTierGraph(workspace: Workspace): void {
+  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const build = store.currentBuild()
+    if (build === null) throw new Error('the fixture has no current build')
+    store.writeGraph(
+      build.id,
+      [
+        {
+          id: 'agent-desk:Capability/inbox',
+          repo: 'agent-desk',
+          kind: 'Capability',
+          label: 'Inbox',
+          props: { tier: 'tier0', section: 'inbox', counterpart: 'unknown' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:Symbol/fetchInbox()',
+          repo: 'agent-desk',
+          kind: 'Symbol',
+          label: 'fetchInbox()',
+          file: 'src/app.py',
+          line: 1,
+          props: { tier2Kind: 'function' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:File/src/multi.ts',
+          repo: 'agent-desk',
+          kind: 'File',
+          label: 'multi.ts',
+          file: 'src/multi.ts',
+          props: {},
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        ...Array.from({ length: 550 }, (_, index) => ({
+          id: `nexuus-bot:DataPoint/bulk-${String(index).padStart(3, '0')}`,
+          repo: 'nexuus-bot' as const,
+          kind: 'DataPoint',
+          label: `Bulk point ${index}`,
+          props: { tier: 'tier3' },
+          provenance: 'parsed' as const,
+          extractor: 'fixture',
+        })),
+      ],
+      [
+        {
+          id: 'agent-desk:File/src/multi.ts|triggers|agent-desk:Symbol/fetchInbox()',
+          source: 'agent-desk:File/src/multi.ts',
+          target: 'agent-desk:Symbol/fetchInbox()',
+          relation: 'triggers',
+          props: { tier: 'tier1' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+      ],
+    )
+  } finally {
+    store.close()
+  }
+}
+
 describe('the Port map list', () => {
   let fixture: ConsoleFixture
   let heightSpy: ReturnType<typeof vi.spyOn>
@@ -85,7 +151,9 @@ describe('the Port map list', () => {
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     expect(
       rowsOf(list).every((row) =>
-        /, (agent-desk|nexuus-bot)$/.test(row.getAttribute('aria-label') ?? ''),
+        /, (agent-desk|nexuus-bot)(, Tier [0-9][^,]*(, Tier [0-9][^,]*)*)?$/.test(
+          row.getAttribute('aria-label') ?? '',
+        ),
       ),
     ).toBe(true)
   })
@@ -137,11 +205,14 @@ describe('the Port map list', () => {
   it('marks the selected row with a shape, not only a background tint', async () => {
     const list = await openMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(1))
-    expect(rowsOf(list)[0]?.querySelector('svg')).not.toBeNull()
-    expect(rowsOf(list)[1]?.querySelector('svg')).toBeNull()
+    // The caret cell is the first cell: tier glyphs elsewhere in the row are not the marker.
+    expect(rowsOf(list)[0]?.firstElementChild?.querySelector('svg')).not.toBeNull()
+    expect(rowsOf(list)[1]?.firstElementChild?.querySelector('svg')).toBeNull()
     fireEvent.keyDown(window, { key: 'j' })
-    await waitFor(() => expect(rowsOf(list)[1]?.querySelector('svg')).not.toBeNull())
-    expect(rowsOf(list)[0]?.querySelector('svg')).toBeNull()
+    await waitFor(() =>
+      expect(rowsOf(list)[1]?.firstElementChild?.querySelector('svg')).not.toBeNull(),
+    )
+    expect(rowsOf(list)[0]?.firstElementChild?.querySelector('svg')).toBeNull()
   })
 
   it('loads the next page on scroll: 200 of 309 becomes 309 of 309', async () => {
@@ -344,6 +415,166 @@ describe('the Port map list', () => {
     } finally {
       cleanup()
       flaky.cleanup()
+    }
+  }, 60000)
+})
+
+describe('the Port map tiers', () => {
+  let fixture: ConsoleFixture
+  let heightSpy: ReturnType<typeof vi.spyOn>
+  let widthSpy: ReturnType<typeof vi.spyOn>
+
+  beforeAll(async () => {
+    heightSpy = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    fixture = await bootConsole({ build: true, afterBuild: seedTierGraph })
+  }, 60000)
+
+  afterAll(() => {
+    fixture.cleanup()
+    heightSpy.mockRestore()
+    widthSpy.mockRestore()
+  })
+
+  async function openMap(): Promise<HTMLElement> {
+    renderConsole(fixture)
+    fireEvent.keyDown(window, { key: 'g' })
+    fireEvent.keyDown(window, { key: 'm' })
+    return screen.findByRole('listbox', { name: 'Port map nodes' })
+  }
+
+  function rowsOf(list: HTMLElement): HTMLElement[] {
+    return within(list).getAllByRole('option')
+  }
+
+  it('shows the tier facet in words with counts and groups the list by tier', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    const tierSelect = screen.getByLabelText('Tier') as HTMLSelectElement
+    const options = Array.from(tierSelect.options)
+    expect(options.map((option) => option.value)).toEqual(
+      expect.arrayContaining(['tier0', 'tier1', 'tier2', 'tier2:function', 'tier3']),
+    )
+    const tier1Option = options.find((option) => option.value === 'tier1')
+    expect(tier1Option?.textContent).toBe('Tier 1 component (2)')
+
+    // Groups come from the tiers the list rows carry, in tier order: the Tier 1
+    // header is named in words and carries the tier glyph, and the Tier 2
+    // group follows it.
+    const tier1Header = within(list).getAllByText('Tier 1 component')[0]
+    expect(tier1Header?.parentElement?.querySelector('svg')).not.toBeNull()
+    const text = list.textContent ?? ''
+    expect(text.indexOf('Tier 0 capability')).toBeLessThan(text.indexOf('Tier 1 component'))
+    expect(text.indexOf('Tier 1 component')).toBeLessThan(text.indexOf('Tier 2'))
+    expect(rowsOf(list)[0]?.getAttribute('aria-label')).toContain('Tier 0 capability')
+  })
+
+  it('filters by Tier 1 through the list route and removes the tier chip', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier1' } })
+    await waitFor(() => expect(rowsOf(list)).toHaveLength(2))
+    expect(rowsOf(list).every((row) => row.getAttribute('aria-label')?.includes('Tier 1'))).toBe(
+      true,
+    )
+    expect(await screen.findByText('2 of 2 in Tier 1 component loaded')).toBeVisible()
+
+    const filters = screen.getByRole('list', { name: 'Active filters' })
+    expect(within(filters).getByText('Tier: Tier 1 component')).toBeVisible()
+    fireEvent.click(
+      within(filters).getByRole('button', { name: 'Remove filter Tier: Tier 1 component' }),
+    )
+    await waitFor(() => {
+      expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('')
+      expect(rowsOf(list).length).toBeGreaterThan(2)
+    })
+  })
+
+  it('filters Tier 2 by its tier2Kind subclass', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier2:function' } })
+    await waitFor(() => expect(rowsOf(list)).toHaveLength(1))
+    expect(rowsOf(list)[0]?.getAttribute('aria-label')).toContain('fetchInbox()')
+    expect(rowsOf(list)[0]?.getAttribute('aria-label')).toContain('Tier 2 function')
+  })
+
+  it('adds its own filtered empty state for the tier filter, with a clear action', async () => {
+    const list = await openMap()
+    await screen.findByLabelText('Tier')
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier0' } })
+    fireEvent.change(screen.getByLabelText('Search nodes'), { target: { value: 'zzz-no-node' } })
+    expect(
+      await screen.findByRole('heading', { name: 'No nodes match these filters' }),
+    ).toBeVisible()
+    expect(screen.getByText(/tier Tier 0 capability/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('')
+  })
+
+  it('reaches the tier filter by keyboard and keeps list keys working', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    const tierSelect = screen.getByLabelText('Tier')
+    tierSelect.focus()
+    expect(document.activeElement).toBe(tierSelect)
+    list.focus()
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(list).toHaveAttribute('aria-activedescendant', 'port-map-row-1')
+  })
+
+  it('states the shown count against the tier filter past a full 500 page', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier3' } })
+    expect(await screen.findByText(/200 of 550 in Tier 3 data points loaded/)).toBeVisible()
+    fireEvent.scroll(list)
+    expect(await screen.findByText(/400 of 550 in Tier 3 data points loaded/)).toBeVisible()
+    fireEvent.scroll(list)
+    expect(await screen.findByText('550 of 550 in Tier 3 data points loaded')).toBeVisible()
+  }, 30000)
+
+  it('shows the error panel when the tier filter request fails, then recovers', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fixture.setOffline(true)
+    try {
+      fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier1' } })
+      expect(await screen.findByText('CONSOLE_OFFLINE')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Retry loading' })).toBeVisible()
+    } finally {
+      fixture.setOffline(false)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
+    await waitFor(() => expect(screen.queryByText('CONSOLE_OFFLINE')).toBeNull())
+    await waitFor(() => expect(rowsOf(list)).toHaveLength(2))
+  }, 60000)
+
+  it('preserves the stale banner over the tiered list', async () => {
+    const stale = await bootConsole({ build: true, stale: true, afterBuild: seedTierGraph })
+    try {
+      renderConsole(stale)
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 'm' })
+      expect(await screen.findByText('The graph is stale.')).toBeVisible()
+      await screen.findByLabelText('Tier')
+    } finally {
+      cleanup()
+      stale.cleanup()
+    }
+  }, 60000)
+
+  it('preserves first-run with no build', async () => {
+    const fresh = await bootConsole({ build: false })
+    try {
+      renderConsole(fresh)
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 'm' })
+      expect(await screen.findByRole('button', { name: 'Build the graph' })).toBeVisible()
+    } finally {
+      cleanup()
+      fresh.cleanup()
     }
   }, 60000)
 })

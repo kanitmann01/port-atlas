@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import type { StatusReport } from '../api/types.ts'
 import { exactCount } from '../shell/counts.ts'
 import type { FilterChip } from '../shell/screen-props.ts'
-import type { PortMapViewState } from './port-map-view.ts'
+import { type PortMapViewState, tierLabelOf } from './port-map-view.ts'
 import type { PortMapPage } from './use-port-map-page.ts'
 
 export interface PortMapShellProps {
@@ -26,12 +26,18 @@ export function usePortMapShell(props: PortMapShellProps): void {
   const { view, setView, page, graphVersion, status, scrollRef, onSummary, onChips } = props
   useEffect(() => {
     const chips: FilterChip[] = []
-    const clear = (key: 'repo' | 'kind' | 'q'): void =>
+    const clear = (key: 'repo' | 'kind' | 'tier' | 'q'): void =>
       setView((current) => ({ ...current, [key]: '', selected: 0 }))
     if (view.repo !== '')
       chips.push({ key: 'repo', label: `Repository: ${view.repo}`, onRemove: () => clear('repo') })
     if (view.kind !== '')
       chips.push({ key: 'kind', label: `Kind: ${view.kind}`, onRemove: () => clear('kind') })
+    if (view.tier !== '')
+      chips.push({
+        key: 'tier',
+        label: `Tier: ${tierLabelOf(view.tier)}`,
+        onRemove: () => clear('tier'),
+      })
     if (view.q !== '')
       chips.push({ key: 'q', label: `Search: ${view.q}`, onRemove: () => clear('q') })
     onChips(chips)
@@ -42,9 +48,10 @@ export function usePortMapShell(props: PortMapShellProps): void {
       onSummary('')
       return
     }
-    const loaded = `${exactCount(page.rows.length)} of ${exactCount(page.total)} loaded`
+    const where = view.tier === '' ? '' : ` in ${tierLabelOf(view.tier)}`
+    const loaded = `${exactCount(page.rows.length)} of ${exactCount(page.total)}${where} loaded`
     onSummary(page.rows.length < page.total ? `${loaded}, more load on scroll` : loaded)
-  }, [page.rows.length, page.total, onSummary])
+  }, [page.rows.length, page.total, view.tier, onSummary])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a finished job bumps graphVersion to refetch.
   useEffect(() => {

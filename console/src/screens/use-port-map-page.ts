@@ -10,6 +10,7 @@ export interface PortMapPage {
   total: number
   kinds: CountOption[]
   repositories: CountOption[]
+  tiers: CountOption[]
   loading: boolean
   error: ApiError | null
   fetchPage(offset: number, mode: 'reset' | 'append'): Promise<void>
@@ -24,6 +25,7 @@ export function usePortMapPage(api: ApiClient, view: PortMapViewState): PortMapP
   const [total, setTotal] = useState(0)
   const [kinds, setKinds] = useState<CountOption[]>([])
   const [repositories, setRepositories] = useState<CountOption[]>([])
+  const [tiers, setTiers] = useState<CountOption[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<ApiError | null>(null)
   const requestId = useRef(0)
@@ -43,6 +45,7 @@ export function usePortMapPage(api: ApiClient, view: PortMapViewState): PortMapP
         const page = await api.map({
           repo: view.repo,
           kind: view.kind,
+          tier: view.tier,
           q: view.q,
           limit: PAGE_SIZE,
           offset,
@@ -52,6 +55,7 @@ export function usePortMapPage(api: ApiClient, view: PortMapViewState): PortMapP
         setTotal(page.total)
         setKinds(page.kinds)
         setRepositories(page.repositories)
+        setTiers(page.tiers ?? [])
         setError(null)
       } catch (caught) {
         if (request !== requestId.current) return
@@ -63,8 +67,8 @@ export function usePortMapPage(api: ApiClient, view: PortMapViewState): PortMapP
         }
       }
     },
-    [api, view.repo, view.kind, view.q],
+    [api, view.repo, view.kind, view.tier, view.q],
   )
 
-  return { rows, total, kinds, repositories, loading, error, fetchPage }
+  return { rows, total, kinds, repositories, tiers, loading, error, fetchPage }
 }

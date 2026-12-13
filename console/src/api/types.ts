@@ -10,6 +10,9 @@ import type { ProofTier, Status } from '../../../src/shared/vocab.ts'
  * named below.
  */
 
+/** The four map tiers a list row can carry, in tier order. */
+export type MapTier = 'tier0' | 'tier1' | 'tier2' | 'tier3'
+
 export interface GraphNode {
   id: string
   repo: string
@@ -20,6 +23,13 @@ export interface GraphNode {
   props: Record<string, unknown>
   provenance: string
   extractor: string
+  /**
+   * The tiers this node sits in, as the map routes compute them server-side.
+   * A node can sit in several tiers at once (for example a Tier 2 function
+   * that is also an endpoint of a Tier 1 edge), so this is an array, never a
+   * guessed single tier. Empty when the node belongs to no tier.
+   */
+  tiers: MapTier[]
 }
 
 export interface CountOption {
@@ -34,6 +44,11 @@ export interface MapPage {
   limit: number
   kinds: CountOption[]
   repositories: CountOption[]
+  /**
+   * Whole-build tier counts: the parent tiers tier0 to tier3 beside the
+   * tier2:<tier2Kind> breakdown, each counting the distinct nodes in that tier.
+   */
+  tiers: CountOption[]
 }
 
 export interface NodeEdge {
