@@ -206,6 +206,15 @@ function assertAdvisorScope(input: StartRunInput): void {
     input.advisor.itemId !== '' &&
     input.advisor.module.trim() !== ''
   ) {
+    if (input.advisor.mode === 'post-port' && (input.advisor.criteria ?? []).length === 0) {
+      throw new AtlasError({
+        code: ATLAS_CODES.taskUnsupported,
+        message: 'A post-port advisor run needs the approved criteria',
+        why: 'no criteria text was given, so the new target code cannot be compared against criteria only',
+        fix: 'Pass advisor criteria text naming the approved criteria for the item',
+        preserved: 'nothing was changed: no slice was run',
+      })
+    }
     return
   }
   throw new AtlasError({

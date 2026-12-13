@@ -6,10 +6,17 @@ import { MAX_QUOTE_CHARS } from './ontology.ts'
 import type { PlannedSlice, SliceFile, SliceReport } from './planning.ts'
 import { sliceKey } from './rules.ts'
 
+/** Which advisor pass this is: pre-port source risks, or post-port gaps. */
+export type AdvisorMode = 'pre-port' | 'post-port'
+
 /** The item and module an advisor pass is scoped to: the job sheet's module. */
 export interface AdvisorScope {
   itemId: string
   module: string
+  /** Pass kind; absent means the original pre-port source risk pass. */
+  mode?: AdvisorMode | undefined
+  /** Approved criteria text for a post-port pass (never source code). */
+  criteria?: readonly string[] | undefined
 }
 
 const advisorAnswerNoteSchema = z.strictObject({
@@ -45,6 +52,20 @@ export type AdvisorAnswer = z.infer<typeof advisorAnswerSchema>
 
 /** The instruction one advisor slice receives. */
 export function advisorInstruction(scope: AdvisorScope): string {
+  if (scope.mode === 'post-port') {
+    return [
+      `You are the post-port advisor for Port Atlas item ${scope.itemId}.`,
+      `Read only the NEW target code named in this job: ${scope.module}.`,
+      'The bundle contains only that target code and the approved criteria text, and they are the only things you may judge.',
+      `Approved criteria: ${(scope.criteria ?? []).join(' | ')}`,
+      'Compare the new target code against the approved criteria only. Never read old or source code beyond the criteria text already approved and carried in this bundle.',
+      'Edit nothing: change no files, propose no code, and write no criteria.',
+      'Leave gap notes only, for the owner to act on:',
+      'places where the new code does not yet meet a named criterion. Cite the target files in the bundle as evidence.',
+      'Answer with one JSON object that matches the output schema, and nothing else:',
+      'no prose, no code fences.',
+    ].join(' ')
+  }
   return [
     `You are the advisor for Port Atlas item ${scope.itemId}.`,
     `Read only the module named in this job: ${scope.module}.`,
@@ -86,6 +107,12 @@ export function advisorTaskDefinition(scope: AdvisorScope): AdvisorTaskDefinitio
 export interface PlanAdvisorSliceInput {
   /** The source repository name as the workspace config tags it. */
   sourceRepository: string
+  /** The target repository name, for a post-port pass. */
+  targetRepository?: string | undefined
+  /** Pass kind; absent means the original pre-port source risk pass. */
+  mode?: AdvisorMode | undefined
+  /** Approved criteria text a post-port pass must carry. */
+  criteria?: readonly string[] | undefined
   /** The one module of the job sheet the advisor may read. */
   module: string
   /** The graph nodes of that module only. */
@@ -132,10 +159,32 @@ export function planAdvisorSlice(input: PlanAdvisorSliceInput): PlannedSlice {
       preserved: 'nothing was changed: no slice was planned',
     })
   }
+  if (input.mode === 'post-port') {
+    if ((input.criteria ?? []).length === 0) {
+      throw new AtlasError({
+        code: ATLAS_CODES.taskUnsupported,
+        message: 'A post-port advisor pass needs the approved criteria',
+        why: `module ${input.module} has no criteria text, so the new code cannot be compared against criteria only`,
+        fix: 'Carry the item approved criteria text into the pass, then plan the advisor slice again',
+        preserved: 'nothing was changed: no slice was planned',
+      })
+    }
+    if ((input.targetRepository ?? '').trim() === '') {
+      throw new AtlasError({
+        code: ATLAS_CODES.taskUnsupported,
+        message: 'A post-port advisor pass needs the target repository',
+        why: `module ${input.module} names no target repository, so target files cannot be scoped to the new code`,
+        fix: 'Name the target repository from the workspace config, then plan the advisor slice again',
+        preserved: 'nothing was changed: no slice was planned',
+      })
+    }
+  }
+  const repo =
+    input.mode === 'post-port' ? (input.targetRepository as string) : input.sourceRepository
   return {
     key: sliceKey({
       task: 'advisor',
-      repo: input.sourceRepository,
+      repo,
       kind: 'Module',
       name: input.module,
     }),
@@ -176,8 +225,12 @@ export function buildAdvisorProposal(input: BuildAdvisorProposalInput): AdvisorP
     kind: 'advisor',
     runId: input.runId,
     item: input.scope.itemId,
-    title: `Advisor notes for ${input.scope.module}`,
+    title:
+      input.scope.mode === 'post-port'
+        ? `Advisor gaps for ${input.scope.module}`
+        : `Advisor notes for ${input.scope.module}`,
     slice: input.slice.key,
+    ...(input.scope.mode === undefined ? {} : { mode: input.scope.mode }),
     module: input.scope.module,
     notes: parsed,
     rationale: '',

@@ -157,6 +157,9 @@ export const advisorProposalSchema = z.strictObject({
   module: z.string().min(1),
   /** The slice key this answer came from. */
   slice: z.string().min(1),
+  /** Which pass produced these notes: pre-port source risks (the default
+   * when absent on older proposals) or post-port gaps against criteria. */
+  mode: z.enum(['pre-port', 'post-port']).optional(),
   notes: z.array(advisorProposalNoteSchema),
 })
 export type AdvisorProposal = z.infer<typeof advisorProposalSchema>

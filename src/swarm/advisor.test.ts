@@ -185,3 +185,102 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     cache.close()
   })
 })
+
+describe('post-port advisor mode', () => {
+  it('instructs comparison of new target code against approved criteria only', () => {
+    const instruction = advisorInstruction({
+      itemId: 'F-012',
+      module: 'zoom',
+      mode: 'post-port',
+      criteria: ['Zoom centres on the pointer'],
+    })
+    expect(instruction).toContain('Zoom centres on the pointer')
+    expect(instruction.toLowerCase()).toContain('target')
+    expect(instruction.toLowerCase()).toContain('criteria only')
+    expect(instruction.toLowerCase()).toContain('gap')
+    expect(instruction.toLowerCase()).toContain('edit nothing')
+  })
+
+  it('plans a post-port slice scoped to target files and requires criteria', () => {
+    const slice = planAdvisorSlice({
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      module: 'zoom',
+      mode: 'post-port',
+      criteria: ['Zoom centres on the pointer'],
+      nodeIds: ['nexuus-bot:File/src/zoom.ts'],
+      files: [{ path: 'src/zoom.ts', text: 'export const zoom = 1' }],
+    })
+    expect(slice.key).toContain('nexuus-bot')
+    expect(slice.files).toEqual([{ path: 'src/zoom.ts', text: 'export const zoom = 1' }])
+    expect(() =>
+      planAdvisorSlice({
+        sourceRepository: 'agent-desk',
+        targetRepository: 'nexuus-bot',
+        module: 'zoom',
+        mode: 'post-port',
+        criteria: [],
+        nodeIds: [],
+        files: [{ path: 'src/zoom.ts', text: 'x' }],
+      }),
+    ).toThrow(/criteria/)
+  })
+
+  it('bundles criteria and target files only, and validates gap notes as a proposal', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
+    const slice = planAdvisorSlice({
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      module: 'zoom',
+      mode: 'post-port',
+      criteria: ['Zoom centres on the pointer'],
+      nodeIds: ['nexuus-bot:File/src/zoom.ts'],
+      files: [{ path: 'src/zoom.ts', text: 'export const zoom = 1' }],
+    })
+    const result = await startRun({
+      runId: 'run-advisor-post-1',
+      task: 'advisor',
+      slices: [slice],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-advisor-post-1'),
+      cacheDir,
+      cache,
+      eventLog,
+      advisor: {
+        itemId: 'F-012',
+        module: 'zoom',
+        mode: 'post-port',
+        criteria: ['Zoom centres on the pointer'],
+      },
+    }).result
+    expect(result.outcome).toBe('succeeded')
+    const raw = stub.calls()[0]?.stdin ?? ''
+    const bundle = JSON.parse(raw) as {
+      mode?: string
+      criteria?: string[]
+      content: Array<{ path: string; text: string }>
+      instruction: string
+    }
+    expect(bundle.mode).toBe('post-port')
+    expect(bundle.criteria).toEqual(['Zoom centres on the pointer'])
+    expect(bundle.content).toEqual([{ path: 'src/zoom.ts', text: 'export const zoom = 1' }])
+    expect(raw).not.toContain('zoom.py')
+    expect(raw).not.toContain('agent-desk:File')
+    const proposal = JSON.parse(
+      readFileSync(
+        join(cacheDir, 'proposals', 'advisor', 'run-advisor-post-1', 'P-001.json'),
+        'utf8',
+      ),
+    ) as { kind: string; mode?: string; notes: Array<{ id: string }> }
+    expect(proposal.kind).toBe('advisor')
+    expect(proposal.mode).toBe('post-port')
+    expect(proposal.notes[0]?.id).toBe('note-1')
+    cache.close()
+  })
+})

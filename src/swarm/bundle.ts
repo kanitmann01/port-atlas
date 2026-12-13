@@ -27,6 +27,10 @@ export interface BundlePayload {
   item?: string
   /** The one module an advisor bundle may read; absent on ontology bundles. */
   module?: string
+  /** The advisor pass kind; absent on ontology and pre-port bundles. */
+  mode?: string
+  /** Approved criteria text on a post-port bundle; absent otherwise. */
+  criteria?: string[]
   instruction: string
   /** The floor vocabulary: a starting point the swarm may extend. */
   vocabulary: { kinds: string[]; relations: string[] }
@@ -57,7 +61,14 @@ export function buildBundle(input: BundleInput): RunnerBundle {
     slice: input.slice.key,
     task: input.task,
     ...(input.task === 'advisor' && input.advisor !== undefined
-      ? { item: input.advisor.itemId, module: input.advisor.module }
+      ? {
+          item: input.advisor.itemId,
+          module: input.advisor.module,
+          ...(input.advisor.mode === undefined ? {} : { mode: input.advisor.mode }),
+          ...(input.advisor.criteria === undefined
+            ? {}
+            : { criteria: [...input.advisor.criteria] }),
+        }
       : {}),
     instruction: input.instruction ?? definition.instruction,
     vocabulary: definition.vocabulary,
