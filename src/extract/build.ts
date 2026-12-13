@@ -24,6 +24,7 @@ import type {
   ExtractorResult,
   GitCapability,
 } from './extractor.ts'
+import { createSourceFlowsExtractor, createTargetFlowsExtractor } from './flows/registered.ts'
 import {
   ExportError,
   exportCommit,
@@ -42,6 +43,7 @@ import { createSourceRegistryExtractor } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
 import { createTargetRegistryExtractor } from './target-registry/index.ts'
+import { applyTierMaps } from './tiers.ts'
 
 /**
  * The registered extractors bound to one workspace's settings names: node
@@ -55,6 +57,8 @@ export function registeredExtractorsFor(workspace: Workspace): readonly Extracto
   return [
     createSourceRegistryExtractor(source.name),
     createTargetRegistryExtractor(target.name),
+    createSourceFlowsExtractor(source.name),
+    createTargetFlowsExtractor(target.name),
     createDecisionsExtractor(source.name, target.name),
   ]
 }
@@ -480,6 +484,47 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       })
     }
 
+    // Tier 0 to 2 maps are put into the live build here, over the combined
+    // substrate and extractor graph, as part of the registered pipeline: a
+    // caller that supplies its own extractors gets exactly what it asked
+    // for and no tier pass on top.
+    let finalNodes: Node[] = [...mapped.nodes, ...extractorNodes]
+    let finalEdges: Edge[] = [...mapped.edges, ...keptEdges]
+    if (options.extractors === undefined) {
+      const tiered = applyTierMaps({
+        nodes: finalNodes,
+        edges: finalEdges,
+        sourceRepo: source.name,
+        targetRepo: target.name,
+      })
+      finalNodes = tiered.nodes
+      finalEdges = tiered.edges
+      extractorRuns.push(
+        {
+          name: 'tier-maps',
+          repo: source.name,
+          kind: 'registry',
+          summary: {
+            ...tiered.summary,
+            sourceCapabilities: tiered.nodes.filter(
+              (node) => node.kind === 'Capability' && node.repo === source.name,
+            ).length,
+          },
+        },
+        {
+          name: 'tier-maps',
+          repo: target.name,
+          kind: 'registry',
+          summary: {
+            ...tiered.summary,
+            targetCapabilities: tiered.nodes.filter(
+              (node) => node.kind === 'Capability' && node.repo === target.name,
+            ).length,
+          },
+        },
+      )
+    }
+
     // The import adds to the code-only extraction; a parsed fact that both
     // sides produce stays one code-only record.
     if (importRequests.length > 0) report('Importing the graph', BUILD_PROGRESS_TOTAL - 1)
@@ -490,8 +535,8 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       pins: pins.map((pin) => ({ name: pin.repository.name, commit: pin.commit })),
       env: options.env,
       preserved,
-      baseNodes: [...mapped.nodes, ...extractorNodes],
-      baseEdges: [...mapped.edges, ...keptEdges],
+      baseNodes: finalNodes,
+      baseEdges: finalEdges,
     })
     if (importRequests.length > 0) report('Importing the graph', BUILD_PROGRESS_TOTAL)
     const mergedNodes = importOutcome.nodes

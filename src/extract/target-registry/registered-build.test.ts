@@ -112,8 +112,10 @@ describe('registered target registry extractor', () => {
       // Server-side paging: the total is of the whole filter, the nodes are one window.
       const all = store.listNodes({ repo: 'nexuus-bot' })
       const page = store.listNodes({ repo: 'nexuus-bot', limit: 2, offset: 1 })
-      expect(all.total).toBe(25)
-      expect(page.total).toBe(25)
+      // The tier pass adds one Capability section per target screen
+      // (desk and inbox), taking the hand-counted 25 nodes to 27.
+      expect(all.total).toBe(27)
+      expect(page.total).toBe(27)
       expect(page.nodes).toEqual(all.nodes.slice(1, 3))
 
       const detail = store.getNodes(['nexuus-bot:IpcChannel/brief:get'])
@@ -124,6 +126,7 @@ describe('registered target registry extractor', () => {
           .map((edge) => `${edge.source} --${edge.relation}--> ${edge.target}`),
       ).toEqual([
         'nexuus-bot:Action/call/desk.getBrief@src/renderer/src/desk-view.tsx:3 --invokes--> nexuus-bot:IpcChannel/brief:get',
+        'nexuus-bot:File/src/shared/ipc-channels.ts --contains--> nexuus-bot:IpcChannel/brief:get',
         'nexuus-bot:IpcChannel/brief:get --handles--> nexuus-bot:Action/handler/brief:get',
         'nexuus-bot:Screen/desk --invokes--> nexuus-bot:IpcChannel/brief:get',
       ])
