@@ -16,6 +16,7 @@ const TABLE: Array<[string, number]> = [
   [SERVER_CODES.notFound, 404],
   [SERVER_CODES.jobNotFound, 404],
   [SERVER_CODES.nodeNotFound, 404],
+  [SERVER_CODES.itemNotFound, 404],
   [SERVER_CODES.consoleMissing, 503],
   [SERVER_CODES.internal, 500],
   [ATLAS_CODES.usage, 400],
@@ -31,6 +32,12 @@ const TABLE: Array<[string, number]> = [
   [ATLAS_CODES.extractorFailed, 500],
   [ATLAS_CODES.graphInvalid, 500],
   [ATLAS_CODES.loadFailed, 500],
+  [ATLAS_CODES.itemUnknown, 404],
+  [ATLAS_CODES.criteriaMissing, 404],
+  [ATLAS_CODES.criteriaNoteUnknown, 404],
+  [ATLAS_CODES.criteriaStaleRevision, 409],
+  [ATLAS_CODES.criteriaGateBlocked, 409],
+  [ATLAS_CODES.criteriaCriterionUnknown, 400],
   ['ATLAS_SOMETHING_NEW', 500],
 ]
 

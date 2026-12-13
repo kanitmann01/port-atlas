@@ -8,6 +8,7 @@ import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { defaultConsoleDir } from './paths.ts'
 import { countsResource } from './resources/counts.ts'
+import { criteriaResource } from './resources/criteria.ts'
 import { healthResource } from './resources/health.ts'
 import { jobsResource } from './resources/jobs.ts'
 import { mapResource } from './resources/map.ts'
@@ -56,6 +57,8 @@ export interface ServerApp {
  * - jobs:    POST /api/jobs/build, GET /api/jobs/active, GET /api/jobs/:id
  * - map:     GET /api/map (paged list), GET /api/map/:id (one node with edges)
  * - counts:  GET /api/counts (the rail's count slots)
+ * - criteria: GET/PUT /api/items/:id/criteria, waive/convert/approve posts
+ *             (the pre-porting criteria gate; see resources/criteria.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -103,6 +106,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     jobsResource,
     mapResource,
     countsResource,
+    criteriaResource,
   ]
   for (const register of resources) register(app, context)
 

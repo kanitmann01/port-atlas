@@ -1,3 +1,4 @@
+import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { countStatuses, deriveStatus, isExceptedProof } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
@@ -41,6 +42,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       reason: derived.reason,
       done,
       excepted: done && isExceptedProof(item.proof),
+      criteriaGatePassed: isCriteriaGatePassed(item),
     }
   })
   const itemCounts = countStatuses(itemStatuses)
@@ -83,7 +85,8 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
     lines.push(syncText(sync))
     for (const item of itemStatuses) {
       const exceptedNote = item.excepted ? ' excepted' : ''
-      lines.push(`item       ${item.id} ${item.status}${exceptedNote}  ${item.reason}`)
+      const gateNote = item.criteriaGatePassed ? ' criteria-gate passed' : ' criteria-gate blocked'
+      lines.push(`item       ${item.id} ${item.status}${exceptedNote}${gateNote}  ${item.reason}`)
     }
     if (itemStatuses.length > 0) {
       lines.push(
