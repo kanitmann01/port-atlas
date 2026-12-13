@@ -583,6 +583,102 @@ export interface QueueJobSheetView {
   jobSheet: JobSheet
 }
 
+/**
+ * Proposal review (ticket #97, decision D33): the shapes /api/review
+ * answers with. The review resource is thin over core review logic, so
+ * these mirror the core queue, decision and completion results. Review
+ * takes no criteria action: advisor notes are disposed of only on the
+ * proof detail surface through the criteria resource (D32).
+ */
+export type ProposalKindView =
+  | 'ontology'
+  | 'feature'
+  | 'ports_to'
+  | 'tracked_by'
+  | 'flow'
+  | 'advisor'
+
+/** One proposal as the queue and the single read carry it, content and evidence included. */
+export interface ReviewProposalView {
+  key: string
+  id: string
+  runId: string
+  kind: ProposalKindView
+  title: string
+  item: string | null
+  sourceEvidence: string[]
+  targetEvidence: string[]
+  sourceExcerpts: string[]
+  targetExcerpts: string[]
+  content: unknown
+  rationale: string
+  note: string | null
+  confidence: number | null
+  parity: string | null
+  decision: string
+  decidedAt: string | null
+  decidedBy: string | null
+  duplicateOf: string | null
+  createdAt: string
+}
+
+/** A recorded decision whose files were not all written yet, named with what is missing. */
+export interface IncompleteDecisionView {
+  key: string
+  id: string
+  decision: string
+  missing: string[]
+}
+
+/** The queue read: pending proposals in order, remaining by kind, incomplete repairs, and how many are already decided. */
+export interface ReviewQueueView {
+  items: ReviewProposalView[]
+  next: ReviewProposalView | null
+  total: number
+  remaining: Record<ProposalKindView, number>
+  incomplete: IncompleteDecisionView[]
+  decidedCount: number
+}
+
+/** The decide body: one of the four core decision actions, with a duplicate naming its target. */
+export interface DecideProposalInput {
+  action: 'accept' | 'reject' | 'duplicate' | 'snooze'
+  duplicateOf?: string
+}
+
+/** The decision result the core answers with, event and ontology effects included. */
+export interface ReviewDecisionResult {
+  key: string
+  decision: string
+  decidedAt: string
+  decidedBy: string
+  duplicateOf: string | null
+  event: unknown
+  ontology: unknown
+}
+
+/** The edit body: only the fields the proposal kind allows core to edit. */
+export interface EditProposalInput {
+  note?: string
+  title?: string
+  types?: Array<{ name: string; definition: string; evidence?: string[] }>
+  relations?: Array<{
+    name: string
+    definition: string
+    from?: string[]
+    to?: string[]
+    evidence?: string[]
+  }>
+}
+
+/** The complete result: what the repair wrote, in repair order, with no second event. */
+export interface ReviewCompletionResult {
+  key: string
+  decision: string
+  completed: string[]
+  ontology: unknown
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

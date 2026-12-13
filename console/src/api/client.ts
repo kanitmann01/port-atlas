@@ -15,6 +15,8 @@ import type {
   ConvertAdvisorNoteInput,
   Counts,
   CriteriaView,
+  DecideProposalInput,
+  EditProposalInput,
   Health,
   ItemReadView,
   Job,
@@ -27,6 +29,10 @@ import type {
   QueueRemoval,
   QueueView,
   ReleaseQueueInput,
+  ReviewCompletionResult,
+  ReviewDecisionResult,
+  ReviewProposalView,
+  ReviewQueueView,
   SaveCriteriaDraftInput,
   StatusReport,
   WaiveAdvisorNoteInput,
@@ -129,6 +135,12 @@ export interface ApiClient {
   previewQueueHandOff(itemId: string, input: AssignQueueInput): Promise<QueueHandOff>
   assignQueuedItem(itemId: string, input: AssignQueueInput): Promise<QueueAssignResult>
   releaseQueuedItem(itemId: string, input?: ReleaseQueueInput): Promise<QueueEntryView>
+  // Proposal review (ticket #97): additive methods in their own section.
+  reviewQueue(): Promise<ReviewQueueView>
+  reviewProposal(key: string): Promise<ReviewProposalView>
+  decideProposal(key: string, input: DecideProposalInput): Promise<ReviewDecisionResult>
+  editProposal(key: string, input: EditProposalInput): Promise<ReviewProposalView>
+  completeProposal(key: string): Promise<ReviewCompletionResult>
 }
 
 interface ErrorBody {
@@ -315,5 +327,46 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
           },
         )
       ).entry,
+    // Proposal review keys are <run id>/<proposal id>; the route carries
+    // the two parts as its own path segments, like the other resources.
+    reviewQueue: () => request<ReviewQueueView>('/api/review'),
+    reviewProposal: async (key) => {
+      const [runId, proposalId] = splitProposalKey(key)
+      return (
+        await request<{ proposal: ReviewProposalView }>(
+          `/api/review/${encodeURIComponent(runId)}/${encodeURIComponent(proposalId)}`,
+        )
+      ).proposal
+    },
+    decideProposal: async (key, input) => {
+      const [runId, proposalId] = splitProposalKey(key)
+      return request<ReviewDecisionResult>(
+        `/api/review/${encodeURIComponent(runId)}/${encodeURIComponent(proposalId)}/decide`,
+        { method: 'POST', body: JSON.stringify(input) },
+      )
+    },
+    editProposal: async (key, input) => {
+      const [runId, proposalId] = splitProposalKey(key)
+      return (
+        await request<{ proposal: ReviewProposalView }>(
+          `/api/review/${encodeURIComponent(runId)}/${encodeURIComponent(proposalId)}/edit`,
+          { method: 'POST', body: JSON.stringify(input) },
+        )
+      ).proposal
+    },
+    completeProposal: async (key) => {
+      const [runId, proposalId] = splitProposalKey(key)
+      return request<ReviewCompletionResult>(
+        `/api/review/${encodeURIComponent(runId)}/${encodeURIComponent(proposalId)}/complete`,
+        { method: 'POST', body: JSON.stringify({}) },
+      )
+    },
   }
+}
+
+/** Split a proposal key at its last slash into the route's two segments. */
+function splitProposalKey(key: string): [string, string] {
+  const slash = key.lastIndexOf('/')
+  if (slash <= 0 || slash === key.length - 1) return [key, '']
+  return [key.slice(0, slash), key.slice(slash + 1)]
 }

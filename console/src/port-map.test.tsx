@@ -312,7 +312,10 @@ describe('the Port map list', () => {
         buttons: 0,
       },
       r: {
-        text: 'Proposed mappings pair each source node with the target node it may correspond to, for you to review.',
+        // Ticket #97: Review is real once built, so its built empty state is
+        // the decision queue first-run (no proposals and no pending notes),
+        // with its one re-read action, not the old placeholder sentence.
+        text: 'Swarm proposals land here when a run writes them to the proposal cache',
         buttons: 1,
       },
     }

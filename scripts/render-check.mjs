@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
 import { JobStore } from '../src/core/jobs/store.ts'
 import { savePortItem } from '../src/core/registry/items.ts'
+import { writeProposalFixture } from '../src/core/review/fixture.test-utils.ts'
 import { DB_FILE, initWorkspace, loadWorkspace } from '../src/core/workspace/config.ts'
 import { buildGraph } from '../src/extract/build.ts'
 import { statusReport } from '../src/extract/status.ts'
@@ -113,6 +114,56 @@ function seedProofItem(workspace) {
   })
 }
 
+/**
+ * Seed the review queue (ticket #97): two pending proposals with evidence
+ * and one item whose criteria gate blocks on a pending advisor note, so
+ * the Review capture shows the decision queue and the advisor index
+ * populated instead of an empty state.
+ */
+function seedReviewQueue(workspace) {
+  const runId = 'run-20261213T100000Z-render'
+  writeProposalFixture(workspace.cacheDir, {
+    runId,
+    id: 'P-001',
+    kind: 'feature',
+    createdAt: '2026-12-13T10:00:00.000Z',
+    title: 'Ask panel for zoom',
+    confidence: 0.8,
+    rationale: 'The slice shows one window that draws its panels.',
+  })
+  writeProposalFixture(workspace.cacheDir, {
+    runId,
+    id: 'P-002',
+    kind: 'ontology',
+    createdAt: '2026-12-13T10:00:00.000Z',
+    types: [{ name: 'Screen', definition: 'A product surface' }],
+    relations: [],
+  })
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id: 'F-902',
+    title: 'Pan keeps the pointer anchored',
+    area: 'Canvas',
+    parity: 'partial',
+    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    links: [],
+    tickets: [{ number: 261, kind: 'pr' }],
+    criteria: {
+      revision: 1,
+      entries: [
+        {
+          id: 'pan-follows-pointer',
+          tier: 'tier2',
+          currentBehaviour: 'Pan centres on the canvas centre',
+          expectedBehaviour: 'Pan follows the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [{ id: 'note-1', text: 'watch the pan race' }],
+    },
+  })
+}
+
 /** A fixture workspace with a graph, a stale commit, and a breakable stub. */
 async function prepareFixture() {
   const seam = createSeam()
@@ -127,6 +178,7 @@ async function prepareFixture() {
   // One commit after the build: the banner now has a built and a current pin.
   git(seam.source, 'commit', '--allow-empty', '-q', '-m', 'move the source')
   seedProofItem(workspace)
+  seedReviewQueue(workspace)
   return { seam, workspace, env: seam.env }
 }
 
