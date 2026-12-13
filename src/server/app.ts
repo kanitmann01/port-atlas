@@ -9,6 +9,7 @@ import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { defaultConsoleDir } from './paths.ts'
 import { boardResource } from './resources/board.ts'
+import { chartsResource } from './resources/charts.ts'
 import { checklistResource } from './resources/checklist.ts'
 import { countsResource } from './resources/counts.ts'
 import { criteriaResource } from './resources/criteria.ts'
@@ -84,6 +85,8 @@ export interface ServerApp {
  * - review:   GET /api/review, GET /api/review/:runId/:proposalId,
  *             decide/edit/complete posts (the owner proposal decision
  *             queue over core review logic; see resources/review.ts)
+ * - charts:   GET /api/overview/charts (scope and burn series replayed
+ *             from the event log; read-only, ticket #31)
  * - tickets:  GET /api/tickets, GET /api/tickets/:number (the read-only
  *             ledger over the sync store; see resources/tickets.ts)
  */
@@ -146,6 +149,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     checklistResource,
     reviewResource,
     ticketsResource,
+    chartsResource,
   ]
   for (const register of resources) register(app, context)
 
