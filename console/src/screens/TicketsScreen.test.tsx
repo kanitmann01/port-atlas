@@ -21,7 +21,7 @@ import { TrackerStore } from '../../../src/tracker/tickets.ts'
 import type { ApiClient } from '../api/client.ts'
 import type { StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
-import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
+import { bootConsole, type ConsoleFixture, renderConsole } from '../test/harness.tsx'
 import { TicketsScreen } from './TicketsScreen.tsx'
 
 // The console boots a real in-process server; under parallel load a fetch and
@@ -77,6 +77,31 @@ function seedTickets(workspace: Workspace): void {
   }
 }
 
+/** Seed the one hostile record: a real gh shape whose body attacks the peek. */
+function seedHostile(workspace: Workspace): void {
+  const raw = JSON.parse(
+    readFileSync(
+      join(process.cwd(), 'src', 'tracker', 'fixtures', 'issue-hostile-body.json'),
+      'utf8',
+    ),
+  ) as unknown
+  const records = githubIssuesPageSchema
+    .parse([raw])
+    .map((item) => mapGithubIssue(item, FETCHED_AT))
+  const store = new TrackerStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    store.upsertTickets(repositoryKey(workspace), records)
+    store.saveSyncState({
+      repository: repositoryKey(workspace),
+      watermark: '2026-12-10T14:46:08Z',
+      lastSyncAt: LAST_SYNC,
+      etag: null,
+    })
+  } finally {
+    store.close()
+  }
+}
+
 function statusReport(overrides: Partial<StatusReport> = {}): StatusReport {
   return {
     workspace: '/unused',
@@ -99,6 +124,7 @@ function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = 
     onRetryStatus: vi.fn(),
     job: null,
     startBuild: vi.fn(),
+    startSync: vi.fn(),
     keyHandler: { current: null },
     onPeek: vi.fn(),
     onOpen: vi.fn(),
@@ -122,13 +148,12 @@ async function renderTickets(fixture: ConsoleFixture, overrides: Partial<ScreenP
   return { props, view, rowFor }
 }
 
-function expectNoCreateOrSyncAction(container: HTMLElement): void {
+function expectNoCreateAction(container: HTMLElement): void {
   const buttons = within(container)
     .queryAllByRole('button')
     .map((button) => button.textContent)
   for (const label of buttons) {
     expect(label ?? '', 'no create control is offered (D24)').not.toMatch(/create|new ticket/i)
-    expect(label ?? '', 'no sync action is offered by this screen').not.toMatch(/sync/i)
   }
 }
 
@@ -166,8 +191,16 @@ describe('the tickets screen (real in-process handler)', () => {
     expect(rowFor(254).textContent).toContain('F-001')
     expect(rowFor(254).textContent).toContain('Open')
     expect(rowFor(219).textContent).toContain('Not linked')
+    // The close reason is its own column: 219 closed completed, 253 merged.
+    expect(screen.getByText('Close reason')).toBeVisible()
+    expect(rowFor(219).textContent).toContain('completed')
+    expect(rowFor(253).textContent).toContain('Merged')
+    // Ticket state never feeds Done, stated beside the counts.
+    expect(document.body.textContent).toContain('never feed Done')
+    // The sync action is on the screen itself (ticket #15).
+    expect(screen.getByRole('button', { name: 'Sync GitHub' })).toBeVisible()
 
-    expectNoCreateOrSyncAction(view.container)
+    expectNoCreateAction(view.container)
   }, 60000)
 
   it('opens a row to the synced detail, marking linked items and naming the unlinked state', async () => {
@@ -242,32 +275,42 @@ describe('the tickets screen (real in-process handler)', () => {
     expect(await screen.findByRole('region', { name: /ticket 254 detail/i })).toBeVisible()
   }, 60000)
 
-  it('keeps the read-only boundary: no create control and no sync action anywhere on the screen', async () => {
+  it('keeps the read-only boundary: a sync action, but no create control anywhere', async () => {
     const { view } = await renderTickets(fixture)
-    expectNoCreateOrSyncAction(view.container)
+    expectNoCreateAction(view.container)
+    expect(screen.getByRole('button', { name: 'Sync GitHub' })).toBeVisible()
     expect(document.body.textContent).toContain('read-only')
   }, 60000)
 
-  it('shows the first-run state with no action when no build exists (D10, sync-only reason)', async () => {
+  it('shows the first-run Sync GitHub state when no build exists (ticket #15)', async () => {
     const startBuild = vi.fn()
+    const startSync = vi.fn()
     const view = render(
       <TicketsScreen
-        {...screenProps(fixture, { status: statusReport({ build: null }), startBuild })}
+        {...screenProps(fixture, {
+          status: statusReport({ build: null }),
+          startBuild,
+          startSync,
+        })}
       />,
     )
     expect(await screen.findByRole('heading', { name: 'No tickets synced' })).toBeVisible()
-    expect(within(view.container).queryAllByRole('button')).toHaveLength(0)
+    const sync = within(view.container).getByRole('button', { name: 'Sync GitHub' })
+    expect(sync).toBeEnabled()
+    fireEvent.click(sync)
+    expect(startSync).toHaveBeenCalledTimes(1)
     expect(startBuild).not.toHaveBeenCalled()
   }, 60000)
 
-  it('shows the built-but-empty state naming the sync step that fills it, with no action', async () => {
+  it('shows the built-but-empty state with its Sync GitHub action', async () => {
     const empty = await bootConsole({ build: true })
+    const startSync = vi.fn()
     try {
-      const view = render(<TicketsScreen {...screenProps(empty)} />)
+      const view = render(<TicketsScreen {...screenProps(empty, { startSync })} />)
       const state = await screen.findByRole('region', { name: /no tickets synced/i })
-      expect(state.textContent).toContain('atlas sync')
-      expect(state.textContent).toContain('does not start a sync')
-      expect(within(view.container).queryAllByRole('button')).toHaveLength(0)
+      expect(state.textContent).toContain('Sync GitHub')
+      fireEvent.click(within(view.container).getByRole('button', { name: 'Sync GitHub' }))
+      expect(startSync).toHaveBeenCalledTimes(1)
     } finally {
       empty.cleanup()
     }
@@ -285,11 +328,15 @@ describe('the tickets screen (real in-process handler)', () => {
   }, 60000)
 
   it('shows the error state with retry when the read fails, then recovers', async () => {
+    const startSync = vi.fn()
     fixture.setOffline(true)
     try {
-      render(<TicketsScreen {...screenProps(fixture)} />)
+      render(<TicketsScreen {...screenProps(fixture, { startSync })} />)
       const panel = await screen.findByRole('region', { name: /did not load/i })
       expect(panel.textContent).toContain('Retry loading')
+      // The error state also carries the sync retry (ticket #15).
+      fireEvent.click(screen.getByRole('button', { name: 'Retry sync' }))
+      expect(startSync).toHaveBeenCalledTimes(1)
       fixture.setOffline(false)
       fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
       await screen.findByRole('grid', { name: 'Tickets ledger' })
@@ -308,5 +355,107 @@ describe('the tickets screen (real in-process handler)', () => {
     expect(detail.ticket.number).toBe(254)
     expect(detail.ticket.linkedItems).toEqual(['F-001', 'F-012'])
     await expect(api.ticket(9999)).rejects.toMatchObject({ code: 'CONSOLE_TICKET_NOT_FOUND' })
+  }, 60000)
+
+  it('filters by kind and label beside the tabs, with counts on every choice', async () => {
+    await renderTickets(fixture)
+
+    // Kind facets from the recorded page: 3 issues, 3 pull requests.
+    expect(screen.getByRole('combobox', { name: 'Kind' })).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'pr' } })
+    await waitFor(() => {
+      expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+        '243',
+        '252',
+        '253',
+      ])
+    })
+
+    // Labels combine with the kind: no pull request carries needs-triage.
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'needs-triage' } })
+    const empty = await screen.findByRole('region', { name: /no tickets match/i })
+    expect(empty.textContent).toContain('pull request')
+    expect(empty.textContent).toContain('needs-triage')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'ready-for-agent' } })
+    await waitFor(() => {
+      expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+        '219',
+      ])
+    })
+    // The tab counts still describe the whole store under the filters.
+    expect(screen.getByRole('button', { name: 'All (6)' })).toBeVisible()
+  }, 60000)
+
+  it('peeks the hostile synced body as sanitised Markdown: script, handler and javascript link inert', async () => {
+    const hostile = await bootConsole({ build: true, afterBuild: seedHostile })
+    try {
+      const { rowFor } = await renderTickets(hostile)
+      fireEvent.click(rowFor(219))
+      const detail = await screen.findByRole('region', { name: /ticket 219 detail/i })
+      await waitFor(() => {
+        expect(detail.textContent).toContain('sanitised Markdown')
+      })
+      expect(detail.textContent).toContain('Title kept as text')
+      expect(detail.querySelector('script')).toBeNull()
+      expect(detail.querySelector('img')).toBeNull()
+      const hrefs = [...detail.querySelectorAll('a')].map((anchor) => anchor.getAttribute('href'))
+      expect(hrefs.every((href) => href?.startsWith('https://') === true)).toBe(true)
+      expect(detail.textContent).not.toContain('<!--')
+    } finally {
+      hostile.cleanup()
+    }
+  }, 60000)
+
+  it('syncs from the Tickets screen through the server job over a stub gh, refreshing ledger and top bar', async () => {
+    const syncFixture = await bootConsole({
+      build: true,
+      withGhStub: true,
+      env: {
+        ATLAS_GH_FIRST_PAGE: join(process.cwd(), 'src', 'tracker', 'fixtures', 'issues-page1.json'),
+      },
+    })
+    try {
+      renderConsole(syncFixture)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
+      expect(screen.getByText('No sync yet')).toBeVisible()
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 't' })
+      const sync = await screen.findByRole('button', { name: 'Sync GitHub' })
+      fireEvent.click(sync)
+
+      // The stub gh page lands through the real job: the ledger fills...
+      await screen.findByRole('grid', { name: 'Tickets ledger' })
+      const ids = screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))
+      expect(ids).toEqual(['219', '236', '243', '252', '253', '254'])
+      // ...and the top bar stops saying No sync yet.
+      expect(await screen.findByText(/Synced \d+[smhd] ago/)).toBeVisible()
+      expect(screen.queryByText('No sync yet')).toBeNull()
+
+      // The stub gh saw exactly the configured target repository, read-only.
+      const calls = readFileSync(syncFixture.seam.callsFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => JSON.parse(line) as { argv: string[] })
+      const ghCalls = calls.filter((call) => call.argv[0] === 'api')
+      expect(ghCalls).toHaveLength(1)
+      expect(ghCalls[0]?.argv).toEqual([
+        'api',
+        '--include',
+        'repos/kanitmann01/nexuus-bot/issues?state=all&per_page=100',
+      ])
+    } finally {
+      // Windows can hold the just-closed sync database a moment longer under
+      // load; one settle and retry keeps teardown from failing the test.
+      try {
+        syncFixture.cleanup()
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        syncFixture.cleanup()
+      }
+    }
   }, 60000)
 })

@@ -532,10 +532,10 @@ describe('the Port map list', () => {
       },
       t: {
         // Ticket 102: Tickets is a real read-only ledger once built, so its
-        // built empty state is the browser's never-synced state naming the
-        // sync step, still with no action (D10).
-        text: 'Run atlas sync to fill it',
-        buttons: 0,
+        // built empty state is the browser's never-synced state. Ticket #15
+        // gives it the Sync GitHub action (D10 list now empty).
+        text: 'through gh and fill it',
+        buttons: 1,
       },
       r: {
         // Ticket #97: Review is real once built, so its built empty state is
@@ -553,7 +553,8 @@ describe('the Port map list', () => {
       expect(within(main).queryAllByRole('button'), chord).toHaveLength(buttons)
       expect(main.textContent ?? '', chord).not.toMatch(/not built|arrives|coming soon|\bsoon\b/i)
     }
-  })
+    // Six real destinations over the in-process server outlast the 5s default.
+  }, 30000)
 
   it('Runs, once built, lists the build job history and starts nothing', async () => {
     renderConsole(fixture)

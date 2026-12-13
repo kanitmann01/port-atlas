@@ -39,6 +39,7 @@ import type {
   SeedTier0Result,
   StatusReport,
   TicketDetailView,
+  TicketKindFilter,
   TicketsLedgerView,
   TicketTab,
   WaiveAdvisorNoteInput,
@@ -78,6 +79,8 @@ export interface ApiClient {
   map(query: MapQuery): Promise<MapPage>
   node(id: string): Promise<NodeDetail>
   startBuild(): Promise<Job>
+  /** Start the ticket sync job (ticket #15): read-only through gh, server-side. */
+  startSync(): Promise<Job>
   cancelJob(id: string): Promise<Job>
   job(id: string): Promise<Job>
   activeJob(): Promise<Job | null>
@@ -163,8 +166,15 @@ export interface ApiClient {
   // Job history (ticket #99): additive method in its own section.
   jobs(query?: JobsQuery): Promise<JobListPage>
   // The tickets ledger (ticket 102): additive reads in their own section.
-  // Read-only by decision D24: no create, edit or linking write exists.
-  tickets(query?: { tab?: TicketTab; q?: string }): Promise<TicketsLedgerView>
+  // Read-only by decision D24: no create, edit or linking write exists. The
+  // sync start above (ticket #15) is the one write-shaped action: it asks
+  // the server to re-read GitHub through gh, never to write to it.
+  tickets(query?: {
+    tab?: TicketTab
+    q?: string
+    kind?: TicketKindFilter
+    label?: string
+  }): Promise<TicketsLedgerView>
   ticket(number: number): Promise<TicketDetailView>
 }
 
@@ -224,6 +234,7 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     node: (id) => request<NodeDetail>(`/api/map/${encodeURIComponent(id)}`),
     startBuild: async () =>
       (await request<{ job: Job }>('/api/jobs/build', { method: 'POST' })).job,
+    startSync: async () => (await request<{ job: Job }>('/api/jobs/sync', { method: 'POST' })).job,
     cancelJob: async (id) =>
       (
         await request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
@@ -428,6 +439,10 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       const params = new URLSearchParams()
       if (query.tab !== undefined && query.tab !== 'all') params.set('tab', query.tab)
       if (query.q !== undefined && query.q.trim() !== '') params.set('q', query.q.trim())
+      if (query.kind !== undefined && query.kind !== 'all') params.set('kind', query.kind)
+      if (query.label !== undefined && query.label.trim() !== '') {
+        params.set('label', query.label.trim())
+      }
       const suffix = params.toString() === '' ? '' : `?${params.toString()}`
       return request<TicketsLedgerView>(`/api/tickets${suffix}`)
     },

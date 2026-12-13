@@ -941,6 +941,13 @@ export interface TicketSyncView {
   watermark: string | null
 }
 
+export type TicketKindFilter = 'all' | 'issue' | 'pr'
+
+export interface TicketsFacets {
+  labels: Array<{ label: string; count: number }>
+  kinds: Array<{ kind: 'issue' | 'pr'; count: number }>
+}
+
 export interface TicketsLedgerView {
   tickets: TicketLedgerRow[]
   counts: {
@@ -951,6 +958,8 @@ export interface TicketsLedgerView {
     linked: number
     notLinked: number
   }
+  /** Whole-store label and kind counts (ticket #15), beside every filter choice. */
+  facets?: TicketsFacets
   sync: TicketSyncView | null
   neverSynced: boolean
   order: string

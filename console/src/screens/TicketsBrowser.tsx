@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
-import type {
-  TicketDetailView,
-  TicketLedgerRow,
-  TicketsLedgerView,
-  TicketTab,
+import {
+  isTerminal,
+  type Job,
+  type TicketDetailView,
+  type TicketKindFilter,
+  type TicketLedgerRow,
+  type TicketsLedgerView,
+  type TicketTab,
 } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { GridBody } from '../kit/GridBody.tsx'
 import { Icon } from '../kit/Icon.tsx'
+import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { TableHeader } from '../kit/TableHeader.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { TicketMarkdown } from './ticket-markdown.tsx'
 
 /**
  * The tickets ledger (ticket 102, decision D24): one dense read-only
@@ -22,26 +27,35 @@ import type { ScreenProps } from '../shell/screen-props.ts'
  * Rows stay in the stated order the resource serves (issue number
  * ascending) with no client re-sort; cells truncate with the full text
  * on the cell title and in the detail panel. Nothing is virtualised,
- * matching the board, checklist and items lists, and nothing writes:
- * ticket creation stays deferred (D24) and no sync is started from this
- * screen, so its empty states offer no action (D10, sync-only reason).
+ * matching the board, checklist and items lists, and ticket creation
+ * stays deferred (D24): nothing here writes a ticket. The one action
+ * is the sync (ticket #15): it starts the server sync job, which
+ * re-reads the configured target repository through gh (read-only,
+ * serialised, incremental) and, when it lands, this ledger re-reads so
+ * the rows and the sync age are current. Ticket state, the tabs and
+ * the link markers are navigation and traceability only: they never
+ * feed Done or any other derivation, and the counts beside the tabs
+ * say so where they show.
  * Linked items in the detail are already-stored linkage shown as
  * stored: port items whose tickets claim the number, and item ids the
- * synced body marks.
+ * synced body marks. The synced body renders as sanitised Markdown.
  */
 export function TicketsBrowser(props: ScreenProps) {
-  const { api, keyHandler, onSummary, onChips, graphVersion } = props
+  const { api, job, startSync, keyHandler, onSummary, onChips, graphVersion } = props
   const { urlParams, onUrlParams, onFocusRecord } = props
   const [ledger, setLedger] = useState<TicketsLedgerView | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
-  // URL state (ticket 21): seed once from the link this mounting opened with.
+  // URL state (ticket 21): seed tab, search, and focus once from the link
+  // this mounting opened with; the #15 kind/label filters start at defaults.
   const [tab, setTab] = useState<TicketTab>(() =>
     urlParams?.tab === 'open' || urlParams?.tab === 'closed' || urlParams?.tab === 'not-linked'
       ? urlParams.tab
       : 'all',
   )
   const [search, setSearch] = useState(() => urlParams?.q ?? '')
+  const [kindFilter, setKindFilter] = useState<TicketKindFilter>('all')
+  const [labelFilter, setLabelFilter] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(() => urlParams?.focus ?? null)
   const linkedFocusRef = useRef<string | null>(urlParams?.focus ?? null)
   const linkedCheckedRef = useRef(false)
@@ -51,7 +65,7 @@ export function TicketsBrowser(props: ScreenProps) {
 
   const load = useCallback(async (): Promise<TicketsLedgerView | null> => {
     try {
-      const loaded = await api.tickets({ tab, q: search })
+      const loaded = await api.tickets({ tab, q: search, kind: kindFilter, label: labelFilter })
       setLedger(loaded)
       setError(null)
       return loaded
@@ -59,12 +73,26 @@ export function TicketsBrowser(props: ScreenProps) {
       setError(cause instanceof ApiErrorClass ? cause : (cause as ApiErrorClass))
       return null
     }
-  }, [api, search, tab])
+  }, [api, search, tab, kindFilter, labelFilter])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a finished job bumps graphVersion to refetch.
   useEffect(() => {
     void load()
   }, [load, graphVersion])
+
+  // A landed sync re-reads the ledger even where the shell's graphVersion
+  // bump is not in play (the screen under test, a reattached job): once per
+  // sync job, when it succeeds. A failed sync shows its notice instead.
+  const syncLandedFor = useRef<string | null>(null)
+  const syncJob = job?.type === 'sync' ? job : null
+  useEffect(() => {
+    if (syncJob === null || syncJob.state !== 'succeeded') return
+    if (syncLandedFor.current === syncJob.id) return
+    syncLandedFor.current = syncJob.id
+    void load()
+  }, [load, syncJob])
+  const syncRunning = syncJob !== null && !isTerminal(syncJob.state)
+  const syncFailed = syncJob?.state === 'failed' ? syncJob : null
 
   const retry = useCallback(async (): Promise<void> => {
     setRetrying(true)
@@ -141,8 +169,22 @@ export function TicketsBrowser(props: ScreenProps) {
     if (tab !== 'all') {
       chips.push({ key: 'tab', label: `Tab: ${tabLabel(tab)}`, onRemove: () => setTab('all') })
     }
+    if (kindFilter !== 'all') {
+      chips.push({
+        key: 'kind',
+        label: `Kind: ${kindFilter === 'pr' ? 'Pull request' : 'Issue'}`,
+        onRemove: () => setKindFilter('all'),
+      })
+    }
+    if (labelFilter !== '') {
+      chips.push({
+        key: 'label',
+        label: `Label: ${labelFilter}`,
+        onRemove: () => setLabelFilter(''),
+      })
+    }
     onChips(chips)
-  }, [onChips, search, tab])
+  }, [onChips, search, tab, kindFilter, labelFilter])
 
   const loadDetail = useCallback(
     async (number: number): Promise<TicketDetailView | null> => {
@@ -216,13 +258,19 @@ export function TicketsBrowser(props: ScreenProps) {
 
   if (error !== null && ledger === null) {
     return (
-      <div className="px-6 py-5 max-[1000px]:px-4">
+      <div className="flex flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
         <ErrorPanel
           error={error}
           onRetry={() => void retry()}
           retrying={retrying}
           title="The tickets ledger did not load"
         />
+        <div className="flex justify-center">
+          <Button variant="primary" pending={syncRunning} onClick={startSync}>
+            Retry sync
+          </Button>
+        </div>
+        <SyncJobNotice job={syncFailed} onRetry={startSync} />
       </div>
     )
   }
@@ -237,13 +285,19 @@ export function TicketsBrowser(props: ScreenProps) {
 
   if (ledger.counts.all === 0) {
     return (
-      <div className="px-6 py-5 max-[1000px]:px-4">
+      <div className="flex flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
         <section
           aria-label={emptyLabel(ledger)}
           className="grid min-h-[min(40vh,320px)] content-center justify-items-center gap-2 rounded-card border border-dashed border-rule-strong p-8 text-center"
         >
           <h2 className="text-title font-semibold text-text">No tickets synced yet</h2>
           <p className="max-w-[52ch] text-body-sm text-muted">{emptyBody(ledger)}</p>
+          <div className="mt-1">
+            <Button variant="primary" pending={syncRunning} onClick={startSync}>
+              Sync GitHub
+            </Button>
+          </div>
+          <SyncJobNotice job={syncFailed} onRetry={startSync} />
         </section>
       </div>
     )
@@ -252,6 +306,8 @@ export function TicketsBrowser(props: ScreenProps) {
   const clearFilters = (): void => {
     setSearch('')
     setTab('all')
+    setKindFilter('all')
+    setLabelFilter('')
   }
 
   const counts = ledger.counts
@@ -295,21 +351,62 @@ export function TicketsBrowser(props: ScreenProps) {
           ))}
         </fieldset>
         <TextInput label="Search tickets" value={search} onChange={setSearch} icon="search" />
+        <Select
+          label="Kind"
+          value={kindFilter}
+          options={[
+            { value: 'all', label: `All kinds (${counts.all})` },
+            {
+              value: 'issue',
+              label: `Issue (${kindCount(ledger, 'issue')})`,
+            },
+            {
+              value: 'pr',
+              label: `Pull request (${kindCount(ledger, 'pr')})`,
+            },
+          ]}
+          onChange={(value) => setKindFilter(value === 'issue' || value === 'pr' ? value : 'all')}
+        />
+        <Select
+          label="Label"
+          value={labelFilter}
+          options={[
+            { value: '', label: `All labels (${counts.all})` },
+            ...(ledger.facets?.labels ?? []).map((entry) => ({
+              value: entry.label,
+              label: `${entry.label} (${entry.count})`,
+            })),
+          ]}
+          onChange={setLabelFilter}
+        />
+        <Button variant="primary" pending={syncRunning} onClick={startSync}>
+          Sync GitHub
+        </Button>
         <Button onClick={() => void retry()}>Re-read tickets</Button>
         <p className="max-w-[52ch] text-body-sm text-muted">
           Rows stay in number ascending order; cells truncate, with the full text on the cell and in
-          the detail panel beside the table. This ledger is read-only: ticket creation stays
-          deferred (D24) and no sync is started from this screen.
+          the detail panel beside the table. This ledger is read-only (ticket creation stays
+          deferred, D24). Ticket state, the tabs and the link markers are navigation and
+          traceability only: they never feed Done or any other derivation. The counts describe the
+          whole sync store, whatever the filters show.
         </p>
       </div>
+      <SyncJobNotice job={syncFailed} onRetry={startSync} />
       {rows.length === 0 ? (
         <section aria-label="No tickets match the current filters">
-          <NoResultsText search={search} tab={tab} total={counts.all} onClear={clearFilters} />
+          <NoResultsText
+            search={search}
+            tab={tab}
+            kind={kindFilter}
+            label={labelFilter}
+            total={counts.all}
+            onClear={clearFilters}
+          />
         </section>
       ) : (
         <div className="flex flex-col gap-4 min-[1400px]:flex-row">
           <div className="min-w-0 flex-1 overflow-x-auto">
-            <div className="min-w-[1080px]">
+            <div className="min-w-[1240px]">
               <TableHeader columns={COLUMNS} />
               <GridBody
                 label="Tickets ledger"
@@ -327,9 +424,9 @@ export function TicketsBrowser(props: ScreenProps) {
         </div>
       )}
       <p className="text-caption text-muted">
-        Arrow keys, j and k, Home, End and PageUp and PageDown move between rows. Enter on a row
-        opens its synced detail. Closed counts closed and merged rows together; a merged row still
-        says Merged.
+        Arrow keys, j and k, Home, End and PageUp and PageDown move between rows. Space peeks at the
+        selected row and Enter opens its synced detail. Closed counts closed and merged rows
+        together; a merged row still says Merged. Ticket state and link markers never feed Done.
       </p>
     </div>
   )
@@ -340,10 +437,40 @@ const COLUMNS = [
   { key: 'title', label: 'Title', grow: true },
   { key: 'kind', label: 'Kind', width: 'w-28 flex-none' },
   { key: 'state', label: 'State', width: 'w-24 flex-none' },
+  { key: 'reason', label: 'Close reason', width: 'w-36 flex-none' },
   { key: 'labels', label: 'Labels', width: 'w-44 flex-none' },
   { key: 'linked', label: 'Linked items', width: 'w-44 flex-none' },
   { key: 'updated', label: 'Updated', width: 'w-36 flex-none' },
 ]
+
+function kindCount(ledger: TicketsLedgerView, kind: 'issue' | 'pr'): number {
+  return ledger.facets?.kinds.find((entry) => entry.kind === kind)?.count ?? 0
+}
+
+/** The reason a row closed, as GitHub sent it; open rows say Open. */
+function reasonWord(row: TicketLedgerRow): string {
+  if (row.stateReason !== undefined) return row.stateReason
+  return row.state === 'open' ? 'Open' : 'Not recorded'
+}
+
+/** A failed sync job, named with its error and a Retry sync (ticket #15). */
+function SyncJobNotice({ job, onRetry }: { job: Job | null; onRetry(): void }) {
+  if (job === null || job.state !== 'failed') return null
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-2 rounded-card border border-bad px-3 py-2 text-body-sm text-text-2"
+    >
+      <Icon name="alert" className="text-bad" />
+      <span className="break-words">
+        The sync did not finish: {job.error?.message ?? 'the sync job failed'}.
+        {job.error?.why === undefined ? '' : ` Why: ${job.error.why}`}
+        {job.preserved === null ? '' : ` Preserved: ${job.preserved}`}
+      </span>
+      <Button onClick={onRetry}>Retry sync</Button>
+    </div>
+  )
+}
 
 function tabLabel(tab: TicketTab): string {
   if (tab === 'open') return 'Open'
@@ -358,9 +485,9 @@ function emptyLabel(ledger: TicketsLedgerView): string {
 
 function emptyBody(ledger: TicketsLedgerView): string {
   if (ledger.neverSynced) {
-    return 'The sync store has no sync recorded yet, so this ledger has nothing to show. Run atlas sync to fill it; this screen does not start a sync, so it offers no action here.'
+    return 'The sync store has no sync recorded yet, so this ledger has nothing to show. Sync GitHub to read the configured target repository through gh and fill it.'
   }
-  return `The last sync at ${ledger.sync?.lastSyncAt ?? 'an unknown time'} brought no tickets, so this ledger is empty. Run atlas sync to fill it again; this screen does not start a sync, so it offers no action here.`
+  return `The last sync at ${ledger.sync?.lastSyncAt ?? 'an unknown time'} brought no tickets, so this ledger is empty. Sync GitHub to fill it again.`
 }
 
 /** A short age in words: 42s, 3m, 5h, 2d, as the status line reads it. */
@@ -391,7 +518,7 @@ function linkedText(row: TicketLedgerRow): string {
 function toGridRow(row: TicketLedgerRow) {
   return {
     id: String(row.number),
-    ariaLabel: `#${row.number}: ${row.title}, ${kindWord(row.kind).toLowerCase()}, ${stateWord(row).toLowerCase()}, ${
+    ariaLabel: `#${row.number}: ${row.title}, ${kindWord(row.kind).toLowerCase()}, ${stateWord(row).toLowerCase()}, close reason ${reasonWord(row)}, ${
       row.linkedItems.length === 0
         ? 'not linked to any port item'
         : `linked items ${row.linkedItems.join(', ')}`
@@ -408,6 +535,9 @@ function toGridRow(row: TicketLedgerRow) {
       </span>,
       <span key="state" className="truncate" title={row.stateReason ?? stateWord(row)}>
         {stateWord(row)}
+      </span>,
+      <span key="reason" className="truncate" title={reasonWord(row)}>
+        {reasonWord(row)}
       </span>,
       <span
         key="labels"
@@ -433,17 +563,23 @@ function toGridRow(row: TicketLedgerRow) {
 function NoResultsText({
   search,
   tab,
+  kind,
+  label,
   total,
   onClear,
 }: {
   search: string
   tab: TicketTab
+  kind: TicketKindFilter
+  label: string
   total: number
   onClear(): void
 }) {
   const filters = [
     search.trim() === '' ? null : `search "${search.trim()}"`,
     tab === 'all' ? null : `tab ${tabLabel(tab)}`,
+    kind === 'all' ? null : `kind ${kind === 'pr' ? 'pull request' : 'issue'}`,
+    label === '' ? null : `label "${label}"`,
   ]
     .filter((part) => part !== null)
     .join(' and ')
@@ -535,10 +671,16 @@ function TicketDetailPanel({
           <p className="text-body-sm text-muted">Loading the synced detail...</p>
         ) : (
           <div className="flex flex-col gap-2">
-            <h3 className="text-body-sm font-semibold text-text">Synced body</h3>
-            <p className="max-h-80 overflow-y-auto text-body-sm break-words whitespace-pre-wrap text-text-2">
-              {ticket.body === '' ? 'The synced record has no body.' : ticket.body}
-            </p>
+            <h3 className="text-body-sm font-semibold text-text">
+              Synced body (sanitised Markdown)
+            </h3>
+            {ticket.body === '' ? (
+              <p className="text-body-sm text-text-2">The synced record has no body.</p>
+            ) : (
+              <div className="max-h-80 overflow-y-auto">
+                <TicketMarkdown body={ticket.body} />
+              </div>
+            )}
           </div>
         )}
       </section>

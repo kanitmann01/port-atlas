@@ -6,6 +6,8 @@ export interface ConsoleStatus {
   status: StatusReport | null
   statusError: ApiError | null
   counts: Record<string, number | null>
+  /** The top-bar sync age words (ticket #15), from the counts overview. */
+  syncLabel: string
   refreshStatus(): Promise<void>
   refreshCounts(): Promise<void>
 }
@@ -15,14 +17,39 @@ export interface ConsoleData extends ConsoleStatus {
   graphVersion: number
   now: number
   startBuild(): void
+  startSync(): void
 }
 
-function failedStartJob(error: ApiError): Job {
+/** A short age in words: 42s, 3m, 5h, 2d, as the status lines read it. */
+export function ageWords(ageMs: number): string {
+  const seconds = Math.max(0, Math.floor(ageMs / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `${hours}h`
+  return `${Math.floor(hours / 24)}d`
+}
+
+/**
+ * The top-bar sync label (ticket #15): when the last sync happened, in age
+ * words, or the honest never-synced words before the first one. The time
+ * comes from the counts overview, whose tickets group the server fills
+ * from the same synced ledger the Tickets screen reads.
+ */
+export function syncAgeLabel(lastSyncAt: string | null, now: Date = new Date()): string {
+  if (lastSyncAt === null) return 'No sync yet'
+  const parsed = Date.parse(lastSyncAt)
+  if (Number.isNaN(parsed)) return 'No sync yet'
+  return `Synced ${ageWords(Math.max(0, now.getTime() - parsed))} ago`
+}
+
+function failedStartJob(error: ApiError, kind: 'build' | 'sync' = 'build'): Job {
   const at = new Date().toISOString()
   return {
-    id: 'build-not-started',
-    name: 'Build graph',
-    type: 'build',
+    id: kind === 'sync' ? 'sync-not-started' : 'build-not-started',
+    name: kind === 'sync' ? 'Sync GitHub tickets' : 'Build graph',
+    type: kind,
     state: 'failed',
     startedBy: 'console',
     done: 0,
@@ -49,6 +76,7 @@ function useConsoleStatus(api: ApiClient): ConsoleStatus {
   const [status, setStatus] = useState<StatusReport | null>(null)
   const [statusError, setStatusError] = useState<ApiError | null>(null)
   const [counts, setCounts] = useState<Record<string, number | null>>({})
+  const [syncLabel, setSyncLabel] = useState('No sync yet')
   const refreshStatus = useCallback(async () => {
     try {
       setStatus(await api.status())
@@ -61,6 +89,7 @@ function useConsoleStatus(api: ApiClient): ConsoleStatus {
     try {
       const body = await api.counts()
       setCounts(body.counts)
+      setSyncLabel(syncAgeLabel(body.overview?.tickets.lastSyncAt ?? null))
     } catch {
       // The rail keeps its last counts; the next refresh fills them again.
     }
@@ -76,7 +105,7 @@ function useConsoleStatus(api: ApiClient): ConsoleStatus {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshStatus])
-  return { status, statusError, counts, refreshStatus, refreshCounts }
+  return { status, statusError, counts, syncLabel, refreshStatus, refreshCounts }
 }
 
 /** The shared build job: reattached from the server, polled while it runs, with a clock for its tray. */
@@ -84,12 +113,13 @@ function useBuildJob(
   api: ApiClient,
   jobPollMs: number,
   workspace: ConsoleStatus,
-): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild'> {
+): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild' | 'startSync'> {
   const { status, refreshStatus, refreshCounts } = workspace
   const [job, setJob] = useState<Job | null>(null)
   const [graphVersion, setGraphVersion] = useState(0)
   const now = useTrayClock(job)
   const startBuild = useStartBuild(api, setJob)
+  const startSync = useStartSync(api, setJob)
   // The server's last job is adopted once, so a reload reattaches to it.
   useEffect(() => {
     const reported = status?.job
@@ -119,7 +149,7 @@ function useBuildJob(
       clearTimeout(timer)
     }
   }, [job, api, jobPollMs, refreshStatus, refreshCounts])
-  return { job, graphVersion, now, startBuild }
+  return { job, graphVersion, now, startBuild, startSync }
 }
 
 /** The tray needs a clock only while a job is running. */
@@ -141,6 +171,19 @@ function useStartBuild(api: ApiClient, setJob: Dispatch<SetStateAction<Job | nul
         setJob(await api.startBuild())
       } catch (error) {
         setJob(failedStartJob(error as ApiError))
+      }
+    })()
+  }, [api, setJob])
+}
+
+/** Starts the shared sync job, and turns a refused start into a failed job to show. */
+function useStartSync(api: ApiClient, setJob: Dispatch<SetStateAction<Job | null>>): () => void {
+  return useCallback(() => {
+    void (async () => {
+      try {
+        setJob(await api.startSync())
+      } catch (error) {
+        setJob(failedStartJob(error as ApiError, 'sync'))
       }
     })()
   }, [api, setJob])

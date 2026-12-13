@@ -69,7 +69,7 @@ export function ConsoleShell(props: ConsoleShellProps) {
           destination={destinationById(destination)}
           chips={chips}
           tabs={[]}
-          syncLabel="No sync yet"
+          syncLabel={data.syncLabel}
           onOpenPalette={keys.openPalette}
           onOpenSearch={keys.openSearch}
         />

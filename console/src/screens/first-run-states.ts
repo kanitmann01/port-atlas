@@ -2,7 +2,7 @@ import type { DestinationId } from '../shell/destination-ids.ts'
 
 export interface EmptyAction {
   label: string
-  kind: 'build' | 'navigate'
+  kind: 'build' | 'navigate' | 'sync'
   /** For navigate: where the one action goes. */
   to?: DestinationId
 }
@@ -20,7 +20,7 @@ export interface EmptyConfig {
  * soon as it has a real action, and app.test.tsx fails if a listed view gains
  * one or an unlisted view has none.
  */
-export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['tickets']
+export const NO_ACTION_EXCEPTION: readonly DestinationId[] = []
 
 /**
  * First-run states, shown only when no graph build exists: what goes there,
@@ -62,6 +62,7 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   tickets: {
     title: 'No tickets synced',
     body: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
+    action: { label: 'Sync GitHub', kind: 'sync' },
   },
   review: {
     title: 'Nothing to review',
@@ -114,6 +115,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   tickets: {
     title: 'No tickets synced',
     body: "Tickets trace the port's work to the GitHub issues and pull requests that ask for it.",
+    action: { label: 'Sync GitHub', kind: 'sync' },
   },
   review: {
     title: 'Nothing to review',

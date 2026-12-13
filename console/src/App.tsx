@@ -104,6 +104,7 @@ function screenPropsFor(input: ScreenPropsInput): ScreenProps {
     onRetryStatus: () => void input.data.refreshStatus(),
     job: input.data.job,
     startBuild: input.data.startBuild,
+    startSync: input.data.startSync,
     keyHandler: input.keyHandler,
     onPeek: input.peek.togglePeek,
     onOpen: input.peek.openFocused,

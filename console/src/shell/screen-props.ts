@@ -40,6 +40,8 @@ export interface ScreenProps {
   /** The job this console started or reattached to, if any. */
   job: Job | null
   startBuild(): void
+  /** Start the ticket sync job (ticket #15), through the shared job slot. */
+  startSync(): void
   /** The active screen registers its list keys here while it is mounted. */
   keyHandler: RefObject<ScreenKeyHandler | null>
   onPeek(nodeId: string): void

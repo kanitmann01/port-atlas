@@ -54,6 +54,10 @@ export interface BootOptions {
   latencyMs?: number
   /** Runs after the build and before the console renders. */
   afterBuild?: (workspace: Workspace) => void
+  /** Put the stub gh on the seam PATH, so a sync reads recorded pages (ticket #15). */
+  withGhStub?: boolean
+  /** Extra environment over the seam's, for the stub gh fixtures. */
+  env?: Record<string, string | undefined>
 }
 
 /**
@@ -63,7 +67,8 @@ export interface BootOptions {
  */
 export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFixture> {
   installDomStubs()
-  const seam = createSeam()
+  const seam = createSeam({ withGhStub: options.withGhStub === true })
+  const env: NodeJS.ProcessEnv = { ...seam.env, ...(options.env ?? {}) }
   await initWorkspace({
     root: seam.workspace,
     source: seam.source,
@@ -75,13 +80,13 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
     workspace,
     version: '0.1.0',
     port: HARNESS_PORT,
-    env: seam.env,
+    env,
     // The console is served from its dist folder in atlas serve; these tests
     // never request static files, and jsdom has no file URL to resolve the
     // package root from, so the folder is named here.
     consoleDir: join(seam.root, 'console'),
-    status: () => statusReport(workspace, { env: seam.env }),
-    runBuild: (onProgress) => buildGraph({ workspace, env: seam.env, onProgress }),
+    status: () => statusReport(workspace, { env }),
+    runBuild: (onProgress) => buildGraph({ workspace, env, onProgress }),
   })
   const exchange = await server.app.request(`${HARNESS_ORIGIN}/api/session`, {
     method: 'POST',

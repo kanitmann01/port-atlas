@@ -45,7 +45,7 @@ const CAPABILITIES: Array<{ name: string; pattern: RegExp; action?: string }> = 
   { name: 'feature mining', pattern: /feature mining|mine features/i },
   { name: 'adding content by hand', pattern: /by hand/i },
   { name: 'swarm runs', pattern: /swarm/i },
-  { name: 'ticket sync', pattern: /sync/i },
+  { name: 'ticket sync', pattern: /sync/i, action: 'Sync GitHub' },
   { name: 'mapping the port', pattern: /map the port/i },
   { name: 'accepting, editing or rejecting', pattern: /accept, edit or reject/i },
   { name: 'adding a checklist entry', pattern: /add an entry/i, action: 'Add an entry' },
@@ -89,7 +89,7 @@ describe('the console shell', () => {
       { chord: 'm', action: 'Build the graph' },
       { chord: 'f', action: 'Build the graph' },
       { chord: 'c', action: 'Add an entry' },
-      { chord: 't', action: null },
+      { chord: 't', action: 'Sync GitHub' },
       { chord: 'r', action: 'Build the graph' },
       { chord: 'n', action: 'Build the graph' },
     ]

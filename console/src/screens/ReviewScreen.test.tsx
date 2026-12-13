@@ -120,6 +120,7 @@ function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = 
     onRetryStatus: vi.fn(),
     job: null,
     startBuild: vi.fn(),
+    startSync: vi.fn(),
     keyHandler: { current: null },
     onPeek: vi.fn(),
     onOpen: vi.fn(),

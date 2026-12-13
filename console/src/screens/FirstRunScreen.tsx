@@ -32,12 +32,15 @@ export function FirstRunScreen({
   status,
   job,
   startBuild,
+  startSync,
   onNavigate,
 }: {
   screen: DestinationId
   status: StatusReport | null
   job: Job | null
   startBuild(): void
+  /** The sync start for the tickets action (ticket #15); only tickets wires it. */
+  startSync?: (() => void) | undefined
   onNavigate(destination: DestinationId): void
 }) {
   const built = status !== null && status.build !== null
@@ -51,14 +54,23 @@ export function FirstRunScreen({
         ? () => {
             if (action.to !== undefined) onNavigate(action.to)
           }
-        : undefined
+        : action?.kind === 'sync'
+          ? startSync
+          : undefined
   return (
     <FirstRunEmptyState
       title={config.title}
       description={config.body}
       sentence={sentence === '' ? undefined : sentence}
       action={action === undefined ? undefined : { label: action.label, onClick }}
-      job={job === null || built ? undefined : <JobProgress job={job} onRetry={startBuild} />}
+      job={
+        job === null || built ? undefined : (
+          <JobProgress
+            job={job}
+            onRetry={(action?.kind === 'sync' ? startSync : startBuild) ?? startBuild}
+          />
+        )
+      }
     />
   )
 }

@@ -6,13 +6,13 @@ import { TicketsBrowser } from './TicketsBrowser.tsx'
 
 /**
  * The tickets destination: the workspace status gate, the first-run state
- * when no build exists (no action, D10: ticket content can only come from
- * a sync this screen does not start), or the read-only ledger once there
- * is one. The built-but-empty state is the browser's, because only its
- * read knows the sync store holds no tickets.
+ * when no build exists (its one action starts the sync, ticket #15), or
+ * the read-only ledger once there is one. The built-but-empty state is
+ * the browser's, because only its read knows the sync store holds no
+ * tickets; it carries the same sync action.
  */
 export function TicketsScreen(props: ScreenProps) {
-  const { status, statusError, onRetryStatus, job, startBuild, onNavigate } = props
+  const { status, statusError, onRetryStatus, job, startBuild, startSync, onNavigate } = props
   if (status === null) {
     return (
       <div className="px-6 py-5 max-[1000px]:px-4">
@@ -36,6 +36,7 @@ export function TicketsScreen(props: ScreenProps) {
           status={status}
           job={job}
           startBuild={startBuild}
+          startSync={startSync}
           onNavigate={onNavigate}
         />
       </div>
