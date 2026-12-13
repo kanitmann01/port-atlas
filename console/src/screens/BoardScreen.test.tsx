@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { join } from 'node:path'
-import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
@@ -236,6 +244,75 @@ describe('the board screen (real in-process handler)', () => {
     expect(screen.getByText('No cards yet')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Build the graph' })).toBeEnabled()
   })
+
+  it('groups cards into Tier 0 area swimlanes inside each column', async () => {
+    render(<BoardBrowser {...screenProps(fixture)} />)
+    const waiting = await screen.findByRole('region', { name: /Waiting/ })
+    const zoomLane = waiting.querySelector('[data-area-lane="Zoom"]')
+    expect(zoomLane?.textContent).toContain('F-002')
+    expect(within(waiting).getByRole('heading', { name: /Zoom/ })).toBeVisible()
+    const blocked = screen.getByRole('region', { name: /Blocked/ })
+    expect(blocked.querySelector('[data-area-lane="Ask"]')?.textContent).toContain('F-001')
+    const done = screen.getByRole('region', { name: /Done/ })
+    expect(done.querySelector('[data-area-lane="Ask"]')?.textContent).toContain('F-003')
+  }, 60000)
+
+  it('shows id, name, tiers, proof and criteria state, exceptions, holder and ticket, with no parity badge', async () => {
+    render(<BoardBrowser {...screenProps(fixture)} />)
+    await screen.findByRole('region', { name: /Blocked/ })
+    const card = document.querySelector('[data-board-card="F-001"]')
+    expect(card?.textContent).toContain('Item F-001')
+    expect(card?.textContent).toContain('F-001')
+    expect(card?.textContent).toContain(
+      'Tier conformance: tier0 matched, tier1 matched, tier2 matched, tier3 matched',
+    )
+    expect(card?.textContent).toContain('Proof: 1 passed, 0 failed')
+    expect(card?.textContent).toContain('Criteria revision 1: gate passes')
+    expect(card?.textContent).toContain('Exception tier2: new wording (unapproved)')
+    expect(card?.textContent).toContain('Holder: agent-a')
+    expect(card?.textContent).toContain('Who: not set')
+    expect(card?.textContent).toContain(`Tickets #${260}`)
+    // Ticket #20 realignment: no parity badge on any board card.
+    expect(document.querySelectorAll('[data-parity]')).toHaveLength(0)
+    expect(screen.queryByText('Partial')).toBeNull()
+  }, 60000)
+
+  it('seeds the shared area filter from the URL and writes it back under the Items key', async () => {
+    const onUrlParams = vi.fn()
+    render(<BoardBrowser {...screenProps(fixture, { urlParams: { area: 'Zoom' }, onUrlParams })} />)
+    const waiting = await screen.findByRole('region', { name: /Waiting/ })
+    await waitFor(() => expect(waiting.textContent).toContain('F-002'))
+    expect(screen.getByRole('region', { name: /Blocked/ }).textContent).toContain(
+      'No item is Blocked in area Zoom.',
+    )
+    await waitFor(() => expect(onUrlParams).toHaveBeenCalledWith({ q: null, area: 'Zoom' }))
+  }, 60000)
+
+  it('shows a filter-emptied board naming the filter, with a clear action that restores cards', async () => {
+    render(<BoardBrowser {...screenProps(fixture)} />)
+    await screen.findByRole('region', { name: /Waiting/ })
+    fireEvent.change(screen.getByLabelText('Search cards'), {
+      target: { value: 'no-such-card' },
+    })
+    expect(await screen.findByText('No cards match these filters')).toBeVisible()
+    expect(document.body.textContent).toContain('Nothing matches search "no-such-card".')
+    expect(screen.queryByRole('region', { name: /Waiting/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    const waiting = await screen.findByRole('region', { name: /Waiting/ })
+    await waitFor(() => expect(waiting.textContent).toContain('F-002'))
+  }, 60000)
+
+  it('names the search filter in an emptied column', async () => {
+    render(<BoardBrowser {...screenProps(fixture)} />)
+    await screen.findByRole('region', { name: /Waiting/ })
+    fireEvent.change(screen.getByLabelText('Search cards'), { target: { value: 'F-002' } })
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: /Blocked/ }).textContent).toContain(
+        'No item is Blocked matching search "F-002".',
+      )
+    })
+    expect(screen.getByRole('region', { name: /Waiting/ }).textContent).toContain('F-002')
+  }, 60000)
 
   it('shows the stale notice above the board', async () => {
     render(<BoardBrowser {...screenProps(fixture, { status: statusReport({ stale: true }) })} />)
