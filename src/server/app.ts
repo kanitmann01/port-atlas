@@ -14,7 +14,7 @@ import { criteriaResource } from './resources/criteria.ts'
 import { healthResource } from './resources/health.ts'
 import { itemResource } from './resources/item.ts'
 import { jobsResource } from './resources/jobs.ts'
-import { mapResource } from './resources/map.ts'
+import { closeCachedMapStore, mapResource } from './resources/map.ts'
 import { queueResource } from './resources/queue.ts'
 import { reviewResource } from './resources/review.ts'
 import { sessionResource } from './resources/session.ts'
@@ -206,6 +206,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     host,
     close() {
       jobs.close()
+      closeCachedMapStore()
     },
   }
 }

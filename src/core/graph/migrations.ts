@@ -149,6 +149,13 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX nodes_by_tier2kind_expr ON nodes (build_id, json_extract(props, '$.tier2Kind'));
     `,
   },
+  {
+    version: 7,
+    name: 'edge tier expression index',
+    sql: `
+      CREATE INDEX edges_by_tier_expr ON edges (build_id, json_extract(props, '$.tier'));
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

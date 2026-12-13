@@ -1,11 +1,15 @@
+import { existsSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Hono } from 'hono'
 import { AtlasError } from '../../core/errors.ts'
+import { GraphStore } from '../../core/graph/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
+import { DB_FILE, type Workspace } from '../../core/workspace/config.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
-import { buildPins, openGraphStore } from '../graph-facts.ts'
+import { buildPins } from '../graph-facts.ts'
 import { failWithCode } from '../security.ts'
 
 const DEFAULT_LIMIT = 100
@@ -21,9 +25,77 @@ export type MapTier = (typeof MAP_TIERS)[number]
 const TIER2_KINDS = ['function', 'class', 'unknown'] as const
 const DRILL_RELATIONS = ['contains', 'triggers'] as const
 
-type GraphStore = ReturnType<typeof openGraphStore>
-type Store = NonNullable<GraphStore>
+type Store = GraphStore
 type Db = Store['database']
+
+/**
+ * The map resource's cached graph store (ticket 122 rework): one opened
+ * store per database file, reused across requests so its page cache stays
+ * warm. The cache key is the db path, the current build id and a stamp of
+ * the db and wal files (size plus mtime): a new build, an appended build or
+ * a different workspace misses the key, the superseded store is closed, and
+ * a fresh one opens, so a new build never serves stale rows. A cached
+ * connection reads committed data, so a build job writing through its own
+ * connection is visible as soon as the stamp or build id moves. The server
+ * close path calls closeCachedMapStore.
+ */
+interface CachedMapStore {
+  path: string
+  key: string
+  store: Store
+  stamp: string
+}
+
+let cachedMapStore: CachedMapStore | null = null
+
+/** Close the cached map store, if any. Called by the server close path. */
+export function closeCachedMapStore(): void {
+  cachedMapStore?.store.close()
+  cachedMapStore = null
+}
+
+/** The stamp of one file as size:mtime, or a dash when it does not exist. */
+function fileStamp(path: string): string {
+  try {
+    const stat = statSync(path)
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch {
+    return '-'
+  }
+}
+
+/** The combined db-plus-wal stamp for one database path. */
+function dbStamp(path: string): string {
+  return `${fileStamp(path)}|${fileStamp(`${path}-wal`)}`
+}
+
+/**
+ * The graph store for the map routes: the cached one when its key still
+ * matches (same path, same current build, same file stamp), otherwise a
+ * fresh open after closing the superseded store. Null when no database file
+ * exists yet, exactly like the per-request open it replaces.
+ */
+function mapStore(workspace: Workspace): CachedMapStore | null {
+  const path = join(workspace.cacheDir, DB_FILE)
+  if (!existsSync(path)) {
+    closeCachedMapStore()
+    return null
+  }
+  if (cachedMapStore !== null && cachedMapStore.path === path) {
+    const buildId = cachedMapStore.store.currentBuild()?.id ?? 'none'
+    const stamp = dbStamp(path)
+    const key = `${path}|${buildId}|${stamp}`
+    if (key === cachedMapStore.key) return { ...cachedMapStore, stamp }
+    closeCachedMapStore()
+  } else {
+    closeCachedMapStore()
+  }
+  const store = new GraphStore(path)
+  const buildId = store.currentBuild()?.id ?? 'none'
+  const stamp = dbStamp(path)
+  cachedMapStore = { path, key: `${path}|${buildId}|${stamp}`, store, stamp }
+  return cachedMapStore
+}
 
 interface RowNode {
   id: string
@@ -97,11 +169,12 @@ interface FacetCache {
 
 /**
  * Whole-build facet counts, cached across requests on the build id plus the
- * node and edge counts: a new build (or any append to the current one, which
- * moves those counts) misses the cache and recomputes. Tier counts are SQL
- * aggregates, never a per-node scan in memory: Tier 2 counts are grouped by
- * tier2Kind as `tier2:function`, `tier2:class` and `tier2:unknown` beside
- * the parent `tier2` count, and Tier 1 counts distinct tier1-edge endpoints.
+ * db file stamp (size and mtime of the db and wal files): a new build or
+ * any append to the current one moves the stamp and misses the cache, and a
+ * hit needs no count queries at all. Tier counts are SQL aggregates, never
+ * a per-node scan in memory: Tier 2 counts are grouped by tier2Kind as
+ * `tier2:function`, `tier2:class` and `tier2:unknown` beside the parent
+ * `tier2` count, and Tier 1 counts distinct tier1-edge endpoints.
  */
 let facetCache: FacetCache | null = null
 
@@ -110,12 +183,11 @@ function countWhere(db: Db, sql: string, buildId: string): number {
   return row.n
 }
 
-function facetsForBuild(store: Store, buildId: string): FacetCache {
+function facetsForBuild(store: Store, buildId: string, stamp: string): FacetCache {
   const db = store.database
-  const nodeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM nodes WHERE build_id = ?', buildId)
-  const edgeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM edges WHERE build_id = ?', buildId)
-  const key = `${buildId}|${nodeTotal}|${edgeTotal}`
+  const key = `${buildId}|${stamp}`
   if (facetCache !== null && facetCache.key === key) return facetCache
+  const nodeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM nodes WHERE build_id = ?', buildId)
   const byColumn = (column: string): Array<{ value: string; count: number }> => {
     const rows = db
       .prepare(
@@ -125,18 +197,32 @@ function facetsForBuild(store: Store, buildId: string): FacetCache {
       .all(buildId) as Array<{ value: string; count: number }>
     return rows.map((row) => ({ value: row.value, count: row.count }))
   }
-  const tier0 = countWhere(
-    db,
-    `SELECT COUNT(*) AS n FROM nodes
-     WHERE build_id = ? AND (kind = 'Capability' OR json_extract(props, '$.tier') = 'tier0')`,
-    buildId,
-  )
-  const tier3 = countWhere(
-    db,
-    `SELECT COUNT(*) AS n FROM nodes
-     WHERE build_id = ? AND (kind = 'DataPoint' OR json_extract(props, '$.tier') = 'tier3')`,
-    buildId,
-  )
+  // Disjoint indexed arms: the kind index count plus the tier-expression
+  // index count of the rest, instead of one scan evaluating json per row.
+  const tier0 =
+    countWhere(
+      db,
+      `SELECT COUNT(*) AS n FROM nodes WHERE build_id = ? AND kind = 'Capability'`,
+      buildId,
+    ) +
+    countWhere(
+      db,
+      `SELECT COUNT(*) AS n FROM nodes
+       WHERE build_id = ? AND kind <> 'Capability' AND json_extract(props, '$.tier') = 'tier0'`,
+      buildId,
+    )
+  const tier3 =
+    countWhere(
+      db,
+      `SELECT COUNT(*) AS n FROM nodes WHERE build_id = ? AND kind = 'DataPoint'`,
+      buildId,
+    ) +
+    countWhere(
+      db,
+      `SELECT COUNT(*) AS n FROM nodes
+       WHERE build_id = ? AND kind <> 'DataPoint' AND json_extract(props, '$.tier') = 'tier3'`,
+      buildId,
+    )
   const tier1Rows = db
     .prepare(
       `SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
@@ -313,12 +399,16 @@ function listNodesSql(
   const params: Record<string, string | number> = { buildId, limit, offset }
   const conditions = ['n.build_id = @buildId', ...nodeConditions(filters, params, tier1Ids)]
   const where = conditions.join(' AND ')
-  const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM nodes n WHERE ${where}`).get(params) as {
-    n: number
-  }
+  // With a kind filter the kind index bounds the page (a repo-first plan
+  // scans every source-repo row to count a handful of capabilities).
+  const indexed =
+    filters.kind === undefined || filters.kind === '' ? '' : ' INDEXED BY nodes_by_kind'
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS n FROM nodes n${indexed} WHERE ${where}`)
+    .get(params) as { n: number }
   const rows = db
     .prepare(
-      `SELECT ${NODE_COLUMNS} FROM nodes n WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
+      `SELECT ${NODE_COLUMNS} FROM nodes n${indexed} WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
     )
     .all(params) as RowNode[]
   return { nodes: rows.map(parseRow), total: totalRow.n }
@@ -835,8 +925,9 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         fix: 'Send limit, offset and direction as plain values',
       })
     }
-    const store = openGraphStore(context.workspace)
-    try {
+    const cached = mapStore(context.workspace)
+    const store = cached?.store ?? null
+    {
       const build = store?.currentBuild() ?? null
       if (store === null || build === null) {
         return c.json({
@@ -865,14 +956,13 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         (filters.tier === undefined || filters.tier === '') &&
         (filters.folder === undefined || filters.folder === '') &&
         (parent === undefined || parent === '')
-      const facets = facetsForBuild(store, build.id)
+      const facets = facetsForBuild(store, build.id, cached?.stamp ?? '')
       let page: NodePageRows
-      if (plain) {
+      if (plain && (filters.kind === undefined || filters.kind === '')) {
         const base = {
           ...(filters.repo === undefined || filters.repo === ''
             ? {}
             : { repo: filters.repo as NodeRepo }),
-          ...(filters.kind === undefined || filters.kind === '' ? {} : { kind: filters.kind }),
           ...(filters.q === undefined || filters.q === '' ? {} : { q: filters.q }),
         }
         const listed = store.listNodes({ ...base, limit, offset })
@@ -903,15 +993,14 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         tiers: facets.tiers,
         folders: facets.folders,
       })
-    } finally {
-      store?.close()
     }
   })
 
   // Node ids contain slashes (repo:Kind/some/path), so the id is the rest of the path.
   app.get('/api/map/:id{.+}', (c) => {
     const id = c.req.param('id')
-    const store = openGraphStore(context.workspace)
+    const cached = mapStore(context.workspace)
+    const store = cached?.store ?? null
     try {
       const build = store?.currentBuild() ?? null
       const node = build === null ? undefined : store?.getNodes([id])[0]
@@ -1008,8 +1097,6 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         })
       }
       throw error
-    } finally {
-      store?.close()
     }
   })
 }
