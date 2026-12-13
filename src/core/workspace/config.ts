@@ -6,10 +6,9 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 /** Tracked workspace config at the workspace root. */
@@ -62,9 +61,8 @@ const repositoryPathSchema = z
   )
 
 /**
- * The two repositories, named by role in workspace settings. The built-in
- * pair (src/shared/repos.ts) stays beside settings as the defaults and still
- * drives existing behaviour; settings may name any pair beside them.
+ * The two repositories, named by role in workspace settings. Settings are
+ * the only source of repository identity: no pair is built into the tool.
  */
 export const repositoryConfigSchema = z.object({
   path: repositoryPathSchema,
@@ -252,9 +250,13 @@ export type OriginReader = (repositoryPath: string) => Promise<GithubRepository 
 
 export interface InitOptions {
   root: string
+  /** Path of the source repository; required when creating a workspace. */
   source?: string | undefined
+  /** Path of the target repository; required when creating a workspace. */
   target?: string | undefined
+  /** Settings name of the source; defaults to its folder name. */
   sourceName?: string | undefined
+  /** Settings name of the target; defaults to its folder name. */
   targetName?: string | undefined
   owner?: string | undefined
   substrate?: SubstrateName | undefined
@@ -280,8 +282,19 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
     ensureWorkspaceFolders(root)
     return { workspace, created: false }
   }
-  const sourcePath = options.source ?? `../${SOURCE_REPOSITORY}`
-  const targetPath = options.target ?? `../${TARGET_REPOSITORY}`
+  if (options.source === undefined || options.target === undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.configInvalid,
+      message: 'No repository paths were given',
+      why:
+        `init needs both repository paths; got --source ${options.source ?? '(none)'} ` +
+        `and --target ${options.target ?? '(none)'}`,
+      fix: 'Pass --source <path> and --target <path> naming the two repositories',
+      preserved: INIT_PRESERVED,
+    })
+  }
+  const sourcePath = options.source
+  const targetPath = options.target
   const repositories = [
     await repositoryEntry(root, 'source', sourcePath, options),
     await repositoryEntry(root, 'target', targetPath, options),
@@ -342,10 +355,8 @@ async function repositoryEntry(
     })
   }
   const origin = options.readOrigin === undefined ? null : await options.readOrigin(repositoryAbs)
-  const configuredName =
-    role === 'source'
-      ? (options.sourceName ?? SOURCE_REPOSITORY)
-      : (options.targetName ?? TARGET_REPOSITORY)
+  const givenName = role === 'source' ? options.sourceName : options.targetName
+  const configuredName = givenName ?? basename(repositoryAbs)
   const owner = options.owner ?? origin?.owner
   if (owner === undefined) {
     throw new AtlasError({

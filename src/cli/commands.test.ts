@@ -14,6 +14,7 @@ import {
   stubCalls,
   withoutSubstrate,
 } from './seam.test-utils.ts'
+import { usageText } from './usage.ts'
 
 const seams: Seam[] = []
 
@@ -80,7 +81,16 @@ interface StatusJson {
 }
 
 async function init(s: Seam, extra: string[] = []): Promise<void> {
-  const result = await runInProcess(s, ['init', '--owner', 'acme', ...extra])
+  const result = await runInProcess(s, [
+    'init',
+    '--source',
+    s.source,
+    '--target',
+    s.target,
+    '--owner',
+    'acme',
+    ...extra,
+  ])
   expect(result.code).toBe(0)
 }
 
@@ -108,6 +118,14 @@ describe('atlas usage', () => {
     expect(result.code).toBe(2)
     expect(result.stderr).toContain('Usage:')
     expect(result.stdout).toBe('')
+  })
+
+  it('names no particular project pair in the usage text (#66)', () => {
+    const text = usageText()
+    expect(text).not.toContain('agent-desk')
+    expect(text).not.toContain('nexuus-bot')
+    expect(text).toContain('--source <path>')
+    expect(text).toContain('--target <path>')
   })
 
   it('prints usage and exits zero with --help', async () => {
@@ -151,7 +169,16 @@ describe('atlas usage', () => {
 describe('atlas init', { timeout: 30_000 }, () => {
   it('creates the registry, the ignored cache and a config with relative paths', async () => {
     const s = seam()
-    const result = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
     expect(result.code).toBe(0)
     const payload = parseJson<{
       created: boolean
@@ -195,7 +222,16 @@ describe('atlas init', { timeout: 30_000 }, () => {
     const s = seam()
     await init(s, ['--substrate', 'graphify-ts'])
     const before = readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')
-    const result = await runInProcess(s, ['init', '--owner', 'other', '--json'])
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'other',
+      '--json',
+    ])
     expect(result.code).toBe(0)
     expect(parseJson<{ created: boolean }>(result).created).toBe(false)
     expect(readFileSync(join(s.workspace, CONFIG_FILE), 'utf8')).toBe(before)
@@ -257,11 +293,32 @@ describe('atlas init', { timeout: 30_000 }, () => {
     },
   )
 
+  it('requires both repository paths when creating a workspace', async () => {
+    const s = seam()
+    const result = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
+    expect(result.code).toBe(1)
+    const payload = JSON.parse(result.stderr) as {
+      error: { code: string; fix: string; preserved: string }
+    }
+    expect(payload.error.code).toBe('ATLAS_CONFIG_INVALID')
+    expect(payload.error.fix).toContain('--source <path>')
+    expect(payload.error.fix).toContain('--target <path>')
+    expect(payload.error.preserved).toContain('nothing was changed')
+    expect(existsSync(join(s.workspace, CONFIG_FILE))).toBe(false)
+  })
+
   it('reads the GitHub owner and name from the origin remote', async () => {
     const s = seam()
     git(s.source, 'remote', 'add', 'origin', 'https://github.com/kanitmann01/agent-desk.git')
     git(s.target, 'remote', 'add', 'origin', 'git@github.com:kanitmann01/nexuus-bot.git')
-    const result = await runInProcess(s, ['init', '--json'])
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--json',
+    ])
     expect(result.code).toBe(0)
     const payload = parseJson<{ repositories: Array<{ github: unknown }> }>(result)
     expect(payload.repositories.map((repository) => repository.github)).toEqual([
@@ -272,7 +329,15 @@ describe('atlas init', { timeout: 30_000 }, () => {
 
   it('names a missing repository and what to do', async () => {
     const s = seam()
-    const result = await runInProcess(s, ['init', '--source', 'missing-repo', '--owner', 'acme'])
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      'missing-repo',
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+    ])
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('error ATLAS_REPO_MISSING')
     expect(result.stderr).toContain('missing-repo')
@@ -280,7 +345,7 @@ describe('atlas init', { timeout: 30_000 }, () => {
     expect(result.stderr).toContain('preserved: nothing was changed')
   })
 
-  it('records the fixed names whatever the repository folders are called', async () => {
+  it('defaults the recorded names from the repository folder names', async () => {
     const s = seam()
     const sourceFolder = join(s.root, 'src-a')
     const targetFolder = join(s.root, 'tgt-b')
@@ -300,17 +365,14 @@ describe('atlas init', { timeout: 30_000 }, () => {
     const payload = parseJson<{
       repositories: Array<{ name: string; role: string; github: { name: string } }>
     }>(result)
-    expect(payload.repositories.map((repository) => repository.name)).toEqual([
-      'agent-desk',
-      'nexuus-bot',
-    ])
+    expect(payload.repositories.map((repository) => repository.name)).toEqual(['src-a', 'tgt-b'])
     expect(payload.repositories.map((repository) => repository.github.name)).toEqual([
-      'agent-desk',
-      'nexuus-bot',
+      'src-a',
+      'tgt-b',
     ])
   })
 
-  it('accepts a repository folder whose name is not a safe path segment', async () => {
+  it('accepts a repository folder whose name is not a safe segment when a name is given', async () => {
     const s = seam()
     const unsafe = join(s.root, 'bad name')
     mkdirSync(unsafe)
@@ -320,18 +382,24 @@ describe('atlas init', { timeout: 30_000 }, () => {
       unsafe,
       '--target',
       s.target,
+      '--source-name',
+      'legacy-app',
       '--owner',
       'acme',
       '--json',
     ])
     expect(result.code).toBe(0)
     const payload = parseJson<{ repositories: Array<{ name: string }> }>(result)
-    expect(payload.repositories[0]?.name).toBe('agent-desk')
+    expect(payload.repositories[0]?.name).toBe('legacy-app')
   })
 
   it('reports missing git from the origin lookup, not a missing remote', async () => {
     const s = seam()
-    const result = await runInProcess(s, ['init', '--json'], { ...s.env, PATH: s.stubDir })
+    const result = await runInProcess(
+      s,
+      ['init', '--source', s.source, '--target', s.target, '--json'],
+      { ...s.env, PATH: s.stubDir },
+    )
     expect(result.code).toBe(1)
     const payload = JSON.parse(result.stderr) as {
       error: { code: string; fix: string; preserved: string }
@@ -343,7 +411,14 @@ describe('atlas init', { timeout: 30_000 }, () => {
 
   it('asks for --owner when a repository has no GitHub remote', async () => {
     const s = seam()
-    const result = await runInProcess(s, ['init', '--json'])
+    const result = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--json',
+    ])
     expect(result.code).toBe(1)
     const payload = JSON.parse(result.stderr) as {
       error: { code: string; fix: string; preserved: string }

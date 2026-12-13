@@ -40,7 +40,17 @@ interface StatusJson {
 describe('atlas sync as a real process', { timeout: 30_000 }, () => {
   it('syncs read-only, then reports the cache in status', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
 
     const before = runAsProcess(s, ['status', '--json'])
     expect(before.code, before.stderr).toBe(0)
@@ -97,7 +107,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
 
   it('sends since with the previous watermark on the next sync', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
     const env = {
       ...s.env,
       ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),
@@ -135,7 +155,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
     'retries without a quoted ETag the cmd stub refuses',
     () => {
       const s = seam()
-      expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+      expect(
+        runAsProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'kanitmann01',
+        ]).code,
+      ).toBe(0)
       const env = {
         ...s.env,
         ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),
@@ -158,7 +188,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
 
   it('short-circuits an unchanged sync when the conditional request answers 304', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
     const env = {
       ...s.env,
       ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),
@@ -184,7 +224,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
 
   it('keeps the cache and the watermark when page three fails, and a full sync recovers', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
     const env = {
       ...s.env,
       ATLAS_GH_FIRST_PAGE: fixturePath('multi-page-1.json'),
@@ -247,7 +297,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
 
   it('prints the full error anatomy when a page fails, keeping the cache', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
     const result = runAsProcess(s, ['sync', '--json'], {
       ...s.env,
       ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),
@@ -265,7 +325,17 @@ describe('atlas sync as a real process', { timeout: 30_000 }, () => {
 
   it("puts gh's own message in why when the login is refused", () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'kanitmann01']).code).toBe(0)
+    expect(
+      runAsProcess(s, [
+        'init',
+        '--source',
+        s.source,
+        '--target',
+        s.target,
+        '--owner',
+        'kanitmann01',
+      ]).code,
+    ).toBe(0)
     const result = runAsProcess(s, ['sync', '--json'], {
       ...s.env,
       ATLAS_GH_FIRST_PAGE: fixturePath('issues-page1.json'),

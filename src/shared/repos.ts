@@ -1,18 +1,13 @@
 /**
- * The built-in pair of repositories: the defaults workspace settings start
- * from. Settings may name any pair beside them (see
- * src/core/workspace/config.ts), and behaviour reads the configured names;
- * these constants stay only as the defaults. This module imports nothing so
- * ids.ts and contracts.ts can both use it without a cycle.
+ * Repository naming shared by the graph contracts: a name is whatever token
+ * the workspace settings choose (see src/core/workspace/config.ts), never a
+ * built-in pair. This module imports nothing so ids.ts and contracts.ts can
+ * both use it without a cycle.
  */
-export const SOURCE_REPOSITORY = 'agent-desk'
-export const TARGET_REPOSITORY = 'nexuus-bot'
-export const REPOSITORY_NAMES = [SOURCE_REPOSITORY, TARGET_REPOSITORY] as const
 
 /**
- * A repository name from settings, widened to any configured token: node ids
- * key by whatever name the workspace settings choose, so the type is the
- * settings token, not only the built-in pair.
+ * A repository name from settings: any configured token, since node ids key
+ * by whatever name the workspace settings choose.
  */
 export type RepositoryName = string
 

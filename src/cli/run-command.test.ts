@@ -32,7 +32,13 @@ function withRunner(seam: Seam, stub: RunnerStub): NodeJS.ProcessEnv {
 
 /** init and build the graph in the seam workspace. */
 function prepare(s: Seam, env: NodeJS.ProcessEnv = s.env, runner = 'opencode'): void {
-  expect(runAsProcess(s, ['init', '--owner', 'acme', '--runner', runner], env).code).toBe(0)
+  expect(
+    runAsProcess(
+      s,
+      ['init', '--source', s.source, '--target', s.target, '--owner', 'acme', '--runner', runner],
+      env,
+    ).code,
+  ).toBe(0)
   const build = runAsProcess(s, ['build'], env)
   expect(build.code, build.stderr).toBe(0)
 }
@@ -181,7 +187,17 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     expect(unknown.stderr).toContain('nope')
 
     const fresh = seam()
-    expect(runAsProcess(fresh, ['init', '--owner', 'acme']).code).toBe(0)
+    expect(
+      runAsProcess(fresh, [
+        'init',
+        '--source',
+        fresh.source,
+        '--target',
+        fresh.target,
+        '--owner',
+        'acme',
+      ]).code,
+    ).toBe(0)
     const noBuild = runAsProcess(
       fresh,
       ['run', 'ontology', '--dry-run', '--json'],

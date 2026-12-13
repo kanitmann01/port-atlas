@@ -1,19 +1,11 @@
 import { z } from 'zod'
-import {
-  isRepositoryToken,
-  REPOSITORY_NAMES,
-  type RepositoryName,
-  SOURCE_REPOSITORY,
-  TARGET_REPOSITORY,
-} from './repos.ts'
+import { isRepositoryToken, type RepositoryName } from './repos.ts'
 
-/** The two codebases the graph covers, by their built-in default names. */
-export const REPOS = REPOSITORY_NAMES
 export type { RepositoryName }
 
 /**
  * A repository named by workspace settings. Any safe token is accepted (see
- * repos.ts), because node ids key by the configured name, not the defaults.
+ * repos.ts), because node ids key by the configured name.
  */
 export const repoSchema = z
   .string()
@@ -27,7 +19,6 @@ export type Repo = z.infer<typeof repoSchema>
  * What a node id points at: a configured repository, shared evidence, or a
  * feature/port item. `item` ids identify port items and never graph nodes.
  */
-export const NODE_ID_SOURCES = [SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared', 'item'] as const
 export type NodeIdSource = string
 
 /** Feature and port item ids: `F-` plus at least three digits (`F-012`). */
@@ -54,7 +45,7 @@ function isNodeIdSource(value: string): value is NodeIdSource {
  * Parse `<repo>:<Kind>/<key>` (structural or evidence) or `F-012` (item).
  * Returns null for anything else; `nodeIdSchema` is the zod wrapper. The
  * repository token is any configured name, so a renamed pair parses the same
- * way the built-in pair does.
+ * way any settings-named pair does.
  */
 export function parseNodeId(id: string): ParsedNodeId | null {
   if (ITEM_ID_PATTERN.test(id)) return { repo: 'item', local: id }

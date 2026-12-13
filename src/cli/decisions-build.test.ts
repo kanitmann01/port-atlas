@@ -67,7 +67,15 @@ function populate(s: Seam): void {
 }
 
 async function init(s: Seam): Promise<void> {
-  const result = await runInProcess(s, ['init', '--owner', 'acme'])
+  const result = await runInProcess(s, [
+    'init',
+    '--source',
+    s.source,
+    '--target',
+    s.target,
+    '--owner',
+    'acme',
+  ])
   expect(result.code, result.stderr).toBe(0)
 }
 

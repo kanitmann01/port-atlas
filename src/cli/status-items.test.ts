@@ -81,7 +81,16 @@ function completeProof(): Record<string, unknown> {
 describe('atlas status with registry items', { timeout: 30_000 }, () => {
   it('shows a proved item as verified and a blocked proof with its reason', async () => {
     const s = seam()
-    const init = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
+    const init = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
     expect(init.code, init.stderr).toBe(0)
     writeItem(s, 'F-012', completeProof())
     writeItem(s, 'F-013', {
@@ -119,7 +128,16 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
 
   it('shows no items when the registry holds none', async () => {
     const s = seam()
-    const init = await runInProcess(s, ['init', '--owner', 'acme', '--json'])
+    const init = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
     expect(init.code, init.stderr).toBe(0)
     const json = await runInProcess(s, ['status', '--json'])
     expect(json.code, json.stderr).toBe(0)

@@ -31,7 +31,15 @@ const seams: Seam[] = []
 async function prepareWorkspace(): Promise<Seam> {
   const seam = createSeam()
   seams.push(seam)
-  const result = await runInProcess(seam, ['init', '--owner', 'kanitmann01'])
+  const result = await runInProcess(seam, [
+    'init',
+    '--source',
+    seam.source,
+    '--target',
+    seam.target,
+    '--owner',
+    'kanitmann01',
+  ])
   if (result.code !== 0) throw new Error(`init failed: ${result.stdout}${result.stderr}`)
   return seam
 }

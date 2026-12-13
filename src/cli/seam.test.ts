@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   createSeam,
   git,
+  openSeamStore,
   parseJson,
   runAsProcess,
   type Seam,
@@ -30,7 +31,16 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
   it('runs init, build and status with exit code 0', () => {
     const s = seam()
 
-    const init = runAsProcess(s, ['init', '--owner', 'acme', '--json'])
+    const init = runAsProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
     expect(init.code, init.stderr).toBe(0)
     expect(parseJson<{ created: boolean }>(init).created).toBe(true)
 
@@ -48,6 +58,19 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
     )
     expect(report.stale).toBe(false)
     expect(report.repositories.every((repository) => repository.pinnedCommit !== null)).toBe(true)
+
+    // The proving pair keeps its node ids when settings name it (#66).
+    const store = openSeamStore(s)
+    try {
+      expect(Object.keys(store.countsByRepo()).sort()).toEqual(['agent-desk', 'nexuus-bot'])
+      const fileIds = store
+        .getNodes(['agent-desk:File/src/app.py', 'nexuus-bot:File/src/app.ts'])
+        .map((node) => node.id)
+        .sort()
+      expect(fileIds).toEqual(['agent-desk:File/src/app.py', 'nexuus-bot:File/src/app.ts'])
+    } finally {
+      store.close()
+    }
   })
 
   it('initialises a renamed throwaway pair and records its settings', () => {
@@ -95,9 +118,18 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
     expect(recorded.adapters).toEqual({ substrate: 'graphify-ts' })
   })
 
-  it('keeps the built-in pair and its defaults when no names are given', () => {
+  it('names the pair from its folder names when no names are given', () => {
     const s = seam()
-    const init = runAsProcess(s, ['init', '--owner', 'acme', '--json'])
+    const init = runAsProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
     expect(init.code, init.stderr).toBe(0)
     const payload = parseJson<{
       repositories: Array<{ name: string; path: string; role: string }>
@@ -126,6 +158,10 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
     const s = seam()
     const result = runAsProcess(s, [
       'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
       '--source-name',
       'bad:name',
       '--owner',
@@ -151,7 +187,9 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
 
   it('prints a coded error and exits 1 when the substrate tool is missing', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'acme']).code).toBe(0)
+    expect(
+      runAsProcess(s, ['init', '--source', s.source, '--target', s.target, '--owner', 'acme']).code,
+    ).toBe(0)
     const result = runAsProcess(s, ['build', '--json'], withoutSubstrate(s))
     expect(result.code).toBe(1)
     const payload = JSON.parse(result.stderr) as { error: { code: string; fix: string } }
@@ -161,7 +199,9 @@ describe('atlas as a real process', { timeout: 30_000 }, () => {
 
   it('imports a graph file and counts it in status', () => {
     const s = seam()
-    expect(runAsProcess(s, ['init', '--owner', 'acme']).code).toBe(0)
+    expect(
+      runAsProcess(s, ['init', '--source', s.source, '--target', s.target, '--owner', 'acme']).code,
+    ).toBe(0)
     const fixture = join(
       import.meta.dirname,
       '..',

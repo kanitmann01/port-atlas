@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import {
@@ -379,6 +379,19 @@ describe('initWorkspace and loadWorkspace', () => {
     })
   })
 
+  it('defaults repository names from the folder names when no names are given', async () => {
+    const { workspace } = await initWorkspace({
+      root: dir,
+      source: makeRepo('old-folder'),
+      target: makeRepo('new-folder'),
+      owner: 'acme',
+    })
+    expect(workspace.config.repositories.map((item) => [item.role, item.name])).toEqual([
+      ['source', 'old-folder'],
+      ['target', 'new-folder'],
+    ])
+  })
+
   it('rejects an invalid repository name at init before writing anything', async () => {
     let caught: unknown
     try {
@@ -398,6 +411,18 @@ describe('initWorkspace and loadWorkspace', () => {
     expect(atlasError.why).toContain('repositories.0.name')
     expect(existsSync(join(dir, CONFIG_FILE))).toBe(false)
     expect(existsSync(join(dir, REGISTRY_DIR))).toBe(false)
+  })
+})
+
+describe('the tracked workspace config', () => {
+  it('is a valid config with no machine-specific (absolute) paths', () => {
+    const tracked = join(import.meta.dirname, '..', '..', '..', 'atlas.config.json')
+    const parsed = workspaceConfigSchema.parse(JSON.parse(readFileSync(tracked, 'utf8')))
+    for (const repository of parsed.repositories) {
+      expect(isAbsolute(repository.path), repository.path).toBe(false)
+      expect(repository.path).not.toMatch(/^[A-Za-z]:/)
+      expect(repository.path).not.toContain('\\')
+    }
   })
 })
 

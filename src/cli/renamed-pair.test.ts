@@ -60,6 +60,11 @@ describe('a renamed pair through build and status', { timeout: 60_000 }, () => {
       const stats = store.stats()
       expect(stats.nodes.total).toBe(built.nodes)
       expect(Object.keys(store.countsByRepo()).sort()).toEqual(['legacy-app', 'shiny-app'])
+      const fileIds = store
+        .getNodes(['legacy-app:File/src/app.py', 'shiny-app:File/src/app.ts'])
+        .map((node) => node.id)
+        .sort()
+      expect(fileIds).toEqual(['legacy-app:File/src/app.py', 'shiny-app:File/src/app.ts'])
     } finally {
       store.close()
     }
