@@ -1,4 +1,5 @@
 import type {
+  BehaviourCheck,
   Leanness,
   OwnerConfirmation,
   Parity,
@@ -6,6 +7,8 @@ import type {
   ProofException,
   QueueRecord,
   TicketRef,
+  TierConformance,
+  TierPointer,
 } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
@@ -42,6 +45,16 @@ export interface WorkRow {
   assignee: string | null
   assignedAt: string | null
   hasProof: boolean
+  /** Source nodes this item traces to (ticket #14); empty on hand-written items. */
+  sourceNodeIds: string[]
+  /** Tier positions from mining; empty when the item carries none. */
+  tierPointers: TierPointer[]
+  /** Evidence pointers from mining; empty when the item carries none. */
+  evidence: string[]
+  /** Per-tier conformance from the proof record; empty without proof. */
+  tiers: TierConformance[]
+  /** Behaviour checks from the proof record; empty without proof. */
+  behaviourChecks: BehaviourCheck[]
   exceptions: ProofException[]
   exceptionCount: number
   unapprovedExceptionCount: number
@@ -103,6 +116,11 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
         assignee: entry?.assignment?.agentId ?? null,
         assignedAt: entry?.assignment?.assignedAt ?? null,
         hasProof: item.proof !== undefined,
+        sourceNodeIds: [...item.sourceNodeIds],
+        tierPointers: (item.tierPointers ?? []).map((pointer) => ({ ...pointer })),
+        evidence: [...(item.evidence ?? [])],
+        tiers: (item.proof?.tiers ?? []).map((tier) => ({ ...tier })),
+        behaviourChecks: (item.proof?.behaviourChecks ?? []).map((check) => ({ ...check })),
         exceptions: exceptions.map((exception) => ({ ...exception })),
         exceptionCount: exceptions.length,
         unapprovedExceptionCount: exceptions.filter((exception) => exception.approver === undefined)

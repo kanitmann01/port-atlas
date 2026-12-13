@@ -514,4 +514,45 @@ describe('the items screen (real in-process handler)', () => {
       empty.cleanup()
     }
   }, 60000)
+  it('shows mined evidence, tier pointers, conformance and checks for an accepted mined item (ticket #14)', async () => {
+    fixture = await bootConsole({
+      afterBuild: (workspace: Workspace) => {
+        savePortItem(
+          workspace.registryDir,
+          item({
+            id: 'F-010',
+            title: 'Ask questions',
+            area: 'ask',
+            parity: 'none',
+            criteria: undefined,
+            sourceNodeIds: ['agent-desk:Capability/ask'],
+            tierPointers: [
+              {
+                tier: 'tier0',
+                pointer: 'docs/ask.md:3',
+                sourceNodeId: 'agent-desk:Capability/ask',
+              },
+            ],
+            evidence: ['docs/ask.md:3'],
+            proof: {
+              behaviourChecks: [
+                { kind: 'unit', name: 'ask renders', result: 'passed', evidence: 'pr-9 output' },
+              ],
+              tiers: [{ tier: 'tier0', outcome: 'missing', sourcePointer: 'docs/ask.md:3' }],
+              exceptions: [],
+            },
+          }),
+        )
+      },
+    })
+    await renderItems(fixture)
+
+    const panel = screen.getByLabelText('Evidence for F-010')
+    expect(panel.textContent).toContain('agent-desk:Capability/ask')
+    expect(panel.textContent).toContain('tier0')
+    expect(panel.textContent).toContain('docs/ask.md:3')
+    expect(panel.textContent).toContain('missing')
+    expect(panel.textContent).toContain('ask renders')
+    expect(panel.textContent).toContain('passed')
+  }, 60000)
 })

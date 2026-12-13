@@ -706,6 +706,69 @@ function ItemSidePanel({
       aria-label={`Selected item ${itemId}`}
     >
       <section
+        aria-label={`Evidence for ${itemId}`}
+        className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
+      >
+        <h2 className="text-body font-semibold text-text">Evidence and tiers</h2>
+        {row.sourceNodeIds.length === 0 && row.evidence.length === 0 ? (
+          <p className="text-body-sm text-muted">
+            No mining evidence is recorded for {itemId} yet.
+          </p>
+        ) : (
+          <>
+            {row.sourceNodeIds.length === 0 ? null : (
+              <p className="text-body-sm break-words text-text-2">
+                <span className="font-semibold">Source nodes:</span> {row.sourceNodeIds.join(', ')}
+              </p>
+            )}
+            {row.tierPointers.map((pointer) => (
+              <p
+                key={`${pointer.tier}:${pointer.pointer}`}
+                className="text-body-sm break-words text-text-2"
+              >
+                <span className="font-mono text-caption text-muted">{pointer.tier}</span>{' '}
+                {pointer.pointer}
+                {pointer.sourceNodeId === undefined ? '' : ` (${pointer.sourceNodeId})`}
+              </p>
+            ))}
+            {row.evidence.map((pointer) => (
+              <p key={pointer} className="text-body-sm break-words text-text-2">
+                {pointer}
+              </p>
+            ))}
+          </>
+        )}
+        {row.tiers.length === 0 ? null : (
+          <ul className="flex list-none flex-col gap-1 p-0">
+            {row.tiers.map((tier) => (
+              <li key={tier.tier} className="text-body-sm break-words text-text-2">
+                <span className="font-mono text-caption text-muted">{tier.tier}</span>{' '}
+                {tier.outcome}: {tier.sourcePointer}
+                {tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}
+              </li>
+            ))}
+          </ul>
+        )}
+        {row.behaviourChecks.length === 0 ? null : (
+          <ul className="flex list-none flex-col gap-1 p-0">
+            {row.behaviourChecks.map((check) => (
+              <li
+                key={`${check.kind}:${check.name}`}
+                className="text-body-sm break-words text-text-2"
+              >
+                Check {check.name} ({check.kind}): {check.result}, evidence {check.evidence}
+              </li>
+            ))}
+          </ul>
+        )}
+        {row.exceptions.length === 0 ? null : (
+          <p className="text-body-sm text-text-2">
+            {row.exceptionCount} exception{row.exceptionCount === 1 ? '' : 's'} recorded (
+            {row.unapprovedExceptionCount} unapproved).
+          </p>
+        )}
+      </section>
+      <section
         aria-label={`Criteria summary for ${itemId} (read-only)`}
         className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
       >

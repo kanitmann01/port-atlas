@@ -370,6 +370,16 @@ export interface BoardCard {
   assignee: string | null
   assignedAt: string | null
   hasProof: boolean
+  /** Source nodes this item traces to (ticket #14). */
+  sourceNodeIds: string[]
+  /** Tier positions from mining; empty when the item carries none. */
+  tierPointers: Array<{ tier: ProofTier; pointer: string; sourceNodeId?: string }>
+  /** Evidence pointers from mining; empty when the item carries none. */
+  evidence: string[]
+  /** Per-tier conformance from the proof record; empty without proof. */
+  tiers: TierConformance[]
+  /** Behaviour checks from the proof record; empty without proof. */
+  behaviourChecks: BehaviourCheck[]
   exceptions: BoardException[]
   exceptionCount: number
   unapprovedExceptionCount: number
@@ -532,7 +542,15 @@ export interface ProofRecordView {
  */
 export interface ItemReadView {
   itemId: string
-  item: { id: string; title: string; area: string; parity: string }
+  item: {
+    id: string
+    title: string
+    area: string
+    parity: string
+    sourceNodeIds?: string[]
+    tierPointers?: Array<{ tier: ProofTier; pointer: string; sourceNodeId?: string }>
+    evidence?: string[]
+  }
   proof: ProofRecordView | null
   proofPresent: boolean
   proofDigest: string | null
@@ -798,6 +816,8 @@ export interface ReviewQueueView {
 export interface DecideProposalInput {
   action: 'accept' | 'reject' | 'duplicate' | 'snooze'
   duplicateOf?: string
+  /** Why a proposal is rejected; kept with the rejected proposal (ticket #14). */
+  reason?: string
 }
 
 /** The decision result the core answers with, event and ontology effects included. */
@@ -809,6 +829,8 @@ export interface ReviewDecisionResult {
   duplicateOf: string | null
   event: unknown
   ontology: unknown
+  /** Items created by accepting a mined proposal (ticket #14); empty otherwise. */
+  createdItemIds?: string[]
 }
 
 /** The edit body: only the fields the proposal kind allows core to edit. */

@@ -355,7 +355,10 @@ export function ReviewBrowser(props: ScreenProps) {
       })
       setSessionDecided((count) => count + 1)
       setNotice(
-        `${DECISION_LABELS[result.decision] ?? result.decision} recorded for ${proposal.key} as ${result.decidedBy} at ${result.decidedAt}. The decision is in the proposal cache and the event log.`,
+        `${DECISION_LABELS[result.decision] ?? result.decision} recorded for ${proposal.key} as ${result.decidedBy} at ${result.decidedAt}. The decision is in the proposal cache and the event log.` +
+          (result.createdItemIds !== undefined && result.createdItemIds.length > 0
+            ? ` Created port item${result.createdItemIds.length === 1 ? '' : 's'} ${result.createdItemIds.join(', ')} in Items.`
+            : ''),
       )
       await load('afterWrite')
     } catch (cause) {
