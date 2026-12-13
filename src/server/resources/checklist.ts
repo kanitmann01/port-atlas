@@ -2,10 +2,12 @@ import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import {
   addChecklistEntry,
+  confirmChecklistPaste,
   findChecklistEntryView,
   linkChecklistEntry,
   loadChecklistView,
   moveChecklistEntry,
+  previewChecklistPaste,
   removeChecklistEntry,
   renameChecklistEntry,
   tickChecklistEntry,
@@ -26,6 +28,8 @@ import { failWithCode } from '../security.ts'
  * - POST /api/checklist/:entryId/link          { by?, itemId?, ticket?, expectedRevision }
  * - POST /api/checklist/:entryId/remove        { by?, expectedRevision }
  * - POST /api/checklist/:entryId/tick          { by, proofRef, expectedRevision, expectedCriteriaRevision }
+ * - POST /api/checklist/paste-preview          { by?, text } answers the preview, writing nothing
+ * - POST /api/checklist/paste-confirm          { by?, entries, expectedChecklistRevision }
  * Every write answers { entry } re-read through the view (remove answers
  * { removed }). Tick enforces the core proof, holder and revision rules;
  * a stale revision keeps the newer value and writes nothing.
@@ -58,6 +62,15 @@ const linkBodySchema = byOptional.extend({
 
 const removeBodySchema = byOptional.extend({
   expectedRevision: z.number().int().positive(),
+})
+
+const pastePreviewBodySchema = byOptional.extend({
+  text: z.string(),
+})
+
+const pasteConfirmBodySchema = byOptional.extend({
+  entries: z.array(z.object({ id: z.string().min(1), title: z.string().min(1) })),
+  expectedChecklistRevision: z.string().min(1),
 })
 
 const tickBodySchema = z.object({
@@ -119,6 +132,34 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
         ticket: parsed.data.ticket,
       })
       return c.json({ entry: findChecklistEntryView(registryDir, entry.id) ?? entry })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.post('/api/checklist/paste-preview', async (c) => {
+    const parsed = pastePreviewBodySchema.safeParse(await parseJson(c))
+    if (!parsed.success) return badBody(c, parsed.error)
+    try {
+      return c.json(previewChecklistPaste({ registryDir, text: parsed.data.text }))
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.post('/api/checklist/paste-confirm', async (c) => {
+    const parsed = pasteConfirmBodySchema.safeParse(await parseJson(c))
+    if (!parsed.success) return badBody(c, parsed.error)
+    try {
+      const created = confirmChecklistPaste({
+        registryDir,
+        by: parsed.data.by,
+        entries: parsed.data.entries,
+        expectedChecklistRevision: parsed.data.expectedChecklistRevision,
+      })
+      return c.json({
+        entries: created.map((entry) => findChecklistEntryView(registryDir, entry.id) ?? entry),
+      })
     } catch (error) {
       return failFromError(c, error)
     }

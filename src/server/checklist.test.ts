@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -207,5 +207,55 @@ describe('the checklist HTTP resource (real builder)', () => {
       expectedCriteriaRevision: 1,
     })
     expect(unknown.status).toBe(404)
+  })
+
+  it('previews pasted lines writing nothing, confirms them, and refuses a stale confirm', async () => {
+    const { workspace, cookie } = await boot()
+    const server = servers[0] as ServerApp
+
+    const preview = await call(server, cookie, '/api/checklist/paste-preview', {
+      text: '- Pasted one\n\n2. Pasted two\n- [ ] Pasted three',
+    })
+    expect(preview.status).toBe(200)
+    const previewBody = preview.json as {
+      entries: Array<{ id: string; title: string }>
+      checklistRevision: string
+    }
+    expect(previewBody.entries.map((entry) => entry.title)).toEqual([
+      'Pasted one',
+      'Pasted two',
+      'Pasted three',
+    ])
+    // The preview wrote nothing: the checklist file does not exist yet.
+    expect(existsSync(join(workspace.registryDir, 'checklist.json'))).toBe(false)
+
+    const confirmed = await call(server, cookie, '/api/checklist/paste-confirm', {
+      entries: previewBody.entries,
+      expectedChecklistRevision: previewBody.checklistRevision,
+    })
+    expect(confirmed.status).toBe(200)
+    const confirmedEntries = confirmed.json.entries as Array<{ title: string; status: string }>
+    expect(confirmedEntries.map((entry) => entry.title)).toEqual([
+      'Pasted one',
+      'Pasted two',
+      'Pasted three',
+    ])
+    expect(confirmedEntries.every((entry) => entry.status === 'open')).toBe(true)
+
+    // A second confirm of the same preview is now stale and writes nothing new.
+    const before = readFileSync(join(workspace.registryDir, 'checklist.json'), 'utf8')
+    const stale = await call(server, cookie, '/api/checklist/paste-confirm', {
+      entries: previewBody.entries,
+      expectedChecklistRevision: previewBody.checklistRevision,
+    })
+    expect(stale.status).toBe(409)
+    expect(((stale.json.error ?? {}) as { code?: string }).code).toBe(
+      'ATLAS_CHECKLIST_STALE_REVISION',
+    )
+    expect(readFileSync(join(workspace.registryDir, 'checklist.json'), 'utf8')).toBe(before)
+
+    const empty = await call(server, cookie, '/api/checklist/paste-preview', { text: ' \n\n' })
+    expect(empty.status).toBe(200)
+    expect((empty.json.entries as unknown[]).length).toBe(0)
   })
 })

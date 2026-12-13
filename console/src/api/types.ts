@@ -477,6 +477,18 @@ export interface TickChecklistEntryInput {
   expectedCriteriaRevision: number
 }
 
+/** One previewed pasted entry (ticket #22): title plus its stable id. */
+export interface ChecklistPastePreviewEntry {
+  id: string
+  title: string
+}
+
+/** The paste preview (ticket #22): entries plus the checklist revision guard. */
+export interface ChecklistPastePreview {
+  entries: ChecklistPastePreviewEntry[]
+  checklistRevision: string
+}
+
 /** One acceptance criterion, as GET and PUT /api/items/:id/criteria carry it. */
 export interface CriterionEntry {
   id: string

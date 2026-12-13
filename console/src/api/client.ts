@@ -9,6 +9,8 @@ import type {
   BoardCard,
   BoardView,
   ChecklistEntry,
+  ChecklistPastePreview,
+  ChecklistPastePreviewEntry,
   ChecklistTicketRef,
   ChecklistView,
   ConfirmDoneInput,
@@ -136,6 +138,14 @@ export interface ApiClient {
       expectedCriteriaRevision: number
     },
   ): Promise<ChecklistEntry | null>
+  /** Preview pasted lines (ticket #22): writes nothing on the server. */
+  previewChecklistPaste(text: string): Promise<ChecklistPastePreview>
+  /** Confirm a paste preview (ticket #22) under its checklist revision guard. */
+  confirmChecklistPaste(
+    entries: readonly ChecklistPastePreviewEntry[],
+    expectedChecklistRevision: string,
+    by?: string,
+  ): Promise<ChecklistEntry[]>
   criteria(itemId: string): Promise<CriteriaView>
   saveCriteriaDraft(itemId: string, input: SaveCriteriaDraftInput): Promise<CriteriaView>
   waiveAdvisorNote(
@@ -335,6 +345,18 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
           { method: 'POST', body: JSON.stringify(input) },
         )
       ).entry,
+    previewChecklistPaste: (text) =>
+      request<ChecklistPastePreview>('/api/checklist/paste-preview', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }),
+    confirmChecklistPaste: async (entries, expectedChecklistRevision, by) =>
+      (
+        await request<{ entries: ChecklistEntry[] }>('/api/checklist/paste-confirm', {
+          method: 'POST',
+          body: JSON.stringify({ by, entries, expectedChecklistRevision }),
+        })
+      ).entries,
     criteria: (itemId) =>
       request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria`),
     saveCriteriaDraft: (itemId, input) =>
