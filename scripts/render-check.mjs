@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
 import { JobStore } from '../src/core/jobs/store.ts'
+import { savePortItem } from '../src/core/registry/items.ts'
 import { DB_FILE, initWorkspace, loadWorkspace } from '../src/core/workspace/config.ts'
 import { buildGraph } from '../src/extract/build.ts'
 import { statusReport } from '../src/extract/status.ts'
@@ -61,6 +62,57 @@ function buildConsole() {
   run(process.execPath, [vite, 'build', '--config', 'console/vite.config.ts'])
 }
 
+const PROOF_ITEM_ID = 'F-901'
+
+/**
+ * Seed one item with approved criteria and a returned proof (an unapproved
+ * exception and leanness breach), so the render check can open its proof
+ * detail from the Board. The fixture has no items of its own; without this
+ * seed there would be no card to open. Ticket #96.
+ */
+function seedProofItem(workspace) {
+  const at = '2026-12-13T00:00:00.000Z'
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id: PROOF_ITEM_ID,
+    title: 'Zoom follows the pointer',
+    area: 'Canvas',
+    parity: 'partial',
+    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    links: [],
+    tickets: [{ number: 260, kind: 'pr' }],
+    criteria: {
+      revision: 1,
+      entries: [
+        {
+          id: 'zoom-follows-pointer',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom centres on the canvas centre',
+          expectedBehaviour: 'Zoom centres on the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [],
+      approval: { revision: 1, by: 'owner', at },
+    },
+    proof: {
+      behaviourChecks: [
+        { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260 test output' },
+      ],
+      tiers: ['tier0', 'tier1', 'tier2', 'tier3'].map((tier) => ({
+        tier,
+        outcome: 'matched',
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [
+        { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+      ],
+      leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    },
+  })
+}
+
 /** A fixture workspace with a graph, a stale commit, and a breakable stub. */
 async function prepareFixture() {
   const seam = createSeam()
@@ -74,6 +126,7 @@ async function prepareFixture() {
   await buildGraph({ workspace, env: seam.env })
   // One commit after the build: the banner now has a built and a current pin.
   git(seam.source, 'commit', '--allow-empty', '-q', '-m', 'move the source')
+  seedProofItem(workspace)
   return { seam, workspace, env: seam.env }
 }
 
@@ -159,6 +212,39 @@ async function captureOverlays(page, rail, shot) {
   await page.keyboard.press('Escape')
 }
 
+/**
+ * The proof detail full-screen route (ticket #96), opened from a Board
+ * card: the render check learns to open it in addition to the nine
+ * destinations. The fixture seeds an item for this; on a live workspace
+ * with no board cards there is nothing to open, so the capture skips.
+ */
+async function captureProofDetail(page, rail, shot) {
+  await rail.getByRole('button', { name: /^Board/ }).click()
+  await page.getByRole('heading', { level: 1, name: 'Board' }).waitFor({ timeout: 10000 })
+  const open = page.getByRole('button', { name: /Open proof detail for/ }).first()
+  try {
+    // The board reloads on navigation, so a card button may not exist yet
+    // on the first paint; wait for one rather than racing the load.
+    await open.waitFor({ state: 'visible', timeout: 10000 })
+  } catch {
+    console.log('proof detail: no board card to open, skipping this size')
+    return
+  }
+  await open.scrollIntoViewIfNeeded()
+  await open.click()
+  await page
+    .getByRole('heading', { level: 1, name: /Proof record for/ })
+    .waitFor({ timeout: 10000 })
+  await page.getByRole('heading', { name: 'Behaviour checks' }).waitFor({ timeout: 10000 })
+  await page.getByRole('heading', { name: 'Gate actions' }).waitFor({ timeout: 10000 })
+  await page.getByRole('heading', { level: 1, name: /Proof record for/ }).scrollIntoViewIfNeeded()
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(60)
+  await shot('proof-detail')
+  await page.getByRole('button', { name: 'Back to board' }).click()
+  await page.getByRole('heading', { level: 1, name: 'Board' }).waitFor({ timeout: 10000 })
+}
+
 /** Below 1000px the rail is icons only: hover one to see its name. */
 async function captureNarrowRail(page, rail, shot) {
   await rail.getByRole('button', { name: /^Overview/ }).hover()
@@ -176,6 +262,7 @@ async function captureSize(page, rail, size) {
   }
   await page.setViewportSize(size)
   await captureDestinations(page, rail, shot)
+  await captureProofDetail(page, rail, shot)
   await capturePortMapStates(page, rail, shot)
   await captureOverlays(page, rail, shot)
   if (size.width < 1000) await captureNarrowRail(page, rail, shot)

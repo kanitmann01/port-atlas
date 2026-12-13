@@ -125,6 +125,7 @@ function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = 
     keyHandler: { current: null },
     onPeek: vi.fn(),
     onOpen: vi.fn(),
+    onOpenProof: vi.fn(),
     graphVersion: 0,
     destination: 'board',
     onNavigate: vi.fn(),
@@ -142,9 +143,10 @@ describe('the board screen (real in-process handler)', () => {
     fixture?.cleanup()
   })
 
-  it('shows derived columns, card facts, and the owner gate actions end to end', async () => {
+  it('shows derived columns and card facts, carries no gate action, and links to proof detail', async () => {
     fixture = await bootConsole({ afterBuild: seedBoard })
-    render(<BoardBrowser {...screenProps(fixture)} />)
+    const onOpenProof = vi.fn()
+    render(<BoardBrowser {...screenProps(fixture, { onOpenProof })} />)
 
     // Blocked column: returned proof with unapproved exception and leanness.
     const blocked = await screen.findByRole('region', { name: /Blocked/ })
@@ -160,27 +162,20 @@ describe('the board screen (real in-process handler)', () => {
       'No item here',
     )
 
-    // Confirming now is refused by the server and the reason shows at the card.
-    fireEvent.click(screen.getByRole('button', { name: /Confirm done for F-001/ }))
-    await waitFor(() => expect(blocked.textContent).toContain('ATLAS_BOARD_GATE_BLOCKED'))
-    expect(screen.getByRole('region', { name: /Blocked/ }).textContent).toContain('F-001')
+    // Ticket #96: no gate action can be taken from a card summary. The
+    // in-card gate buttons are gone from every card.
+    expect(screen.queryByRole('button', { name: /Approve exception/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve leanness breach/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Confirm done/ })).toBeNull()
+    // Board help text points to the proof detail.
+    expect(document.body.textContent).toContain('No gate action can be taken from a card')
+    expect(document.body.textContent).toContain('proof detail')
 
-    // Owner approvals move the card to being checked, then confirmation to done.
-    fireEvent.click(screen.getByRole('button', { name: /Approve exception new wording on F-001/ }))
-    await waitFor(() =>
-      expect(
-        screen.queryByRole('button', { name: /Approve exception new wording on F-001/ }),
-      ).toBeNull(),
-    )
-    fireEvent.click(screen.getByRole('button', { name: /Approve leanness breach on F-001/ }))
-    const checking = await screen.findByRole('region', { name: /Being checked/ })
-    await waitFor(() => expect(checking.textContent).toContain('F-001'))
-    expect(checking.textContent).toContain('owner confirmation is missing')
-
-    fireEvent.click(screen.getByRole('button', { name: /Confirm done for F-001/ }))
-    const doneColumn = await screen.findByRole('region', { name: /Done/ })
-    await waitFor(() => expect(doneColumn.textContent).toContain('F-001'))
-    expect(doneColumn.textContent).toContain('Confirmed by owner')
+    // Each card links to the proof detail full-screen route instead.
+    fireEvent.click(screen.getByRole('button', { name: 'Open proof detail for F-001' }))
+    expect(onOpenProof).toHaveBeenCalledWith('F-001')
+    fireEvent.click(screen.getByRole('button', { name: 'Open proof detail for F-002' }))
+    expect(onOpenProof).toHaveBeenCalledWith('F-002')
   }, 60000)
 
   it('shows the derived board columns only, never a lifecycle tag on a card', async () => {
@@ -206,7 +201,8 @@ describe('the board screen (real in-process handler)', () => {
     )
     fireEvent.change(select, { target: { value: 'all' } })
     await waitFor(() => {
-      expect(screen.getByRole('region', { name: /Blocked/ }).textContent).toContain('No item here')
+      // F-001 stays blocked: no gate action on this surface moves it.
+      expect(screen.getByRole('region', { name: /Blocked/ }).textContent).toContain('F-001')
     })
   }, 60000)
 

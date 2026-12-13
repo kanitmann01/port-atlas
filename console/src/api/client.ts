@@ -2,16 +2,21 @@ import { type MapQuery, mapQueryString } from './query.ts'
 import type {
   AddChecklistEntryInput,
   ApproveCriteriaInput,
+  ApproveExceptionInput,
+  ApproveLeannessInput,
   AssignQueueInput,
+  AttachAdvisorNotesInput,
   BoardCard,
   BoardView,
   ChecklistEntry,
   ChecklistTicketRef,
   ChecklistView,
+  ConfirmDoneInput,
   ConvertAdvisorNoteInput,
   Counts,
   CriteriaView,
   Health,
+  ItemReadView,
   Job,
   MapPage,
   NodeDetail,
@@ -65,9 +70,10 @@ export interface ApiClient {
   exchangeToken(token: string): Promise<void>
   board(): Promise<BoardView>
   items(): Promise<BoardCard[]>
-  approveException(itemId: string, by: string, targetDifference: string): Promise<BoardCard | null>
-  approveLeanness(itemId: string, by: string): Promise<BoardCard | null>
-  confirmDone(itemId: string, by: string): Promise<BoardCard | null>
+  item(itemId: string): Promise<ItemReadView>
+  approveException(itemId: string, input: ApproveExceptionInput): Promise<BoardCard | null>
+  approveLeanness(itemId: string, input: ApproveLeannessInput): Promise<BoardCard | null>
+  confirmDone(itemId: string, input: ConfirmDoneInput): Promise<BoardCard | null>
   checklist(): Promise<ChecklistView>
   addChecklistEntry(input: AddChecklistEntryInput): Promise<ChecklistEntry | null>
   renameChecklistEntry(
@@ -115,6 +121,7 @@ export interface ApiClient {
     input: ConvertAdvisorNoteInput,
   ): Promise<CriteriaView>
   approveCriteria(itemId: string, input: ApproveCriteriaInput): Promise<CriteriaView>
+  attachAdvisorNotes(itemId: string, input: AttachAdvisorNotesInput): Promise<CriteriaView>
   queue(): Promise<QueueView>
   enqueueItem(itemId: string): Promise<QueueEntryView>
   removeQueuedItem(itemId: string): Promise<QueueRemoval>
@@ -187,25 +194,26 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     },
     board: () => request<BoardView>('/api/board'),
     items: async () => (await request<{ items: BoardCard[] }>('/api/items')).items,
-    approveException: async (itemId, by, targetDifference) =>
+    item: (itemId) => request<ItemReadView>(`/api/items/${encodeURIComponent(itemId)}`),
+    approveException: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(
           `/api/board/${encodeURIComponent(itemId)}/approve-exception`,
-          { method: 'POST', body: JSON.stringify({ by, targetDifference }) },
+          { method: 'POST', body: JSON.stringify(input) },
         )
       ).card,
-    approveLeanness: async (itemId, by) =>
+    approveLeanness: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(
           `/api/board/${encodeURIComponent(itemId)}/approve-leanness`,
-          { method: 'POST', body: JSON.stringify({ by }) },
+          { method: 'POST', body: JSON.stringify(input) },
         )
       ).card,
-    confirmDone: async (itemId, by) =>
+    confirmDone: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(
           `/api/board/${encodeURIComponent(itemId)}/confirm-done`,
-          { method: 'POST', body: JSON.stringify({ by }) },
+          { method: 'POST', body: JSON.stringify(input) },
         )
       ).card,
     checklist: () => request<ChecklistView>('/api/checklist'),
@@ -268,6 +276,11 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       ),
     approveCriteria: (itemId, input) =>
       request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria/approve`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    attachAdvisorNotes: (itemId, input) =>
+      request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria/notes/attach`, {
         method: 'POST',
         body: JSON.stringify(input),
       }),

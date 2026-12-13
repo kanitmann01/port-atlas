@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react'
 import type { Job, StatusReport } from '../api/types.ts'
 import { NodePage } from '../screens/NodePage.tsx'
+import { ProofDetailScreen } from '../screens/ProofDetailScreen.tsx'
 import type { Density } from './density.ts'
 import { PeekPanel } from './PeekPanel.tsx'
 import { StaleBanner } from './StaleBanner.tsx'
@@ -15,9 +16,17 @@ export interface WorkAreaProps {
   startBuild(): void
   density: Density
   peek: Peek
+  /** The proof detail full-screen route item (ticket #96), or null. */
+  proofItemId: string | null
+  onCloseProof(): void
 }
 
-/** The work area: the stale banner, the active screen or the focused node, and the peek. */
+/**
+ * The work area: the stale banner, the active screen or one of the two
+ * full-screen routes (the focused node page, the proof record), and the
+ * peek. The proof record is a route of its own in this container, in
+ * place of the destination screen: never a panel, drawer or modal.
+ */
 export function WorkArea(props: WorkAreaProps) {
   const { screen: ActiveScreen, screenProps, status, job, startBuild, density } = props
   const { peek, focused, setPeek, setFocused, fetchNode, openFocused } = props.peek
@@ -29,7 +38,13 @@ export function WorkArea(props: WorkAreaProps) {
       >
         {status === null ? null : <StaleBanner status={status} job={job} onRebuild={startBuild} />}
         <div className="min-h-0 flex-1 overflow-auto">
-          {focused !== null ? (
+          {props.proofItemId !== null ? (
+            <ProofDetailScreen
+              api={screenProps.api}
+              itemId={props.proofItemId}
+              onBack={props.onCloseProof}
+            />
+          ) : focused !== null ? (
             <NodePage
               detail={focused.detail}
               error={focused.error}

@@ -11,9 +11,6 @@ import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 
-/** The owner identity the single-owner console records on gate actions. */
-const OWNER = 'owner'
-
 /**
  * The board once a build exists (ticket #72): kanban columns by derived
  * state, never by hand. Cards show the derived board column only (its
@@ -21,19 +18,19 @@ const OWNER = 'owner'
  * on this surface, so no card renames a lifecycle status to a column name
  * or the reverse. There is no drag and no status setter here: a card
  * moves only when its queue assignment, proof record or criteria gate
- * changes, and the only actions on a card are the owner gates (approve an
- * exception, approve a leanness breach, confirm done), each recorded with
- * who and when. Cards are keyboard reachable: Tab moves through the
- * actions, and the arrow keys (or j and k) move between cards.
+ * changes. Since ticket #96 a card carries no gate action: its one action
+ * opens the proof detail full-screen route, where the evidence is read
+ * first and the digest-guarded gate actions live. Cards are keyboard
+ * reachable: Tab reaches each card's proof detail link, and the arrow
+ * keys (or j and k) move between cards.
  */
 export function BoardBrowser(props: ScreenProps) {
-  const { api, status, keyHandler, graphVersion, startBuild, onSummary, onChips } = props
+  const { api, status, keyHandler, graphVersion, startBuild, onSummary, onChips, onOpenProof } =
+    props
   const [view, setView] = useState<BoardView | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [area, setArea] = useState('all')
-  const [pendingKey, setPendingKey] = useState<string | null>(null)
-  const [cardErrors, setCardErrors] = useState<Record<string, string>>({})
   const cardRefs = useRef(new Map<string, HTMLElement>())
 
   const load = useCallback(async (): Promise<void> => {
@@ -105,34 +102,6 @@ export function BoardBrowser(props: ScreenProps) {
     )
   }, [area, onChips])
 
-  const runAction = async (
-    key: string,
-    card: BoardCard,
-    action: () => Promise<unknown>,
-  ): Promise<void> => {
-    setPendingKey(key)
-    try {
-      await action()
-      setCardErrors((current) => {
-        const next = { ...current }
-        delete next[card.itemId]
-        return next
-      })
-      await load()
-    } catch (cause) {
-      const failure = cause instanceof ApiErrorClass ? cause : undefined
-      setCardErrors((current) => ({
-        ...current,
-        [card.itemId]:
-          failure === undefined
-            ? 'The owner action did not run. Retry the action from the card.'
-            : `${failure.message} (${failure.code})`,
-      }))
-    } finally {
-      setPendingKey(null)
-    }
-  }
-
   const onCardKeyDown = (event: KeyboardEvent<HTMLElement>, cardId: string): void => {
     const element = cardRefs.current.get(cardId)
     if (event.key === 'ArrowDown' || event.key === 'j') {
@@ -194,7 +163,8 @@ export function BoardBrowser(props: ScreenProps) {
         <Select label="Area" value={area} options={areaOptions} onChange={setArea} />
         <p className="max-w-[52ch] text-body-sm text-muted">
           Board columns are a derived projection from queue, proof and criteria state; they are
-          never stored. The owner gates below are the only actions that move proof toward done.
+          never stored. No gate action can be taken from a card: open a card's proof detail to read
+          the evidence first and take the owner gates there.
         </p>
       </div>
       <div className="flex items-start gap-3 overflow-x-auto pb-2">
@@ -221,18 +191,13 @@ export function BoardBrowser(props: ScreenProps) {
                   columnCards.map((card) => (
                     <BoardCardView
                       key={card.itemId}
-                      api={api}
                       card={card}
-                      error={cardErrors[card.itemId]}
-                      pendingKey={pendingKey}
                       registerRef={(element) => {
                         if (element === null) cardRefs.current.delete(card.itemId)
                         else cardRefs.current.set(card.itemId, element)
                       }}
                       onKeyDown={onCardKeyDown}
-                      onAction={(key, actionCard, action) =>
-                        void runAction(key, actionCard, action)
-                      }
+                      onOpenProof={onOpenProof}
                     />
                   ))
                 )}
@@ -242,34 +207,23 @@ export function BoardBrowser(props: ScreenProps) {
         })}
       </div>
       <p className="text-caption text-muted">
-        Arrow keys or j and k move between cards. Tab reaches each owner action.
+        Arrow keys or j and k move between cards. Tab reaches each card's proof detail link.
       </p>
     </div>
   )
 }
 
 function BoardCardView({
-  api,
   card,
-  error,
-  pendingKey,
   registerRef,
   onKeyDown,
-  onAction,
+  onOpenProof,
 }: {
-  api: ScreenProps['api']
   card: BoardCard
-  error: string | undefined
-  pendingKey: string | null
   registerRef(element: HTMLElement | null): void
   onKeyDown(event: KeyboardEvent<HTMLElement>, cardId: string): void
-  onAction(key: string, card: BoardCard, action: () => Promise<unknown>): void
+  onOpenProof(itemId: string): void
 }) {
-  const unapproved = card.exceptions.filter((exception) => exception.approver === undefined)
-  const leannessBreached =
-    card.leanness !== null &&
-    card.leanness.singleUseHelpers.length > 0 &&
-    card.leanness.breachApprover === undefined
   return (
     <article
       tabIndex={-1}
@@ -312,55 +266,14 @@ function BoardCardView({
           Confirmed by {card.ownerConfirmation.by} at {card.ownerConfirmation.at}
         </p>
       )}
-      {error === undefined ? null : (
-        <p role="alert" className="text-body-sm break-words text-bad">
-          {error}
-        </p>
-      )}
       <div className="flex flex-wrap gap-1.5">
-        {unapproved.map((exception) => {
-          const key = `${card.itemId}:exception:${exception.targetDifference}`
-          return (
-            <Button
-              key={key}
-              pending={pendingKey === key}
-              aria-label={`Approve exception ${exception.targetDifference} on ${card.itemId}`}
-              title={`Approve the exception: ${exception.targetDifference}`}
-              onClick={() =>
-                onAction(key, card, () =>
-                  api.approveException(card.itemId, OWNER, exception.targetDifference),
-                )
-              }
-            >
-              Approve exception
-            </Button>
-          )
-        })}
-        {leannessBreached ? (
-          <Button
-            pending={pendingKey === `${card.itemId}:leanness`}
-            aria-label={`Approve leanness breach on ${card.itemId}`}
-            onClick={() =>
-              onAction(`${card.itemId}:leanness`, card, () =>
-                api.approveLeanness(card.itemId, OWNER),
-              )
-            }
-          >
-            Approve leanness breach
-          </Button>
-        ) : null}
-        {card.hasProof && card.ownerConfirmation === null ? (
-          <Button
-            variant="primary"
-            pending={pendingKey === `${card.itemId}:confirm`}
-            aria-label={`Confirm done for ${card.itemId}`}
-            onClick={() =>
-              onAction(`${card.itemId}:confirm`, card, () => api.confirmDone(card.itemId, OWNER))
-            }
-          >
-            Confirm done
-          </Button>
-        ) : null}
+        <Button
+          aria-label={`Open proof detail for ${card.itemId}`}
+          onClick={() => onOpenProof(card.itemId)}
+        >
+          <Icon name="shield" />
+          Open proof detail
+        </Button>
       </div>
     </article>
   )

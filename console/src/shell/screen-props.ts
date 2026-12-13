@@ -32,6 +32,12 @@ export interface ScreenProps {
   keyHandler: RefObject<ScreenKeyHandler | null>
   onPeek(nodeId: string): void
   onOpen(nodeId: string): void
+  /**
+   * Open the proof detail full-screen route for one item (ticket #96): the
+   * shell renders it in place of the destination screen, the same route
+   * container the promoted node page uses, never a panel or modal.
+   */
+  onOpenProof(itemId: string): void
   /** Changes whenever a job ends, so screens refetch what the build changed. */
   graphVersion: number
   /** The destination the shell is showing. */

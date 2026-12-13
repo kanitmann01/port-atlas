@@ -40,6 +40,7 @@ interface ScreenPropsInput {
   density: Density
   destination: DestinationId
   goTo(destination: DestinationId): void
+  onOpenProof(itemId: string): void
   keyHandler: RefObject<ScreenKeyHandler | null>
   setSummary: (summary: string) => void
   setChips: (chips: FilterChip[]) => void
@@ -57,6 +58,7 @@ function screenPropsFor(input: ScreenPropsInput): ScreenProps {
     keyHandler: input.keyHandler,
     onPeek: input.peek.togglePeek,
     onOpen: input.peek.openFocused,
+    onOpenProof: input.onOpenProof,
     graphVersion: input.data.graphVersion,
     destination: input.destination,
     onNavigate: input.goTo,
@@ -73,6 +75,14 @@ function screenPropsFor(input: ScreenPropsInput): ScreenProps {
  */
 export function App({ api, jobPollMs = 500 }: AppProps) {
   const [destination, setDestination] = useState<DestinationId>('overview')
+  // The proof detail route (ticket #96): a full-screen route container in
+  // the work area for one item, opened from Board cards (and Items later).
+  const [proofItemId, setProofItemId] = useState<string | null>(null)
+  const openProof = useCallback((itemId: string) => {
+    setProofItemId(itemId)
+    setChips([])
+    setSummary('')
+  }, [])
   const [chips, setChips] = useState<FilterChip[]>([])
   const [summary, setSummary] = useState('')
   const keyHandler = useRef<ScreenKeyHandler | null>(null)
@@ -82,6 +92,7 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
   const goTo = useCallback(
     (next: DestinationId) => {
       setDestination(next)
+      setProofItemId(null)
       setChips([])
       setSummary('')
       close()
@@ -100,6 +111,8 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
     summary,
     chips,
     goTo,
+    proofItemId,
+    onCloseProof: () => setProofItemId(null),
     screen: destinationById(destination).component,
     screenProps: screenPropsFor({
       api,
@@ -108,6 +121,7 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
       density,
       destination,
       goTo,
+      onOpenProof: openProof,
       keyHandler,
       setSummary,
       setChips,

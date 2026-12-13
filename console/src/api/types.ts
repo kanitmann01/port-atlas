@@ -341,6 +341,105 @@ export interface CriteriaView {
   gate: CriteriaGateState
 }
 
+/**
+ * One behaviour check on a proof record, as the item read route carries it:
+ * its outcome word plus the evidence pointer backing the result.
+ */
+export interface BehaviourCheck {
+  kind: string
+  name: string
+  result: 'passed' | 'failed'
+  evidence: string
+}
+
+/** One tier's conformance entry on a proof record (Tier 0 to Tier 3). */
+export interface TierConformance {
+  tier: ProofTier
+  outcome: 'matched' | 'missing' | 'excepted'
+  sourcePointer: string
+  targetPointer?: string
+}
+
+/** The full proof record for one item, as GET /api/items/:id carries it. */
+export interface ProofRecordView {
+  behaviourChecks: BehaviourCheck[]
+  tiers: TierConformance[]
+  exceptions: BoardException[]
+  leanness?: BoardLeanness
+  ownerConfirmation?: { by: string; at: string }
+}
+
+/**
+ * The item read answer (ticket #95, consumed by ticket #96): proof (or its
+ * explicit absence), the proof digest the read route solely issues,
+ * criteria with revision, the criteria gate, queue state, and both status
+ * vocabularies each under their own label. `lifecycle` is derived without
+ * synced ticket facts, exactly as the response labels it.
+ */
+export interface ItemReadView {
+  itemId: string
+  item: { id: string; title: string; area: string; parity: string }
+  proof: ProofRecordView | null
+  proofPresent: boolean
+  proofDigest: string | null
+  criteria: AcceptanceCriteria | null
+  criteriaRevision: number | null
+  gate: CriteriaGateState
+  queue: {
+    state: string
+    position: number | null
+    assignment: QueueAssignment | null
+    entry: QueueEntryView | null
+    ready: boolean
+    blockers: QueueBlocker[]
+  }
+  board: {
+    vocabulary: string
+    label: string
+    column: BoardColumnId | null
+    columnLabel: string | null
+    reason: string
+    blockers: string[]
+    proofBlockers: string[]
+    gateBlockers: string[]
+    queueBlockers: Array<{ kind: string; message: string; dependencyId?: string }>
+  }
+  lifecycle: {
+    vocabulary: string
+    label: string
+    derivedWithoutTicketFacts: boolean
+    status: LifecycleStatus
+    reason: string
+  }
+}
+
+/**
+ * The three owner gate bodies (ticket #96): each carries the expected
+ * proof digest read from the item route. The digest excludes the owner
+ * approval fields, so one read digest stays valid across the approvals.
+ */
+export interface ApproveExceptionInput {
+  by: string
+  targetDifference: string
+  expectedProofDigest: string
+}
+
+export interface ApproveLeannessInput {
+  by: string
+  expectedProofDigest: string
+}
+
+export interface ConfirmDoneInput {
+  by: string
+  expectedProofDigest: string
+}
+
+/** The attach body: advisor proposal notes to attach at the expected revision. */
+export interface AttachAdvisorNotesInput {
+  expectedRevision: number
+  notes: Array<{ id: string; text: string; evidence?: string[] }>
+}
+
 /** The PUT draft body: a new draft under the expected current revision. */
 export interface SaveCriteriaDraftInput {
   expectedRevision: number

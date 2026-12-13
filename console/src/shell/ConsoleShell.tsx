@@ -23,6 +23,9 @@ export interface ConsoleShellProps {
   summary: string
   chips: FilterChip[]
   goTo(destination: DestinationId): void
+  /** The proof detail full-screen route item, or null at a destination. */
+  proofItemId: string | null
+  onCloseProof(): void
   screen: ComponentType<ScreenProps>
   screenProps: ScreenProps
 }
@@ -55,6 +58,8 @@ export function ConsoleShell(props: ConsoleShellProps) {
           startBuild={data.startBuild}
           density={density}
           peek={peek}
+          proofItemId={props.proofItemId}
+          onCloseProof={props.onCloseProof}
         />
         <StatusLine
           summary={summary}

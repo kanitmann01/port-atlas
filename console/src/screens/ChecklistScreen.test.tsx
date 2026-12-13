@@ -153,6 +153,7 @@ function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = 
     keyHandler: { current: null },
     onPeek: vi.fn(),
     onOpen: vi.fn(),
+    onOpenProof: vi.fn(),
     graphVersion: 0,
     destination: 'checklist',
     onNavigate: vi.fn(),

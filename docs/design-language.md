@@ -30,6 +30,7 @@ Each view commits to one archetype; mixing two in one view is a design failure. 
 | Flows | Explorer | How is a feature used, step by step? |
 | Checklist | Editable tree | What remains, and what do agents consume? |
 | Runs | Job history | Can I trust the data on screen? |
+| Proof detail | Proof record | For one item, what does the evidence prove, and which gate is open? One item inspected in gate order: evidence sections first (behaviour checks, tier conformance, exceptions, leanness, queue and criteria state), gate actions last, keyboard follows reading order. The editable criteria section lives here and is the only place criteria move (draft, attach, convert, waive, approve), with reading-order keys holding inside its fields. Reached from Board cards (and Items when that screen lands), as its own full-screen route, never a panel, drawer or modal. |
 
 ## Density
 
