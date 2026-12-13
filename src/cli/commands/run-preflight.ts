@@ -50,6 +50,12 @@ export function preflightText(prepared: PreparedRun): string {
       'next        proposals land in Review; accepting a mined entry creates its port item and starts no porting (criteria drafting and the advisor gate follow mining)',
     )
   }
+  if (prepared.task === 'mapping') {
+    lines.push(
+      `rejected    ${prepared.excludedMappingEntries.size} mapping entr${prepared.excludedMappingEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
+      'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
+    )
+  }
   return [...lines, ...sliceLines(prepared)].join('\n')
 }
 
@@ -70,6 +76,12 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       ? {
           excludedRejected: prepared.excludedMinedEntries.size,
           note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+        }
+      : {}),
+    ...(prepared.task === 'mapping'
+      ? {
+          excludedRejected: prepared.excludedMappingEntries.size,
+          note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
         }
       : {}),
     sliceReports: prepared.slices.map((slice) => ({

@@ -1,0 +1,265 @@
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { EventLog } from '../core/events/log.ts'
+import { SliceCache } from './cache.ts'
+import {
+  buildMappingProposal,
+  type MappingAnswer,
+  type MappingConformanceEntry,
+  mappingAnswerSchema,
+  mappingConformanceSignature,
+  mappingInstruction,
+} from './mapping.ts'
+import { OpenCodeRunner } from './opencode.ts'
+import type { PlannedSlice } from './planning.ts'
+import { startRun } from './run.ts'
+import { createRunnerStub } from './stub.test-utils.ts'
+
+const ENTRY: MappingConformanceEntry = {
+  tier: 'tier1',
+  outcome: 'matched',
+  sourcePointer: 'alpha:Screen/main',
+  targetPointer: 'beta:Screen/main',
+  evidence: ['src/ask.py:42'],
+}
+
+const ANSWER: MappingAnswer = {
+  itemId: 'F-001',
+  conformance: [ENTRY],
+  trackedBy: [{ number: 261, kind: 'pr' as const }],
+  flows: [
+    {
+      id: 'sign-in',
+      name: 'Sign in',
+      steps: [
+        {
+          index: 1,
+          text: 'Open the sign-in screen',
+          evidence: { repository: 'alpha', path: 'docs/PRD.md', startLine: 3, endLine: 5 },
+        },
+      ],
+    },
+  ],
+  rationale: 'the window wires to the same screen',
+}
+
+/** A mapping answer as one JSON text event, in OpenCode output shape. */
+function textEvent(answer: unknown): string {
+  return `console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify(${JSON.stringify(answer)}) } }))`
+}
+
+const VALID_BEHAVIOUR = textEvent(ANSWER)
+
+/** Invalid on the first call (a matched entry with no target pointer), valid on the second. */
+const RETRY_BEHAVIOUR = `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+const bad = { itemId: 'F-001', conformance: [{ tier: 'tier1', outcome: 'matched', sourcePointer: 'alpha:Screen/main', evidence: ['src/ask.py:42'] }] }
+const good = ${JSON.stringify(ANSWER)}
+const answer = JSON.stringify(calls === 1 ? bad : good)
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+`
+
+function testSlice(): PlannedSlice {
+  return {
+    key: 'mapping:alpha:Item/F-001',
+    title: 'Ask panel',
+    nodeIds: ['alpha:Screen/main'],
+    files: [{ path: 'src/ask.py', text: 'class Ask:\n    pass\n' }],
+    targetFiles: [{ path: 'src/ask.ts', text: 'export class Ask {}\n' }],
+    report: {
+      filesIncluded: 2,
+      filesCut: 0,
+      charsIncluded: 40,
+      charsCut: 0,
+      charsWindowCut: 0,
+      missingPaths: [],
+      pastEndCitations: [],
+      truncated: false,
+    },
+    aliases: [],
+  }
+}
+
+const SLICE = testSlice()
+
+function setup(): { cacheDir: string; cache: SliceCache; eventLog: EventLog } {
+  const dir = mkdtempSync(join(tmpdir(), 'atlas-mapping-'))
+  const cacheDir = join(dir, '.atlas')
+  return {
+    cacheDir,
+    cache: new SliceCache(join(cacheDir, 'graph.db')),
+    eventLog: new EventLog(join(dir, 'registry', 'events.jsonl')),
+  }
+}
+
+describe('the mapping answer schema', () => {
+  it('requires a target pointer unless the entry is missing, and one entry per tier', () => {
+    expect(mappingAnswerSchema.safeParse(ANSWER).success).toBe(true)
+    expect(mappingAnswerSchema.safeParse({ ...ANSWER, conformance: [ENTRY, ENTRY] }).success).toBe(
+      false,
+    )
+    const noTarget = { ...ENTRY, targetPointer: undefined }
+    expect(mappingAnswerSchema.safeParse({ ...ANSWER, conformance: [noTarget] }).success).toBe(
+      false,
+    )
+    const missing = { ...ENTRY, outcome: 'missing', targetPointer: undefined }
+    expect(mappingAnswerSchema.safeParse({ itemId: 'F-001', conformance: [missing] }).success).toBe(
+      true,
+    )
+  })
+
+  it('refuses parity and confidence fields anywhere: confidence is never conformance', () => {
+    expect(
+      mappingAnswerSchema.safeParse({ ...ANSWER, conformance: [{ ...ENTRY, parity: 'full' }] })
+        .success,
+    ).toBe(false)
+    expect(
+      mappingAnswerSchema.safeParse({ ...ANSWER, conformance: [{ ...ENTRY, confidence: 0.9 }] })
+        .success,
+    ).toBe(false)
+    expect(mappingAnswerSchema.safeParse({ ...ANSWER, parity: 'full' }).success).toBe(false)
+  })
+
+  it('requires an exception for an excepted entry, with no approver field', () => {
+    const excepted = { ...ENTRY, outcome: 'excepted' }
+    expect(
+      mappingAnswerSchema.safeParse({ itemId: 'F-001', conformance: [excepted] }).success,
+    ).toBe(false)
+    const withException = {
+      itemId: 'F-001',
+      conformance: [excepted],
+      exceptions: [
+        {
+          tier: 'tier1',
+          sourceBehaviour: 'old opens a dialog',
+          targetDifference: 'new opens a panel',
+          reason: 'the shell has no dialog host',
+        },
+      ],
+    }
+    expect(mappingAnswerSchema.safeParse(withException).success).toBe(true)
+    const approved = {
+      ...withException,
+      exceptions: [{ ...withException.exceptions[0], approver: 'owner' }],
+    }
+    expect(mappingAnswerSchema.safeParse(approved).success).toBe(false)
+  })
+
+  it('refuses flow evidence from target future-goals documents', () => {
+    const northStar = {
+      ...ANSWER,
+      flows: [
+        {
+          id: 'sign-in',
+          name: 'Sign in',
+          steps: [
+            {
+              index: 1,
+              text: 'Open it',
+              evidence: { repository: 'beta', path: 'NORTH_STAR.md', startLine: 1, endLine: 2 },
+            },
+          ],
+        },
+      ],
+    }
+    expect(mappingAnswerSchema.safeParse(northStar).success).toBe(false)
+  })
+
+  it('names the configured pair and the source-only flow rule, and stays generic without one', () => {
+    expect(mappingInstruction({ sourceName: 'alpha', targetName: 'beta' })).toContain(
+      'port of alpha to beta',
+    )
+    expect(mappingInstruction()).toContain('port of the source repository to the target repository')
+    expect(mappingInstruction()).toContain('source behaviour only')
+    expect(mappingInstruction()).toContain('confidence is never')
+  })
+
+  it('drops entries a rejected proposal already carries, by signature', () => {
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: ANSWER,
+      createdAt: '2026-12-13T10:00:00.000Z',
+      excludedSignatures: new Set([mappingConformanceSignature('F-001', ENTRY)]),
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.excluded).toBe(1)
+    const kept = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: ANSWER,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(kept.proposal?.kind).toBe('ports_to')
+    expect(kept.proposal?.parity).toBeUndefined()
+    expect(kept.proposal?.confidence).toBeUndefined()
+    expect(kept.proposal?.targetEvidence).toContain('beta:Screen/main')
+  })
+})
+
+describe('a mapping run', () => {
+  it('sends source and target slices and writes a ports_to proposal', async () => {
+    const { cacheDir, cache, eventLog } = setup()
+    const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'mapping',
+      slices: [SLICE],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+      pair: { sourceName: 'alpha', targetName: 'beta' },
+    }).result
+
+    expect(result.outcome).toBe('succeeded')
+    expect(result.slices[0]?.proposalId).toBe('P-001')
+    const bundle = JSON.parse(stub.calls()[0]?.stdin ?? '') as {
+      task: string
+      content: Array<{ path: string }>
+      targetContent: Array<{ path: string }>
+    }
+    expect(bundle.task).toBe('mapping')
+    expect(bundle.content).toEqual([{ path: 'src/ask.py', text: 'class Ask:\n    pass\n' }])
+    expect(bundle.targetContent).toEqual([{ path: 'src/ask.ts', text: 'export class Ask {}\n' }])
+
+    expect(readdirSync(join(cacheDir, 'proposals', 'ports_to', 'run-1'))).toEqual(['P-001.json'])
+    const written = JSON.parse(
+      readFileSync(join(cacheDir, 'proposals', 'ports_to', 'run-1', 'P-001.json'), 'utf8'),
+    ) as { kind: string; decision: string; item: string; content: typeof ANSWER }
+    expect(written.kind).toBe('ports_to')
+    expect(written.decision).toBe('pending')
+    expect(written.item).toBe('F-001')
+    expect(written.content.conformance[0]?.outcome).toBe('matched')
+    cache.close()
+  })
+
+  it('retries a slice whose answer fails the schema exactly once', async () => {
+    const { cacheDir, cache, eventLog } = setup()
+    const stub = createRunnerStub({ behaviour: RETRY_BEHAVIOUR })
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'mapping',
+      slices: [SLICE],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+
+    expect(result.outcome).toBe('succeeded')
+    expect(result.slices[0]?.attempts).toBe(2)
+    expect(stub.calls()).toHaveLength(2)
+    cache.close()
+  })
+})

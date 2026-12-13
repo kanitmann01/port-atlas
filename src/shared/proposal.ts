@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { paritySchema } from './contracts.ts'
-import { nodeIdSchema } from './ids.ts'
-import { proofTierSchema } from './vocab.ts'
+import { itemIdSchema, nodeIdSchema } from './ids.ts'
+import { proofTierSchema, tierConformanceOutcomeSchema } from './vocab.ts'
 
 /**
  * The kinds of proposal a run can produce, in the order Review counts them.
@@ -200,6 +200,169 @@ export type MinedContent = z.infer<typeof minedContentSchema>
 export function minedEntrySignature(entry: MinedEntry): string {
   const nodes = [...entry.sourceNodeIds].sort().join(',')
   return `${entry.tier}|${entry.title.trim().toLowerCase()}|${nodes}`
+}
+
+/**
+ * One proposed per-tier conformance entry (ticket #18): the new item stands
+ * matched, missing, or excepted against exactly its old item for one tier.
+ * `sourcePointer` names the old side and `targetPointer` the new side (node
+ * ids, file and line pointers, or evidence text from the slice); a missing
+ * entry needs no target pointer. There is deliberately no parity value and
+ * no confidence on an entry: confidence is never conformance.
+ */
+export const mappingConformanceEntrySchema = z
+  .strictObject({
+    tier: proofTierSchema,
+    outcome: tierConformanceOutcomeSchema,
+    sourcePointer: z.string().min(1),
+    targetPointer: z.string().min(1).optional(),
+    evidence: z.array(z.string().min(1)).min(1),
+  })
+  .superRefine((entry, ctx) => {
+    if (entry.outcome !== 'missing' && entry.targetPointer === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A matched or excepted entry needs a target pointer',
+        path: ['targetPointer'],
+      })
+    }
+  })
+export type MappingConformanceEntry = z.infer<typeof mappingConformanceEntrySchema>
+
+/**
+ * One deliberate difference the swarm proposes (ticket #18): the source
+ * behaviour, the target difference, and the reason. It carries no approver:
+ * accepting the proposal records an unapproved exception, and the owner
+ * approves (or not) on the item proof detail.
+ */
+export const mappingExceptionSchema = z.strictObject({
+  tier: proofTierSchema,
+  sourceBehaviour: z.string().min(1),
+  targetDifference: z.string().min(1),
+  reason: z.string().min(1),
+})
+export type MappingException = z.infer<typeof mappingExceptionSchema>
+
+/** A tracked_by hint (ticket #18): an existing issue this item may track to. */
+export const mappingTrackedBySchema = z.strictObject({
+  number: z.number().int().positive(),
+  kind: z.enum(['issue', 'pr']),
+  rationale: z.string().optional(),
+})
+export type MappingTrackedBy = z.infer<typeof mappingTrackedBySchema>
+
+/** Where one proposed flow step was read in the source behaviour documents. */
+export const mappingFlowEvidenceSchema = z
+  .strictObject({
+    repository: z.string().min(1),
+    path: z.string().min(1),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive(),
+  })
+  .superRefine((evidence, ctx) => {
+    if (evidence.endLine < evidence.startLine) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An evidence range ends at or after its start',
+        path: ['endLine'],
+      })
+    }
+    const haystack = `${evidence.repository} ${evidence.path}`.toLowerCase().replace(/[\s_]+/g, '-')
+    if (haystack.includes('north-star')) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'Usage flows document source behaviour only: target future-goals documents are neither sources nor evidence',
+        path: ['path'],
+      })
+    }
+  })
+export type MappingFlowEvidence = z.infer<typeof mappingFlowEvidenceSchema>
+
+/** One step of a proposed usage flow, in step order. */
+export const mappingFlowStepSchema = z.strictObject({
+  index: z.number().int().positive(),
+  text: z.string().min(1),
+  evidence: mappingFlowEvidenceSchema,
+})
+export type MappingFlowStep = z.infer<typeof mappingFlowStepSchema>
+
+/**
+ * One proposed usage flow as a step tree (ticket #18). `key` is the flow's
+ * slug under its source repository (`<repository>:Flow/<key>` once accepted);
+ * the steps document source behaviour only.
+ */
+export const mappingFlowSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Flow keys are slugs such as sign-in'),
+  name: z.string().min(1),
+  steps: z.array(mappingFlowStepSchema).min(1),
+})
+export type MappingFlow = z.infer<typeof mappingFlowSchema>
+
+/**
+ * The `content` of a cross-mapping proposal (ticket #18): per-tier
+ * conformance for exactly one port item, the exceptions its excepted tiers
+ * claim, tracked_by hints, and proposed usage flows. One entry per tier.
+ */
+export const mappingContentSchema = z
+  .strictObject({
+    itemId: itemIdSchema,
+    conformance: z.array(mappingConformanceEntrySchema).min(1),
+    exceptions: z.array(mappingExceptionSchema).optional(),
+    trackedBy: z.array(mappingTrackedBySchema).optional(),
+    flows: z.array(mappingFlowSchema).optional(),
+    rationale: z.string().optional(),
+  })
+  .superRefine((content, ctx) => {
+    const seen = new Set<string>()
+    content.conformance.forEach((entry, index) => {
+      if (seen.has(entry.tier)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate ${entry.tier} conformance entry`,
+          path: ['conformance', index, 'tier'],
+        })
+      }
+      seen.add(entry.tier)
+    })
+    const exceptedTiers = new Set(
+      content.conformance
+        .filter((entry) => entry.outcome === 'excepted')
+        .map((entry) => entry.tier),
+    )
+    for (const tier of exceptedTiers) {
+      const named = (content.exceptions ?? []).some((exception) => exception.tier === tier)
+      if (!named) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `The excepted ${tier} entry needs an exception naming its source behaviour, target difference and reason`,
+          path: ['exceptions'],
+        })
+      }
+    }
+  })
+export type MappingContent = z.infer<typeof mappingContentSchema>
+
+/** One conformance entry's stable signature across runs. */
+export function mappingConformanceSignature(
+  itemId: string,
+  entry: MappingConformanceEntry,
+): string {
+  return `conformance|${itemId}|${entry.tier}|${entry.outcome}|${entry.sourcePointer}|${entry.targetPointer ?? ''}`
+}
+
+/** One tracked_by hint's stable signature across runs. */
+export function mappingTrackedBySignature(itemId: string, hint: MappingTrackedBy): string {
+  return `tracked_by|${itemId}|${hint.kind}|${hint.number}`
+}
+
+/** One proposed flow's stable signature across runs: its key and step texts. */
+export function mappingFlowSignature(itemId: string, flow: MappingFlow): string {
+  const steps = [...flow.steps]
+    .sort((a, b) => a.index - b.index)
+    .map((step) => `${step.index}:${step.text.trim().toLowerCase()}`)
+    .join(',')
+  return `flow|${itemId}|${flow.id}|${steps}`
 }
 
 /** The other proposal kinds: their content is opaque to the review queue. */

@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { loadPortItems } from '../../core/registry/items.ts'
+import { rejectedMappingSignatures } from '../../core/registry/mapping.ts'
 import { rejectedMiningSignatures } from '../../core/registry/mining.ts'
 import { DB_FILE, type loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
@@ -14,9 +16,16 @@ import {
   runnerEntry,
   unknownRunnerError,
 } from '../../swarm/detect.ts'
+import { mappingTaskDefinition } from '../../swarm/mapping.ts'
 import { miningTaskDefinition } from '../../swarm/mining.ts'
 import { ontologyTaskDefinition } from '../../swarm/ontology.ts'
-import { planOntologySlices, selectOnly, sliceChars, sliceContent } from '../../swarm/planning.ts'
+import {
+  planMappingSlices,
+  planOntologySlices,
+  selectOnly,
+  sliceChars,
+  sliceContent,
+} from '../../swarm/planning.ts'
 import { type Preflight, preflight, sliceInputDigest } from '../../swarm/rules.ts'
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from '../../swarm/run.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
@@ -24,11 +33,12 @@ import type { CliIo } from '../render.ts'
 
 /**
  * The tasks `atlas run` knows. Mining (ticket #14) reuses the ontology
- * slices over the pinned source export; mapping and all are not built yet.
+ * slices over the pinned source export; mapping (ticket #18) slices per
+ * port item over both pinned exports; `all` is not built yet.
  */
 const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
 
-export type RunTask = 'ontology' | 'mining'
+export type RunTask = 'ontology' | 'mining' | 'mapping'
 
 export interface PreparedRun {
   workspace: ReturnType<typeof loadWorkspace>
@@ -38,6 +48,11 @@ export interface PreparedRun {
    * never re-proposes them. Empty on an ontology run.
    */
   excludedMinedEntries: ReadonlySet<string>
+  /**
+   * Signatures mapping entries a rejected proposal carries; a mapping run
+   * never re-proposes them. Empty on other tasks.
+   */
+  excludedMappingEntries: ReadonlySet<string>
   runner: RunnerChoice
   runnerLabel: string
   concurrency: number
@@ -61,18 +76,19 @@ function parseConcurrency(parsed: ParsedArgs): number {
 
 function runTask(parsed: ParsedArgs): RunTask {
   const task = parsed.positionals[0]
-  if (task === undefined) throw new UsageError('atlas run needs a task: ontology or mining')
+  if (task === undefined)
+    throw new UsageError('atlas run needs a task: ontology, mining or mapping')
   if (parsed.positionals.length > 1)
     throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
   if (!(RUN_TASKS as readonly string[]).includes(task)) {
     throw new UsageError(`Unknown run task: ${task} (expected ${RUN_TASKS.join(', ')})`)
   }
-  if (task !== 'ontology' && task !== 'mining') {
+  if (task !== 'ontology' && task !== 'mining' && task !== 'mapping') {
     throw new AtlasError({
       code: ATLAS_CODES.taskUnsupported,
       message: `The ${task} task is not implemented yet`,
-      why: 'This build runs the ontology and mining tasks only',
-      fix: 'Run atlas run ontology, or atlas run mining',
+      why: 'This build runs the ontology, mining and mapping tasks only',
+      fix: 'Run atlas run ontology, atlas run mining, or atlas run mapping',
       preserved: 'nothing was changed: the run did not start',
     })
   }
@@ -92,12 +108,26 @@ export function prepareRun(
   const runner = chooseRunnerForRun(parsed, io, workspace)
   const build = readBuild(workspace, store)
   const only = stringFlag(parsed, 'only')
-  const planned = planOntologySlices({
-    store,
-    task,
-    sourceRepository: build.sourceName,
-    sourceExportDir: build.exportDir,
-  })
+  const planned =
+    task === 'mapping'
+      ? planMappingSlices({
+          store,
+          sourceRepository: build.sourceName,
+          sourceExportDir: build.exportDir,
+          targetExportDir: build.targetExportDir,
+          items: loadPortItems(workspace.registryDir),
+        })
+      : planOntologySlices({
+          store,
+          task,
+          sourceRepository: build.sourceName,
+          sourceExportDir: build.exportDir,
+        })
+  if (task === 'mapping' && planned.length === 0) {
+    throw new UsageError(
+      'No port items to map yet: seed or mine items first, then run atlas run mapping',
+    )
+  }
   const slices = only === undefined ? planned : selectOnly(planned, only)
   if (only !== undefined && slices.length === 0) {
     throw new UsageError(
@@ -109,6 +139,13 @@ export function prepareRun(
     targetName: repositoryByRole(workspace.config, 'target').name,
   })
   const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
+  const excludedMappingEntries =
+    task === 'mapping'
+      ? rejectedMappingSignatures({
+          cacheDir: workspace.cacheDir,
+          eventLog: new EventLog(join(workspace.registryDir, 'events.jsonl')),
+        })
+      : new Set<string>()
   const excludedMinedEntries =
     task === 'mining'
       ? rejectedMiningSignatures({
@@ -120,6 +157,7 @@ export function prepareRun(
     workspace,
     task,
     excludedMinedEntries,
+    excludedMappingEntries,
     runner,
     runnerLabel: describeRunner(runner),
     concurrency,
@@ -151,6 +189,7 @@ interface BuildContext {
   sourceName: string
   commit: string
   exportDir: string
+  targetExportDir: string
 }
 
 /** The current build, its source pin and that pin's export, all read-only. */
@@ -178,7 +217,11 @@ function readBuild(workspace: ReturnType<typeof loadWorkspace>, store: GraphStor
       preserved: 'nothing was changed: the run did not start',
     })
   }
-  return { id: build.id, sourceName: source.name, commit, exportDir }
+  const target = repositoryByRole(workspace.config, 'target')
+  const targetCommit = pinnedCommit(build.metadata, target.name)
+  const targetExportDir =
+    targetCommit === null ? '' : (exportDirOf(workspace, target.name, targetCommit) ?? '')
+  return { id: build.id, sourceName: source.name, commit, exportDir, targetExportDir }
 }
 
 /** Each slice's input digest: its excerpts plus the whole task definition. */
@@ -187,7 +230,12 @@ function digestSlices(
   slices: ReturnType<typeof planOntologySlices>,
   pair: { sourceName: string; targetName: string },
 ): Map<string, string> {
-  const definition = task === 'mining' ? miningTaskDefinition(pair) : ontologyTaskDefinition(pair)
+  const definition =
+    task === 'mining'
+      ? miningTaskDefinition(pair)
+      : task === 'mapping'
+        ? mappingTaskDefinition(pair)
+        : ontologyTaskDefinition(pair)
   return new Map(
     slices.map((slice) => [
       slice.key,

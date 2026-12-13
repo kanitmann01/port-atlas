@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { GraphStore } from '../core/graph/store.ts'
-import type { Node } from '../shared/contracts.ts'
+import type { Node, PortItem } from '../shared/contracts.ts'
 import { nodeRepoSchema } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { sliceKey } from './rules.ts'
@@ -58,6 +58,12 @@ export interface PlannedSlice {
    * same path, one per window sent.
    */
   files: SliceFile[]
+  /**
+   * The target side of a mapping slice (ticket #18): excerpts from the pinned
+   * target export for the item's linked nodes. Absent on ontology and mining
+   * slices, whose bundles carry the source side only.
+   */
+  targetFiles?: SliceFile[]
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
   aliases: string[]
@@ -66,7 +72,7 @@ export interface PlannedSlice {
 export interface PlanSlicesInput {
   store: GraphStore
   /** The task the slices are for: their keys carry it, so caches never mix. */
-  task: 'ontology' | 'mining'
+  task: 'ontology' | 'mining' | 'mapping'
   /** The source repository's name as the workspace config and the graph tag it. */
   sourceRepository: string
   /** The pinned export of the source repository for the current build. */
@@ -165,6 +171,81 @@ function screenPaths(
     }
   }
   return { paths, missing }
+}
+
+export interface PlanMappingSlicesInput {
+  store: GraphStore
+  /** The source repository's name as the workspace config and the graph tag it. */
+  sourceRepository: string
+  /** The pinned exports of both repositories for the current build. */
+  sourceExportDir: string
+  targetExportDir: string
+  /** The port items to map: one slice per item, in item id order. */
+  items: readonly PortItem[]
+}
+
+/** The slice paths one set of node ids cites, in id order, with the missing named. */
+function pathsOfNodes(
+  store: GraphStore,
+  nodeIds: readonly string[],
+): { paths: SlicePath[]; missing: string[] } {
+  const paths: SlicePath[] = []
+  const missing: string[] = []
+  const nodes = new Map(store.getNodes([...nodeIds]).map((node) => [node.id, node]))
+  for (const id of [...nodeIds].sort()) {
+    const node = nodes.get(id)
+    if (node?.file === undefined) missing.push(id)
+    else addPath(paths, node.file, node.line)
+  }
+  return { paths, missing }
+}
+
+/**
+ * Plan the cross-mapping task's slices (ticket #18): one per port item. The
+ * source side carries the item's old nodes from the pinned source export; the
+ * target side carries its linked new nodes from the pinned target export.
+ * Target future-goals documents are never read here: only files the graph
+ * cites for the item's own nodes enter a slice. Both exports are read-only.
+ */
+export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[] {
+  const repo = nodeRepoSchema.parse(input.sourceRepository)
+  return [...input.items]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((item) => {
+      const targetIds = item.links.map((link) => link.targetId)
+      const sourceGathered = pathsOfNodes(input.store, item.sourceNodeIds)
+      const targetGathered = pathsOfNodes(input.store, targetIds)
+      const source = readExcerpts(input.sourceExportDir, sourceGathered.paths)
+      const target = readExcerpts(input.targetExportDir, targetGathered.paths)
+      const report: SliceReport = {
+        filesIncluded: source.report.filesIncluded + target.report.filesIncluded,
+        filesCut: source.report.filesCut + target.report.filesCut,
+        charsIncluded: source.report.charsIncluded + target.report.charsIncluded,
+        charsCut: source.report.charsCut + target.report.charsCut,
+        charsWindowCut: source.report.charsWindowCut + target.report.charsWindowCut,
+        missingPaths: [
+          ...new Set([
+            ...source.report.missingPaths,
+            ...sourceGathered.missing,
+            ...target.report.missingPaths,
+            ...targetGathered.missing,
+          ]),
+        ],
+        pastEndCitations: [
+          ...new Set([...source.report.pastEndCitations, ...target.report.pastEndCitations]),
+        ],
+        truncated: source.report.truncated || target.report.truncated,
+      }
+      return {
+        key: sliceKey({ task: 'mapping', repo, kind: 'Item', name: item.id }),
+        title: item.title,
+        nodeIds: [...new Set([...item.sourceNodeIds, ...targetIds])].sort(),
+        files: source.files,
+        targetFiles: target.files,
+        report,
+        aliases: [],
+      } satisfies PlannedSlice
+    })
 }
 
 /** How many lines a text has; a trailing newline does not start another line. */
@@ -330,8 +411,14 @@ function screenName(node: Node): string {
 const ROOT_SCREEN = 'root'
 
 /** The text a slice's input digest covers: its excerpts, canonically. */
-export function sliceContent(slice: { files: readonly SliceFile[] }): string {
-  return canonicalJson(slice.files as unknown as Json)
+export function sliceContent(slice: {
+  files: readonly SliceFile[]
+  targetFiles?: readonly SliceFile[]
+}): string {
+  return canonicalJson({
+    files: slice.files,
+    ...(slice.targetFiles === undefined ? {} : { targetFiles: slice.targetFiles }),
+  } as unknown as Json)
 }
 
 /** Characters of excerpts a slice carries: the content the token estimate reads. */

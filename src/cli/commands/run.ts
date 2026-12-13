@@ -102,6 +102,7 @@ async function executeSwarm(
         targetName: repositoryByRole(prepared.workspace.config, 'target').name,
       },
       excludedMinedEntries: prepared.excludedMinedEntries,
+      excludedMappingEntries: prepared.excludedMappingEntries,
       onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })
     const onSigint = (): void => handle.cancel()
@@ -227,6 +228,11 @@ function runText(
       'next        review the mined proposals in Review: accepting an entry creates its port item, and starts no porting (criteria drafting and the advisor gate follow mining)',
     )
   }
+  if (prepared.task === 'mapping') {
+    lines.push(
+      'next        review the mapping proposals in Review: accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
+    )
+  }
   if (result.error !== undefined)
     lines.push(`error       ${result.error.code}: ${result.error.message}`)
   if (proposals.length > 0) lines.push(`proposals   ${proposals.join(', ')}`)
@@ -265,6 +271,11 @@ function runJson(
       ...(prepared.task === 'mining'
         ? {
             note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+          }
+        : {}),
+      ...(prepared.task === 'mapping'
+        ? {
+            note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
           }
         : {}),
     },

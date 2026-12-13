@@ -4,6 +4,7 @@ import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolveExecutable } from '../core/exec/exec.ts'
 import { JobStore } from '../core/jobs/store.ts'
+import { savePortItem } from '../core/registry/items.ts'
 import { DB_FILE } from '../core/workspace/config.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
@@ -361,7 +362,7 @@ describe('atlas run in process', { timeout: 60_000 }, () => {
     const unknownTask = await runInProcess(s, ['run', 'bogus'], env)
     expect(unknownTask.code).toBe(2)
 
-    const unimplemented = await runInProcess(s, ['run', 'mapping'], env)
+    const unimplemented = await runInProcess(s, ['run', 'all'], env)
     expect(unimplemented.code).toBe(1)
     expect(unimplemented.stderr).toContain('ATLAS_TASK_UNSUPPORTED')
 
@@ -429,6 +430,64 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(proposal.content.entries[0]?.title).toBe('Ask questions')
     // Mining writes proposals only: no registry item exists until Review accepts.
     expect(existsSync(join(s.workspace, 'registry', 'items'))).toBe(false)
+  })
+
+  it('runs mapping with --yes over seeded items and writes a ports_to proposal (ticket #18)', async () => {
+    const s = seam()
+    prepare(s)
+    savePortItem(join(s.workspace, 'registry'), {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Hello capability',
+      area: 'greeting',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/app.py'],
+      links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
+      tickets: [],
+    })
+    const mappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:File/src/app.py',
+          targetPointer: 'nexuus-bot:File/src/app.ts',
+          evidence: ['src/app.py:1'],
+        },
+      ],
+    }
+    const behaviour = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(mappingAnswer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const dry = await runInProcess(
+      s,
+      ['run', 'mapping', '--dry-run', '--json'],
+      withRunner(s, createRunnerStub({ behaviour })),
+    )
+    expect(dry.code, dry.stderr).toBe(0)
+    const plan = JSON.parse(dry.stdout) as { task: string; excludedRejected: number }
+    expect(plan.task).toBe('mapping')
+    expect(plan.excludedRejected).toBe(0)
+
+    const result = await runInProcess(
+      s,
+      ['run', 'mapping', '--yes'],
+      withRunner(s, createRunnerStub({ behaviour })),
+    )
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('outcome     succeeded')
+    expect(result.stdout).toContain('no parity')
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'ports_to')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as { kind: string; decision: string; item: string }
+    expect(proposal.kind).toBe('ports_to')
+    expect(proposal.decision).toBe('pending')
+    expect(proposal.item).toBe('F-001')
   })
 
   it('runs in process with --yes and prints each settled slice', async () => {

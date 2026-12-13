@@ -1,11 +1,12 @@
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { type AdvisorScope, advisorTaskDefinition } from './advisor.ts'
+import { mappingTaskDefinition } from './mapping.ts'
 import { miningTaskDefinition } from './mining.ts'
 import { type OntologyPair, ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice, SliceFile } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
-export type BundleTask = 'ontology' | 'advisor' | 'mining'
+export type BundleTask = 'ontology' | 'advisor' | 'mining' | 'mapping'
 
 export interface BundleInput {
   runId: string
@@ -37,6 +38,8 @@ export interface BundlePayload {
   vocabulary: { kinds: string[]; relations: string[] }
   /** Bounded export excerpts, paths relative to the export root. */
   content: SliceFile[]
+  /** The target side of a mapping bundle; absent on source-only tasks. */
+  targetContent?: SliceFile[]
   /** JSON schema of the answer the task expects. */
   outputSchema: unknown
 }
@@ -58,7 +61,9 @@ export function buildBundle(input: BundleInput): RunnerBundle {
       ? advisorTaskDefinition(input.advisor ?? { itemId: '', module: input.slice.title })
       : input.task === 'mining'
         ? miningTaskDefinition(input.pair ?? {})
-        : ontologyTaskDefinition(input.pair ?? {})
+        : input.task === 'mapping'
+          ? mappingTaskDefinition(input.pair ?? {})
+          : ontologyTaskDefinition(input.pair ?? {})
   const payload: BundlePayload = {
     runId: input.runId,
     slice: input.slice.key,
@@ -76,6 +81,7 @@ export function buildBundle(input: BundleInput): RunnerBundle {
     instruction: input.instruction ?? definition.instruction,
     vocabulary: definition.vocabulary,
     content: input.slice.files,
+    ...(input.slice.targetFiles === undefined ? {} : { targetContent: input.slice.targetFiles }),
     outputSchema: definition.outputSchema,
   }
   return {

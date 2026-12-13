@@ -11,6 +11,12 @@ import {
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
 import {
+  buildMappingProposal,
+  type MappingAnswer,
+  mappingAnswerSchema,
+  mappingTaskDefinition,
+} from './mapping.ts'
+import {
   buildMiningProposal,
   type MiningAnswer,
   miningAnswerSchema,
@@ -25,7 +31,12 @@ import {
 } from './ontology.ts'
 import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
-import { writeAdvisorProposal, writeMiningProposal, writeProposal } from './proposals.ts'
+import {
+  writeAdvisorProposal,
+  writeMappingProposal,
+  writeMiningProposal,
+  writeProposal,
+} from './proposals.ts'
 import {
   outcomeError,
   progressPercent,
@@ -38,7 +49,7 @@ import {
 } from './rules.ts'
 import type { Runner } from './runner.ts'
 
-export type TaskName = 'ontology' | 'advisor' | 'mining'
+export type TaskName = 'ontology' | 'advisor' | 'mining' | 'mapping'
 
 /** A small default: two CLIs at once is plenty for one local machine. */
 export const DEFAULT_CONCURRENCY = 2
@@ -117,6 +128,11 @@ export interface StartRunInput {
    * mining run drops them instead of proposing them again (ticket #14).
    */
   excludedMinedEntries?: ReadonlySet<string> | undefined
+  /**
+   * Signatures mapping entries a rejected proposal already carries; a
+   * mapping run drops them instead of proposing them again (ticket #18).
+   */
+  excludedMappingEntries?: ReadonlySet<string> | undefined
   model?: string | undefined
   timeoutMs?: number | undefined
   now?: (() => Date) | undefined
@@ -207,6 +223,7 @@ function taskDefinitionFor(input: StartRunInput, slice: PlannedSlice): unknown {
     return advisorTaskDefinition(input.advisor ?? { itemId: '', module: slice.title })
   }
   if (input.task === 'mining') return miningTaskDefinition(input.pair ?? {})
+  if (input.task === 'mapping') return mappingTaskDefinition(input.pair ?? {})
   return ontologyTaskDefinition(input.pair ?? {})
 }
 
@@ -501,7 +518,7 @@ function failOrRetry(
   return false
 }
 
-type SliceAnswer = OntologyAnswer | AdvisorAnswer | MiningAnswer
+type SliceAnswer = OntologyAnswer | AdvisorAnswer | MiningAnswer | MappingAnswer
 
 function succeedSlice(
   context: RunContext,
@@ -524,6 +541,19 @@ function succeedSlice(
     })
     writeAdvisorProposal(context.input.cacheDir, context.input.runId, proposal)
     entry.proposalId = proposal.id
+  } else if (context.input.task === 'mapping') {
+    const built = buildMappingProposal({
+      id: proposalId(index),
+      runId: context.input.runId,
+      slice,
+      answer: answer as MappingAnswer,
+      createdAt: time,
+      excludedSignatures: context.input.excludedMappingEntries,
+    })
+    if (built.proposal !== null) {
+      writeMappingProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      entry.proposalId = built.proposal.id
+    }
   } else if (context.input.task === 'mining') {
     const built = buildMiningProposal({
       id: proposalId(index),
@@ -610,7 +640,9 @@ function parseAnswer(task: TaskName, text: string): { answer: SliceAnswer } | { 
       ? advisorAnswerSchema.safeParse(parsed)
       : task === 'mining'
         ? miningAnswerSchema.safeParse(parsed)
-        : ontologyAnswerSchema.safeParse(parsed)
+        : task === 'mapping'
+          ? mappingAnswerSchema.safeParse(parsed)
+          : ontologyAnswerSchema.safeParse(parsed)
   if (!result.success) {
     return {
       reason: `the answer does not match the proposal schema: ${result.error.issues

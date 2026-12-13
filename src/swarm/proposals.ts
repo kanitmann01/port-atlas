@@ -16,7 +16,7 @@ export function proposalPath(
   cacheDir: string,
   runId: string,
   id: string,
-  kind: 'ontology' | 'advisor' | 'feature' = 'ontology',
+  kind: 'ontology' | 'advisor' | 'feature' | 'ports_to' = 'ontology',
 ): string {
   return join(cacheDir, 'proposals', kind, runId, `${id}.json`)
 }
@@ -53,6 +53,20 @@ export function writeMiningProposal(
 ): string {
   const validated = genericProposalSchema.parse(proposal)
   return writeProposalFile(proposalPath(cacheDir, runId, validated.id, 'feature'), validated)
+}
+
+/**
+ * Validate, sort the keys and write one cross-mapping proposal atomically,
+ * under `proposals/ports_to/<run id>/`, where the review queue reads it
+ * (ticket #18).
+ */
+export function writeMappingProposal(
+  cacheDir: string,
+  runId: string,
+  proposal: GenericProposal,
+): string {
+  const validated = genericProposalSchema.parse(proposal)
+  return writeProposalFile(proposalPath(cacheDir, runId, validated.id, 'ports_to'), validated)
 }
 
 export function writeAdvisorProposal(
