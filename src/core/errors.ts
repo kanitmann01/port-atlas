@@ -102,6 +102,7 @@ export const ATLAS_CODES = {
   checklistProofRequired: 'ATLAS_CHECKLIST_PROOF_REQUIRED',
   checklistProofMismatch: 'ATLAS_CHECKLIST_PROOF_MISMATCH',
   checklistNotHolder: 'ATLAS_CHECKLIST_NOT_HOLDER',
+  checklistLinkRequired: 'ATLAS_CHECKLIST_LINK_REQUIRED',
   checklistAlreadyDone: 'ATLAS_CHECKLIST_ALREADY_DONE',
   checklistParentInvalid: 'ATLAS_CHECKLIST_PARENT_INVALID',
   ticketUnknown: 'ATLAS_TICKET_UNKNOWN',

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,7 +19,7 @@ import {
   pullChecklist,
   renderChecklistMarkdown,
 } from './publish.ts'
-import { addChecklistEntry, loadChecklistRecord, tickChecklistEntry } from './store.ts'
+import { addChecklistEntry, loadChecklistRecord, saveChecklistRecord } from './store.ts'
 
 const dirs: string[] = []
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -70,13 +71,13 @@ describe('the published checklist generator', () => {
       title: 'Pointer edge cases',
       parentId: parent.id,
     })
-    tickChecklistEntry({
-      registryDir: registry,
-      entryId: child.id,
-      by: 'owner',
-      proofRef: 'manual scenario record 7',
-      expectedRevision: child.rev,
-      expectedCriteriaRevision: 0,
+    saveChecklistRecord(registry, {
+      schemaVersion: 1,
+      entries: loadChecklistRecord(registry).entries.map((entry) =>
+        entry.id === child.id
+          ? { ...entry, status: 'done' as const, proofRef: 'manual scenario record 7', rev: 2 }
+          : entry,
+      ),
     })
     expect(renderChecklistMarkdown(loadChecklistRecord(registry).entries)).toMatchInlineSnapshot(`
       "# Port checklist
@@ -170,13 +171,13 @@ describe('pull-checklist and drift', () => {
     const { registry, target } = publishedRegistry()
     // Tick in the registry, publish, then untick by hand in the published file.
     const entry = loadChecklistRecord(registry).entries[0] as { id: string; rev: number }
-    tickChecklistEntry({
-      registryDir: registry,
-      entryId: entry.id,
-      by: 'owner',
-      proofRef: 'manual scenario record 7',
-      expectedRevision: entry.rev,
-      expectedCriteriaRevision: 0,
+    saveChecklistRecord(registry, {
+      schemaVersion: 1,
+      entries: loadChecklistRecord(registry).entries.map((candidate) =>
+        candidate.id === entry.id
+          ? { ...candidate, status: 'done' as const, proofRef: 'manual scenario record 7', rev: 2 }
+          : candidate,
+      ),
     })
     publishChecklist({ registryDir: registry, targetDir: target, now: () => new Date(ISO) })
     editPublished(target, (text) =>
@@ -221,5 +222,30 @@ describe('pull-checklist and drift', () => {
     const before = readFileSync(join(registry, 'checklist.json'), 'utf8')
     expect(() => pullChecklist({ registryDir: registry, targetDir: target })).toThrow(/published/)
     expect(readFileSync(join(registry, 'checklist.json'), 'utf8')).toBe(before)
+  })
+})
+
+describe('publishing through a link out of the target', () => {
+  it('refuses a nonexistent tail under a junction to a fake source, writing nothing there', () => {
+    const registry = tempDir('atlas-registry-')
+    addChecklistEntry({ registryDir: registry, title: 'Zoom follows the pointer' })
+    const target = throwawayTarget()
+    const fakeSource = tempDir('atlas-fake-source-')
+    const link = join(target, 'docs', 'link')
+    let linked = true
+    try {
+      symlinkSync(fakeSource, link, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      linked = false
+    }
+    if (!linked) return
+    expect(() =>
+      publishChecklist({
+        registryDir: registry,
+        targetDir: target,
+        checklistPath: 'docs/link/port-checklist.md',
+      }),
+    ).toThrow(/outside the target|inside the target/)
+    expect(existsSync(join(fakeSource, 'port-checklist.md'))).toBe(false)
   })
 })

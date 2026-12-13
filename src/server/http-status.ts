@@ -44,6 +44,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.checklistProofRequired]: 400,
   [ATLAS_CODES.checklistProofMismatch]: 409,
   [ATLAS_CODES.checklistNotHolder]: 403,
+  [ATLAS_CODES.checklistLinkRequired]: 409,
   [ATLAS_CODES.checklistAlreadyDone]: 409,
   [ATLAS_CODES.checklistParentInvalid]: 400,
   [ATLAS_CODES.ticketUnknown]: 404,

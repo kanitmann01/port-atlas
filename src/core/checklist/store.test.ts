@@ -444,18 +444,20 @@ describe('ticking on proof', () => {
     ).toThrow(/no proof record/)
   })
 
-  it('ticks an unlinked entry with any named proof reference, recording who ticked', () => {
+  it('refuses to tick an unlinked entry, writing nothing', () => {
     const registry = tempRegistry()
     const entry = addChecklistEntry({ registryDir: registry, title: 'Manual requirement' })
-    const ticked = tickChecklistEntry({
-      registryDir: registry,
-      entryId: entry.id,
-      by: 'owner',
-      proofRef: 'manual scenario record 7',
-      expectedRevision: entry.rev,
-      expectedCriteriaRevision: 0,
-    })
-    expect(ticked).toMatchObject({ status: 'done', proofRef: 'manual scenario record 7' })
+    expect(() =>
+      tickChecklistEntry({
+        registryDir: registry,
+        entryId: entry.id,
+        by: 'owner',
+        proofRef: 'manual scenario record 7',
+        expectedRevision: entry.rev,
+        expectedCriteriaRevision: 0,
+      }),
+    ).toThrow(/link|Link/)
+    expect(loadChecklistRecord(registry).entries[0]?.status).toBe('open')
   })
 })
 
@@ -471,14 +473,15 @@ describe('the checklist view', () => {
       registryDir: registry,
       title: 'Child work',
       parentId: parent.id,
+      itemId: 'F-001',
     })
     tickChecklistEntry({
       registryDir: registry,
       entryId: child.id,
-      by: 'owner',
-      proofRef: 'manual scenario record 7',
+      by: 'agent-a',
+      proofRef: PROOF_EVIDENCE,
       expectedRevision: child.rev,
-      expectedCriteriaRevision: 0,
+      expectedCriteriaRevision: 1,
     })
     const view = loadChecklistView(registry)
     expect(view.entries.map((entry) => entry.id)).toEqual([parent.id, child.id])

@@ -13,6 +13,7 @@ import { EventLog } from '../events/log.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { loadPortItems, requirePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
+import { checklistDepthMap, checklistTreeOrder } from './tree.ts'
 
 /**
  * The checklist store (ticket #74): one tracked record per entry in
@@ -28,8 +29,8 @@ import { writeJsonAtomic } from '../registry/write.ts'
  * pointer), and names both the current entry revision and the current
  * criteria revision. Every refusal writes nothing, and a tick never writes
  * the item, so no owner approval field can be set by ticking. An entry
- * with no item ticks on any named proof reference, recorded with who
- * ticked it. Tree edits (add, rename, nest, remove, link) check the
+ * with no linked item cannot tick at all: link it to an item first. Tree
+ * edits (add, rename, nest, remove, link) check the
  * expected entry revision and keep the newer value on a stale write.
  */
 
@@ -409,7 +410,7 @@ export interface TickChecklistEntryInput extends ChecklistWriteOptions {
   proofRef: string
   /** The entry revision the caller read. */
   expectedRevision: number
-  /** The criteria revision the caller read (0 for an unlinked entry). */
+  /** The criteria revision the caller read for the linked item. */
   expectedCriteriaRevision: number
 }
 
@@ -442,6 +443,15 @@ export function tickChecklistEntry(input: TickChecklistEntryInput): ChecklistEnt
       why: `it was ticked against proof "${entry.proofRef ?? '(none recorded)'}" at revision ${entry.rev}`,
       fix: 'Leave the recorded tick as it is',
       preserved: 'the checklist is unchanged',
+    })
+  }
+  if (entry.itemId === undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.checklistLinkRequired,
+      message: `Entry ${entry.id} cannot be ticked: it is not linked to an item`,
+      why: 'a tick needs a linked item with a holder and a proof record (link-required)',
+      fix: 'Link the entry to its port item first, then tick as the holding agent on proof from that item',
+      preserved: 'the checklist is unchanged, with nothing ticked',
     })
   }
   const proofRef = input.proofRef.trim()
@@ -553,27 +563,6 @@ export interface ChecklistView {
   progress: { done: number; total: number }
 }
 
-function treeOrder(entries: readonly ChecklistEntry[]): ChecklistEntry[] {
-  const byId = new Map(entries.map((entry) => [entry.id, entry]))
-  const childrenOf = new Map<string, ChecklistEntry[]>()
-  const roots: ChecklistEntry[] = []
-  for (const entry of entries) {
-    if (entry.parentId === undefined || !byId.has(entry.parentId)) roots.push(entry)
-    else {
-      const siblings = childrenOf.get(entry.parentId) ?? []
-      siblings.push(entry)
-      childrenOf.set(entry.parentId, siblings)
-    }
-  }
-  const ordered: ChecklistEntry[] = []
-  const visit = (entry: ChecklistEntry): void => {
-    ordered.push(entry)
-    for (const child of childrenOf.get(entry.id) ?? []) visit(child)
-  }
-  for (const root of roots) visit(root)
-  return ordered
-}
-
 /**
  * The whole checklist in tree order, each entry enriched with its depth and
  * the linked item's live holder, criteria revision and proof references.
@@ -585,22 +574,13 @@ export function loadChecklistView(registryDir: string): ChecklistView {
   const assignments = new Map(
     loadQueueRecord(registryDir).entries.map((entry) => [entry.itemId, entry]),
   )
-  const depthOf = new Map<string, number>()
-  const depthFor = (entry: ChecklistEntry): number => {
-    const known = depthOf.get(entry.id)
-    if (known !== undefined) return known
-    const parent =
-      entry.parentId === undefined ? undefined : value.entries.find((c) => c.id === entry.parentId)
-    const depth = parent === undefined ? 0 : depthFor(parent) + 1
-    depthOf.set(entry.id, depth)
-    return depth
-  }
-  const entries = treeOrder(value.entries).map((entry) => {
+  const depths = checklistDepthMap(value.entries)
+  const entries = checklistTreeOrder(value.entries).map((entry) => {
     const item = entry.itemId === undefined ? undefined : items.get(entry.itemId)
     const queueEntry = entry.itemId === undefined ? undefined : assignments.get(entry.itemId)
     return {
       ...entry,
-      depth: depthFor(entry),
+      depth: depths.get(entry.id) ?? 0,
       assignee: queueEntry?.state === 'assigned' ? (queueEntry.assignment?.agentId ?? null) : null,
       currentCriteriaRevision: item === undefined ? null : criteriaRevisionOf(item),
       proofRefs: item === undefined ? [] : proofRefsOf(item),

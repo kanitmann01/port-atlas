@@ -258,6 +258,35 @@ describe('the checklist MCP tools (in-memory client)', () => {
     }
   })
 
+  it('refuses to tick an unlinked entry over MCP, writing nothing', async () => {
+    const registry = seededRegistry()
+    const plain = addChecklistEntry({ registryDir: registry, title: 'Plain requirement' })
+    const harness = await connectClient(registry)
+    try {
+      const result = await harness.client.callTool({
+        name: 'port_checklist_tick',
+        arguments: {
+          entryId: plain.id,
+          by: 'owner',
+          proofRef: 'manual scenario record 7',
+          expectedRevision: plain.rev,
+          expectedCriteriaRevision: 0,
+        },
+      })
+      expect((result as { isError?: boolean }).isError).toBe(true)
+      expect(toolText(result)).toMatch(/ATLAS_CHECKLIST_LINK_REQUIRED|not linked|link/i)
+      const shown = toolJson<{ status: string }>(
+        await harness.client.callTool({
+          name: 'port_checklist_show',
+          arguments: { entryId: plain.id },
+        }),
+      )
+      expect(shown.status).toBe('open')
+    } finally {
+      await harness.close()
+    }
+  })
+
   it('rejects a tick from a non-holder, writing nothing', async () => {
     const registry = seededRegistry()
     const harness = await connectClient(registry)

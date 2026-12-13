@@ -13,11 +13,7 @@ import {
   within,
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  addChecklistEntry,
-  renameChecklistEntry,
-  tickChecklistEntry,
-} from '../../../src/core/checklist/store.ts'
+import { addChecklistEntry } from '../../../src/core/checklist/store.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
@@ -115,14 +111,7 @@ function seedChecklist(workspace: Workspace): Seeded {
     registryDir,
     title: 'Pointer edge cases',
     parentId: parent.id,
-  })
-  tickChecklistEntry({
-    registryDir,
-    entryId: child.id,
-    by: 'owner',
-    proofRef: 'manual scenario record 7',
-    expectedRevision: child.rev,
-    expectedCriteriaRevision: 0,
+    itemId: 'F-001',
   })
   const plain = addChecklistEntry({ registryDir, title: 'Plain requirement' })
   return { parentId: parent.id, childId: child.id, plainId: plain.id }
@@ -169,7 +158,7 @@ function articleFor(title: string): HTMLElement {
 }
 
 describe('the checklist screen (real in-process handler)', () => {
-  it('shows the tree with roll-up, filters, ticks on proof, and refuses a stale tick inline', async () => {
+  it('shows the tree with roll-up, filters, ticks linked entries on proof, and asks a link first for unlinked ones', async () => {
     let seeded: Seeded | undefined
     const fixture = await bootConsole({
       afterBuild: (workspace) => {
@@ -183,11 +172,27 @@ describe('the checklist screen (real in-process handler)', () => {
       expect(parent.textContent).toContain('Item F-001')
       expect(parent.textContent).toContain('260 (pr)')
       expect(parent.textContent).toContain('Assignee agent-a')
-      expect(parent.textContent).toContain('Sub-entries: 1 of 1 done')
-      expect(articleFor('Pointer edge cases').textContent).toContain(
-        'Proof: manual scenario record 7',
-      )
       expect(articleFor('Plain requirement').textContent).toContain('Open')
+      expect(articleFor('Plain requirement').textContent).toContain(
+        'Link this entry to an item first',
+      )
+      expect(
+        within(articleFor('Plain requirement')).queryByRole('button', { name: /Tick entry/ }),
+      ).toBeNull()
+
+      // Tick the linked child as its holder with proof from the proof record.
+      const childArticle = articleFor('Pointer edge cases')
+      fireEvent.change(within(childArticle).getByLabelText('Agent identity'), {
+        target: { value: 'agent-a' },
+      })
+      fireEvent.change(within(childArticle).getByLabelText('Proof reference'), {
+        target: { value: PROOF_EVIDENCE },
+      })
+      fireEvent.click(within(childArticle).getByRole('button', { name: /Tick entry/ }))
+      await waitFor(() =>
+        expect(articleFor('Pointer edge cases').textContent).toContain(`Proof: ${PROOF_EVIDENCE}`),
+      )
+      expect(parent.textContent).toContain('Sub-entries: 1 of 1 done')
 
       // Linked filter keeps the linked entry and hides the plain one.
       fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'linked' } })
@@ -214,28 +219,11 @@ describe('the checklist screen (real in-process handler)', () => {
         `Proof: ${PROOF_EVIDENCE}`,
       )
 
-      // A tick written against a revision someone else moved past is refused inline.
-      const plainId = seeded?.plainId as string
-      renameChecklistEntry({
-        registryDir: fixture.workspace.registryDir,
-        entryId: plainId,
-        title: 'Plain requirement renamed elsewhere',
-        expectedRevision: 1,
-      })
+      // The unlinked plain entry offers no tick form: it asks for a link first.
       const plain = articleFor('Plain requirement')
-      fireEvent.change(within(plain).getByLabelText('Agent identity'), {
-        target: { value: 'owner' },
-      })
-      fireEvent.change(within(plain).getByLabelText('Proof reference'), {
-        target: { value: 'manual scenario record 9' },
-      })
-      fireEvent.click(within(plain).getByRole('button', { name: /Tick entry/ }))
-      await waitFor(() => {
-        expect(within(plain).getByRole('alert').textContent).toContain(
-          'ATLAS_CHECKLIST_STALE_REVISION',
-        )
-      })
-      expect(plain.textContent).not.toContain('Proof: manual scenario record 9')
+      expect(plain.textContent).toContain('Link this entry to an item first')
+      expect(within(plain).queryByLabelText('Proof reference')).toBeNull()
+      expect(seeded?.plainId).toBeTruthy()
     } finally {
       fixture.cleanup()
     }
@@ -253,7 +241,7 @@ describe('the checklist screen (real in-process handler)', () => {
         const entries = await fixture.api.checklist()
         const plain = entries.entries.find((entry) => entry.title === 'Plain requirement')
         expect(plain).toBeDefined()
-        const result = await client.callTool({
+        const refused = await client.callTool({
           name: 'port_checklist_tick',
           arguments: {
             entryId: plain?.id,
@@ -263,15 +251,29 @@ describe('the checklist screen (real in-process handler)', () => {
             expectedCriteriaRevision: 0,
           },
         })
+        expect((refused as { isError?: boolean }).isError).toBe(true)
+        const parent = entries.entries.find((entry) => entry.title === 'Zoom follows the pointer')
+        const result = await client.callTool({
+          name: 'port_checklist_tick',
+          arguments: {
+            entryId: parent?.id,
+            by: 'agent-a',
+            proofRef: PROOF_EVIDENCE,
+            expectedRevision: parent?.rev,
+            expectedCriteriaRevision: 1,
+          },
+        })
         expect((result as { isError?: boolean }).isError).toBeUndefined()
       } finally {
         await client.close()
         await server.close()
       }
       render(<ChecklistBrowser {...screenProps(fixture)} />)
-      const plainArticle = await screen.findByRole('article', { name: /Plain requirement/ })
-      await waitFor(() => expect(plainArticle.textContent).toContain('Done'))
-      expect(plainArticle.textContent).toContain('Proof: manual scenario record 11')
+      const parentArticle = await screen.findByRole('article', {
+        name: /Zoom follows the pointer/,
+      })
+      await waitFor(() => expect(parentArticle.textContent).toContain('Done'))
+      expect(parentArticle.textContent).toContain(`Proof: ${PROOF_EVIDENCE}`)
     } finally {
       fixture.cleanup()
     }

@@ -1,5 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { ChecklistEntry } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -11,6 +19,7 @@ import {
   loadChecklistView,
   saveChecklistRecord,
 } from './store.ts'
+import { checklistDepthMap, checklistTreeOrder } from './tree.ts'
 
 /**
  * Publish and pull (ticket #74, adapted from #23). Publishing renders the
@@ -46,21 +55,6 @@ export interface PublishedEntryLine {
   depth: number
 }
 
-function depthMap(entries: readonly ChecklistEntry[]): Map<string, number> {
-  const byId = new Map(entries.map((entry) => [entry.id, entry]))
-  const depths = new Map<string, number>()
-  const depthFor = (entry: ChecklistEntry): number => {
-    const known = depths.get(entry.id)
-    if (known !== undefined) return known
-    const parent = entry.parentId === undefined ? undefined : byId.get(entry.parentId)
-    const depth = parent === undefined ? 0 : depthFor(parent) + 1
-    depths.set(entry.id, depth)
-    return depth
-  }
-  for (const entry of entries) depthFor(entry)
-  return depths
-}
-
 function cleanTitle(title: string): string {
   return title.replace(/\s+/g, ' ').trim()
 }
@@ -71,27 +65,11 @@ function cleanTitle(title: string): string {
  * an HTML comment. Deterministic for a given record, so snapshots hold.
  */
 export function renderChecklistMarkdown(entries: readonly ChecklistEntry[]): string {
-  const depths = depthMap(entries)
-  const byId = new Map(entries.map((entry) => [entry.id, entry]))
-  const childrenOf = new Map<string, ChecklistEntry[]>()
-  const roots: ChecklistEntry[] = []
-  for (const entry of entries) {
-    if (entry.parentId === undefined || !byId.has(entry.parentId)) roots.push(entry)
-    else {
-      const siblings = childrenOf.get(entry.parentId) ?? []
-      siblings.push(entry)
-      childrenOf.set(entry.parentId, siblings)
-    }
-  }
-  const lines: string[] = []
-  const visit = (entry: ChecklistEntry): void => {
+  const depths = checklistDepthMap(entries)
+  const lines = checklistTreeOrder(entries).map((entry) => {
     const indent = '  '.repeat(depths.get(entry.id) ?? 0)
-    lines.push(
-      `${indent}- [${entry.status === 'done' ? 'x' : ' '}] ${cleanTitle(entry.title)} <!-- port-atlas:${entry.id} -->`,
-    )
-    for (const child of childrenOf.get(entry.id) ?? []) visit(child)
-  }
-  for (const root of roots) visit(root)
+    return `${indent}- [${entry.status === 'done' ? 'x' : ' '}] ${cleanTitle(entry.title)} <!-- port-atlas:${entry.id} -->`
+  })
   return `${CHECKLIST_HEADER}\n${lines.join('\n')}${lines.length === 0 ? '' : '\n'}`
 }
 
@@ -113,6 +91,28 @@ export function parseChecklistMarkdown(text: string): PublishedEntryLine[] {
   return lines
 }
 
+/**
+ * The real path of the nearest existing ancestor, with the missing tail
+ * appended lexically, so a junction inside the target that points outside
+ * it is caught before any write even when the tail file does not exist yet.
+ */
+function realPathWithAncestor(value: string): string {
+  const absolute = resolve(value)
+  const missing: string[] = []
+  let cursor = absolute
+  for (;;) {
+    try {
+      const real = realpathSync.native(cursor)
+      return missing.length === 0 ? real : join(real, ...missing.reverse())
+    } catch {
+      const parent = dirname(cursor)
+      if (parent === cursor) return absolute
+      missing.push(basename(cursor))
+      cursor = parent
+    }
+  }
+}
+
 function resolveInsideTarget(
   targetDir: string,
   checklistPath: string,
@@ -129,6 +129,19 @@ function resolveInsideTarget(
       code: ATLAS_CODES.checklistInvalid,
       message: `Checklist path ${checklistPath} is not inside the target repository`,
       why: `${absolute} resolves outside ${target}`,
+      fix: 'Configure a checklist path inside the target repository (for example docs/port-checklist.md)',
+      preserved: 'nothing was changed: neither the target nor the checklist record was written',
+    })
+  }
+  const realTarget = realPathWithAncestor(target)
+  const realAbsolute = realPathWithAncestor(absolute)
+  const realRel = relative(realTarget, realAbsolute)
+  const realFirst = realRel.split(/[\\/]/)[0]
+  if (realFirst === '..' || isAbsolute(realRel)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.checklistInvalid,
+      message: `Checklist path ${checklistPath} is not inside the target repository`,
+      why: `${realAbsolute} resolves outside ${realTarget}: a link inside the target points outside it`,
       fix: 'Configure a checklist path inside the target repository (for example docs/port-checklist.md)',
       preserved: 'nothing was changed: neither the target nor the checklist record was written',
     })

@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { JobSheet, PortItem } from '../../shared/contracts.ts'
 import { jobSheetSchema } from '../../shared/contracts.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -76,13 +76,26 @@ export function buildJobSheet(item: PortItem, options: BuildJobSheetOptions): Jo
   return jobSheetSchema.parse(sheet)
 }
 
-/** Resolve a path the way the file system would: the real path when it exists. */
+/**
+ * Resolve a path the way the file system would: the real path of the nearest
+ * existing ancestor, with the missing tail appended lexically. A junction
+ * into the source therefore still resolves inside the source even when the
+ * final target folder does not exist yet.
+ */
 function realPath(value: string): string {
   const absolute = resolve(value)
-  try {
-    return realpathSync.native(absolute)
-  } catch {
-    return absolute
+  const missing: string[] = []
+  let cursor = absolute
+  for (;;) {
+    try {
+      const real = realpathSync.native(cursor)
+      return missing.length === 0 ? real : join(real, ...missing.reverse())
+    } catch {
+      const parent = dirname(cursor)
+      if (parent === cursor) return absolute
+      missing.push(basename(cursor))
+      cursor = parent
+    }
   }
 }
 

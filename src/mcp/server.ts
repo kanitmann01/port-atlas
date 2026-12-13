@@ -215,7 +215,7 @@ export function createAtlasMcpServer(options: AtlasMcpOptions): McpServer {
     'port_checklist_tick',
     {
       description:
-        'Returns the updated entry after ticking it done. It writes only when by is ' +
+        'Returns the updated entry after ticking it done. The entry must be linked to an item: an unlinked entry is refused (link-required). It writes only when by is ' +
         'the agent holding the linked item job sheet, proofRef is a reference the item proof record ' +
         'carries (a behaviour-check evidence pointer or tier pointer), expectedRevision is the ' +
         'entry current revision, and expectedCriteriaRevision is the current criteria revision; ' +

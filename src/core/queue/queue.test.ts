@@ -1,10 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
 import { savePortItem } from '../registry/items.ts'
-import { buildJobSheet } from './job-sheet.ts'
+import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { orderQueuedItems, queueBlockers } from './ordering.ts'
 import {
   assignQueuedItem,
@@ -442,5 +450,28 @@ describe('queue store', () => {
     const registry = tempRegistry()
     writeFileSync(join(registry, QUEUE_FILE), '{broken')
     expect(() => loadQueueRecord(registry)).toThrow(/queue\.json/)
+  })
+})
+
+describe('execution target containment through links', () => {
+  it('refuses a nonexistent tail under a junction into the source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'atlas-queue-link-'))
+    dirs.push(root)
+    const source = join(root, 'source')
+    const link = join(root, 'link')
+    mkdirSync(source, { recursive: true })
+    let linked = true
+    try {
+      symlinkSync(source, link, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      linked = false
+    }
+    if (!linked) return
+    const target = join(link, 'new-work', 'sheet.md')
+    expect(existsSync(target)).toBe(false)
+    expect(() => assertExecutionTargetAllowed(target, source)).toThrow(
+      /inside the source|source checkout/,
+    )
+    expect(existsSync(join(source, 'new-work'))).toBe(false)
   })
 })

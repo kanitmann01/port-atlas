@@ -486,34 +486,43 @@ export function ChecklistBrowser(props: ScreenProps) {
           {entry.status === 'done' ? null : (
             <div className="flex flex-col gap-1.5">
               <div className="flex flex-wrap items-end gap-2">
-                <TextInput
-                  label="Agent identity"
-                  value={draft.by}
-                  onChange={(value) =>
-                    setTickDrafts((current) => ({
-                      ...current,
-                      [entry.id]: { by: value, proofRef: draft.proofRef },
-                    }))
-                  }
-                />
-                <TextInput
-                  label="Proof reference"
-                  value={draft.proofRef}
-                  onChange={(value) =>
-                    setTickDrafts((current) => ({
-                      ...current,
-                      [entry.id]: { by: draft.by, proofRef: value },
-                    }))
-                  }
-                />
-                <Button
-                  variant="primary"
-                  pending={pendingKey === `${entry.id}:tick`}
-                  aria-label={`Tick entry ${entry.id}`}
-                  onClick={() => submitTick(entry)}
-                >
-                  Tick entry
-                </Button>
+                {entry.itemId === undefined ? (
+                  <p className="text-body-sm text-muted">
+                    Link this entry to an item first: a tick needs a linked item with a holder and a
+                    proof record.
+                  </p>
+                ) : (
+                  <>
+                    <TextInput
+                      label="Agent identity"
+                      value={draft.by}
+                      onChange={(value) =>
+                        setTickDrafts((current) => ({
+                          ...current,
+                          [entry.id]: { by: value, proofRef: draft.proofRef },
+                        }))
+                      }
+                    />
+                    <TextInput
+                      label="Proof reference"
+                      value={draft.proofRef}
+                      onChange={(value) =>
+                        setTickDrafts((current) => ({
+                          ...current,
+                          [entry.id]: { by: draft.by, proofRef: value },
+                        }))
+                      }
+                    />
+                    <Button
+                      variant="primary"
+                      pending={pendingKey === `${entry.id}:tick`}
+                      aria-label={`Tick entry ${entry.id}`}
+                      onClick={() => submitTick(entry)}
+                    >
+                      Tick entry
+                    </Button>
+                  </>
+                )}
                 <Button
                   aria-label={`Edit entry ${entry.id}`}
                   onClick={() => {
