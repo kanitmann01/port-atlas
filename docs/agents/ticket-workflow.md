@@ -4,15 +4,15 @@ Every implementation ticket is a GitHub issue: a sub-issue of the spec, labelled
 
 ## Start
 
-1. Read `AGENTS.md`, then the spec (`gh issue view 1 -R kanitmann01/port-atlas --comments`), then the ticket (`gh issue view <n> -R kanitmann01/port-atlas --comments`).
-2. For console work, read `docs/design-language.md`, then run the render check (`pnpm render:check`) on the real console at 900x600, 1280x800 and 1600x1000: the console under the render check is the prototype (decision D27). The HTML prototype at `prototypes/port-atlas-interactive-prototype.html` is superseded and historical; do not use it as current reference. Load the `design` skill before designing or restyling a screen.
+1. Read `AGENTS.md`, then `docs/vision.md` (the authority on what the product is), then the spec (`gh issue view 62 -R kanitmann01/port-atlas --comments`; spec #1 is superseded where it conflicts), then the ticket (`gh issue view <n> -R kanitmann01/port-atlas --comments`).
+2. For console work, read `docs/design-language.md`, then run the render check (`pnpm render:check`) on the real console at 900x600, 1280x800 and 1600x1000: the console under the render check is the visual reference (decision D27). There is no prototype HTML in the tree; do not recreate one as reference. Load the `design` skill before designing or restyling a screen.
 3. Work in your own worktree, never in another ticket's: `git worktree add .cache/worktrees/<n> -b ticket/<n>-<slug> origin/main`, then `pnpm install --frozen-lockfile` inside it.
 
 ## Build
 
 - The ticket's acceptance criteria are the definition of done. Do not widen or shrink the ticket. If a criterion is impossible as written, do the closest thing that keeps the others true and say so in the pull request.
 - Test at the seams the spec's Testing Decisions name: the `atlas` command as a real process, with stub executables for external tools and throwaway repositories; the HTTP handler, the MCP server and the Runner interface in process; screens under Testing Library with `fetch` wired to the real in-process handler; rule tables at the function level. Never mock an internal module.
-- The two sibling repositories are read-only. A test never touches them, and a swarm run never executes inside them.
+- The configured source repository is read-only and tests never touch either real repository (throwaway repositories and stub executables only). Proposal-type swarm runs execute in their run folder; porting runs execute only inside the target project, and only when the ticket sanctions that execution.
 - Node-side TypeScript is erasable only (no enums, no parameter properties, no namespaces) and relative imports carry the `.ts` extension. Biome style throughout.
 - No new dependency without the owner's approval under the licence rule in `AGENTS.md`.
 

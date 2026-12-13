@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Port Atlas is a local-first migration framework for the agent-desk to nexuus-bot port: a knowledge graph of both repositories, a reviewable "this ports to that" map, a tracker against GitHub issues in nexuus-bot, and a checklist that coding agents tick over MCP.
+Port Atlas is a software-agnostic, local-first framework for moving software from one language or platform to another intact: a four-tier knowledge graph of a settings-chosen source and target pair, a visual map the owner selects porting work from, criteria/advisor/queue gates, one-to-one translation by coding agents into the target only, and proof (behaviour checks on the new code plus per-tier ontology conformance plus owner confirmation) before anything is done. The pair in this repository's tracked example config is a proving case only, never the product. Read `docs/vision.md` first: it is the single authority on what the product is; this file only adds working rules.
 
 ## Stack
 
@@ -14,8 +14,8 @@ This repository adds:
 
 - Biome stays clean: single quotes, no semicolons, 2-space indent, line width 100, trailing commas.
 - No scratch files in the tree; temporary files go to the gitignored `.cache/`.
-- Never write inside `../agent-desk` or `../nexuus-bot`; read them only.
-- A swarm run never executes inside those two repositories: the working directory of a run is its run folder.
+- Never write inside the configured source repository (in this workspace's proving example, `../agent-desk`); read it only, from pinned exports. Target writes happen only through a ticketed porting execution (a target worktree, branch, or clone sanctioned by the ticket), never by editing a sibling checkout in place for tests.
+- Proposal, criteria-draft, advisor, mining, and mapping swarm runs never execute inside either repository: the working directory of those runs is the run folder. Porting runs execute only inside the new target project.
 - Every screen uses tokens only and covers its states: first-run, skeleton, no-results, error, stale.
 - No em dashes in prose, comments, commit messages or docs.
 
@@ -31,11 +31,11 @@ The five canonical triage labels. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Decisions live in `docs/decisions.md`; the product spec and its tickets are issues in this repository's tracker.
+Read in this order: `docs/vision.md` (what the product is), `CONTEXT.md` (plain-word domain definitions), `docs/decisions.md` (decision log; superseded rows are history), then the spec and tickets in this repository's tracker (spec #62 is the current realignment; spec #1 is superseded where it conflicts). Entry points that disagree with the vision are stale: flag them in the pull request instead of following them.
 
 ### Design standards
 
-`docs/design-language.md` is the design master; `console/src/index.css` holds its tokens; `prototypes/` holds the reviewed prototype. For any HTML design or prototype work, load the `design` skill first.
+`docs/design-language.md` is the design master; `console/src/index.css` holds its tokens. There is no prototype HTML in the tree: the running console under `pnpm render:check` is the visual reference. For any HTML design or prototype work, load the `design` skill first.
 
 ## Dependencies
 

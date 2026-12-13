@@ -1,6 +1,6 @@
 # Context
 
-Plain words for the port, so everyone means the same thing.
+Plain words for the port, so everyone means the same thing. Product definition and authority order live in `docs/vision.md`; this glossary defines its terms.
 
 ## Faithful transfer
 

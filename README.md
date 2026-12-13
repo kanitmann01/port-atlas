@@ -2,6 +2,8 @@
 
 Port Atlas is a local-first framework for one job: moving behaviour from an old project to a new one without quietly changing it. That job is a faithful transfer. The new system must do today what people can see, do, and rely on in the old system today. A deliberate difference is allowed only as a recorded exception that the owner approves.
 
+The full product definition, including the executive proof surface (visual map selection, board, charts, proof detail), is [`docs/vision.md`](docs/vision.md). That document is the authority; this README is the quick start.
+
 The pair of projects is a settings choice, not a built-in constant. `atlas.config.json` in a workspace names exactly one source repository and one target repository (paths, names, roles, GitHub owner and repo), a substrate adapter, and a preferred runner. Node ids and counts key by the names recorded there. The tracked `atlas.config.json` in this repository names the current proving case only: source `agent-desk` porting to target `nexuus-bot`. The framework is exercised against that pair and against a renamed pair in tests; neither pair is the product.
 
 What the tool does, in order:
@@ -12,7 +14,7 @@ What the tool does, in order:
 4. Prepares job sheets and a dependency-ordered queue with a limited number of simultaneous assignments, and serves a local console (board, items, port map, flows, checklist, runs, proof detail) on 127.0.0.1.
 5. Publishes a Markdown checklist into the target project and pulls ticked boxes back, and exposes the same checklist over MCP to coding agents.
 
-The source project is pinned and read-only. It is never edited, never tested by running it, and never revisited after an item is ported. Writes happen only in the new target project (and in swarm run folders inside the workspace cache, never inside either repository).
+The source project is pinned and read-only. It is never edited, never tested by running it, and never revisited after an item is ported. Writes happen only in the new target project through a ticketed porting execution; proposal, advisor, mining and mapping runs execute in run folders inside the workspace cache, never inside either repository.
 
 ## Requirements
 
@@ -20,7 +22,7 @@ The source project is pinned and read-only. It is never edited, never tested by 
 - pnpm (the package manager pinned in `package.json`) to install and run this checkout.
 - A substrate tool on PATH for `atlas build`: `graphify` (default) or `graphify-ts`. Pick with `--substrate` at init or in settings.
 - The `gh` CLI, authenticated, for `atlas sync` (it reads the target repository's issues and pull requests).
-- A coding-agent CLI for `atlas run`. Only the `opencode` adapter exists in this build; other known runner names report that plainly instead of failing obscurely.
+- A coding-agent CLI for `atlas run`. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order; when none is installed the error names every executable looked for.
 
 ## Quick start (fresh workspace)
 
