@@ -13,7 +13,8 @@ afterEach(cleanup)
  * 101 (also issues 96 and 100); shield, lock and badge to issue 96, badge also
  * to issue 98 assign; pass, fail, waive and convert to issue 96; clock and
  * refresh to issue 98; treeToggle and filter to issue 101, filter also to
- * issue 98. The caret predates this set and is not the treeToggle glyph.
+ * issue 98; diamond and unassessed to issue 5 (canvas conformance shapes).
+ * The caret predates this set and is not the treeToggle glyph.
  */
 const NAMES_BY_NAME: Record<IconName, true> = {
   overview: true,
@@ -47,6 +48,8 @@ const NAMES_BY_NAME: Record<IconName, true> = {
   refresh: true,
   treeToggle: true,
   filter: true,
+  diamond: true,
+  unassessed: true,
 }
 
 const NAMES = Object.keys(NAMES_BY_NAME) as IconName[]

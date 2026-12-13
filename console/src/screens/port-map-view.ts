@@ -1,4 +1,12 @@
-import type { CapabilityFacts, CountOption, GraphNode, MapTier } from '../api/types.ts'
+import type {
+  BoardException,
+  CapabilityFacts,
+  CountOption,
+  GraphNode,
+  ItemReadView,
+  MapTier,
+  TierConformance,
+} from '../api/types.ts'
 
 /** The Tier select value for the capability-first entry (ticket 122). */
 export const CAPABILITIES_TIER = 'capabilities'
@@ -18,7 +26,8 @@ export interface PortMapViewState {
   q: string
   /** Index of the focused row in the loaded list. */
   selected: number
-  tab: 'list'
+  /** The List or Canvas presentation of the same filtered set (ticket 5). */
+  tab: 'list' | 'canvas'
   /** Which entry root the capability tier shows: capabilities or All files. */
   rootMode: PortMapRootMode
   /** The chosen All files folder (first path segment), or null at its root. */
@@ -335,4 +344,112 @@ export function wholeGraphGroups(
   return [...byKind.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([kind, kindRows]) => ({ kind, rows: kindRows.slice(0, cap), total: kindRows.length }))
+}
+
+/** The most nodes the canvas ever draws; past it the cap state names the subset (ticket 5). */
+export const CANVAS_NODE_CAP = 300
+
+/**
+ * The tier the canvas asks the server for: the capability entry and All
+ * tiers both draw every tier (the canvas is the tier picture), a chosen
+ * facet draws only that tier. Repository, kind and search ride along.
+ */
+export function canvasTierOf(view: PortMapViewState): string {
+  return view.tier === CAPABILITIES_TIER ? '' : view.tier
+}
+
+/** The node's primary tier: its first carried tier, or none when it sits in no tier. */
+export function primaryTierOf(node: GraphNode): MapTier | null {
+  return node.tiers?.[0] ?? null
+}
+
+/** The dagre rank of a node: primary tier order, tierless nodes last. */
+export function tierRankOf(node: GraphNode): number {
+  const tier = primaryTierOf(node)
+  if (tier === null) return MAP_TIER_ORDER.length
+  const rank = (MAP_TIER_ORDER as readonly string[]).indexOf(tier)
+  return rank === -1 ? MAP_TIER_ORDER.length : rank
+}
+
+/** How a node's tier stands against its target: a proof outcome or an honest not-assessed. */
+export type ConformanceOutcome = 'matched' | 'missing' | 'excepted' | 'not-assessed'
+
+export interface NodeConformance {
+  outcome: ConformanceOutcome
+  /** The written label beside the shape, so meaning is never colour alone. */
+  label: string
+  /** The proof tier entry behind the outcome, when a proof recorded one. */
+  proofTier?: TierConformance | undefined
+  /** The approved exception record pointer, when the outcome is excepted. */
+  exception?: BoardException | undefined
+}
+
+const CONFORMANCE_LABELS: Record<ConformanceOutcome, string> = {
+  matched: 'Matched',
+  missing: 'Missing',
+  excepted: 'Excepted',
+  'not-assessed': 'Not assessed',
+}
+
+/**
+ * A data point's own match facts (the NodeChildren wording): a recorded
+ * counterpart means matched, anything else means its target fact is missing.
+ */
+function dataPointOutcome(node: GraphNode): ConformanceOutcome | null {
+  if (node.kind !== 'DataPoint') return null
+  const counterpart = node.props.counterpart
+  const matched =
+    node.props.matchStatus === 'matched' ||
+    (typeof counterpart === 'string' && counterpart !== '' && counterpart !== 'unknown')
+  if (node.props.matchStatus === undefined && counterpart === undefined) return null
+  return matched ? 'matched' : 'missing'
+}
+
+/**
+ * The conformance of one node: its linked item's proof entry for its primary
+ * tier when a proof exists, else a data point's own match facts, else the
+ * honest not-assessed. `proofs` maps item ids to their read views; the
+ * caller decides which item speaks for the node (its own linked item, else
+ * its context item on the detail pane).
+ */
+export function nodeConformance(
+  node: GraphNode,
+  proofs: ReadonlyMap<string, ItemReadView>,
+  itemIdOf: ((node: GraphNode) => string | null) | undefined = undefined,
+): NodeConformance {
+  const itemId = itemIdOf === undefined ? (node.linkedItems?.[0]?.id ?? null) : itemIdOf(node)
+  const proof = itemId === null ? null : (proofs.get(itemId)?.proof ?? null)
+  const tier = primaryTierOf(node)
+  const proofTier =
+    proof === null || tier === null ? undefined : proof.tiers.find((entry) => entry.tier === tier)
+  if (proofTier !== undefined) {
+    const exception =
+      proofTier.outcome === 'excepted'
+        ? proof?.exceptions.find((entry) => entry.tier === tier)
+        : undefined
+    return {
+      outcome: proofTier.outcome,
+      label: CONFORMANCE_LABELS[proofTier.outcome],
+      proofTier,
+      exception,
+    }
+  }
+  const own = dataPointOutcome(node)
+  if (own !== null) return { outcome: own, label: CONFORMANCE_LABELS[own] }
+  return { outcome: 'not-assessed', label: CONFORMANCE_LABELS['not-assessed'] }
+}
+
+/** The distinct linked item ids among drawn nodes, in first-seen order. */
+export function linkedItemIdsOf(nodes: readonly GraphNode[]): string[] {
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const node of nodes) {
+    for (const item of node.linkedItems ?? []) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id)
+        ids.push(item.id)
+      }
+    }
+  }
+  return ids
 }

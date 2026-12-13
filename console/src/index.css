@@ -121,6 +121,39 @@ body {
   outline-offset: 2px;
 }
 
+/*
+ * The flow renderer's chrome recoloured from the same tokens (ticket 5):
+ * its library stylesheet ships a light theme, and the palette here is the
+ * only one the console speaks. Edge paths keep the library stroke, which
+ * the dark pane already carries.
+ */
+.react-flow__controls-button {
+  background-color: var(--surface-2);
+  border-bottom-color: var(--rule-strong);
+}
+
+.react-flow__controls-button svg {
+  fill: var(--text-2);
+}
+
+.react-flow__controls-button:hover svg {
+  fill: var(--text);
+}
+
+.react-flow__edge-text {
+  fill: var(--text-2);
+}
+
+.react-flow__edge-textbg {
+  fill: var(--surface-3);
+  stroke: var(--rule-strong);
+}
+
+.react-flow__handle {
+  background-color: var(--surface-3);
+  border-color: var(--rule-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

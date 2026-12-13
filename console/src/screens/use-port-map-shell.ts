@@ -56,6 +56,8 @@ export function usePortMapShell(props: PortMapShellProps): void {
   }, [view, setView, onChips])
 
   useEffect(() => {
+    // The canvas owns the status line while it is showing (ticket 5).
+    if (view.tab === 'canvas') return
     if (page.rows.length === 0) {
       onSummary('')
       return
@@ -64,7 +66,7 @@ export function usePortMapShell(props: PortMapShellProps): void {
       view.tier === '' || view.tier === CAPABILITIES_TIER ? '' : ` in ${tierLabelOf(view.tier)}`
     const loaded = `${exactCount(page.rows.length)} of ${exactCount(page.total)}${where} loaded`
     onSummary(page.rows.length < page.total ? `${loaded}, more load on scroll` : loaded)
-  }, [page.rows.length, page.total, view.tier, onSummary])
+  }, [page.rows.length, page.total, view.tier, view.tab, onSummary])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a finished job bumps graphVersion to refetch.
   useEffect(() => {

@@ -32,6 +32,8 @@ export type IconName =
   | 'refresh'
   | 'treeToggle'
   | 'filter'
+  | 'diamond'
+  | 'unassessed'
 
 /** Inline SVG strokes, drawn here: no icon font, no emoji, no external asset. */
 const PATHS: Record<IconName, ReactNode> = {
@@ -169,6 +171,8 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   treeToggle: <path d="M3.5 2.5v11M7 5.5L10.5 8 7 10.5" />,
   filter: <path d="M2.5 3.5h11l-4.3 4.9v4.1l-2.4 1.1V8.4z" />,
+  diamond: <path d="M8 2.5l5.5 5.5L8 13.5 2.5 8z" />,
+  unassessed: <circle cx="8" cy="8" r="5.5" strokeDasharray="2.5 2.5" />,
 }
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { Status } from '../../../src/shared/vocab.ts'
 import type { ApiClient } from '../api/client.ts'
 import type { GraphNode, StatusReport } from '../api/types.ts'
@@ -37,6 +37,10 @@ import { usePortMapShell } from './use-port-map-shell.ts'
 const WHOLE_GRAPH_MIN_CHARS = 3
 const WHOLE_GRAPH_GROUP_CAP = 25
 
+// The canvas pulls in the flow renderer and the layout engine: a separate
+// chunk the list view never loads (ticket 5).
+const PortMapCanvas = lazy(() => import('./PortMapCanvas.tsx'))
+
 /** Whether a server status word is one the StatusTag knows. */
 function asStatus(value: string): Status | null {
   const known: readonly string[] = [
@@ -69,6 +73,7 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
     setView((current) => ({ ...current, ...next }))
   usePortMapShell({ view, setView, page, graphVersion, status, scrollRef, onSummary, onChips })
   const entry = isCapabilityEntry(view)
+  const canvas = view.tab === 'canvas'
   const selectedNode = page.rows[selected] ?? null
 
   // URL state (ticket 21): resolve the linked focused node against the
@@ -122,7 +127,11 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
   useEffect(() => {
     return () => onFocusRecord?.(null)
   }, [onFocusRecord])
-  const wholeGraphReady = entry && view.wholeGraph && view.q.trim().length >= WHOLE_GRAPH_MIN_CHARS
+  const wholeGraphReady =
+    !canvas && entry && view.wholeGraph && view.q.trim().length >= WHOLE_GRAPH_MIN_CHARS
+  const narrowFilter = (): void => {
+    document.querySelector<HTMLInputElement>('input[aria-label="Search nodes"]')?.focus()
+  }
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-4 max-[1000px]:px-4">
       <PortMapFilters view={view} onChange={change} counts={page} />
@@ -137,12 +146,13 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
           </Button>
         </p>
       )}
-      {entry ? (
+      <PortMapViewToggle view={view} onChange={change} />
+      {canvas ? null : entry ? (
         <EntryControls view={view} onChange={change} />
       ) : (
         <TierNotice view={view} onChange={change} />
       )}
-      {page.error === null ? null : (
+      {page.error === null || canvas ? null : (
         <div className="mb-3">
           <ErrorPanel
             error={page.error}
@@ -152,7 +162,21 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
           />
         </div>
       )}
-      {wholeGraphReady ? (
+      {canvas ? (
+        <Suspense fallback={<Skeleton rows={8} label="Loading the Port map canvas" />}>
+          <PortMapCanvas
+            api={api}
+            view={view}
+            graphVersion={graphVersion}
+            keyHandler={keyHandler}
+            onOpen={onOpen}
+            onOpenProof={onOpenProof}
+            onClear={() => setView(clearedView(view))}
+            onNarrow={narrowFilter}
+            onSummary={onSummary}
+          />
+        </Suspense>
+      ) : wholeGraphReady ? (
         <WholeGraphResults
           api={api}
           q={view.q.trim()}
@@ -187,11 +211,42 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
           onClear={() => setView(clearedView(view))}
         />
       )}
-      {hasFilters(view) ? null : (
+      {canvas || hasFilters(view) ? null : (
         <p className="pt-2 text-caption text-muted">
           j and k move, Space peeks, Enter opens the node.
         </p>
       )}
+    </div>
+  )
+}
+
+/** The List and Canvas toggle (ticket 5): one filtered set, two presentations. */
+function PortMapViewToggle({
+  view,
+  onChange,
+}: {
+  view: PortMapViewState
+  onChange(next: Partial<PortMapViewState>): void
+}) {
+  return (
+    <div className="mb-3">
+      <fieldset className="m-0 flex items-center gap-1 border-0 p-0">
+        <legend className="sr-only">Port map view</legend>
+        <Button
+          variant="tab"
+          aria-pressed={view.tab === 'list'}
+          onClick={() => onChange({ tab: 'list' })}
+        >
+          List
+        </Button>
+        <Button
+          variant="tab"
+          aria-pressed={view.tab === 'canvas'}
+          onClick={() => onChange({ tab: 'canvas' })}
+        >
+          Canvas
+        </Button>
+      </fieldset>
     </div>
   )
 }
