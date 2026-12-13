@@ -118,11 +118,24 @@ export function countsResource(app: Hono, context: ResourceContext): void {
       number
     >
     for (const row of work.rows) byStatus[row.status] += 1
+    // Done counts follow the board derivation (complete proof plus owner
+    // confirmation), never the raw lifecycle `verified` a status override
+    // can set. The lifecycle byStatus tally below stays raw lifecycle
+    // vocabulary, labelled as derived without ticket facts.
+    const proofDone = (row: WorkRow): boolean => row.column === 'done'
     const excepted = (row: WorkRow): boolean =>
-      row.status === 'verified' && isExceptedProof(byId.get(row.itemId)?.proof)
+      proofDone(row) && isExceptedProof(byId.get(row.itemId)?.proof)
     const itemCounts = countStatuses(
-      work.rows.map((row) => ({ status: row.status, excepted: excepted(row) })),
+      work.rows.map((row) => ({
+        status: proofDone(row)
+          ? ('verified' as const)
+          : row.status === 'verified'
+            ? ('inreview' as const)
+            : row.status,
+        excepted: excepted(row),
+      })),
     )
+    const proofDoneCount = work.rows.filter(proofDone).length
 
     const byColumn = Object.fromEntries(BOARD_COLUMNS.map((column) => [column, 0])) as Record<
       BoardColumn,
@@ -174,10 +187,10 @@ export function countsResource(app: Hono, context: ResourceContext): void {
         mapNodes: map,
         lifecycle: {
           vocabulary: 'lifecycle-status',
-          label: 'Lifecycle status',
+          label: 'Lifecycle status, derived without ticket facts',
           total: work.rows.length,
           byStatus,
-          done: byStatus.verified,
+          done: proofDoneCount,
           exceptedDone: work.rows.filter(excepted).length,
         },
         board: {

@@ -1,8 +1,9 @@
+import { proofDoneCountInput } from '../../core/board/derive.ts'
 import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
-import { countStatuses, deriveStatus, isExceptedProof } from '../../core/status/engine.ts'
+import { countStatuses, deriveStatus } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { statusReport } from '../../extract/status.ts'
 import { formatAge, type SyncStatus, syncStatus } from '../../tracker/sync.ts'
@@ -34,20 +35,25 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // facts, so a referenced ticket counts as open until a sync supplies facts.
   // Proof records are decided before ticket rules, so their outcome (and the
   // not-done reason) does not depend on unsynced facts.
-  const itemStatuses = loadPortItems(workspace.registryDir).map((item) => {
+  const allItems = loadPortItems(workspace.registryDir)
+  const itemStatuses = allItems.map((item) => {
     const derived = deriveStatus(item, [])
-    const done = derived.status === 'verified'
+    const counted = proofDoneCountInput(item)
+    const done = counted.status === 'verified'
     return {
       id: item.id,
       title: item.title,
       status: derived.status,
       reason: derived.reason,
       done,
-      excepted: done && isExceptedProof(item.proof),
+      excepted: counted.excepted === true,
       criteriaGatePassed: isCriteriaGatePassed(item),
     }
   })
-  const itemCounts = countStatuses(itemStatuses)
+  // Headline counts follow proof-verified done (board derivation), so a
+  // bare verified override is listed with its lifecycle status but is
+  // never counted done.
+  const itemCounts = countStatuses(allItems.map((item) => proofDoneCountInput(item)))
   const queue = queueView(workspace.registryDir)
   const checklist = loadChecklistView(workspace.registryDir).progress
   if (parsed.json) {

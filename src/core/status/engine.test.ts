@@ -93,6 +93,7 @@ function validProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
 }
 
 const approvedException = {
+  tier: 'tier3' as const,
   sourceBehaviour: 'the old ask flow waits for the provider',
   targetDifference: 'the new ask flow answers from a local cache first',
   reason: 'the provider is unavailable offline',
@@ -218,6 +219,7 @@ const STATUS_ROWS: StatusRow[] = [
       proof: validProof({
         exceptions: [
           {
+            tier: 'tier2',
             sourceBehaviour: approvedException.sourceBehaviour,
             targetDifference: approvedException.targetDifference,
             reason: approvedException.reason,
@@ -414,6 +416,60 @@ describe('proofBlockers', () => {
     expect(blockers.join(' ')).toMatch(/behaviour checks/)
     expect(blockers.join(' ')).toMatch(/Tier 0/)
     expect(blockers.join(' ')).toMatch(/owner confirmation/i)
+  })
+})
+
+describe('proofBlockers excepted tiers', () => {
+  it('blocks an excepted tier with no approved exception for that tier, naming the tier', () => {
+    const proof = validProof()
+    const tiers = proof.tiers.map((entry) =>
+      entry.tier === 'tier1' ? { ...entry, outcome: 'excepted' as const } : entry,
+    )
+    const blockers = proofBlockers({ ...proof, tiers, exceptions: [] })
+    expect(blockers.join(' ')).toMatch(/Tier 1.*tier1|tier1/)
+    expect(blockers.join(' ')).toMatch(/excepted/)
+  })
+
+  it('blocks an excepted tier whose same-tier exception is unapproved', () => {
+    const proof = validProof()
+    const tiers = proof.tiers.map((entry) =>
+      entry.tier === 'tier2' ? { ...entry, outcome: 'excepted' as const } : entry,
+    )
+    const blockers = proofBlockers({
+      ...proof,
+      tiers,
+      exceptions: [
+        {
+          tier: 'tier2',
+          sourceBehaviour: 'old',
+          targetDifference: 'new',
+          reason: 'why',
+        },
+      ],
+    })
+    expect(blockers.join(' ')).toMatch(/tier2/)
+  })
+
+  it('passes an excepted tier with an approved exception for the same tier', () => {
+    const proof = validProof()
+    const tiers = proof.tiers.map((entry) =>
+      entry.tier === 'tier2' ? { ...entry, outcome: 'excepted' as const } : entry,
+    )
+    expect(
+      proofBlockers({
+        ...proof,
+        tiers,
+        exceptions: [
+          {
+            tier: 'tier2',
+            sourceBehaviour: 'old',
+            targetDifference: 'new',
+            reason: 'why',
+            approver: 'owner',
+          },
+        ],
+      }),
+    ).toEqual([])
   })
 })
 

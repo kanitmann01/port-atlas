@@ -113,12 +113,14 @@ describe('job sheet builder', () => {
           tiers: [],
           exceptions: [
             {
+              tier: 'tier2',
               sourceBehaviour: 'old wording',
               targetDifference: 'new wording',
               reason: 'localisation',
               approver: 'owner',
             },
             {
+              tier: 'tier2',
               sourceBehaviour: 'old delay',
               targetDifference: 'no delay',
               reason: 'speed',
@@ -209,6 +211,37 @@ describe('queue readiness rule table', () => {
     })
     const all = byId([done, skipped, ready])
     expect(queueBlockers(ready, all)).toEqual([])
+  })
+
+  it('does not trust a verified override without complete proof as a satisfied dependency', () => {
+    const overridden = item({
+      id: 'F-001',
+      statusOverride: { status: 'verified', reason: 'trust me', by: 'owner', at: ISO },
+    })
+    const ready = item({ id: 'F-003', criteria: criteria(), dependsOn: ['F-001'] })
+    const blockers = queueBlockers(ready, byId([overridden, ready]))
+    expect(blockers).toEqual([
+      expect.objectContaining({ kind: 'dependency', dependencyId: 'F-001' }),
+    ])
+    expect(blockers[0]?.message).toContain('not done')
+  })
+
+  it('treats decision-skipped dependencies as satisfied unless a full link overrides the skip', () => {
+    const decided = item({ id: 'F-001', decisionRefs: ['D1'] })
+    const ready = item({ id: 'F-003', criteria: criteria(), dependsOn: ['F-001'] })
+    expect(queueBlockers(ready, byId([decided, ready]))).toEqual([])
+    const fullDecided = item({
+      id: 'F-001',
+      decisionRefs: ['D1'],
+      links: [
+        {
+          targetId: 'nexuus-bot:File/src/app.ts',
+          parity: 'full',
+          provenance: 'confirmed',
+        },
+      ],
+    })
+    expect(queueBlockers(ready, byId([fullDecided, ready]))[0]?.kind).toBe('dependency')
   })
 
   it('blocks on a dependency present but not done, naming its derived status', () => {

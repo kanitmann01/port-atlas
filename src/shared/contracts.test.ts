@@ -251,6 +251,7 @@ const validItem = {
     ],
     exceptions: [
       {
+        tier: 'tier1',
         sourceBehaviour: 'the old flow waits for the provider',
         targetDifference: 'the new flow reads a local cache first',
         reason: 'offline use',
@@ -378,7 +379,7 @@ describe('portItemSchema', () => {
         ...validItem,
         proof: {
           ...validItem.proof,
-          exceptions: [{ sourceBehaviour: 'a', targetDifference: '', reason: 'r' }],
+          exceptions: [{ tier: 'tier2', sourceBehaviour: 'a', targetDifference: '', reason: 'r' }],
         },
       },
     ],

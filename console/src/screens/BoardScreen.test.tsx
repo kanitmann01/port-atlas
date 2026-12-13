@@ -50,7 +50,12 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
       targetPointer: `nexuus-bot:${tier}`,
     })),
     exceptions: [
-      { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+      {
+        tier: 'tier2',
+        sourceBehaviour: 'old wording',
+        targetDifference: 'new wording',
+        reason: 'localise',
+      },
     ],
     leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
     ...overrides,

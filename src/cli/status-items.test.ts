@@ -67,6 +67,7 @@ function completeProof(): Record<string, unknown> {
     tiers: tiers('excepted'),
     exceptions: [
       {
+        tier: 'tier3',
         sourceBehaviour: 'the old flow waits for the provider',
         targetDifference: 'the new flow reads a local cache first',
         reason: 'offline use',

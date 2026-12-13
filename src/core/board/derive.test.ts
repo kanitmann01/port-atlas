@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord, QueueEntry } from '../../shared/contracts.ts'
-import { deriveStatus } from '../status/engine.ts'
-import { deriveBoardState } from './derive.ts'
+import { countStatuses, deriveStatus, rollUpStatus } from '../status/engine.ts'
+import { deriveBoardState, proofDoneCountInput } from './derive.ts'
 import { buildWorkView } from './view.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -90,6 +90,28 @@ function assignedEntry(itemId: string): QueueEntry {
   }
 }
 
+describe('proof-verified done counts', () => {
+  it('does not count a parent done from an override-verified child lacking proof', () => {
+    const child = item({
+      id: 'F-030',
+      statusOverride: { status: 'verified', reason: 'trust me', by: 'owner', at: ISO },
+    })
+    const inputs = [proofDoneCountInput(child), proofDoneCountInput(child)]
+    expect(countStatuses(inputs)).toEqual({ total: 2, done: 0, excepted: 0, notDone: 2 })
+    expect(rollUpStatus(inputs.map((input) => input.status))).not.toBe('verified')
+  })
+
+  it('counts a proof-complete confirmed child as done', () => {
+    const child = item({ id: 'F-031', proof: completeProof() })
+    expect(countStatuses([proofDoneCountInput(child)])).toEqual({
+      total: 1,
+      done: 1,
+      excepted: 0,
+      notDone: 0,
+    })
+  })
+})
+
 describe('derived board columns (rule table)', () => {
   it('done only when the proof is complete and the engine verifies the item', () => {
     const done = item({ id: 'F-001', proof: completeProof() })
@@ -175,7 +197,12 @@ describe('derived board columns (rule table)', () => {
       proof: completeProof({
         ownerConfirmation: undefined,
         exceptions: [
-          { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+          {
+            tier: 'tier2',
+            sourceBehaviour: 'old wording',
+            targetDifference: 'new wording',
+            reason: 'localise',
+          },
         ],
         leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
       }),
@@ -302,8 +329,14 @@ describe('the shared work view (board and items surfaces)', () => {
       proof: completeProof({
         ownerConfirmation: undefined,
         exceptions: [
-          { sourceBehaviour: 'a', targetDifference: 'b', reason: 'r', approver: 'owner' },
-          { sourceBehaviour: 'c', targetDifference: 'd', reason: 'r' },
+          {
+            tier: 'tier2',
+            sourceBehaviour: 'a',
+            targetDifference: 'b',
+            reason: 'r',
+            approver: 'owner',
+          },
+          { tier: 'tier2', sourceBehaviour: 'c', targetDifference: 'd', reason: 'r' },
         ],
       }),
     })

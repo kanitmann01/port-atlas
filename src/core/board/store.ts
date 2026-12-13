@@ -101,6 +101,7 @@ function agentProof(proof: ProofRecord): ProofRecord {
     behaviourChecks: proof.behaviourChecks,
     tiers: proof.tiers,
     exceptions: proof.exceptions.map((exception) => ({
+      tier: exception.tier,
       sourceBehaviour: exception.sourceBehaviour,
       targetDifference: exception.targetDifference,
       reason: exception.reason,
@@ -146,6 +147,14 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       fix: 'Assign the item first, then record the return from the holding agent',
       preserved: 'the item is unchanged, with no proof recorded',
     })
+  }
+  const holder = entry.assignment?.agentId
+  if (holder !== input.by) {
+    throw gateBlocked(
+      item.id,
+      [`${input.by} does not hold the job sheet for ${item.id}: held by ${holder ?? '(nobody)'}`],
+      'Return proof as the holding agent, or release and reassign the job sheet first',
+    )
   }
   const currentRevision = item.criteria?.revision ?? 0
   if (input.expectedCriteriaRevision !== currentRevision) {

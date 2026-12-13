@@ -96,6 +96,7 @@ function seedOverview(workspace: Workspace): void {
       proof: proof({
         exceptions: [
           {
+            tier: 'tier2',
             sourceBehaviour: 'old wording',
             targetDifference: 'new wording',
             reason: 'localise',
@@ -360,6 +361,7 @@ describe('the extended counts route (ticket #103)', () => {
     // Lifecycle vocabulary: engine-derived statuses over the 6 registry items.
     expect(overview.lifecycle.vocabulary).toBe('lifecycle-status')
     expect(overview.lifecycle.label).toContain('Lifecycle status')
+    expect(overview.lifecycle.label).toMatch(/derived without ticket facts/)
     expect(overview.lifecycle.total).toBe(6)
     expect(overview.lifecycle.byStatus).toEqual({
       unassessed: 3,

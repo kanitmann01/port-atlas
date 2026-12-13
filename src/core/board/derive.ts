@@ -1,7 +1,12 @@
 import type { PortItem, QueueEntry } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
 import { criteriaGate } from '../criteria/gate.ts'
-import { deriveStatus, proofBlockers } from '../status/engine.ts'
+import {
+  deriveStatus,
+  isExceptedProof,
+  proofBlockers,
+  type StatusCountInput,
+} from '../status/engine.ts'
 
 /**
  * Board columns (ticket #72), derived, never set by hand. The column is a pure
@@ -30,6 +35,29 @@ import { deriveStatus, proofBlockers } from '../status/engine.ts'
  *     dependency). The ready blockers, or the gate blockers when the item is
  *     not queued, name why it waits.
  */
+
+/**
+ * Whether the board derivation puts this item in Done: complete proof plus a
+ * verified derivation, so a bare verified status override never counts.
+ */
+export function isProofVerifiedDone(item: PortItem): boolean {
+  return deriveBoardState(item, undefined).column === 'done'
+}
+
+/**
+ * The count-bucket input for one item: proof-verified Done items count as
+ * verified (excepted ones stay visible); a lifecycle `verified` that the
+ * board does not call Done (for example a bare override) counts as
+ * in-progress work, never as done.
+ */
+export function proofDoneCountInput(item: PortItem): StatusCountInput {
+  const derived = deriveBoardState(item, undefined)
+  const done = derived.column === 'done'
+  return {
+    status: done ? 'verified' : derived.status === 'verified' ? 'inreview' : derived.status,
+    excepted: done && isExceptedProof(item.proof),
+  }
+}
 
 export const BOARD_COLUMNS = ['waiting', 'in-progress', 'being-checked', 'blocked', 'done'] as const
 export type BoardColumn = (typeof BOARD_COLUMNS)[number]

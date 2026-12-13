@@ -1,6 +1,7 @@
 import type { PortItem } from '../../shared/contracts.ts'
+import { isProofVerifiedDone } from '../board/derive.ts'
 import { criteriaGate } from '../criteria/gate.ts'
-import { deriveStatus } from '../status/engine.ts'
+import { deriveStatus, isSkippedByEngineRules } from '../status/engine.ts'
 
 /**
  * Queue order and readiness (ticket #71), as pure rules over the registry
@@ -61,10 +62,14 @@ export function orderQueuedItems(items: readonly PortItem[]): string[] {
   return order
 }
 
-/** Done for queue purposes: verified by proof, or skipped (never holds a queue back). */
+/**
+ * Satisfied for queue purposes: board-Done by complete proof and owner
+ * confirmation (a bare verified override does not count), or skipped by the
+ * engine rules (replaced parity, decision references, or a not-planned
+ * issue, respecting full-link precedence), which never holds a queue back.
+ */
 function isDependencySatisfied(item: PortItem): boolean {
-  const { status } = deriveStatus(item, [])
-  return status === 'verified' || status === 'skipped'
+  return isProofVerifiedDone(item) || isSkippedByEngineRules(item, [])
 }
 
 /**
@@ -89,7 +94,10 @@ export function queueBlockers(
     blockers.push({
       kind: 'dependency',
       dependencyId,
-      message: `dependency ${dependencyId} is not done (${status})`,
+      message:
+        status === 'verified'
+          ? `dependency ${dependencyId} is not done (verified override without complete proof)`
+          : `dependency ${dependencyId} is not done (${status})`,
     })
   }
   return blockers

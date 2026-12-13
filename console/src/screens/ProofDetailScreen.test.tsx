@@ -68,7 +68,12 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     ],
     tiers: tiersAllMatched(),
     exceptions: [
-      { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+      {
+        tier: 'tier1',
+        sourceBehaviour: 'old wording',
+        targetDifference: 'new wording',
+        reason: 'localise',
+      },
     ],
     leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
     ...overrides,

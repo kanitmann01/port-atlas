@@ -76,6 +76,7 @@ function returnedProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [
       {
+        tier: 'tier2',
         sourceBehaviour: 'old wording',
         targetDifference: 'new wording',
         reason: 'localise',
@@ -152,6 +153,24 @@ describe('agent return', () => {
     expect(derived.column).toBe('blocked')
     expect(derived.blockers.join(' ')).toMatch(/exception "new wording" is not approved/)
     expect(derived.blockers.join(' ')).toMatch(/leanness breach.*zoom-helper/)
+  })
+
+  it('refuses a return from a non-holder, writing nothing', () => {
+    const registry = assignedRegistry()
+    expect(() =>
+      recordAgentReturn({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'agent-b',
+        proof: returnedProof({
+          exceptions: [],
+          leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+        }),
+        expectedCriteriaRevision: 1,
+      }),
+    ).toThrow(/agent-b.*does not hold|held by agent-a/)
+    expect(findPortItem(registry, 'F-001')?.proof).toBeUndefined()
+    expect(events(registry)).not.toContain('board.returned')
   })
 
   it('refuses a return against a stale criteria revision, writing nothing', () => {

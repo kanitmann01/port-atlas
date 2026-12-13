@@ -163,6 +163,7 @@ function returnedProof() {
     })),
     exceptions: [
       {
+        tier: 'tier2',
         sourceBehaviour: 'old wording',
         targetDifference: 'new wording',
         reason: 'localise',
@@ -327,6 +328,25 @@ describe('the board HTTP surface (real builder, real handler)', () => {
         })
       ).status,
     ).toBe(409)
+    // A return from anyone but the holding agent is refused over HTTP too.
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    const nonHolder = await call(server, cookie, '/api/board/F-001/return', {
+      by: 'agent-b',
+      proof: returnedProof(),
+      expectedCriteriaRevision: 1,
+    })
+    expect(nonHolder.status).toBe(409)
+    expect((nonHolder.json as unknown as { error: { code: string } }).error.code).toBe(
+      'ATLAS_BOARD_GATE_BLOCKED',
+    )
+    const afterNonHolder = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
+    expect(afterNonHolder.cards.find((card) => card.itemId === 'F-001')).toMatchObject({
+      column: 'in-progress',
+      hasProof: false,
+    })
     // No proof is recorded, so no digest the read route issued can match:
     // the digest guard refuses with 409 before anything is written.
     const noProof = await call(server, cookie, '/api/board/F-001/approve-leanness', {
@@ -419,7 +439,12 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       behaviourChecks: secondProof.behaviourChecks,
       tiers: secondProof.tiers,
       exceptions: [
-        { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+        {
+          tier: 'tier2',
+          sourceBehaviour: 'old wording',
+          targetDifference: 'new wording',
+          reason: 'localise',
+        },
       ],
       leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
     })

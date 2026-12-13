@@ -259,6 +259,7 @@ export const BOARD_COLUMN_LABELS = {
 } as const satisfies Record<BoardColumnId, string>
 
 export interface BoardException {
+  tier: ProofTier
   sourceBehaviour: string
   targetDifference: string
   reason: string

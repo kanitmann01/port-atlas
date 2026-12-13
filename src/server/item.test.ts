@@ -40,6 +40,7 @@ function returnedProof() {
     })),
     exceptions: [
       {
+        tier: 'tier0',
         sourceBehaviour: 'old wording',
         targetDifference: 'new wording',
         reason: 'localise',

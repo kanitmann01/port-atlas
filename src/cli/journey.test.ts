@@ -680,6 +680,7 @@ async function runJourneyToReturn(
       ],
       exceptions: [
         {
+          tier: 'tier2',
           sourceBehaviour: EXCEPTION_SOURCE_BEHAVIOUR,
           targetDifference: EXCEPTION_DIFFERENCE,
           reason: 'the stub port trims the saved title, recorded for the owner to judge',

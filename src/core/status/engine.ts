@@ -84,6 +84,13 @@ export function proofBlockers(proof: ProofRecord): string[] {
       blockers.push(`${label} has no conformance entry`)
     } else if (entry.outcome === 'missing') {
       blockers.push(`${label} is missing`)
+    } else if (entry.outcome === 'excepted') {
+      const approved = proof.exceptions.some(
+        (exception) => exception.tier === tier && exception.approver !== undefined,
+      )
+      if (!approved) {
+        blockers.push(`${label} (${tier}) is excepted without an approved exception for ${tier}`)
+      }
     }
   }
   for (const exception of proof.exceptions) {
@@ -121,6 +128,32 @@ export function isExceptedProof(proof: ProofRecord | undefined): boolean {
     proof.leanness.singleUseHelpers.length > 0 &&
     proof.leanness.breachApprover !== undefined
   )
+}
+
+/**
+ * Whether the engine skipped rules (rule 2) claim this item, ignoring any
+ * status override: replaced parity always skips, and decision references or
+ * a linked issue closed as not planned skip unless a link has parity `full`.
+ * Queue readiness uses this so skipped work never holds a queue back, while
+ * a bare verified override (rule 1) never manufactures done there.
+ */
+export function isSkippedByEngineRules(
+  item: PortItem,
+  tickets: readonly TicketFacts[] = [],
+): boolean {
+  if (item.parity === 'replaced') return true
+  if (item.links.some((link) => link.parity === 'full')) return false
+  if ((item.decisionRefs ?? []).length > 0) return true
+  const facts = new Map(tickets.map((ticket) => [ticket.number, ticket]))
+  return item.tickets.some((ref) => {
+    const fact = facts.get(ref.number)
+    return (
+      ref.kind === 'issue' &&
+      fact?.kind === 'issue' &&
+      fact.state === 'closed' &&
+      fact.stateReason === 'not_planned'
+    )
+  })
 }
 
 /**

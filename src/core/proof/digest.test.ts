@@ -23,6 +23,7 @@ const TIER: TierConformance = {
   targetPointer: 'dst0',
 }
 const EXCEPTION: ProofException = {
+  tier: 'tier2',
   sourceBehaviour: 'old wording',
   targetDifference: 'new wording',
   reason: 'localise',
@@ -47,7 +48,7 @@ describe('the proof digest (canonical JSON, sorted keys, owner approvals exclude
       ownerConfirmation: { by: 'Dana', at: ISO },
     }
     const canonical =
-      '{"behaviourChecks":[{"evidence":"pr-260 test output","kind":"unit","name":"zoom works","result":"passed"}],"exceptions":[{"reason":"localise","sourceBehaviour":"old wording","targetDifference":"new wording"}],"leanness":{"productionLoc":10,"singleUseHelpers":["zoom-helper"],"testLoc":5},"tiers":[{"outcome":"matched","sourcePointer":"src0","targetPointer":"dst0","tier":"tier0"}]}'
+      '{"behaviourChecks":[{"evidence":"pr-260 test output","kind":"unit","name":"zoom works","result":"passed"}],"exceptions":[{"reason":"localise","sourceBehaviour":"old wording","targetDifference":"new wording","tier":"tier2"}],"leanness":{"productionLoc":10,"singleUseHelpers":["zoom-helper"],"testLoc":5},"tiers":[{"outcome":"matched","sourcePointer":"src0","targetPointer":"dst0","tier":"tier0"}]}'
     expect(canonicalProofJson(proof)).toBe(canonical)
     const expected = createHash('sha256').update(canonical, 'utf8').digest('hex')
     expect(proofDigest(proof)).toBe(expected)
@@ -59,7 +60,12 @@ describe('the proof digest (canonical JSON, sorted keys, owner approvals exclude
       tiers: [{ targetPointer: 'dst0', sourcePointer: 'src0', outcome: 'matched', tier: 'tier0' }],
       leanness: { testLoc: 5, productionLoc: 10, singleUseHelpers: ['zoom-helper'] },
       exceptions: [
-        { reason: 'localise', targetDifference: 'new wording', sourceBehaviour: 'old wording' },
+        {
+          reason: 'localise',
+          targetDifference: 'new wording',
+          tier: 'tier2',
+          sourceBehaviour: 'old wording',
+        },
       ],
       behaviourChecks: [
         { evidence: 'pr-260 test output', result: 'passed', name: 'zoom works', kind: 'unit' },

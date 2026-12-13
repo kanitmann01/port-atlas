@@ -180,10 +180,13 @@ export const tierConformanceSchema = z
 export type TierConformance = z.infer<typeof tierConformanceSchema>
 
 /**
- * A deliberate difference from the source behaviour. `approver` is the owner
- * approval; an exception without one is unapproved and blocks done.
+ * A deliberate difference from the source behaviour, linked to the tier it
+ * excepts. `approver` is the owner approval; an exception without one is
+ * unapproved and blocks done, and an excepted tier passes only with an
+ * approved exception for that same tier.
  */
 export const proofExceptionSchema = z.object({
+  tier: proofTierSchema,
   sourceBehaviour: z.string().min(1),
   targetDifference: z.string().min(1),
   reason: z.string().min(1),

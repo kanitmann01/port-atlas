@@ -97,6 +97,7 @@ function seedOverview(workspace: Workspace): void {
       proof: proof({
         exceptions: [
           {
+            tier: 'tier2',
             sourceBehaviour: 'old wording',
             targetDifference: 'new wording',
             reason: 'localise',
