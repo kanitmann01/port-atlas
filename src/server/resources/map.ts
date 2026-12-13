@@ -187,7 +187,6 @@ function facetsForBuild(store: Store, buildId: string, stamp: string): FacetCach
   const db = store.database
   const key = `${buildId}|${stamp}`
   if (facetCache !== null && facetCache.key === key) return facetCache
-  const nodeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM nodes WHERE build_id = ?', buildId)
   const byColumn = (column: string): Array<{ value: string; count: number }> => {
     const rows = db
       .prepare(
@@ -257,13 +256,17 @@ function facetsForBuild(store: Store, buildId: string, stamp: string): FacetCach
        GROUP BY value ORDER BY value`,
     )
     .all(buildId) as Array<{ value: string; count: number }>
+  const kinds = byColumn('kind')
   facetCache = {
     key,
     tiers,
-    kinds: byColumn('kind'),
+    kinds,
     repositories: byColumn('repo'),
     folders: folderRows.map((row) => ({ value: row.value, count: row.count })),
-    graphTotal: nodeTotal,
+    // The graph total is the kind counts summed (ticket 125): the same
+    // number the separate COUNT scan returned, without rescanning the
+    // build on a cold facet fill.
+    graphTotal: kinds.reduce((total, row) => total + row.count, 0),
     tier1Ids,
   }
   return facetCache
@@ -286,10 +289,14 @@ function tierCondition(
 ): string {
   if (tier === 'tier0') {
     // Two indexed arms unioned, so the planner never scans every node's props.
+    // The arm indexes are forced (ticket 125): unhinted, the planner merges
+    // both arms in primary-key order over the whole build to satisfy the
+    // page ordering (measured 957 ms for 15 rows on the live build), where
+    // the kind and tier-expression indexes answer in 1 ms.
     return `n.id IN (
-      SELECT id FROM nodes WHERE build_id = @buildId AND kind = 'Capability'
+      SELECT id FROM nodes INDEXED BY nodes_by_kind WHERE build_id = @buildId AND kind = 'Capability'
       UNION
-      SELECT id FROM nodes WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier0')`
+      SELECT id FROM nodes INDEXED BY nodes_by_tier_expr WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier0')`
   }
   if (tier === 'tier3') {
     return `(n.kind = 'DataPoint' OR json_extract(n.props, '$.tier') = 'tier3')`
@@ -387,7 +394,14 @@ function parseRow(row: RowNode): RowNode {
 const NODE_COLUMNS =
   'n.id, n.repo, n.kind, n.label, n.file, n.line, n.props, n.provenance, n.extractor'
 
-/** One paged list over nodes alone (repo, kind, search, tier, folder), SQL-side. */
+/**
+ * One paged list over nodes alone (repo, kind, search, tier, folder), SQL-side.
+ * The total comes from the facet cache when the caller proves it already
+ * knows it (a lone tier filter, ticket 125), and a search rides one scan
+ * whose window count carries the total, instead of a count scan plus a page
+ * scan over the whole build (measured 390 ms for the count alone on the
+ * live build, where the page itself stops after 200 matches at 39 ms).
+ */
 function listNodesSql(
   db: Db,
   buildId: string,
@@ -395,6 +409,7 @@ function listNodesSql(
   tier1Ids: readonly string[],
   limit: number,
   offset: number,
+  knownTotal?: number,
 ): NodePageRows {
   const params: Record<string, string | number> = { buildId, limit, offset }
   const conditions = ['n.build_id = @buildId', ...nodeConditions(filters, params, tier1Ids)]
@@ -403,15 +418,58 @@ function listNodesSql(
   // scans every source-repo row to count a handful of capabilities).
   const indexed =
     filters.kind === undefined || filters.kind === '' ? '' : ' INDEXED BY nodes_by_kind'
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) AS n FROM nodes n${indexed} WHERE ${where}`)
-    .get(params) as { n: number }
+  const searching = filters.q !== undefined && filters.q !== ''
+  if (searching && knownTotal === undefined) {
+    type SearchRow = RowNode & { totalCount?: number }
+    const rows = db
+      .prepare(
+        `SELECT ${NODE_COLUMNS}, COUNT(*) OVER () AS totalCount FROM nodes n${indexed}
+         WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
+      )
+      .all(params) as SearchRow[]
+    if (rows.length > 0) {
+      const total = rows[0]?.totalCount ?? 0
+      for (const row of rows) delete row.totalCount
+      // Search rows are shaped exactly as the store list shaped them
+      // (ticket 125): file and line ride after extractor and only when the
+      // node carries them, so the answer bytes are unchanged by the scan.
+      const nodes = rows.map((row) => {
+        const node: RowNode = {
+          id: row.id,
+          repo: row.repo,
+          kind: row.kind,
+          label: row.label,
+          props: JSON.parse(row.props as unknown as string) as Record<string, unknown>,
+          provenance: row.provenance,
+          extractor: row.extractor,
+        }
+        if (row.file !== null && row.file !== undefined) node.file = row.file
+        if (row.line !== null && row.line !== undefined) node.line = row.line
+        return node
+      })
+      return { nodes, total }
+    }
+    if (offset === 0 && limit > 0) return { nodes: [], total: 0 }
+    // Past the end (or a zero limit) the window rode no row, so the total
+    // still needs its count.
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS n FROM nodes n${indexed} WHERE ${where}`)
+      .get(params) as { n: number }
+    return { nodes: [], total: totalRow.n }
+  }
+  const total =
+    knownTotal ??
+    (
+      db.prepare(`SELECT COUNT(*) AS n FROM nodes n${indexed} WHERE ${where}`).get(params) as {
+        n: number
+      }
+    ).n
   const rows = db
     .prepare(
       `SELECT ${NODE_COLUMNS} FROM nodes n${indexed} WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
     )
     .all(params) as RowNode[]
-  return { nodes: rows.map(parseRow), total: totalRow.n }
+  return { nodes: rows.map(parseRow), total }
 }
 
 /**
@@ -432,32 +490,41 @@ function listNeighborsSql(
   offset: number,
 ): NodePageRows {
   const params: Record<string, string | number> = { buildId, parent, limit, offset }
-  const conditions: string[] = ['e.build_id = @buildId']
-  let join: string
-  if (direction === 'in') {
-    conditions.push('e.target = @parent')
-    join = 'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source'
-  } else if (direction === 'both') {
-    conditions.push('(e.source = @parent OR e.target = @parent)')
-    join =
-      'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = CASE WHEN e.source = @parent THEN e.target ELSE e.source END'
-  } else {
-    conditions.push('e.source = @parent')
-    join = 'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target'
-  }
+  const relationCondition: string[] = []
   if (relation !== undefined && relation !== '') {
-    conditions.push('e.relation = @relation')
+    relationCondition.push('e.relation = @relation')
     params.relation = relation
   }
-  conditions.push(...nodeConditions(filters, params, tier1Ids))
-  const where = conditions.join(' AND ')
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) AS n FROM edges e ${join} WHERE ${where}`)
-    .get(params) as { n: number }
+  const nodeFilterConditions = nodeConditions(filters, params, tier1Ids)
+  // The edge index is forced per arm (ticket 125): unhinted, the planner
+  // answers a parent hop from the relation index and scans every contains
+  // edge on the build to count a handful of neighbours (measured 210 to
+  // 250 ms per query on the live build), where the source and target
+  // indexes probe straight to the parent's own edges. Direction both is
+  // the union of the two arms: the out arm keeps a self-loop, the in arm
+  // excludes it, so every edge still contributes exactly one row, as the
+  // single OR query did (a reciprocal pair still appears twice).
+  const arm = (side: 'source' | 'target'): string => {
+    const conditions = [
+      'e.build_id = @buildId',
+      side === 'source' ? 'e.source = @parent' : 'e.target = @parent AND e.source <> @parent',
+      ...relationCondition,
+      ...nodeFilterConditions,
+    ]
+    const otherSide = side === 'source' ? 'target' : 'source'
+    const edgeIndex = side === 'source' ? 'edges_by_source' : 'edges_by_target'
+    const join = `CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = e.${otherSide}`
+    return `SELECT ${NODE_COLUMNS} FROM edges e INDEXED BY ${edgeIndex} ${join} WHERE ${conditions.join(' AND ')}`
+  }
+  const arms =
+    direction === 'in'
+      ? arm('target')
+      : direction === 'both'
+        ? `${arm('source')} UNION ALL ${arm('target')}`
+        : arm('source')
+  const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM (${arms})`).get(params) as { n: number }
   const rows = db
-    .prepare(
-      `SELECT ${NODE_COLUMNS} FROM edges e ${join} WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
-    )
+    .prepare(`SELECT * FROM (${arms}) ORDER BY id ASC LIMIT @limit OFFSET @offset`)
     .all(params) as RowNode[]
   return { nodes: rows.map(parseRow), total: totalRow.n }
 }
@@ -488,6 +555,12 @@ function connectionCountsFor(
   for (const direction of ['out', 'in'] as const) {
     const ownSide = direction === 'out' ? 'e.source' : 'e.target'
     const otherSide = direction === 'out' ? 'e.target' : 'e.source'
+    // The edge index is forced per direction (ticket 125): unhinted, the
+    // planner answers these grouped queries from the relation index and
+    // scans every contains edge on the build (measured 210 to 250 ms per
+    // direction for a node of degree six on the live build), where the
+    // source and target indexes probe straight to the page's own edges.
+    const edgeIndex = direction === 'out' ? 'edges_by_source' : 'edges_by_target'
     for (let start = 0; start < ids.length; start += SQL_CHUNK) {
       const chunk = ids.slice(start, start + SQL_CHUNK)
       const placeholders = chunk.map(() => '?').join(', ')
@@ -495,7 +568,8 @@ function connectionCountsFor(
         .prepare(
           `SELECT ${ownSide} AS nodeId, e.relation AS relation, n.kind AS otherKind,
                   json_extract(n.props, '$.tier2Kind') AS otherTier2Kind, COUNT(*) AS count
-           FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = ${otherSide}
+           FROM edges e INDEXED BY ${edgeIndex}
+           JOIN nodes n ON n.build_id = e.build_id AND n.id = ${otherSide}
            WHERE e.build_id = ? AND ${ownSide} IN (${placeholders})
            GROUP BY ${ownSide}, e.relation, n.kind, otherTier2Kind`,
         )
@@ -573,7 +647,10 @@ function capabilityFactsFor(
   // Each hop is one single-table indexed query joined in the caller, never a
   // multi-edge JOIN: on the live build the planner drives those from the
   // 500k-row contains edge set and a capability page takes a minute
-  // (measured, ticket 122), while source-index hops take milliseconds.
+  // (measured, ticket 122), while source-index hops take milliseconds. The
+  // source index is forced here (ticket 125): unhinted, the planner answers
+  // the contains hop from the relation index and scans the whole contains
+  // set (measured 374 ms) to find one screen per capability.
   const edgesFrom = (fromIds: readonly string[], relation: string): Array<[string, string]> => {
     const pairs: Array<[string, string]> = []
     for (let start = 0; start < fromIds.length; start += SQL_CHUNK) {
@@ -581,7 +658,7 @@ function capabilityFactsFor(
       const placeholders = chunk.map(() => '?').join(', ')
       const rows = db
         .prepare(
-          `SELECT source, target FROM edges
+          `SELECT source, target FROM edges INDEXED BY edges_by_source
            WHERE build_id = ? AND source IN (${placeholders}) AND relation = ?`,
         )
         .all(buildId, ...chunk, relation) as Array<{ source: string; target: string }>
@@ -952,9 +1029,12 @@ export function mapResource(app: Hono, context: ResourceContext): void {
       }
       const parent = c.req.query('parent')
       const relation = c.req.query('relation')
+      // A search rides listNodesSql (ticket 125): its window count reads the
+      // total in the page scan instead of a second count scan over the build.
       const plain =
         (filters.tier === undefined || filters.tier === '') &&
         (filters.folder === undefined || filters.folder === '') &&
+        (filters.q === undefined || filters.q === '') &&
         (parent === undefined || parent === '')
       const facets = facetsForBuild(store, build.id, cached?.stamp ?? '')
       let page: NodePageRows
@@ -963,7 +1043,6 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           ...(filters.repo === undefined || filters.repo === ''
             ? {}
             : { repo: filters.repo as NodeRepo }),
-          ...(filters.q === undefined || filters.q === '' ? {} : { q: filters.q }),
         }
         const listed = store.listNodes({ ...base, limit, offset })
         page = { nodes: listed.nodes as RowNode[], total: listed.total }
@@ -980,7 +1059,20 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           offset,
         )
       } else {
-        page = listNodesSql(db, build.id, filters, facets.tier1Ids, limit, offset)
+        // A lone tier filter's total is the facet count for that tier,
+        // computed from the same condition on the same cached stamp
+        // (ticket 125): the page query then owes no count scan (a Tier 3
+        // count alone measured 204 ms on the live build).
+        const tierOnlyTotal =
+          filters.tier !== undefined &&
+          filters.tier !== '' &&
+          (filters.repo === undefined || filters.repo === '') &&
+          (filters.kind === undefined || filters.kind === '') &&
+          (filters.q === undefined || filters.q === '') &&
+          (filters.folder === undefined || filters.folder === '')
+            ? (facets.tiers.find((tier) => tier.value === filters.tier)?.count ?? 0)
+            : undefined
+        page = listNodesSql(db, build.id, filters, facets.tier1Ids, limit, offset, tierOnlyTotal)
       }
       return c.json({
         nodes: enrichRows(db, build.id, context.workspace.registryDir, page.nodes),

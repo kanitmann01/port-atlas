@@ -342,25 +342,27 @@ export class GraphStore {
 
   getEdgesOf(nodeId: string, direction: EdgeDirection = 'both'): Edge[] {
     const buildId = this.requireCurrentBuildId()
-    let condition: string
-    let params: unknown[]
-    switch (direction) {
-      case 'out':
-        condition = 'source = ?'
-        params = [buildId, nodeId]
-        break
-      case 'in':
-        condition = 'target = ?'
-        params = [buildId, nodeId]
-        break
-      case 'both':
-        condition = '(source = ? OR target = ?)'
-        params = [buildId, nodeId, nodeId]
-        break
+    if (direction === 'both') {
+      // Two indexed arms unioned (ticket 125): the single OR form cannot use
+      // either edge index and scans the build's whole edges table to answer
+      // for one hub (measured 461 ms on the live build, where the union of
+      // the source and target probes takes 19 ms). UNION collapses a
+      // self-loop, which both arms return, to the one row the OR returned.
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM (
+             SELECT * FROM edges INDEXED BY edges_by_source WHERE build_id = ? AND source = ?
+             UNION
+             SELECT * FROM edges INDEXED BY edges_by_target WHERE build_id = ? AND target = ?
+           ) ORDER BY id ASC`,
+        )
+        .all(buildId, nodeId, buildId, nodeId) as EdgeRow[]
+      return rows.map(rowToEdge)
     }
+    const condition = direction === 'out' ? 'source = ?' : 'target = ?'
     const rows = this.db
       .prepare(`SELECT * FROM edges WHERE build_id = ? AND ${condition} ORDER BY id ASC`)
-      .all(...params) as EdgeRow[]
+      .all(buildId, nodeId) as EdgeRow[]
     return rows.map(rowToEdge)
   }
 
