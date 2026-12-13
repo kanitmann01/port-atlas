@@ -79,7 +79,7 @@ None open. The Floor violations that exist today are listed here; no new violati
 
 A per-view exception is allowed only as an override recorded in `docs/decisions.md`. Each override states the view, the rule number, why the rule cannot hold there, and what replaces it. An unrecorded exception is a Floor failure.
 
-Recorded overrides: none open.
+Recorded overrides: the principle 8 cold review (Reflex tier, a named person in the pull request) is waived for spec #90 and its UI/UX phase tickets under decision D28 in `docs/decisions.md`, where advisor approval recorded on spec issue #90 replaces that review for this phase only. No other override is open.
 
 ## Assets
 
