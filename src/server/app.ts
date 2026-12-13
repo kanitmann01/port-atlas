@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import type { MiddlewareHandler } from 'hono'
 import { Hono } from 'hono'
-import type { JobBuildHandler } from '../core/jobs/runner.ts'
+import type { JobBuildHandler, JobSyncHandler } from '../core/jobs/runner.ts'
 import { JobRunner } from '../core/jobs/runner.ts'
 import type { Workspace } from '../core/workspace/config.ts'
+import { syncTickets } from '../tracker/sync.ts'
 import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { defaultConsoleDir } from './paths.ts'
@@ -32,6 +33,11 @@ export interface ServerAppOptions {
   status: () => Promise<StatusView>
   /** The build a job runs; wired by the CLI so core never imports extract. */
   runBuild?: JobBuildHandler | undefined
+  /**
+   * The sync a job runs; defaults to the real tracker sync over the server
+   * environment (gh on the PATH), so a stub gh in tests drives the real path.
+   */
+  runSync?: JobSyncHandler | undefined
   /** The built console folder; defaults to console/dist under the package root. */
   consoleDir?: string | undefined
   /** The bound port, when it is already known; set later with setPort. */
@@ -60,7 +66,7 @@ export interface ServerApp {
  * - session: POST /api/session (the handshake, see resources/session.ts)
  * - health:  GET /api/health (liveness, version, current build)
  * - status:  GET /api/status (the atlas status report plus the active job)
- * - jobs:    POST /api/jobs/build, GET /api/jobs/active, GET /api/jobs (paged), GET /api/jobs/:id
+ * - jobs:    POST /api/jobs/build, POST /api/jobs/sync, GET /api/jobs/active, GET /api/jobs (paged), GET /api/jobs/:id
  * - map:     GET /api/map (paged list), GET /api/map/:id (one node with edges)
  * - counts:  GET /api/counts (the rail's count slots)
  * - criteria: GET/PUT /api/items/:id/criteria, waive/convert/approve posts
@@ -90,6 +96,12 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     workspace: options.workspace,
     env: options.env,
     runBuild: options.runBuild,
+    runSync:
+      options.runSync ??
+      (async () => {
+        const summary = await syncTickets({ workspace: options.workspace, env: options.env })
+        return { fetched: summary.fetched, total: summary.tickets.total }
+      }),
   })
   const sessionGuard: MiddlewareHandler = async (c, next) => {
     const path = c.req.path

@@ -2,9 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { JobSyncHandler } from '../core/jobs/runner.ts'
 import { CACHE_DIR, DB_FILE, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import { githubIssuesPageSchema, mapGithubIssue } from '../tracker/gh.ts'
-import { repositoryKey } from '../tracker/sync.ts'
+import { repositoryKey, syncTickets } from '../tracker/sync.ts'
 import { TrackerStore } from '../tracker/tickets.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -85,6 +86,7 @@ function seedSyncStore(workspace: Workspace): void {
 
 async function boot(
   seed: boolean,
+  options: { runSync?: ((workspace: Workspace) => JobSyncHandler) | undefined } = {},
 ): Promise<{ workspace: Workspace; server: ServerApp; cookie: string }> {
   const workspace = testWorkspace()
   if (seed) {
@@ -96,6 +98,7 @@ async function boot(
     workspace,
     version: '0.1.0',
     port: 4398,
+    ...(options.runSync === undefined ? {} : { runSync: options.runSync(workspace) }),
     status: async () => ({
       workspace: workspace.root,
       build: null,
@@ -271,6 +274,94 @@ describe('the tickets resource (ticket #102)', () => {
     expect(json.sync).toBeNull()
     expect(json.neverSynced).toBe(true)
     void workspace
+  })
+
+  it('filters by kind and label end to end, with whole-store facets beside them', async () => {
+    const { server, cookie } = await boot(true)
+    const numbers = async (path: string): Promise<number[]> => {
+      const { status, json } = await call(server, cookie, path)
+      expect(status, path).toBe(200)
+      return (json.tickets as LedgerRow[]).map((row) => row.number)
+    }
+    // The recorded page: issues #219, #236, #254; pull requests #243, #252, #253.
+    expect(await numbers('/api/tickets?kind=pr')).toEqual([243, 252, 253])
+    expect(await numbers('/api/tickets?kind=issue')).toEqual([219, 236, 254])
+    expect(await numbers('/api/tickets?kind=all')).toEqual([219, 236, 243, 252, 253, 254])
+    // Label matching is case-insensitive and combines with kind and tab.
+    expect(await numbers('/api/tickets?label=READY-FOR-AGENT')).toEqual([219])
+    expect(await numbers('/api/tickets?kind=issue&label=needs-triage')).toEqual([254])
+    expect(await numbers('/api/tickets?kind=pr&label=needs-triage')).toEqual([])
+    expect(await numbers('/api/tickets?label=no-such-label')).toEqual([])
+
+    const { json } = await call(server, cookie, '/api/tickets?kind=pr&label=needs-triage')
+    // Facets and counts describe the whole store whatever the filters show.
+    expect(json.facets).toEqual({
+      labels: [
+        { label: 'needs-triage', count: 1 },
+        { label: 'ready-for-agent', count: 1 },
+      ],
+      kinds: [
+        { kind: 'issue', count: 3 },
+        { kind: 'pr', count: 3 },
+      ],
+    })
+    expect(json.counts).toMatchObject({ all: 6, open: 1, closed: 5 })
+
+    const bad = await call(server, cookie, '/api/tickets?kind=comment')
+    expect(bad.status).toBe(400)
+    const error = bad.json.error as { code: string; message: string }
+    expect(error.code).toBe('CONSOLE_BAD_REQUEST')
+    expect(error.message).toContain('kind')
+  })
+
+  it('starts the sync job over the stub gh, serialised to one job at a time', async () => {
+    const page = readFileSync(
+      new URL('../tracker/fixtures/issues-page1.json', import.meta.url),
+      'utf8',
+    )
+    const { server, cookie } = await boot(false, {
+      runSync: (workspace) => async () => {
+        // Keep the job in flight long enough for a second start to join it.
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        const summary = await syncTickets({
+          workspace,
+          client: {
+            async request() {
+              return { status: 200, etag: null, body: page }
+            },
+          },
+        })
+        return { fetched: summary.fetched, total: summary.tickets.total }
+      },
+    })
+    const postSync = async (): Promise<{ id: string; type: string; state: string }> => {
+      const res = await server.app.request(`${ORIGIN}/api/jobs/sync`, {
+        method: 'POST',
+        headers: { origin: ORIGIN, cookie },
+      })
+      expect(res.status).toBe(200)
+      const json = (await res.json()) as { job: { id: string; type: string; state: string } }
+      return json.job
+    }
+
+    const first = await postSync()
+    const second = await postSync()
+    expect(second.id).toBe(first.id)
+    expect(first.type).toBe('sync')
+
+    const finished = await server.jobs.waitFor(first.id)
+    expect(finished.state).toBe('succeeded')
+    expect(finished.phase).toBe('Synced 6 tickets (6 fetched)')
+
+    // The ledger now reads what the stub gh page filled.
+    const { json } = await call(server, cookie, '/api/tickets')
+    expect(json.counts).toMatchObject({ all: 6, open: 1, closed: 5, merged: 2 })
+    expect(json.neverSynced).toBe(false)
+
+    // After it lands, a new start is a new job (an incremental re-read).
+    const third = await postSync()
+    expect(third.id).not.toBe(first.id)
+    expect((await server.jobs.waitFor(third.id)).state).toBe('succeeded')
   })
 
   it('offers no write route: creation stays deferred and posting is refused', async () => {

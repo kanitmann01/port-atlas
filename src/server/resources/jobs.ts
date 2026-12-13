@@ -26,6 +26,10 @@ function parseIndex(
  * - POST /api/jobs/build  Start the build job; while one is queued or running
  *                         the same job comes back instead of a second one.
  *                         Answers { "job": JobRecord }
+ * - POST /api/jobs/sync   Start the ticket sync job (ticket #15); while one
+ *                         job of either kind is queued or running the same
+ *                         job comes back, so syncs never run beside a build
+ *                         or each other. Answers { "job": JobRecord }
  * - GET  /api/jobs/active  The queued or running job, or { "job": null }
  * - GET  /api/jobs?limit=&offset=&state=
  *                         Stored job history, newest first (created_at and
@@ -54,6 +58,7 @@ function parseIndex(
  */
 export function jobsResource(app: Hono, context: ResourceContext): void {
   app.post('/api/jobs/build', (c) => c.json({ job: context.jobs.startBuild('console') }))
+  app.post('/api/jobs/sync', (c) => c.json({ job: context.jobs.startSync('console') }))
   app.get('/api/jobs/active', (c) => c.json({ job: context.jobs.active() }))
   app.get('/api/jobs', (c) => {
     const limit = parseIndex(c.req.query('limit'), DEFAULT_LIMIT, MAX_LIMIT)

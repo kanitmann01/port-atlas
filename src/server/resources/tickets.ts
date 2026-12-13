@@ -14,8 +14,12 @@ import { failWithCode } from '../security.ts'
 /**
  * The tickets resource (ticket #102, decision D24): a read-only ledger over
  * the workspace sync store, and nothing else.
- * - GET /api/tickets?tab=all|open|closed|not-linked&q=<text>
- *     { tickets, counts, sync, neverSynced, order }
+ * - GET /api/tickets?tab=all|open|closed|not-linked&q=<text>&kind=all|issue|pr&label=<text>
+ *     { tickets, counts, facets, sync, neverSynced, order }
+ *     `kind` keeps one ticket kind, `label` keeps rows carrying that label
+ *     (case-insensitive); both combine with tab and search. `facets` counts
+ *     labels and kinds over the whole store, like `counts`, so the filter
+ *     controls can show a count beside every choice.
  *     Ledger rows (number, title, kind, state, labels, linked items,
  *     timestamps) in the stated order, issue number ascending. `closed`
  *     counts closed and merged rows together, with `merged` also counted
@@ -41,6 +45,11 @@ const tabSchema = z.enum(['all', 'open', 'closed', 'not-linked'])
 type TicketTab = z.infer<typeof tabSchema>
 
 const TABS: readonly TicketTab[] = ['all', 'open', 'closed', 'not-linked']
+
+const kindFilterSchema = z.enum(['all', 'issue', 'pr'])
+type KindFilter = z.infer<typeof kindFilterSchema>
+
+const KINDS: readonly KindFilter[] = ['all', 'issue', 'pr']
 
 interface TicketSyncView {
   repository: string
@@ -103,6 +112,40 @@ function matchesTab(row: ReturnType<typeof ledgerRow>, tab: TicketTab): boolean 
   return row.linkedItems.length === 0
 }
 
+function matchesKind(row: ReturnType<typeof ledgerRow>, kind: KindFilter): boolean {
+  return kind === 'all' || row.kind === kind
+}
+
+function matchesLabel(row: ReturnType<typeof ledgerRow>, label: string): boolean {
+  if (label === '') return true
+  return row.labels.some((entry) => entry.toLowerCase() === label)
+}
+
+/**
+ * Whole-store facet counts for the label and kind controls: one entry per
+ * label the cache carries (in label order) and one per kind, counted over
+ * every row whatever filters the request asked for, like the tab counts.
+ */
+function ledgerFacets(rows: ReadonlyArray<ReturnType<typeof ledgerRow>>) {
+  const labelCounts = new Map<string, number>()
+  const kindCounts = new Map<string, number>([
+    ['issue', 0],
+    ['pr', 0],
+  ])
+  for (const row of rows) {
+    kindCounts.set(row.kind, (kindCounts.get(row.kind) ?? 0) + 1)
+    for (const label of row.labels) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+    }
+  }
+  return {
+    labels: [...labelCounts.entries()]
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    kinds: [...kindCounts.entries()].map(([kind, count]) => ({ kind, count })),
+  }
+}
+
 function matchesSearch(row: ReturnType<typeof ledgerRow>, query: string): boolean {
   if (query === '') return true
   const haystack = [
@@ -116,6 +159,15 @@ function matchesSearch(row: ReturnType<typeof ledgerRow>, query: string): boolea
     .join(' ')
     .toLowerCase()
   return haystack.includes(query)
+}
+
+function badKind(c: Context, kind: string | undefined): Response {
+  return failWithCode(c, {
+    code: SERVER_CODES.badRequest,
+    message: 'The tickets kind filter is not valid',
+    why: `kind ${JSON.stringify(kind ?? '')} is not one of ${KINDS.join(', ')}`,
+    fix: 'Send kind as all, issue or pr',
+  })
 }
 
 function badTab(c: Context, tab: string | undefined): Response {
@@ -227,15 +279,24 @@ export function ticketsResource(app: Hono, context: ResourceContext): void {
     const tabRaw = c.req.query('tab')
     const tab = tabSchema.safeParse(tabRaw ?? 'all')
     if (!tab.success) return badTab(c, tabRaw)
+    const kindRaw = c.req.query('kind')
+    const kind = kindFilterSchema.safeParse(kindRaw ?? 'all')
+    if (!kind.success) return badKind(c, kindRaw)
     const query = (c.req.query('q') ?? '').trim().toLowerCase()
+    const label = (c.req.query('label') ?? '').trim().toLowerCase()
     try {
       const ledger = loadSyncedLedger(workspace)
       const visible = ledger.rows.filter(
-        (row) => matchesTab(row, tab.data) && matchesSearch(row, query),
+        (row) =>
+          matchesTab(row, tab.data) &&
+          matchesSearch(row, query) &&
+          matchesKind(row, kind.data) &&
+          matchesLabel(row, label),
       )
       return c.json({
         tickets: visible,
         counts: ledger.counts,
+        facets: ledgerFacets(ledger.rows),
         sync: ledger.sync,
         neverSynced: ledger.neverSynced,
         order: 'number ascending',

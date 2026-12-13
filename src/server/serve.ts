@@ -1,7 +1,7 @@
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { serve } from '@hono/node-server'
-import type { JobBuildHandler } from '../core/jobs/runner.ts'
+import type { JobBuildHandler, JobSyncHandler } from '../core/jobs/runner.ts'
 import type { Workspace } from '../core/workspace/config.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 import type { StatusView } from './context.ts'
@@ -11,6 +11,8 @@ export interface StartServerOptions {
   version: string
   status: () => Promise<StatusView>
   runBuild?: JobBuildHandler | undefined
+  /** The sync a job runs; the server wires the real tracker sync when omitted. */
+  runSync?: JobSyncHandler | undefined
   /** Ephemeral when omitted. */
   port?: number | undefined
   env?: NodeJS.ProcessEnv | undefined
@@ -35,6 +37,7 @@ export async function startServer(options: StartServerOptions): Promise<RunningS
     version: options.version,
     status: options.status,
     runBuild: options.runBuild,
+    ...(options.runSync === undefined ? {} : { runSync: options.runSync }),
     env: options.env,
     ...(options.consoleDir === undefined ? {} : { consoleDir: options.consoleDir }),
   })
