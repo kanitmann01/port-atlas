@@ -2,7 +2,12 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { temporaryPath } from '../core/registry/write.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
-import { type AdvisorProposal, advisorProposalSchema } from '../shared/proposal.ts'
+import {
+  type AdvisorProposal,
+  advisorProposalSchema,
+  type GenericProposal,
+  genericProposalSchema,
+} from '../shared/proposal.ts'
 import type { OntologyProposal } from './ontology.ts'
 import { ontologyProposalSchema } from './ontology.ts'
 
@@ -11,7 +16,7 @@ export function proposalPath(
   cacheDir: string,
   runId: string,
   id: string,
-  kind: 'ontology' | 'advisor' = 'ontology',
+  kind: 'ontology' | 'advisor' | 'feature' = 'ontology',
 ): string {
   return join(cacheDir, 'proposals', kind, runId, `${id}.json`)
 }
@@ -37,6 +42,19 @@ export function writeProposal(cacheDir: string, runId: string, proposal: Ontolog
  * Validate, sort the keys and write one advisor proposal file atomically,
  * under `proposals/advisor/<run id>/`, where the review queue reads it.
  */
+/**
+ * Validate, sort the keys and write one mined feature proposal atomically,
+ * under `proposals/feature/<run id>/`, where the review queue reads it.
+ */
+export function writeMiningProposal(
+  cacheDir: string,
+  runId: string,
+  proposal: GenericProposal,
+): string {
+  const validated = genericProposalSchema.parse(proposal)
+  return writeProposalFile(proposalPath(cacheDir, runId, validated.id, 'feature'), validated)
+}
+
 export function writeAdvisorProposal(
   cacheDir: string,
   runId: string,

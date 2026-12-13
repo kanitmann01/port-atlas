@@ -65,7 +65,8 @@ export interface PlannedSlice {
 
 export interface PlanSlicesInput {
   store: GraphStore
-  task: 'ontology'
+  /** The task the slices are for: their keys carry it, so caches never mix. */
+  task: 'ontology' | 'mining'
   /** The source repository's name as the workspace config and the graph tag it. */
   sourceRepository: string
   /** The pinned export of the source repository for the current build. */
@@ -414,7 +415,8 @@ function makeSlice(
  * Plan the ontology task's slices: one per `Screen` node of the source
  * repository when the graph has them, otherwise one per module area. Works on
  * a graph of substrate nodes alone, and picks up Screen nodes as soon as the
- * registry adapter is registered.
+ * registry adapter is registered. Mining (ticket #14) reads the same pinned
+ * slices; only the task name in their keys differs.
  */
 export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
   const repo = nodeRepoSchema.parse(input.sourceRepository)
