@@ -46,6 +46,13 @@ describe('the key model', () => {
     expect(resolveKey({ key: '?' }, base)).toEqual({ type: 'help' })
   })
 
+  it('opens search on / outside a field, and never while typing or in an overlay', () => {
+    expect(resolveKey({ key: '/' }, base)).toEqual({ type: 'search' })
+    expect(resolveKey({ key: '/' }, { ...base, typing: true })).toEqual({ type: 'none' })
+    expect(resolveKey({ key: '/' }, { ...base, overlayOpen: true })).toEqual({ type: 'none' })
+    expect(resolveKey({ key: '/' }, { ...base, chordPending: true })).toEqual({ type: 'none' })
+  })
+
   it('opens the palette on Ctrl or Cmd K, even while typing', () => {
     expect(resolveKey({ key: 'k', ctrlKey: true }, base)).toEqual({ type: 'palette' })
     expect(resolveKey({ key: 'K', metaKey: true }, { ...base, typing: true })).toEqual({
@@ -61,7 +68,7 @@ describe('the key model', () => {
   })
 
   it('ignores shortcuts while typing in a field', () => {
-    for (const key of ['g', 'j', 'k', ' ', '?', 'Enter']) {
+    for (const key of ['g', 'j', 'k', ' ', '?', 'Enter', '/']) {
       expect(resolveKey({ key }, { ...base, typing: true }), key).toEqual({ type: 'none' })
     }
   })
