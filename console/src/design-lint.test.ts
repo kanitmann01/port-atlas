@@ -1,7 +1,9 @@
 /// <reference types="node" />
 // The design lint: console sources may only reach the palette through
 // tokens. This file is its own exception (it contains the banned patterns
-// as data), and fixtures are excluded because they pin values verbatim.
+// as data), fixtures are excluded because they pin values verbatim, and
+// token-parity.test.ts is excluded for the same reason: it pins the palette
+// values and the measured contrast ratios as independent literals.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -22,7 +24,10 @@ function walk(dir: string): string[] {
 }
 
 const sources = walk(consoleSrc).filter(
-  (file) => !file.endsWith('design-lint.test.ts') && !file.includes('__fixtures__'),
+  (file) =>
+    !file.endsWith('design-lint.test.ts') &&
+    !file.endsWith('token-parity.test.ts') &&
+    !file.includes('__fixtures__'),
 )
 
 const RULES: Array<{ name: string; pattern: RegExp }> = [

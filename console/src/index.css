@@ -2,29 +2,32 @@
 
 /*
   Port Atlas console tokens. One master: docs/design-language.md plus this
-  file. Token names and the Unkey values match nexuus-bot's renderer so the
-  eye moves between the product and the tracker.
+  file. The palette is Port Atlas own neutral dark slate with a calm
+  steel-blue accent (decision D27): the running colour and the focus colour
+  are decoupled from the accent, and the bad red keeps its error role with a
+  value measured on this slate. Contrast for every text pair and the focus
+  ring is pinned in console/src/token-parity.test.ts.
 */
 :root {
   color-scheme: dark;
 
-  --canvas: #060609;
-  --surface: #0c0c0f;
-  --surface-2: #101014;
-  --surface-3: #16161a;
-  --rule: #26272a;
-  --rule-strong: #3a3b3f;
-  --text: #fbfbfb;
-  --text-2: #c8c8cc;
-  --muted: #8e8e93;
-  --accent: #e1f56a;
-  --accent-text: #e1f56a;
-  --accent-tint: rgb(225 245 106 / 0.1);
-  --on-accent: #060609;
-  --focus: #e1f56a;
-  --live: #e1f56a;
-  --bad: #e5484d;
-  --scrim: rgb(0 0 0 / 0.72);
+  --canvas: #0b0e13;
+  --surface: #10141b;
+  --surface-2: #151a22;
+  --surface-3: #1c232e;
+  --rule: #2a3340;
+  --rule-strong: #3d4a5c;
+  --text: #f2f5f8;
+  --text-2: #c3ccd6;
+  --muted: #9aa7b5;
+  --accent: #7fa8c9;
+  --accent-text: #7fa8c9;
+  --accent-tint: rgb(127 168 201 / 0.1);
+  --on-accent: #0b0e13;
+  --focus: #f2b950;
+  --live: #62b879;
+  --bad: #f0716e;
+  --scrim: rgb(4 6 10 / 0.72);
 
   --r-card: 8px;
   --r-field: 10px;

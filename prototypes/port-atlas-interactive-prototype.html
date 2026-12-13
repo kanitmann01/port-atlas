@@ -3,25 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Port Atlas: interactive prototype</title>
+<title>Port Atlas: interactive prototype (superseded, historical)</title>
 <style>
-/* Tunables. Token names and Unkey values come from nexuus-bot src/renderer/src/index.css. */
+/* SUPERSEDED (decision D27): historical artefact, kept for the record. The palette values below were updated to the Port Atlas slate so this file no longer teaches the borrowed values, but its demo content and structure are not current reference. The real console under pnpm render:check is the prototype from D27 on. */
 :root {
   color-scheme: dark;
-  --canvas: #060609;
-  --surface: #0c0c0f;
-  --surface-2: #101014;
-  --surface-3: #16161a;
-  --rule: #26272a;
-  --rule-strong: #3a3b3f;
-  --text: #fbfbfb;
-  --text-2: #c8c8cc;
-  --muted: #8e8e93;
-  --accent: #e1f56a;
-  --on-accent: #060609;
-  --focus: #e1f56a;
-  --bad: #e5484d;
-  --scrim: rgb(0 0 0 / 0.72);
+  --canvas: #0b0e13;
+  --surface: #10141b;
+  --surface-2: #151a22;
+  --surface-3: #1c232e;
+  --rule: #2a3340;
+  --rule-strong: #3d4a5c;
+  --text: #f2f5f8;
+  --text-2: #c3ccd6;
+  --muted: #9aa7b5;
+  --accent: #7fa8c9;
+  --accent-text: #7fa8c9;
+  --accent-tint: rgb(127 168 201 / 0.1);
+  --on-accent: #0b0e13;
+  --focus: #f2b950;
+  --live: #62b879;
+  --bad: #f0716e;
+  --scrim: rgb(4 6 10 / 0.72);
 
   --r-card: 8px;
   --r-field: 10px;
@@ -362,7 +365,7 @@ svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-eve
 .job-row .j-d { flex: 0 0 64px; text-align: right; }
 .progress { display: block; height: 8px; border-radius: var(--r-pill); overflow: hidden; background: var(--surface-3); border: 1px solid var(--rule); }
 .progress i { display: block; width: 100%; height: 100%; background: var(--text-2); transform-origin: left center; transition: transform 400ms linear; }
-.progress.live i { background: var(--accent); }
+.progress.live i { background: var(--live); }
 .progress.indet i { width: 38%; }
 .job-detail { padding: var(--gap-2) var(--gap-3) var(--gap-3) 40px; border-top: 1px solid var(--rule); }
 .fail-list { margin: 4px 0 0; padding-left: 18px; list-style: disc; font-family: var(--font-mono); font-size: var(--fs-small); color: var(--muted); }
@@ -427,6 +430,7 @@ svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-eve
 </style>
 </head>
 <body>
+<p role="note" style="margin:0;padding:10px 16px;background:var(--surface-2);border-bottom:1px solid var(--rule-strong);color:var(--text);font:600 13px var(--font-ui)">Superseded historical prototype (decision D27): do not use as current reference. The real console under the render check is the prototype.</p>
 <div class="shell" data-od-id="shell">
   <nav class="rail" aria-label="Port Atlas">
     <div class="brand" aria-label="Port Atlas">

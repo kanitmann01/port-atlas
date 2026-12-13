@@ -5,7 +5,7 @@ Every implementation ticket is a GitHub issue: a sub-issue of the spec, labelled
 ## Start
 
 1. Read `AGENTS.md`, then the spec (`gh issue view 1 -R kanitmann01/port-atlas --comments`), then the ticket (`gh issue view <n> -R kanitmann01/port-atlas --comments`).
-2. For console work, read `docs/design-language.md` and the prototype at `prototypes/port-atlas-interactive-prototype.html`. Load the `design` skill before designing or restyling a screen.
+2. For console work, read `docs/design-language.md`, then run the render check (`pnpm render:check`) on the real console at 900x600, 1280x800 and 1600x1000: the console under the render check is the prototype (decision D27). The HTML prototype at `prototypes/port-atlas-interactive-prototype.html` is superseded and historical; do not use it as current reference. Load the `design` skill before designing or restyling a screen.
 3. Work in your own worktree, never in another ticket's: `git worktree add .cache/worktrees/<n> -b ticket/<n>-<slug> origin/main`, then `pnpm install --frozen-lockfile` inside it.
 
 ## Build
