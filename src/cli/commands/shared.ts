@@ -22,6 +22,13 @@ export const VALUE_FLAGS = [
   ...importCli.IMPORT_VALUE_FLAGS,
   'only',
   'checklist-path',
+  'item',
+  'by',
+  'decision',
+  'who',
+  'title',
+  'area',
+  'proof-digest',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {

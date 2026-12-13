@@ -6,6 +6,7 @@ import { usageText } from '../usage.ts'
 import { buildCommand } from './build.ts'
 import { mcpCommand, publishChecklistCommand, pullChecklistCommand } from './checklist.ts'
 import { initCommand } from './init.ts'
+import { itemCommand } from './item.ts'
 import { runCommand } from './run.ts'
 import { serveCommand } from './serve.ts'
 import {
@@ -44,6 +45,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await buildCommand(parsed, io)
       case 'status':
         return await statusCommand(parsed, io)
+      case 'item':
+        return await itemCommand(parsed, io)
       case 'sync':
         return await syncCommand(parsed, io)
       case 'serve':

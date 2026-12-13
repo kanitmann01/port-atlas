@@ -37,7 +37,8 @@ function usageFlagsByCommand(usage: string): Map<string, Set<string>> {
   const groups: Record<string, string> = {
     init: 'init options',
     build: 'build options',
-    status: 'Global options',
+    status: 'status options',
+    item: 'item options',
     sync: 'sync options',
     serve: 'serve options',
     run: 'run options',

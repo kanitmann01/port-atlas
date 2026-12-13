@@ -71,15 +71,32 @@ Exit codes: 0 on success, warnings included. 1 when the workspace is missing, a 
 
 Shows the workspace picture in one read. It writes nothing.
 
-Arguments: none of its own. Only the global options apply.
+Arguments:
 
-Output (text), in order: the workspace path; the current build line or `none (run atlas build)`; one line per repository with role, name, pinned commit, live head, node and edge counts, and `fresh` or `stale` (stale means the live head has moved past the pin), followed by per-extractor counts; the shared group counts; the graph totals line; the sync line (never synced, or age, timestamp, watermark, ticket counts, and linked count); one line per port item with its derived lifecycle status, an `excepted` note and a criteria-gate note when they apply, and the derivation reason; an items totals line (total, done, excepted, not done) when items exist; one line per queue entry with its state, holder, job sheet revision, and readiness with named blockers; a checklist progress line when entries exist; and a queue totals line when entries exist.
+- `--item <id>`: show the facts of one port item instead of the workspace summary, including its proof record inputs (behaviour checks, per-tier conformance, exceptions, leanness, and owner confirmation state), its proof digest, criteria revision, queue holder, who, parent, decision references, and any stored legacy override (shown as display data only, deriving nothing).
 
-Two labelling rules matter here (D29). The per-item status is the engine-derived lifecycle status, computed with no synced ticket facts, so a referenced ticket counts as open until a sync supplies facts; the line names the criteria gate separately. The headline done count follows proof-verified done (the board derivation), so a hand-set verified override is listed with its lifecycle status but never counted done.
+Output (text), in order: the workspace path; the current build line or `none (run atlas build)`; one line per repository with role, name, pinned commit, live head, node and edge counts, and `fresh` or `stale` (stale means the live head has moved past the pin), followed by per-extractor counts; the shared group counts; the graph totals line; the sync line (never synced, or age, timestamp, watermark, ticket counts, and linked count); one line per port item with its derived lifecycle status, an `excepted` note and a criteria-gate note when they apply, and the derivation reason; an items totals line (total, done, excepted, not done) when items exist; counts lines by lifecycle status, board column, queue state, area, and per-tier conformance (no parity counts are printed); one line per queue entry with its state, holder, job sheet revision, and readiness with named blockers; a checklist progress line when entries exist; and a queue totals line when entries exist.
 
-Output (JSON): the graph report (workspace, build, staleness, totals, repositories, shared counts) plus `sync`, `items` (id, title, status, reason, done, excepted, criteriaGatePassed), `itemCounts`, `queue`, and `checklist` progress.
+Two labelling rules matter here (D29). The per-item status is the engine-derived lifecycle status, computed with no synced ticket facts, so a referenced ticket counts as open until a sync supplies facts; the line names the criteria gate separately. The headline done count follows proof-verified done (the board derivation), so a stored legacy override is listed for the item but derives no status, no board column, and no done count.
 
-Exit codes: 0 on success, including before any build (the build line says none). 1 when the workspace config is missing or invalid. 2 on usage errors.
+Output (JSON): the graph report (workspace, build, staleness, totals, repositories, shared counts) plus `sync`, `items` (id, title, status, reason, done, excepted, criteriaGatePassed), `itemCounts`, `counts` (by lifecycle status, board column, queue state, area, and per-tier conformance), `queue`, and `checklist` progress. With the single-item option, the output is that item's facts plus the same counts.
+
+Exit codes: 0 on success, including before any build (the build line says none). 1 when the workspace config is missing or invalid, or the named item does not exist. 2 on usage errors.
+
+## atlas item
+
+The work-queue writes for one port item (`skip`, `who`, `edit`, `confirm-done`). Every write appends a timestamped entry to the append-only event log. There is no status-override action: a stored legacy override is display data only.
+
+Actions:
+
+- `atlas item skip <item id>`: record a skip. Options: `--decision <ref>` names the decision the skip rests on (required; a skip without it is refused writing nothing) and `--by <actor>` records who acted (default: cli).
+- `atlas item who <item id>`: set who works the item. Options: `--who <owner|agent>` and `--by <actor>`. The answer offers the repository label for that who (`ready-for-human` for the owner, `ready-for-agent` for an agent); label apply is not available in this build, so the offer is named and nothing is applied.
+- `atlas item edit <item id>`: edit non-gate fields only. Options: `--title <text>`, `--area <area>`, `--who <owner|agent>`, and `--by <actor>`. Proof and criteria are gate fields and are never editable here.
+- `atlas item confirm-done <item id>`: the owner confirmation gate. Options: `--by <actor>` and `--proof-digest <hex>` (the current proof digest, as read from the item facts). A stale digest is refused writing nothing; a matching digest confirms done only when every proof blocker and the criteria gate pass.
+
+Output (text): one line naming the item and the recorded outcome. Output (JSON): the item id, the action, and the recorded fields (decision references, who and label offer, edited title and area, or the owner confirmation).
+
+Exit codes: 0 on success. 1 when the item does not exist, a skip has no decision reference, who is invalid, the digest is stale, or the proof gates refuse. 2 on usage errors.
 
 ## atlas sync
 

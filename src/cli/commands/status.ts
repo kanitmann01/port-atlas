@@ -1,13 +1,16 @@
 import { proofDoneCountInput } from '../../core/board/derive.ts'
+import { loadWorkView } from '../../core/board/view.ts'
 import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { countStatuses, deriveStatus } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { statusReport } from '../../extract/status.ts'
 import { formatAge, type SyncStatus, syncStatus } from '../../tracker/sync.ts'
-import { assertFlags, type ParsedArgs } from '../args.ts'
+import { assertFlags, type ParsedArgs, stringFlag } from '../args.ts'
 import * as importCli from '../import.ts'
 import { type CliIo, cell, shortCommit } from '../render.ts'
 import { EXIT_OK } from './shared.ts'
@@ -24,8 +27,16 @@ function syncText(sync: SyncStatus | null): string {
   )
 }
 
+/** Count rows by a named fact (ticket #16): the keys a summary prints. */
+function countBy<T extends string>(values: readonly T[]): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const value of values) counts[value] = (counts[value] ?? 0) + 1
+  return counts
+}
+
 export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertFlags(parsed, [])
+  assertFlags(parsed, ['item'])
+  const singleItemId = stringFlag(parsed, 'item')
   const workspace = loadWorkspace(io.cwd)
   const report = await statusReport(workspace, { env: io.env })
   // The graph report comes from extract; the sync section from the tracker,
@@ -56,10 +67,100 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   const itemCounts = countStatuses(allItems.map((item) => proofDoneCountInput(item)))
   const queue = queueView(workspace.registryDir)
   const checklist = loadChecklistView(workspace.registryDir).progress
+  // Ticket #16 counts: by lifecycle status, board column, queue state and
+  // area, plus per-tier conformance. No parity counts are printed.
+  const workRows = loadWorkView(workspace.registryDir).rows
+  const counts = {
+    lifecycle: countBy(itemStatuses.map((item) => item.status)),
+    boardColumn: countBy(
+      workRows.map((row) => (row.column === null ? 'No board column' : row.column)),
+    ),
+    queueState: countBy(workRows.map((row) => row.queueState)),
+    area: countBy(workRows.map((row) => row.area)),
+    perTier: Object.fromEntries(
+      (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => [
+        tier,
+        countBy(
+          workRows.map((row) => row.tiers.find((entry) => entry.tier === tier)?.outcome ?? 'none'),
+        ),
+      ]),
+    ),
+  }
+  if (singleItemId !== undefined) {
+    const item = allItems.find((candidate) => candidate.id === singleItemId)
+    if (item === undefined) {
+      throw new AtlasError({
+        code: ATLAS_CODES.itemUnknown,
+        message: `No port item ${singleItemId}`,
+        why: 'The id is not in the registry items folder',
+        fix: 'Read the item ids from atlas status, then retry with a listed id',
+        preserved: 'nothing was changed',
+      })
+    }
+    const derived = deriveStatus(item, [])
+    const row = workRows.find((candidate) => candidate.itemId === item.id)
+    const facts = {
+      itemId: item.id,
+      title: item.title,
+      area: item.area,
+      parentId: item.parentId ?? null,
+      who: item.who ?? null,
+      status: derived.status,
+      statusReason: derived.reason,
+      boardColumn: row?.column ?? null,
+      queueState: row?.queueState ?? 'not-queued',
+      queueHolder: row?.assignee ?? null,
+      decisionRefs: item.decisionRefs ?? [],
+      legacyOverride: item.statusOverride ?? null,
+      criteriaRevision: item.criteria?.revision ?? null,
+      criteriaGatePassed: isCriteriaGatePassed(item),
+      advisorNotes: (item.criteria?.advisorNotes ?? []).map((note) => ({
+        id: note.id,
+        disposition: note.disposition?.kind ?? 'pending',
+      })),
+      proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
+      proof: item.proof ?? null,
+      tickets: item.tickets,
+      links: item.links,
+    }
+    if (parsed.json) {
+      io.stdout(JSON.stringify({ item: facts, counts }, null, 2))
+    } else {
+      const lines = [
+        `item       ${facts.itemId} ${facts.title}`,
+        `area       ${facts.area}`,
+        `who        ${facts.who ?? 'not set'}`,
+        `parent     ${facts.parentId ?? 'none'}`,
+        `lifecycle  ${facts.status} (${derived.reason})`,
+        `board      ${facts.boardColumn ?? 'No board column'}`,
+        `queue      ${facts.queueState}${facts.queueHolder === null ? '' : ` held by ${facts.queueHolder}`}`,
+        `decisions  ${facts.decisionRefs.join(', ') || 'none'}`,
+        `legacy     ${facts.legacyOverride === null ? 'no stored override' : `stored legacy override ${facts.legacyOverride.status} by ${facts.legacyOverride.by} (display only, derives nothing)`}`,
+        `criteria   revision ${facts.criteriaRevision ?? 'none'}, gate ${facts.criteriaGatePassed ? 'passed' : 'blocked'}`,
+        `proof      digest ${facts.proofDigest ?? 'none (no proof recorded)'}`,
+      ]
+      for (const check of item.proof?.behaviourChecks ?? []) {
+        lines.push(
+          `check      ${check.name} (${check.kind}): ${check.result}, evidence ${check.evidence}`,
+        )
+      }
+      for (const tier of item.proof?.tiers ?? []) {
+        lines.push(
+          `tier       ${tier.tier}: ${tier.outcome} ${tier.sourcePointer}${tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}`,
+        )
+      }
+      lines.push(`exceptions ${item.proof?.exceptions.length ?? 0} recorded`)
+      lines.push(
+        `owner      confirmation ${item.proof?.ownerConfirmation === undefined ? 'missing' : `by ${item.proof.ownerConfirmation.by} at ${item.proof.ownerConfirmation.at}`}`,
+      )
+      io.stdout(lines.join('\n'))
+    }
+    return EXIT_OK
+  }
   if (parsed.json) {
     io.stdout(
       JSON.stringify(
-        { ...report, sync, items: itemStatuses, itemCounts, queue, checklist },
+        { ...report, sync, items: itemStatuses, itemCounts, counts, queue, checklist },
         null,
         2,
       ),
@@ -109,6 +210,11 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         `items      ${itemCounts.total} total, ${itemCounts.done} done, ${itemCounts.excepted} excepted, ${itemCounts.notDone} not done`,
       )
     }
+    lines.push(`counts     lifecycle ${JSON.stringify(counts.lifecycle)}`)
+    lines.push(`counts     board column ${JSON.stringify(counts.boardColumn)}`)
+    lines.push(`counts     queue state ${JSON.stringify(counts.queueState)}`)
+    lines.push(`counts     area ${JSON.stringify(counts.area)}`)
+    lines.push(`counts     per-tier ${JSON.stringify(counts.perTier)}`)
     for (const entry of queue.entries) {
       const holder =
         entry.assignment === undefined ? '' : ` assigned to ${entry.assignment.agentId}`

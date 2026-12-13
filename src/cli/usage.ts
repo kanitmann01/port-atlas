@@ -8,7 +8,8 @@ Usage:
 Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
-  status  Show pins, live heads, counts, staleness and the last sync
+  status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
+  item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
   run     Run a swarm task over the graph: atlas run ontology | mining (mining proposals land in Review; accepting one creates its port item and starts no porting)
@@ -43,6 +44,17 @@ build options:
 
 sync options:
   --full  Ignore the watermark and read every issue and pull request again
+
+status options:
+  --item <id>  Show the facts of one item, including its proof record inputs
+
+item options:
+  --by <actor>            Who acts, recorded in the event log (default: cli)
+  --decision <ref>        Decision reference a skip rests on (required for skip)
+  --who <owner|agent>     Who works the item
+  --title <text>          New title (edit only, a non-gate field)
+  --area <area>           New Tier 0 area (edit only, a non-gate field)
+  --proof-digest <hex>    Current proof digest (required for confirm-done; a stale digest is refused)
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one
