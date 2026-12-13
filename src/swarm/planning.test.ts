@@ -4,7 +4,14 @@ import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { GraphStore } from '../core/graph/store.ts'
 import type { Edge, Node } from '../shared/contracts.ts'
-import { MAX_FILES_PER_SLICE, MAX_SLICE_CHARS, planOntologySlices, selectOnly } from './planning.ts'
+import {
+  MAX_CHARS_PER_FILE,
+  MAX_FILES_PER_SLICE,
+  MAX_SLICE_CHARS,
+  planOntologySlices,
+  selectOnly,
+  sliceChars,
+} from './planning.ts'
 
 function node(id: string, kind: string, file?: string, line?: number): Node {
   return {
@@ -200,7 +207,7 @@ describe('ontology slice planning', () => {
 })
 
 describe('slice excerpts and reports', () => {
-  it('excerpts around the cited line instead of the file start', () => {
+  it('sends a cited big file as a citation window plus the ranges around it, without overlap', () => {
     const text = Array.from({ length: 800 }, (_, index) => `line ${index + 1}`).join('\n')
     const store = storeWith([node('agent-desk:Screen/main', 'Screen', 'navigation.json', 400)])
     const slices = planOntologySlices({
@@ -209,12 +216,75 @@ describe('slice excerpts and reports', () => {
       sourceRepository: 'agent-desk',
       sourceExportDir: exportWith({ 'navigation.json': text }),
     })
-    const excerpt = slices[0]?.files[0]
-    expect(excerpt?.path).toBe('navigation.json')
-    expect(excerpt?.text).toContain('line 400')
-    expect(excerpt?.text.length).toBe(4000)
-    expect(excerpt?.text.startsWith('line 1\n')).toBe(false)
+    const files = slices[0]?.files ?? []
+    expect(files.length).toBeGreaterThan(1)
+    expect(files.every((file) => file.path === 'navigation.json')).toBe(true)
+    expect(files.every((file) => file.text.length <= MAX_CHARS_PER_FILE)).toBe(true)
+    // The citation window goes first, centred on the cited line.
+    expect(files[0]?.text).toContain('line 400')
+    expect(files[0]?.text.length).toBe(MAX_CHARS_PER_FILE)
+    expect(files[0]?.text.startsWith('line 1\n')).toBe(false)
+    // The remaining windows cover the rest of the file exactly once: the file
+    // start and end are both sent, and the sent total is the file length.
+    const joined = files.map((file) => file.text).join('')
+    expect(joined).toContain('line 1\n')
+    expect(joined).toContain('line 800')
+    expect(sliceChars(slices[0] ?? { files: [] })).toBe(text.length)
+    expect(slices[0]?.report).toMatchObject({
+      filesIncluded: 1,
+      filesCut: 0,
+      charsIncluded: text.length,
+      charsCut: 0,
+      charsWindowCut: 0,
+      truncated: false,
+    })
     expect(slices[0]?.report.pastEndCitations).toEqual([])
+    store.close()
+  })
+
+  it('sends an uncited big file as sequential windows covering the whole file', () => {
+    const text = `${'a'.repeat(4000)}${'b'.repeat(4000)}${'c'.repeat(1000)}`
+    const store = storeWith([node('agent-desk:Screen/main', 'Screen', 'big.ts')])
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'big.ts': text }),
+    })
+    expect(slices[0]?.files).toEqual([
+      { path: 'big.ts', text: 'a'.repeat(4000) },
+      { path: 'big.ts', text: 'b'.repeat(4000) },
+      { path: 'big.ts', text: 'c'.repeat(1000) },
+    ])
+    expect(slices[0]?.report).toMatchObject({
+      filesIncluded: 1,
+      filesCut: 0,
+      charsIncluded: 9000,
+      charsCut: 0,
+      charsWindowCut: 0,
+      truncated: false,
+    })
+    store.close()
+  })
+
+  it('cuts the file crossing the slice cap and counts every unsent character', () => {
+    const store = storeWith([node('agent-desk:Screen/main', 'Screen', 'big.ts')])
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'big.ts': 'x'.repeat(45_000) }),
+    })
+    expect(sliceChars(slices[0] ?? { files: [] })).toBe(MAX_SLICE_CHARS)
+    expect(slices[0]?.files.every((file) => file.text.length <= MAX_CHARS_PER_FILE)).toBe(true)
+    expect(slices[0]?.report).toMatchObject({
+      filesIncluded: 0,
+      filesCut: 1,
+      charsIncluded: MAX_SLICE_CHARS,
+      charsCut: 15_000,
+      charsWindowCut: 0,
+      truncated: true,
+    })
     store.close()
   })
 
@@ -229,6 +299,8 @@ describe('slice excerpts and reports', () => {
     })
     expect(slices[0]?.report.pastEndCitations).toEqual(['navigation.json'])
     expect(slices[0]?.files[0]?.text.endsWith('line 800')).toBe(true)
+    expect(slices[0]?.files.length).toBeGreaterThan(1)
+    expect(sliceChars(slices[0] ?? { files: [] })).toBe(text.length)
     store.close()
   })
 
@@ -259,7 +331,7 @@ describe('slice excerpts and reports', () => {
     store.close()
   })
 
-  it('counts the slice bound and the per-file window apart', () => {
+  it('sends a big file in several windows and counts only the slice-bound cut', () => {
     const paths = Array.from({ length: 7 }, (_, index) => `f${index}.ts`)
     const store = storeWith(
       [
@@ -281,13 +353,48 @@ describe('slice excerpts and reports', () => {
         ...Object.fromEntries(paths.map((path) => [path, 'x'.repeat(4_000)])),
       }),
     })
+    const bigWindows = (slices[0]?.files ?? []).filter((file) => file.path === 'big.ts')
+    expect(bigWindows.map((file) => file.text.length)).toEqual([4000, 1000])
     const report = slices[0]?.report
     expect(report?.filesIncluded).toBe(7)
     expect(report?.filesCut).toBe(1)
     expect(report?.charsIncluded).toBe(MAX_SLICE_CHARS)
-    expect(report?.charsCut).toBe(2_000)
-    expect(report?.charsWindowCut).toBe(1_000)
+    expect(report?.charsCut).toBe(3_000)
+    expect(report?.charsWindowCut).toBe(0)
     expect(report?.truncated).toBe(true)
+    store.close()
+  })
+
+  it('counts distinct files, not windows, against the per-slice file bound', () => {
+    const small = Array.from({ length: MAX_FILES_PER_SLICE - 1 }, (_, index) => `f${index}.ts`)
+    const paths = ['big.ts', ...small, 'zz.ts']
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/main', 'Screen'),
+        ...paths.map((path) => node(`agent-desk:File/${path}`, 'File', path)),
+      ],
+      paths.map((path) => contains('agent-desk:Screen/main', `agent-desk:File/${path}`)),
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({
+        'big.ts': 'x'.repeat(8000),
+        ...Object.fromEntries(paths.slice(1).map((path) => [path, 'y'.repeat(10)])),
+      }),
+    })
+    // 41 window entries (2 for big.ts) but only 40 distinct files sent.
+    expect(slices[0]?.files).toHaveLength(MAX_FILES_PER_SLICE + 1)
+    expect(new Set(slices[0]?.files.map((file) => file.path)).size).toBe(MAX_FILES_PER_SLICE)
+    expect(slices[0]?.report).toMatchObject({
+      filesIncluded: MAX_FILES_PER_SLICE,
+      filesCut: 1,
+      charsIncluded: 8000 + (MAX_FILES_PER_SLICE - 1) * 10,
+      charsCut: 10,
+      charsWindowCut: 0,
+      truncated: true,
+    })
     store.close()
   })
 
@@ -357,6 +464,52 @@ describe('slice excerpts and reports', () => {
     expect(report?.charsIncluded).toBe(MAX_FILES_PER_SLICE * 10)
     expect(report?.charsCut).toBe(20)
     expect(report?.truncated).toBe(true)
+    store.close()
+  })
+
+  it('keeps multi-window cut counts exact across collapsed identical bundles', () => {
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/a', 'Screen'),
+        node('agent-desk:Screen/b', 'Screen'),
+        node('agent-desk:Screen/c', 'Screen'),
+        node('agent-desk:File/big.ts', 'File', 'big.ts'),
+        node('agent-desk:File/zz-c.ts', 'File', 'zz-c.ts'),
+      ],
+      [
+        contains('agent-desk:Screen/a', 'agent-desk:File/big.ts'),
+        contains('agent-desk:Screen/b', 'agent-desk:File/big.ts'),
+        contains('agent-desk:Screen/c', 'agent-desk:File/big.ts'),
+        contains('agent-desk:Screen/c', 'agent-desk:File/zz-c.ts'),
+      ],
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'big.ts': 'x'.repeat(35_000), 'zz-c.ts': 'y'.repeat(10) }),
+    })
+    expect(slices.map((slice) => slice.key)).toEqual(['ontology:agent-desk:Screen/a'])
+    expect(slices[0]?.aliases).toEqual([
+      'ontology:agent-desk:Screen/b',
+      'ontology:agent-desk:Screen/c',
+    ])
+    expect(slices[0]?.nodeIds).toEqual([
+      'agent-desk:Screen/a',
+      'agent-desk:Screen/b',
+      'agent-desk:Screen/c',
+    ])
+    // big.ts crosses the cap once (5,000 unsent), and c alone wanted zz-c.ts
+    // (10 unsent): each candidate counts once, however many aliases wanted it.
+    expect(slices[0]?.report).toMatchObject({
+      filesIncluded: 0,
+      filesCut: 2,
+      charsIncluded: MAX_SLICE_CHARS,
+      charsCut: 5010,
+      charsWindowCut: 0,
+      truncated: true,
+    })
+    expect(sliceChars(slices[0] ?? { files: [] })).toBe(MAX_SLICE_CHARS)
     store.close()
   })
 })
