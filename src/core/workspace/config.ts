@@ -35,28 +35,43 @@ export const githubRepositorySchema = z.object({
 })
 export type GithubRepository = z.infer<typeof githubRepositorySchema>
 
-const repositoryFields = {
-  /** Local path, relative to the workspace root when on the same drive. */
-  path: z.string().min(1),
-  github: githubRepositorySchema,
-}
+/**
+ * A repository name from settings. It becomes the token before the colon in
+ * a graph node id, so it must be one safe token: no colon, slash or space.
+ * The tokens `shared` and `item` are reserved for evidence and port items.
+ */
+export const repositoryNameSchema = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+    'Repository names start with a letter or digit and contain only letters, ' +
+      'digits, dots, hyphens and underscores, with no colon, slash or space',
+  )
+  .refine(
+    (name) => name !== 'shared' && name !== 'item',
+    'Repository names shared and item are reserved graph node id tokens',
+  )
+export type RepositoryNameSetting = z.infer<typeof repositoryNameSchema>
+
+/** Local path, relative to the workspace root when on the same drive. */
+const repositoryPathSchema = z
+  .string()
+  .refine(
+    (value) => value.trim().length > 0 && !value.includes('\0'),
+    'Repository paths must not be empty',
+  )
 
 /**
- * The two repositories, named by role. The names are constants of the
- * product (src/shared/repos.ts), never derived from the folders.
+ * The two repositories, named by role in workspace settings. The built-in
+ * pair (src/shared/repos.ts) stays beside settings as the defaults and still
+ * drives existing behaviour; settings may name any pair beside them.
  */
-export const repositoryConfigSchema = z.discriminatedUnion('role', [
-  z.object({
-    ...repositoryFields,
-    role: z.literal('source'),
-    name: z.literal(SOURCE_REPOSITORY),
-  }),
-  z.object({
-    ...repositoryFields,
-    role: z.literal('target'),
-    name: z.literal(TARGET_REPOSITORY),
-  }),
-])
+export const repositoryConfigSchema = z.object({
+  path: repositoryPathSchema,
+  github: githubRepositorySchema,
+  role: repositoryRoleSchema,
+  name: repositoryNameSchema,
+})
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>
 
 export const workspaceConfigSchema = z
@@ -76,6 +91,14 @@ export const workspaceConfigSchema = z
           path: ['repositories'],
         })
       }
+    }
+    const names = config.repositories.map((repository) => repository.name)
+    if (new Set(names).size !== names.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Repository names must be different, found ${names.join(', ')}`,
+        path: ['repositories'],
+      })
     }
   })
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>
@@ -231,6 +254,8 @@ export interface InitOptions {
   root: string
   source?: string | undefined
   target?: string | undefined
+  sourceName?: string | undefined
+  targetName?: string | undefined
   owner?: string | undefined
   substrate?: SubstrateName | undefined
   runner?: string | undefined
@@ -279,7 +304,7 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
       code: ATLAS_CODES.configInvalid,
       message: 'The workspace configuration is not valid',
       why: issuesText(parsed.error),
-      fix: 'Check the repository paths, then run atlas init again',
+      fix: 'Check the repository names and paths, then run atlas init again',
       preserved: INIT_PRESERVED,
     })
   }
@@ -317,20 +342,21 @@ async function repositoryEntry(
     })
   }
   const origin = options.readOrigin === undefined ? null : await options.readOrigin(repositoryAbs)
-  const fixedName = role === 'source' ? SOURCE_REPOSITORY : TARGET_REPOSITORY
+  const configuredName =
+    role === 'source'
+      ? (options.sourceName ?? SOURCE_REPOSITORY)
+      : (options.targetName ?? TARGET_REPOSITORY)
   const owner = options.owner ?? origin?.owner
   if (owner === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.configInvalid,
-      message: `Cannot determine the GitHub owner of ${fixedName}`,
+      message: `Cannot determine the GitHub owner of ${configuredName}`,
       why: `${repositoryAbs} has no GitHub origin remote and --owner was not given`,
       fix: 'Pass --owner <github-owner>',
       preserved: INIT_PRESERVED,
     })
   }
-  const github = { owner, name: origin?.name ?? fixedName }
+  const github = { owner, name: origin?.name ?? configuredName }
   const path = relativeToWorkspace(root, repositoryAbs)
-  return role === 'source'
-    ? { name: SOURCE_REPOSITORY, path, role: 'source', github }
-    : { name: TARGET_REPOSITORY, path, role: 'target', github }
+  return { name: configuredName, path, role, github }
 }

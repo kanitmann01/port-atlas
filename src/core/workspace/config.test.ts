@@ -58,6 +58,24 @@ describe('workspaceConfigSchema', () => {
     expect(workspaceConfigSchema.parse(valid).repositories).toHaveLength(2)
   })
 
+  it('accepts a renamed pair beside the built-in names', () => {
+    const renamed = {
+      schemaVersion: 1,
+      repositories: [
+        { ...repository('target'), name: 'shiny-app' },
+        { ...repository('source'), name: 'legacy-app' },
+      ],
+      adapters: { substrate: 'graphify-ts' },
+      runner: 'opencode',
+    }
+    const parsed = workspaceConfigSchema.parse(renamed)
+    expect(parsed.repositories.map((item) => [item.role, item.name])).toEqual([
+      ['target', 'shiny-app'],
+      ['source', 'legacy-app'],
+    ])
+    expect(parsed.adapters).toEqual({ substrate: 'graphify-ts' })
+  })
+
   it.each([
     ['no repositories', { ...valid, repositories: [] }],
     ['two sources', { ...valid, repositories: [repository('source'), repository('source')] }],
@@ -78,6 +96,62 @@ describe('workspaceConfigSchema', () => {
     ['an unknown substrate', { ...valid, adapters: { substrate: 'other' } }],
     ['an empty runner', { ...valid, runner: '' }],
     ['a wrong schema version', { ...valid, schemaVersion: 2 }],
+    [
+      'a name with a colon',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: 'bad:name' }, repository('target')],
+      },
+    ],
+    [
+      'a name with a slash',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: 'bad/name' }, repository('target')],
+      },
+    ],
+    [
+      'a name with a space',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: 'bad name' }, repository('target')],
+      },
+    ],
+    [
+      'an empty name',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: '' }, repository('target')],
+      },
+    ],
+    [
+      'the reserved shared name',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), name: 'shared' }, repository('target')],
+      },
+    ],
+    [
+      'the reserved item name',
+      {
+        ...valid,
+        repositories: [repository('source'), { ...repository('target'), name: 'item' }],
+      },
+    ],
+    [
+      'an empty path',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), path: '' }, repository('target')],
+      },
+    ],
+    [
+      'a whitespace path',
+      {
+        ...valid,
+        repositories: [{ ...repository('source'), path: '   ' }, repository('target')],
+      },
+    ],
   ])('rejects %s', (_name, value) => {
     expect(workspaceConfigSchema.safeParse(value).success).toBe(false)
   })
@@ -237,7 +311,7 @@ describe('initWorkspace and loadWorkspace', () => {
     expect(error.preserved).toBeDefined()
   })
 
-  it('refuses a hand-edited config that renames a repository', () => {
+  it('accepts a hand-edited config that renames a repository', () => {
     writeFileSync(
       join(dir, CONFIG_FILE),
       JSON.stringify({
@@ -260,7 +334,70 @@ describe('initWorkspace and loadWorkspace', () => {
         runner: 'hermes',
       }),
     )
-    expect(catchAtlasError(() => loadWorkspace(dir)).code).toBe(ATLAS_CODES.configInvalid)
+    const workspace = loadWorkspace(dir)
+    expect(workspace.config.repositories.map((item) => item.name)).toEqual([
+      'my-source',
+      'nexuus-bot',
+    ])
+  })
+
+  it('initialises a renamed pair and records its settings', async () => {
+    const source = makeRepo('old-folder')
+    const target = makeRepo('new-folder')
+    const { workspace } = await initWorkspace({
+      root: dir,
+      source,
+      target,
+      owner: 'acme',
+      sourceName: 'legacy-app',
+      targetName: 'shiny-app',
+      substrate: 'graphify-ts',
+    })
+    expect(workspace.config.repositories).toEqual([
+      {
+        name: 'legacy-app',
+        path: 'old-folder',
+        role: 'source',
+        github: { owner: 'acme', name: 'legacy-app' },
+      },
+      {
+        name: 'shiny-app',
+        path: 'new-folder',
+        role: 'target',
+        github: { owner: 'acme', name: 'shiny-app' },
+      },
+    ])
+    expect(workspace.config.adapters).toEqual({ substrate: 'graphify-ts' })
+    expect(repositoryByRole(workspace.config, 'source').name).toBe('legacy-app')
+    expect(repositoryByRole(workspace.config, 'target').name).toBe('shiny-app')
+    expect(loadWorkspace(dir).config).toEqual(workspace.config)
+    expect(JSON.parse(readFileSync(join(dir, CONFIG_FILE), 'utf8'))).toMatchObject({
+      repositories: [
+        { name: 'legacy-app', role: 'source' },
+        { name: 'shiny-app', role: 'target' },
+      ],
+    })
+  })
+
+  it('rejects an invalid repository name at init before writing anything', async () => {
+    let caught: unknown
+    try {
+      await initWorkspace({
+        root: dir,
+        source: makeRepo('agent-desk'),
+        target: makeRepo('nexuus-bot'),
+        owner: 'acme',
+        sourceName: 'bad:name',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    const atlasError = caught as AtlasError
+    expect(atlasError.code).toBe(ATLAS_CODES.configInvalid)
+    expect(atlasError.why).toContain('repositories.0.name')
+    expect(existsSync(join(dir, CONFIG_FILE))).toBe(false)
+    expect(existsSync(join(dir, REGISTRY_DIR))).toBe(false)
   })
 })
 
