@@ -321,6 +321,15 @@ async function capturePortMapStates(page, rail, shot) {
   await shot('map-drilldown')
   await page.getByRole('button', { name: /Back to list/ }).click()
   await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
+  // The canvas over the same filtered set (ticket 5), every size.
+  await page.getByRole('button', { name: 'Canvas', exact: true }).click()
+  await page.getByRole('application', { name: 'Port map canvas' }).waitFor({ timeout: 10000 })
+  await page.locator('.react-flow__node').first().waitFor({ timeout: 10000 })
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(60)
+  await shot('map-canvas')
+  await page.getByRole('button', { name: 'List', exact: true }).click()
+  await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
   const density = page.getByLabel('Density')
   for (const tier of ['compact', 'comfortable']) {
     await density.selectOption(tier)
