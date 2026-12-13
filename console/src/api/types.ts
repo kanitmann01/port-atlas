@@ -1,7 +1,13 @@
+import type { ProofTier, Status } from '../../../src/shared/vocab.ts'
+
 /**
  * The shapes the console server answers with. They mirror the JSON, and the
  * console imports nothing from the server or core modules: only these types
- * and the vocabulary in src/shared.
+ * and the vocabulary in src/shared. No response validation sits behind these
+ * shapes: the client casts JSON the same way for every resource, criteria
+ * and queue included, until a named decision ticket adds validation. This
+ * ticket (93) takes no new decision row: D25 governs the status vocabulary
+ * named below.
  */
 
 export interface GraphNode {
@@ -108,7 +114,52 @@ export interface Counts {
   counts: Record<string, number | null>
 }
 
-export type BoardColumnId = 'waiting' | 'in-progress' | 'being-checked' | 'blocked' | 'done'
+/**
+ * The lifecycle vocabulary: the eight engine-derived lifecycle statuses,
+ * the source vocabulary for every status fact. Only a hand-set status
+ * override is ever stored; every other lifecycle status is derived by the
+ * status engine. A surface that shows a lifecycle status labels it as such
+ * (for example the StatusTag kit component); the Board surface never shows
+ * it, and the Items surface may show it only as a labelled secondary.
+ */
+export const LIFECYCLE_STATUSES = [
+  'unassessed',
+  'missing',
+  'planned',
+  'inport',
+  'inreview',
+  'ported',
+  'verified',
+  'skipped',
+] as const satisfies readonly Status[]
+
+export type LifecycleStatus = (typeof LIFECYCLE_STATUSES)[number]
+
+/**
+ * The board column vocabulary: the five derived board columns, a labelled
+ * projection of lifecycle status, proof, criteria gate and queue facts.
+ * A board column is never stored and never written back, and its naming is
+ * kept distinct from the lifecycle vocabulary above: no surface renames a
+ * lifecycle status to a column name or the reverse, and no count mixes the
+ * two. The Board shows this vocabulary only.
+ */
+export const BOARD_COLUMN_IDS = [
+  'waiting',
+  'in-progress',
+  'being-checked',
+  'blocked',
+  'done',
+] as const
+
+export type BoardColumnId = (typeof BOARD_COLUMN_IDS)[number]
+
+export const BOARD_COLUMN_LABELS = {
+  waiting: 'Waiting',
+  'in-progress': 'In progress',
+  'being-checked': 'Being checked',
+  blocked: 'Blocked',
+  done: 'Done',
+} as const satisfies Record<BoardColumnId, string>
 
 export interface BoardException {
   sourceBehaviour: string
@@ -124,13 +175,20 @@ export interface BoardLeanness {
   breachApprover?: string
 }
 
-/** One board card (and items row): the shared work view row from /api/board. */
+/**
+ * One board card (and items row): the shared work view row from /api/board.
+ * The row carries both vocabularies under distinct names: `status` is the
+ * engine-derived lifecycle status (`statusReason` its reason), shown only
+ * on surfaces that label the lifecycle vocabulary, while `column` is the
+ * derived board column (`columnReason` its reason, null for a skipped
+ * item), the only status vocabulary the Board surface shows.
+ */
 export interface BoardCard {
   itemId: string
   title: string
   area: string
   parity: string
-  status: string
+  status: LifecycleStatus
   statusReason: string
   column: BoardColumnId | null
   columnReason: string
@@ -207,6 +265,208 @@ export interface TickChecklistEntryInput {
   proofRef: string
   expectedRevision: number
   expectedCriteriaRevision: number
+}
+
+/** One acceptance criterion, as GET and PUT /api/items/:id/criteria carry it. */
+export interface CriterionEntry {
+  id: string
+  tier: ProofTier
+  currentBehaviour: string
+  expectedBehaviour: string
+  evidence: string[]
+}
+
+/** What the owner did with one advisor note: converted to a named check, or waived. */
+export type AdvisorNoteDisposition =
+  | { kind: 'converted'; criterionId: string; by: string; at: string }
+  | { kind: 'waived'; by: string; at: string; reason?: string }
+
+/** One advisor note with its disposition when the owner has decided it. */
+export interface AdvisorNote {
+  id: string
+  text: string
+  evidence?: string[]
+  disposition?: AdvisorNoteDisposition
+}
+
+/** The owner approval of one criteria revision: which revision, by whom, when. */
+export interface CriteriaApproval {
+  revision: number
+  by: string
+  at: string
+}
+
+/** The acceptance criteria for one item, stored under a revision. */
+export interface AcceptanceCriteria {
+  revision: number
+  entries: CriterionEntry[]
+  advisorNotes: AdvisorNote[]
+  approval?: CriteriaApproval
+}
+
+/** The criteria gate state for one item: the queryable predicate the queue reads. */
+export interface CriteriaGateState {
+  present: boolean
+  revision: number | null
+  approved: boolean
+  passes: boolean
+  blockers: string[]
+  /** Ids of advisor notes with no disposition yet. */
+  pendingNotes: string[]
+}
+
+/**
+ * The criteria resource body: every criteria read and write (GET, PUT draft,
+ * waive, convert, approve) answers this shape for the stored item.
+ * `criteria` is null until a first draft is saved.
+ */
+export interface CriteriaView {
+  itemId: string
+  criteria: AcceptanceCriteria | null
+  gate: CriteriaGateState
+}
+
+/** The PUT draft body: a new draft under the expected current revision. */
+export interface SaveCriteriaDraftInput {
+  expectedRevision: number
+  entries: CriterionEntry[]
+  advisorNotes?: AdvisorNote[]
+}
+
+/** The waive body: the owner waives one advisor note, optionally with a reason. */
+export interface WaiveAdvisorNoteInput {
+  expectedRevision: number
+  by: string
+  reason?: string
+}
+
+/**
+ * The convert body: the note becomes a named check, either an existing
+ * criterion by id or a new criterion entry, exactly one of the two.
+ */
+export interface ConvertAdvisorNoteInput {
+  expectedRevision: number
+  by: string
+  criterionId?: string
+  newCriterion?: CriterionEntry
+}
+
+/** The approve body: the owner approves the expected current revision. */
+export interface ApproveCriteriaInput {
+  expectedRevision: number
+  by: string
+}
+
+/** One behaviour to preserve on a job sheet, copied from one approved criterion. */
+export interface JobSheetBehaviour {
+  criterionId: string
+  tier: ProofTier
+  currentBehaviour: string
+  expectedBehaviour: string
+  evidence: string[]
+}
+
+/** One advisor note with its disposition, as the job sheet hands it over. */
+export interface JobSheetAdvisorDisposition {
+  noteId: string
+  text: string
+  disposition?: AdvisorNoteDisposition
+}
+
+/** The job sheet for one item: the immutable snapshot assignment hands out. */
+export interface JobSheet {
+  itemId: string
+  title: string
+  area: string
+  revision: number
+  generatedAt: string
+  criteriaRevision: number
+  sourcePointers: string[]
+  behaviourToPreserve: JobSheetBehaviour[]
+  targetConventions: string[]
+  doneMeaning: string[]
+  approvedExceptions: BoardException[]
+  advisorDispositions: JobSheetAdvisorDisposition[]
+}
+
+/** One assignment of a queued job sheet: the agent, when, and where it may work. */
+export interface QueueAssignment {
+  agentId: string
+  assignedAt: string
+  targetPath: string
+  sourcePath: string
+}
+
+/** One reason a queued item is not ready, named by kind so gate and dependency stay distinct. */
+export interface QueueBlocker {
+  kind: 'criteria-gate' | 'dependency'
+  message: string
+  /** The blocking dependency item id, for dependency blockers only. */
+  dependencyId?: string
+}
+
+/** One queue entry as the queue surface shows it: readiness included. */
+export interface QueueEntryView {
+  itemId: string
+  queuedAt: string
+  state: 'waiting' | 'assigned'
+  jobSheet: JobSheet
+  assignment?: QueueAssignment
+  ready: boolean
+  blockers: QueueBlocker[]
+  /** Zero-based position in queue order. */
+  position: number
+}
+
+/** The whole queue: entries in queue order, the limit, and the live holder count. */
+export interface QueueView {
+  entries: QueueEntryView[]
+  concurrencyLimit: number
+  activeAssignments: number
+}
+
+/** What assignment (and its preview) hands to an agent: the job sheet, the agent, the target. */
+export interface QueueHandOff {
+  itemId: string
+  jobSheet: JobSheet
+  agentId: string
+  targetPath: string
+  sourcePath: string
+  sourceAccess: 'pinned-read-only'
+}
+
+/**
+ * The preview and assign body: the agent identity is required; the target
+ * path (defaulting server-side to the configured target) and the
+ * concurrency limit (defaulting server-side) are optional.
+ */
+export interface AssignQueueInput {
+  agentId: string
+  targetPath?: string
+  concurrencyLimit?: number
+}
+
+/** The assign answer: the updated entry view beside the hand-off it recorded. */
+export interface QueueAssignResult {
+  entry: QueueEntryView
+  handOff: QueueHandOff
+}
+
+/** The release body: who releases, recorded when given. */
+export interface ReleaseQueueInput {
+  by?: string
+}
+
+/** The dequeue answer. */
+export interface QueueRemoval {
+  removed: true
+  itemId: string
+}
+
+/** The job-sheet answer for one queued item. */
+export interface QueueJobSheetView {
+  itemId: string
+  jobSheet: JobSheet
 }
 
 /** A terminal job state: no further change will come. */

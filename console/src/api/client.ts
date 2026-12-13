@@ -1,17 +1,30 @@
 import { type MapQuery, mapQueryString } from './query.ts'
 import type {
   AddChecklistEntryInput,
+  ApproveCriteriaInput,
+  AssignQueueInput,
   BoardCard,
   BoardView,
   ChecklistEntry,
   ChecklistTicketRef,
   ChecklistView,
+  ConvertAdvisorNoteInput,
   Counts,
+  CriteriaView,
   Health,
   Job,
   MapPage,
   NodeDetail,
+  QueueAssignResult,
+  QueueEntryView,
+  QueueHandOff,
+  QueueJobSheetView,
+  QueueRemoval,
+  QueueView,
+  ReleaseQueueInput,
+  SaveCriteriaDraftInput,
   StatusReport,
+  WaiveAdvisorNoteInput,
 } from './types.ts'
 
 /** A failed request, carrying the server's error anatomy. */
@@ -89,6 +102,26 @@ export interface ApiClient {
       expectedCriteriaRevision: number
     },
   ): Promise<ChecklistEntry | null>
+  criteria(itemId: string): Promise<CriteriaView>
+  saveCriteriaDraft(itemId: string, input: SaveCriteriaDraftInput): Promise<CriteriaView>
+  waiveAdvisorNote(
+    itemId: string,
+    noteId: string,
+    input: WaiveAdvisorNoteInput,
+  ): Promise<CriteriaView>
+  convertAdvisorNote(
+    itemId: string,
+    noteId: string,
+    input: ConvertAdvisorNoteInput,
+  ): Promise<CriteriaView>
+  approveCriteria(itemId: string, input: ApproveCriteriaInput): Promise<CriteriaView>
+  queue(): Promise<QueueView>
+  enqueueItem(itemId: string): Promise<QueueEntryView>
+  removeQueuedItem(itemId: string): Promise<QueueRemoval>
+  queueJobSheet(itemId: string): Promise<QueueJobSheetView>
+  previewQueueHandOff(itemId: string, input: AssignQueueInput): Promise<QueueHandOff>
+  assignQueuedItem(itemId: string, input: AssignQueueInput): Promise<QueueAssignResult>
+  releaseQueuedItem(itemId: string, input?: ReleaseQueueInput): Promise<QueueEntryView>
 }
 
 interface ErrorBody {
@@ -104,6 +137,8 @@ interface ErrorBody {
 /**
  * The console's whole view of the backend: one fetch per resource. `fetchImpl`
  * lets the tests thread the session cookie through the real in-process server.
+ * Responses are cast to the shapes in types.ts for every resource alike,
+ * criteria and queue included: there is no per-resource validation here.
  */
 export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -212,6 +247,59 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
         await request<{ entry: ChecklistEntry | null }>(
           `/api/checklist/${encodeURIComponent(entryId)}/tick`,
           { method: 'POST', body: JSON.stringify(input) },
+        )
+      ).entry,
+    criteria: (itemId) =>
+      request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria`),
+    saveCriteriaDraft: (itemId, input) =>
+      request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }),
+    waiveAdvisorNote: (itemId, noteId, input) =>
+      request<CriteriaView>(
+        `/api/items/${encodeURIComponent(itemId)}/criteria/notes/${encodeURIComponent(noteId)}/waive`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    convertAdvisorNote: (itemId, noteId, input) =>
+      request<CriteriaView>(
+        `/api/items/${encodeURIComponent(itemId)}/criteria/notes/${encodeURIComponent(noteId)}/convert`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
+    approveCriteria: (itemId, input) =>
+      request<CriteriaView>(`/api/items/${encodeURIComponent(itemId)}/criteria/approve`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    queue: () => request<QueueView>('/api/queue'),
+    enqueueItem: async (itemId) =>
+      request<QueueEntryView>(`/api/queue/${encodeURIComponent(itemId)}/enqueue`, {
+        method: 'POST',
+      }),
+    removeQueuedItem: (itemId) =>
+      request<QueueRemoval>(`/api/queue/${encodeURIComponent(itemId)}`, { method: 'DELETE' }),
+    queueJobSheet: (itemId) =>
+      request<QueueJobSheetView>(`/api/queue/${encodeURIComponent(itemId)}/job-sheet`),
+    previewQueueHandOff: async (itemId, input) =>
+      (
+        await request<{ handOff: QueueHandOff }>(
+          `/api/queue/${encodeURIComponent(itemId)}/preview`,
+          { method: 'POST', body: JSON.stringify(input) },
+        )
+      ).handOff,
+    assignQueuedItem: (itemId, input) =>
+      request<QueueAssignResult>(`/api/queue/${encodeURIComponent(itemId)}/assign`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    releaseQueuedItem: async (itemId, input = {}) =>
+      (
+        await request<{ entry: QueueEntryView }>(
+          `/api/queue/${encodeURIComponent(itemId)}/release`,
+          {
+            method: 'POST',
+            body: JSON.stringify(input),
+          },
         )
       ).entry,
   }
