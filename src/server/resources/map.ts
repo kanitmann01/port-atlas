@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import { AtlasError } from '../../core/errors.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
+import { deriveStatus } from '../../core/status/engine.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
@@ -9,18 +10,38 @@ import { failWithCode } from '../security.ts'
 
 const DEFAULT_LIMIT = 100
 const MAX_LIMIT = 500
+const SQL_CHUNK = 400
+const DETAIL_GROUP_EDGE_CAP = 50
+const ANCESTOR_MAX_DEPTH = 6
 
 /** The four map tiers in tier order, as they ride on nodes, edges and props. */
 export const MAP_TIERS = ['tier0', 'tier1', 'tier2', 'tier3'] as const
 export type MapTier = (typeof MAP_TIERS)[number]
 
 const TIER2_KINDS = ['function', 'class', 'unknown'] as const
+const DRILL_RELATIONS = ['contains', 'triggers'] as const
+
+type GraphStore = ReturnType<typeof openGraphStore>
+type Store = NonNullable<GraphStore>
+type Db = Store['database']
+
+interface RowNode {
+  id: string
+  repo: string
+  kind: string
+  label: string
+  file?: string | null
+  line?: number | null
+  props: Record<string, unknown>
+  provenance: string
+  extractor: string
+}
 
 /**
  * The tiers one node belongs to, from the facts the graph carries: Tier 0 by
- * capability nodes (kind or tier prop), Tier 2 by symbol and module nodes with
- * a tier2Kind classification, Tier 3 by data point nodes, and Tier 1 when the
- * node is an endpoint of a tier1 edge. A node can belong to several tiers.
+ * capability nodes (kind or tier prop), Tier 1 when the node is an endpoint
+ * of a tier1 edge, Tier 2 by symbol and module nodes with a tier2Kind
+ * classification, Tier 3 by data point nodes.
  */
 function tiersOfNode(
   node: { id: string; kind: string; props: Record<string, unknown> },
@@ -40,75 +61,494 @@ function tiersOfNode(
   return MAP_TIERS.filter((tier) => found.has(tier))
 }
 
-interface TierFacts {
-  tiersByNode: Map<string, MapTier[]>
-  tier2KindByNode: Map<string, string>
-  counts: Record<string, number>
+/** Tier facts for the returned rows only: one tier1-endpoint query per chunk of ids. */
+function tiersByNodeId(db: Db, buildId: string, nodes: readonly RowNode[]): Map<string, MapTier[]> {
+  const result = new Map<string, MapTier[]>()
+  const tier1Endpoints = new Set<string>()
+  const ids = nodes.map((node) => node.id)
+  for (let start = 0; start < ids.length; start += SQL_CHUNK) {
+    const chunk = ids.slice(start, start + SQL_CHUNK)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .prepare(
+        `SELECT source AS id FROM edges
+         WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1' AND source IN (${placeholders})
+         UNION
+         SELECT target AS id FROM edges
+         WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1' AND target IN (${placeholders})`,
+      )
+      .all(buildId, ...chunk, buildId, ...chunk) as Array<{ id: string }>
+    for (const row of rows) tier1Endpoints.add(row.id)
+  }
+  for (const node of nodes) result.set(node.id, tiersOfNode(node, tier1Endpoints.has(node.id)))
+  return result
+}
+
+interface FacetCache {
+  key: string
+  tiers: Array<{ value: string; count: number }>
+  kinds: Array<{ value: string; count: number }>
+  repositories: Array<{ value: string; count: number }>
+  folders: Array<{ value: string; count: number }>
+  graphTotal: number
 }
 
 /**
- * Whole-build tier facts for the list facet, computed server-side so grouping
- * never needs per-node detail requests: every node's tiers from its kind and
- * props, plus the endpoints of tier1 edges. Tier 2 counts are grouped by
- * tier2Kind as `tier2:function`, `tier2:class` and `tier2:unknown` beside the
- * parent `tier2` count.
+ * Whole-build facet counts, cached across requests on the build id plus the
+ * node and edge counts: a new build (or any append to the current one, which
+ * moves those counts) misses the cache and recomputes. Tier counts are SQL
+ * aggregates, never a per-node scan in memory: Tier 2 counts are grouped by
+ * tier2Kind as `tier2:function`, `tier2:class` and `tier2:unknown` beside
+ * the parent `tier2` count, and Tier 1 counts distinct tier1-edge endpoints.
  */
-function tierFactsForBuild(store: ReturnType<typeof openGraphStore>, buildId: string): TierFacts {
-  const tiersByNode = new Map<string, MapTier[]>()
-  const tier2KindByNode = new Map<string, string>()
-  const counts: Record<string, number> = {}
-  if (store === null) return { tiersByNode, tier2KindByNode, counts }
-  const endpointRows = store.database
-    .prepare(
-      `SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
+let facetCache: FacetCache | null = null
+
+function countWhere(db: Db, sql: string, buildId: string, secondBuildId?: string): number {
+  const row =
+    secondBuildId === undefined
+      ? (db.prepare(sql).get(buildId) as { n: number })
+      : (db.prepare(sql).get(buildId, secondBuildId) as { n: number })
+  return row.n
+}
+
+function facetsForBuild(store: Store, buildId: string): FacetCache {
+  const db = store.database
+  const nodeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM nodes WHERE build_id = ?', buildId)
+  const edgeTotal = countWhere(db, 'SELECT COUNT(*) AS n FROM edges WHERE build_id = ?', buildId)
+  const key = `${buildId}|${nodeTotal}|${edgeTotal}`
+  if (facetCache !== null && facetCache.key === key) return facetCache
+  const byColumn = (column: string): Array<{ value: string; count: number }> => {
+    const rows = db
+      .prepare(
+        `SELECT ${column} AS value, COUNT(*) AS count FROM nodes
+         WHERE build_id = ? GROUP BY ${column} ORDER BY ${column}`,
+      )
+      .all(buildId) as Array<{ value: string; count: number }>
+    return rows.map((row) => ({ value: row.value, count: row.count }))
+  }
+  const tier0 = countWhere(
+    db,
+    `SELECT COUNT(*) AS n FROM nodes
+     WHERE build_id = ? AND (kind = 'Capability' OR json_extract(props, '$.tier') = 'tier0')`,
+    buildId,
+  )
+  const tier3 = countWhere(
+    db,
+    `SELECT COUNT(*) AS n FROM nodes
+     WHERE build_id = ? AND (kind = 'DataPoint' OR json_extract(props, '$.tier') = 'tier3')`,
+    buildId,
+  )
+  const tier1 = countWhere(
+    db,
+    `SELECT COUNT(*) AS n FROM (
+       SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
        UNION
-       SELECT target AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'`,
-    )
-    .all(buildId, buildId) as Array<{ id: string }>
-  const tier1Endpoints = new Set(endpointRows.map((row) => row.id))
-  const nodeRows = store.database
+       SELECT target AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
+     )`,
+    buildId,
+    buildId,
+  )
+  const tier2Rows = db
     .prepare(
-      `SELECT id, kind,
-              json_extract(props, '$.tier') AS tier,
-              json_extract(props, '$.tier2Kind') AS tier2Kind
-       FROM nodes WHERE build_id = ?`,
+      `SELECT json_extract(props, '$.tier2Kind') AS value, COUNT(*) AS count FROM nodes
+       WHERE build_id = ? AND kind IN ('Symbol', 'Module')
+         AND json_extract(props, '$.tier2Kind') IN ('function', 'class', 'unknown')
+       GROUP BY value ORDER BY value`,
     )
-    .all(buildId) as Array<{
-    id: string
-    kind: string
-    tier: string | null
-    tier2Kind: string | null
-  }>
-  for (const row of nodeRows) {
-    const props: Record<string, unknown> = {
-      ...(row.tier === null ? {} : { tier: row.tier }),
-      ...(row.tier2Kind === null ? {} : { tier2Kind: row.tier2Kind }),
-    }
-    const tiers = tiersOfNode({ id: row.id, kind: row.kind, props }, tier1Endpoints.has(row.id))
-    tiersByNode.set(row.id, tiers)
-    if (row.tier2Kind !== null) tier2KindByNode.set(row.id, row.tier2Kind)
-    for (const tier of tiers) {
-      counts[tier] = (counts[tier] ?? 0) + 1
-      if (tier === 'tier2' && row.tier2Kind !== null) {
-        const key = `tier2:${row.tier2Kind}`
-        counts[key] = (counts[key] ?? 0) + 1
+    .all(buildId) as Array<{ value: string; count: number }>
+  const tiers: Array<{ value: string; count: number }> = []
+  if (tier0 > 0) tiers.push({ value: 'tier0', count: tier0 })
+  if (tier1 > 0) tiers.push({ value: 'tier1', count: tier1 })
+  const tier2Total = tier2Rows.reduce((total, row) => total + row.count, 0)
+  if (tier2Total > 0) tiers.push({ value: 'tier2', count: tier2Total })
+  for (const row of tier2Rows) tiers.push({ value: `tier2:${row.value}`, count: row.count })
+  if (tier3 > 0) tiers.push({ value: 'tier3', count: tier3 })
+  const folderRows = db
+    .prepare(
+      `SELECT CASE
+         WHEN file IS NULL OR file = '' OR instr(file, '/') = 0 THEN '(root)'
+         ELSE substr(file, 1, instr(file, '/') - 1)
+       END AS value, COUNT(*) AS count
+       FROM nodes WHERE build_id = ? AND kind = 'File'
+       GROUP BY value ORDER BY value`,
+    )
+    .all(buildId) as Array<{ value: string; count: number }>
+  facetCache = {
+    key,
+    tiers,
+    kinds: byColumn('kind'),
+    repositories: byColumn('repo'),
+    folders: folderRows.map((row) => ({ value: row.value, count: row.count })),
+    graphTotal: nodeTotal,
+  }
+  return facetCache
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`)
+}
+
+/**
+ * The SQL condition for one tier filter value, over a nodes alias `n`, or
+ * `1 = 0` for a value no node can match (an unknown tier, like an unknown
+ * kind). The tier1 arm is a subquery over the tier1 edges, so the filter
+ * stays in the database with the paging.
+ */
+function tierCondition(tier: string): string {
+  if (tier === 'tier0') {
+    return `(n.kind = 'Capability' OR json_extract(n.props, '$.tier') = 'tier0')`
+  }
+  if (tier === 'tier3') {
+    return `(n.kind = 'DataPoint' OR json_extract(n.props, '$.tier') = 'tier3')`
+  }
+  if (tier === 'tier2') {
+    return `(n.kind IN ('Symbol', 'Module') AND json_extract(n.props, '$.tier2Kind') IN ('function', 'class', 'unknown'))`
+  }
+  if (tier.startsWith('tier2:')) {
+    const subclass = tier.slice('tier2:'.length)
+    if (!(TIER2_KINDS as readonly string[]).includes(subclass)) return '1 = 0'
+    return `(n.kind IN ('Symbol', 'Module') AND json_extract(n.props, '$.tier2Kind') = '${subclass}')`
+  }
+  if (tier === 'tier1') {
+    return `n.id IN (
+      SELECT source FROM edges WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier1'
+      UNION
+      SELECT target FROM edges WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier1')`
+  }
+  return '1 = 0'
+}
+
+interface ListFilters {
+  repo?: string | undefined
+  kind?: string | undefined
+  q?: string | undefined
+  tier?: string | undefined
+  folder?: string | undefined
+}
+
+/** The folder condition over a nodes alias `n`: files whose first path segment is the folder. */
+function folderCondition(folder: string): string {
+  if (folder === '(root)') return `(n.file IS NULL OR n.file = '' OR instr(n.file, '/') = 0)`
+  return `(instr(n.file, '/') > 0 AND substr(n.file, 1, instr(n.file, '/') - 1) = @folder)`
+}
+
+/**
+ * Which nodes one page holds, as SQL over a nodes alias `n`: the plain
+ * repo, kind, search, tier and folder conditions the list route shares.
+ */
+function nodeConditions(filters: ListFilters, params: Record<string, string | number>): string[] {
+  const conditions: string[] = []
+  if (filters.repo !== undefined && filters.repo !== '') {
+    conditions.push('n.repo = @repo')
+    params.repo = filters.repo
+  }
+  if (filters.kind !== undefined && filters.kind !== '') {
+    conditions.push('n.kind = @kind')
+    params.kind = filters.kind
+  }
+  if (filters.q !== undefined && filters.q !== '') {
+    conditions.push(
+      `(n.label LIKE @q ESCAPE '\\' OR n.file LIKE @q ESCAPE '\\' OR n.id LIKE @q ESCAPE '\\')`,
+    )
+    params.q = `%${escapeLike(filters.q)}%`
+  }
+  if (filters.tier !== undefined && filters.tier !== '') {
+    conditions.push(tierCondition(filters.tier))
+  }
+  if (filters.folder !== undefined && filters.folder !== '') {
+    conditions.push(folderCondition(filters.folder))
+    if (filters.folder !== '(root)') params.folder = filters.folder
+  }
+  return conditions
+}
+
+interface NodePageRows {
+  nodes: RowNode[]
+  total: number
+}
+
+function parseRow(row: RowNode): RowNode {
+  return {
+    ...row,
+    props: JSON.parse(row.props as unknown as string) as Record<string, unknown>,
+  }
+}
+
+const NODE_COLUMNS =
+  'n.id, n.repo, n.kind, n.label, n.file, n.line, n.props, n.provenance, n.extractor'
+
+/** One paged list over nodes alone (repo, kind, search, tier, folder), SQL-side. */
+function listNodesSql(
+  db: Db,
+  buildId: string,
+  filters: ListFilters,
+  limit: number,
+  offset: number,
+): NodePageRows {
+  const params: Record<string, string | number> = { buildId, limit, offset }
+  const conditions = ['n.build_id = @buildId', ...nodeConditions(filters, params)]
+  const where = conditions.join(' AND ')
+  const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM nodes n WHERE ${where}`).get(params) as {
+    n: number
+  }
+  const rows = db
+    .prepare(
+      `SELECT ${NODE_COLUMNS} FROM nodes n WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
+    )
+    .all(params) as RowNode[]
+  return { nodes: rows.map(parseRow), total: totalRow.n }
+}
+
+/**
+ * One paged hop from a parent node: the other ends of its edges in one
+ * direction (and optionally one relation), joined on the source and target
+ * indexes with the same node filters as the plain list, so drill-down pages
+ * page on the server instead of loading a node's whole neighbourhood.
+ */
+function listNeighborsSql(
+  db: Db,
+  buildId: string,
+  parent: string,
+  direction: string,
+  relation: string | undefined,
+  filters: ListFilters,
+  limit: number,
+  offset: number,
+): NodePageRows {
+  const params: Record<string, string | number> = { buildId, parent, limit, offset }
+  const conditions: string[] = ['e.build_id = @buildId']
+  let join: string
+  if (direction === 'in') {
+    conditions.push('e.target = @parent')
+    join = 'JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source'
+  } else if (direction === 'both') {
+    conditions.push('(e.source = @parent OR e.target = @parent)')
+    join =
+      'JOIN nodes n ON n.build_id = e.build_id AND n.id = CASE WHEN e.source = @parent THEN e.target ELSE e.source END'
+  } else {
+    conditions.push('e.source = @parent')
+    join = 'JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target'
+  }
+  if (relation !== undefined && relation !== '') {
+    conditions.push('e.relation = @relation')
+    params.relation = relation
+  }
+  conditions.push(...nodeConditions(filters, params))
+  const where = conditions.join(' AND ')
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS n FROM edges e ${join} WHERE ${where}`)
+    .get(params) as { n: number }
+  const rows = db
+    .prepare(
+      `SELECT ${NODE_COLUMNS} FROM edges e ${join} WHERE ${where} ORDER BY n.id ASC LIMIT @limit OFFSET @offset`,
+    )
+    .all(params) as RowNode[]
+  return { nodes: rows.map(parseRow), total: totalRow.n }
+}
+
+interface ConnectionCount {
+  direction: 'in' | 'out'
+  relation: string
+  otherKind: string
+  count: number
+}
+
+/**
+ * The connection counts of one page of rows, from two grouped queries (one
+ * per direction) over the page's ids: never a request per row. Each row
+ * carries its counts grouped by direction, relation and the kind at the
+ * other end.
+ */
+function connectionCountsFor(
+  db: Db,
+  buildId: string,
+  nodes: readonly RowNode[],
+): Map<string, ConnectionCount[]> {
+  const result = new Map<string, ConnectionCount[]>()
+  if (nodes.length === 0) return result
+  const ids = nodes.map((node) => node.id)
+  for (const direction of ['out', 'in'] as const) {
+    const ownSide = direction === 'out' ? 'e.source' : 'e.target'
+    const otherSide = direction === 'out' ? 'e.target' : 'e.source'
+    for (let start = 0; start < ids.length; start += SQL_CHUNK) {
+      const chunk = ids.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT ${ownSide} AS nodeId, e.relation AS relation, n.kind AS otherKind, COUNT(*) AS count
+           FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = ${otherSide}
+           WHERE e.build_id = ? AND ${ownSide} IN (${placeholders})
+           GROUP BY ${ownSide}, e.relation, n.kind`,
+        )
+        .all(buildId, ...chunk) as Array<{
+        nodeId: string
+        relation: string
+        otherKind: string
+        count: number
+      }>
+      for (const row of rows) {
+        const list = result.get(row.nodeId) ?? []
+        list.push({ direction, relation: row.relation, otherKind: row.otherKind, count: row.count })
+        result.set(row.nodeId, list)
       }
     }
   }
-  return { tiersByNode, tier2KindByNode, counts }
+  return result
 }
 
-/** Whether a node matches a tier filter value: a parent tier or a tier2 subclass. */
-function tierMatches(facts: TierFacts, nodeId: string, tier: string): boolean {
-  if (tier.startsWith('tier2:')) {
-    const subclass = tier.slice('tier2:'.length)
-    return (
-      (TIER2_KINDS as readonly string[]).includes(subclass) &&
-      facts.tier2KindByNode.get(nodeId) === subclass
-    )
+interface LinkedItemRef {
+  id: string
+  status: string
+}
+
+/** Every node's linked port items from one registry read: node id to its items with lifecycle status. */
+function linkedItemsByNode(registryDir: string): Map<string, LinkedItemRef[]> {
+  const result = new Map<string, LinkedItemRef[]>()
+  for (const item of loadPortItems(registryDir)) {
+    const ref: LinkedItemRef = { id: item.id, status: deriveStatus(item, []).status }
+    for (const nodeId of item.sourceNodeIds) {
+      const list = result.get(nodeId) ?? []
+      list.push(ref)
+      result.set(nodeId, list)
+    }
   }
-  if (!(MAP_TIERS as readonly string[]).includes(tier)) return false
-  return facts.tiersByNode.get(nodeId)?.includes(tier as MapTier) === true
+  return result
+}
+
+interface CapabilityFacts {
+  screens: number
+  actions: number
+  files: number
+  counterpart: { id: string; label: string } | null
+}
+
+/**
+ * The capability facts of the capability rows on one page, from grouped
+ * queries over the contains and triggers hops: screens are the capability's
+ * direct contains children, files those screens contain, actions those
+ * screens trigger plus actions contained in those files, and the counterpart
+ * is the target of its ports_to edge.
+ */
+function capabilityFactsFor(
+  db: Db,
+  buildId: string,
+  nodes: readonly RowNode[],
+): Map<string, CapabilityFacts> {
+  const result = new Map<string, CapabilityFacts>()
+  const caps = nodes.filter((node) => node.kind === 'Capability')
+  if (caps.length === 0) return result
+  const placeholders = caps.map(() => '?').join(', ')
+  const capIds = caps.map((cap) => cap.id)
+  for (const cap of caps) {
+    result.set(cap.id, { screens: 0, actions: 0, files: 0, counterpart: null })
+  }
+  const addCount = (sql: string, field: 'screens' | 'actions' | 'files'): void => {
+    const rows = db.prepare(sql).all(buildId, ...capIds) as Array<{ capId: string; n: number }>
+    for (const row of rows) {
+      const facts = result.get(row.capId)
+      if (facts !== undefined) facts[field] += row.n
+    }
+  }
+  addCount(
+    `SELECT e.source AS capId, COUNT(DISTINCT e.target) AS n FROM edges e
+     JOIN nodes scr ON scr.build_id = e.build_id AND scr.id = e.target AND scr.kind = 'Screen'
+     WHERE e.build_id = ? AND e.relation = 'contains' AND e.source IN (${placeholders})
+     GROUP BY e.source`,
+    'screens',
+  )
+  addCount(
+    `SELECT es.source AS capId, COUNT(DISTINCT ef.target) AS n FROM edges es
+     JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
+     JOIN nodes f ON f.build_id = ef.build_id AND f.id = ef.target AND f.kind = 'File'
+     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
+     GROUP BY es.source`,
+    'files',
+  )
+  addCount(
+    `SELECT es.source AS capId, COUNT(DISTINCT ea.target) AS n FROM edges es
+     JOIN edges ea ON ea.build_id = es.build_id AND ea.source = es.target AND ea.relation = 'triggers'
+     JOIN nodes a ON a.build_id = ea.build_id AND a.id = ea.target AND a.kind = 'Action'
+     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
+     GROUP BY es.source`,
+    'actions',
+  )
+  addCount(
+    `SELECT es.source AS capId, COUNT(DISTINCT efa.target) AS n FROM edges es
+     JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
+     JOIN edges efa ON efa.build_id = ef.build_id AND efa.source = ef.target AND efa.relation = 'contains'
+     JOIN nodes a ON a.build_id = efa.build_id AND a.id = efa.target AND a.kind = 'Action'
+     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
+     GROUP BY es.source`,
+    'actions',
+  )
+  const counterpartRows = db
+    .prepare(
+      `SELECT e.source AS capId, e.target AS targetId, n.label AS label FROM edges e
+       JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target
+       WHERE e.build_id = ? AND e.relation = 'ports_to' AND e.source IN (${placeholders})
+       ORDER BY e.target ASC`,
+    )
+    .all(buildId, ...capIds) as Array<{ capId: string; targetId: string; label: string }>
+  for (const row of counterpartRows) {
+    const facts = result.get(row.capId)
+    if (facts !== undefined && facts.counterpart === null) {
+      facts.counterpart = { id: row.targetId, label: row.label }
+    }
+  }
+  return result
+}
+
+/**
+ * The capability each returned row sits under, from one recursive climb over
+ * incoming contains and triggers edges (at most six hops): the nearest
+ * Capability ancestor, or null when the row answers to none. A capability
+ * row itself reports null here; its own entry facts carry its identity.
+ */
+function ancestorCapabilityFor(
+  db: Db,
+  buildId: string,
+  nodes: readonly RowNode[],
+): Map<string, { id: string; label: string } | null> {
+  const result = new Map<string, { id: string; label: string } | null>()
+  if (nodes.length === 0) return result
+  const ids = nodes.map((node) => node.id)
+  const relations = DRILL_RELATIONS.map((relation) => `'${relation}'`).join(', ')
+  for (const id of ids) result.set(id, null)
+  for (let start = 0; start < ids.length; start += SQL_CHUNK) {
+    const chunk = ids.slice(start, start + SQL_CHUNK)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .prepare(
+        `WITH RECURSIVE up(start_id, id, depth) AS (
+           SELECT id, id, 0 FROM nodes WHERE build_id = ? AND id IN (${placeholders})
+           UNION ALL
+           SELECT up.start_id, e.source, up.depth + 1
+           FROM up JOIN edges e ON e.build_id = ? AND e.target = up.id
+           WHERE up.depth < ${ANCESTOR_MAX_DEPTH} AND e.relation IN (${relations})
+         )
+         SELECT up.start_id AS startId, up.id AS id, n.label AS label, MIN(up.depth) AS depth
+         FROM up JOIN nodes n ON n.build_id = ? AND n.id = up.id
+         WHERE n.kind = 'Capability' AND up.depth > 0
+         GROUP BY up.start_id, up.id, n.label`,
+      )
+      .all(buildId, ...chunk, buildId, buildId) as Array<{
+      startId: string
+      id: string
+      label: string
+      depth: number
+    }>
+    const best = new Map<string, { id: string; label: string; depth: number }>()
+    for (const row of rows) {
+      const current = best.get(row.startId)
+      if (current === undefined || row.depth < current.depth) {
+        best.set(row.startId, { id: row.id, label: row.label, depth: row.depth })
+      }
+    }
+    for (const [startId, ancestor] of best) {
+      result.set(startId, { id: ancestor.id, label: ancestor.label })
+    }
+  }
+  return result
 }
 
 function parseIndex(
@@ -123,44 +563,87 @@ function parseIndex(
   return parsed
 }
 
-function options(counts: Record<string, number>): Array<{ value: string; count: number }> {
-  return Object.entries(counts)
-    .map(([value, count]) => ({ value, count }))
-    .sort((a, b) => a.value.localeCompare(b.value))
+function parseDirection(value: string | undefined): { ok: boolean; value: string } {
+  if (value === undefined || value === '' || value === 'out') return { ok: true, value: 'out' }
+  if (value === 'in' || value === 'both') return { ok: true, value }
+  return { ok: false, value }
+}
+
+/**
+ * Attach the per-row facts one list page carries: its tiers, its connection
+ * counts, its linked port items, its capability ancestor, and for capability
+ * rows their screen, action and file counts with the ports-to counterpart.
+ * Every fact comes from grouped queries over the page's ids, loaded once.
+ */
+function enrichRows(
+  db: Db,
+  buildId: string,
+  registryDir: string,
+  nodes: readonly RowNode[],
+): Array<Record<string, unknown>> {
+  const tiers = tiersByNodeId(db, buildId, nodes)
+  const counts = connectionCountsFor(db, buildId, nodes)
+  const linked = linkedItemsByNode(registryDir)
+  const ancestors = ancestorCapabilityFor(db, buildId, nodes)
+  const facts = capabilityFactsFor(db, buildId, nodes)
+  return nodes.map((node) => {
+    const capability = facts.get(node.id)
+    return {
+      ...node,
+      tiers: tiers.get(node.id) ?? [],
+      connectionCounts: counts.get(node.id) ?? [],
+      linkedItems: linked.get(node.id) ?? [],
+      ancestorCapability: ancestors.get(node.id) ?? null,
+      ...(capability === undefined ? {} : { capability }),
+    }
+  })
 }
 
 /**
  * The Port map resources:
- * - GET /api/map?repo=&kind=&tier=&q=&limit=&offset=
- *     { nodes, total, offset, limit,
+ * - GET /api/map?repo=&kind=&tier=&q=&parent=&relation=&direction=&folder=&limit=&offset=
+ *     { nodes, total, offset, limit, graphTotal,
  *       kinds: [{ value, count }], repositories: [{ value, count }],
- *       tiers: [{ value, count }] }
- *   Paged, filtered and searched on the server; the options always describe the
- *   whole current build, so a kind no console code knows still appears. Every
- *   node carries its `tiers` array (a node can sit in several tiers, Tier 1
- *   through its tier1 edges), and the tier facet counts those tiers over the
- *   whole build: tier0, tier1, tier2 with its tier2:<tier2Kind> breakdown,
- *   and tier3. An unknown tier value matches no node, like an unknown kind.
+ *       tiers: [{ value, count }], folders: [{ value, count }] }
+ *   Paged, filtered and searched on the server; the options always describe
+ *   the whole current build, so a kind no console code knows still appears.
+ *   Every node carries its `tiers`, its `connectionCounts` (grouped by
+ *   direction, relation and other kind, from one grouped query per page),
+ *   its `linkedItems` and `ancestorCapability`, and capability rows carry
+ *   `capability` facts (screens, actions, files, counterpart). `parent`
+ *   pages one hop of neighbours: the other ends of the parent node's edges
+ *   in `direction` (out by default), optionally one `relation`, as indexed
+ *   joins with limit and offset. `folder` keeps only files whose first path
+ *   segment is the folder, for the All files root. An unknown tier value
+ *   matches no node, like an unknown kind.
  * - GET /api/map/:id
  *     { node, commit: "<pin of the node's repo>" | null,
  *       linkedItemIds: ["F-001", ...],
- *       edges: [{ id, relation, direction: "in" | "out",
- *                 other: { id, label, kind, repo } }] }
- *   The node carries its tiers as well; edge properties stay dropped here, so
- *   grouping never depends on this route. `linkedItemIds` names every port
- *   item whose `sourceNodeIds` carries this node (ticket #120), so selecting
- *   a seeded capability traces to its item.
+ *       linkedItems: [{ id, status }],
+ *       ancestorCapability: { id, label } | null,
+ *       contextItem: { id, status } | null,
+ *       edgeCount,
+ *       edgeGroups: [{ direction, relation, otherKind, tier, count,
+ *                      edges: [{ id, relation, direction, other }] }],
+ *       edges: [the sampled edges of every group] }
+ *   Detail edges are grouped by direction, relation, other kind and the
+ *   other node's first tier, with exact counts and at most 50 edges per
+ *   group, so a hub node's answer stays small. `linkedItemIds` names every
+ *   port item whose `sourceNodeIds` carries this node (ticket #120);
+ *   `contextItem` is this node's own linked item, else its capability
+ *   ancestor's, for the Part-of line on non-capability nodes.
  */
 export function mapResource(app: Hono, context: ResourceContext): void {
   app.get('/api/map', (c) => {
     const limit = parseIndex(c.req.query('limit'), DEFAULT_LIMIT, MAX_LIMIT)
     const offset = parseIndex(c.req.query('offset'), 0, null)
-    if (limit === null || offset === null) {
+    const direction = parseDirection(c.req.query('direction'))
+    if (limit === null || offset === null || !direction.ok) {
       return failWithCode(c, {
         code: SERVER_CODES.badRequest,
         message: 'The page parameters are not valid',
-        why: `limit must be 0 to ${MAX_LIMIT} and offset a non-negative number`,
-        fix: 'Send limit and offset as plain numbers',
+        why: `limit must be 0 to ${MAX_LIMIT}, offset a non-negative number, and direction in, out or both`,
+        fix: 'Send limit, offset and direction as plain values',
       })
     }
     const store = openGraphStore(context.workspace)
@@ -172,46 +655,63 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           total: 0,
           offset,
           limit,
+          graphTotal: 0,
           kinds: [],
           repositories: [],
           tiers: [],
+          folders: [],
         })
       }
-      const repo = c.req.query('repo')
-      const kind = c.req.query('kind')
-      const tier = c.req.query('tier')
-      const q = c.req.query('q')
-      const facts = tierFactsForBuild(store, build.id)
-      const base = {
-        ...(repo === undefined || repo === '' ? {} : { repo: repo as NodeRepo }),
-        ...(kind === undefined || kind === '' ? {} : { kind }),
-        ...(q === undefined || q === '' ? {} : { q }),
+      const db = store.database
+      const filters: ListFilters = {
+        repo: c.req.query('repo'),
+        kind: c.req.query('kind'),
+        q: c.req.query('q'),
+        tier: c.req.query('tier'),
+        folder: c.req.query('folder'),
       }
-      let pageNodes: ReturnType<typeof store.listNodes>['nodes']
-      let total: number
-      if (tier === undefined || tier === '') {
-        const page = store.listNodes({ ...base, limit, offset })
-        pageNodes = page.nodes
-        total = page.total
+      const parent = c.req.query('parent')
+      const relation = c.req.query('relation')
+      const plain =
+        (filters.tier === undefined || filters.tier === '') &&
+        (filters.folder === undefined || filters.folder === '') &&
+        (parent === undefined || parent === '')
+      let page: NodePageRows
+      if (plain) {
+        const base = {
+          ...(filters.repo === undefined || filters.repo === ''
+            ? {}
+            : { repo: filters.repo as NodeRepo }),
+          ...(filters.kind === undefined || filters.kind === '' ? {} : { kind: filters.kind }),
+          ...(filters.q === undefined || filters.q === '' ? {} : { q: filters.q }),
+        }
+        const listed = store.listNodes({ ...base, limit, offset })
+        page = { nodes: listed.nodes as RowNode[], total: listed.total }
+      } else if (parent !== undefined && parent !== '') {
+        page = listNeighborsSql(
+          db,
+          build.id,
+          parent,
+          direction.value,
+          relation,
+          filters,
+          limit,
+          offset,
+        )
       } else {
-        const filtered = store
-          .listNodes(base)
-          .nodes.filter((node) => tierMatches(facts, node.id, tier))
-        total = filtered.length
-        pageNodes = filtered.slice(offset, offset + limit)
+        page = listNodesSql(db, build.id, filters, limit, offset)
       }
-      const stats = store.stats()
+      const facets = facetsForBuild(store, build.id)
       return c.json({
-        nodes: pageNodes.map((node) => ({
-          ...node,
-          tiers: facts.tiersByNode.get(node.id) ?? [],
-        })),
-        total,
+        nodes: enrichRows(db, build.id, context.workspace.registryDir, page.nodes),
+        total: page.total,
         offset,
         limit,
-        kinds: options(stats.nodes.byKind),
-        repositories: options(stats.nodes.byRepo),
-        tiers: options(facts.counts),
+        graphTotal: facets.graphTotal,
+        kinds: facets.kinds,
+        repositories: facets.repositories,
+        tiers: facets.tiers,
+        folders: facets.folders,
       })
     } finally {
       store?.close()
@@ -225,7 +725,7 @@ export function mapResource(app: Hono, context: ResourceContext): void {
     try {
       const build = store?.currentBuild() ?? null
       const node = build === null ? undefined : store?.getNodes([id])[0]
-      if (node === undefined) {
+      if (node === undefined || store === null || build === null) {
         return failWithCode(c, {
           code: SERVER_CODES.nodeNotFound,
           message: `No node ${id}`,
@@ -233,16 +733,63 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           fix: 'Rebuild the graph if the code changed, then pick the node from the list',
         })
       }
-      const edges = store?.getEdgesOf(id, 'both') ?? []
-      const endpoints = new Map(
-        (store?.getNodes(edges.flatMap((edge) => [edge.source, edge.target])) ?? []).map(
-          (other) => [other.id, other],
-        ),
-      )
-      const pins = build === null ? {} : buildPins(build.metadata)
-      const linkedItemIds = loadPortItems(context.workspace.registryDir)
-        .filter((item) => item.sourceNodeIds.includes(id))
-        .map((item) => item.id)
+      const db = store.database
+      const edges = store.getEdgesOf(id, 'both')
+      const otherIds = edges.flatMap((edge) => [edge.source, edge.target])
+      const endpoints = new Map(store.getNodes(otherIds).map((other) => [other.id, other]))
+      const otherNodes = [...endpoints.values()].filter((other) => other.id !== id) as RowNode[]
+      const otherTiers = tiersByNodeId(db, build.id, otherNodes)
+      const toEdgeView = (edge: (typeof edges)[number]): Record<string, unknown> => {
+        const otherId = edge.source === id ? edge.target : edge.source
+        const other = endpoints.get(otherId)
+        return {
+          id: edge.id,
+          relation: edge.relation,
+          direction: edge.source === id ? 'out' : 'in',
+          other:
+            other === undefined
+              ? { id: otherId, label: otherId, kind: 'Unknown', repo: node.repo }
+              : { id: other.id, label: other.label, kind: other.kind, repo: other.repo },
+        }
+      }
+      interface GroupAccum {
+        direction: 'in' | 'out'
+        relation: string
+        otherKind: string
+        tier: string
+        count: number
+        edges: Array<Record<string, unknown>>
+      }
+      const groups = new Map<string, GroupAccum>()
+      for (const edge of edges) {
+        const otherId = edge.source === id ? edge.target : edge.source
+        const other = endpoints.get(otherId)
+        const direction = (edge.source === id ? 'out' : 'in') as 'in' | 'out'
+        const otherKind = other?.kind ?? 'Unknown'
+        const tier = otherTiers.get(otherId)?.[0] ?? 'none'
+        const key = `${direction}|${edge.relation}|${otherKind}|${tier}`
+        let group = groups.get(key)
+        if (group === undefined) {
+          group = { direction, relation: edge.relation, otherKind, tier, count: 0, edges: [] }
+          groups.set(key, group)
+        }
+        group.count += 1
+        if (group.edges.length < DETAIL_GROUP_EDGE_CAP) group.edges.push(toEdgeView(edge))
+      }
+      const edgeGroups = [...groups.values()].sort((a, b) => {
+        if (a.direction !== b.direction) return a.direction === 'out' ? -1 : 1
+        if (a.relation !== b.relation) return a.relation.localeCompare(b.relation)
+        if (a.otherKind !== b.otherKind) return a.otherKind.localeCompare(b.otherKind)
+        return a.tier.localeCompare(b.tier)
+      })
+      const pins = buildPins(build.metadata)
+      const linked = linkedItemsByNode(context.workspace.registryDir)
+      const linkedItems = linked.get(id) ?? []
+      const ancestorCapability =
+        ancestorCapabilityFor(db, build.id, [node as RowNode]).get(id) ?? null
+      const contextItem =
+        linkedItems[0] ??
+        (ancestorCapability === null ? null : (linked.get(ancestorCapability.id)?.[0] ?? null))
       return c.json({
         node: {
           ...node,
@@ -252,20 +799,13 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           ),
         },
         commit: pins[node.repo] ?? null,
-        linkedItemIds,
-        edges: edges.map((edge) => {
-          const otherId = edge.source === id ? edge.target : edge.source
-          const other = endpoints.get(otherId)
-          return {
-            id: edge.id,
-            relation: edge.relation,
-            direction: edge.source === id ? 'out' : 'in',
-            other:
-              other === undefined
-                ? { id: otherId, label: otherId, kind: 'Unknown', repo: node.repo }
-                : { id: other.id, label: other.label, kind: other.kind, repo: other.repo },
-          }
-        }),
+        linkedItemIds: linkedItems.map((item) => item.id),
+        linkedItems,
+        ancestorCapability,
+        contextItem,
+        edgeCount: edges.length,
+        edgeGroups,
+        edges: edgeGroups.flatMap((group) => group.edges),
       })
     } catch (error) {
       if (error instanceof AtlasError) {
