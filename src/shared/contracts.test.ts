@@ -444,6 +444,7 @@ describe('ticketFactsSchema', () => {
 describe('vocabularies', () => {
   it('lists the intended node kinds but keeps the vocabulary open', () => {
     expect(KNOWN_NODE_KINDS).toContain('IpcChannel')
+    expect(KNOWN_NODE_KINDS).toContain('DataPoint')
     expect(KNOWN_NODE_KINDS).toContain('Statement')
     expect(nodeKindSchema.parse('NewKind')).toBe('NewKind')
   })

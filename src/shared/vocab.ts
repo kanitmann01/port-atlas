@@ -40,6 +40,7 @@ export const KNOWN_NODE_KINDS = [
   'Capability',
   'Integration',
   'DataAsset',
+  'DataPoint',
   'Preference',
   // evidence
   'Doc',

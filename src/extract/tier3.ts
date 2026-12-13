@@ -1,0 +1,822 @@
+import type { Edge, Node } from '../shared/contracts.ts'
+import type { Json, JsonObject } from '../shared/json.ts'
+
+/** The extractor identity the Tier 3 pass records on every DataPoint node it adds. */
+export const TIER3_EXTRACTOR = 'tier3-maps'
+
+export interface Tier3Input {
+  nodes: readonly Node[]
+  edges: readonly Edge[]
+  sourceRepo: string
+  targetRepo: string
+  /**
+   * Exported source text by `<repo>:<file>` key, for the files the substrate
+   * named. The substrate graph carries no intra-function facts (only a label,
+   * a file and a line per symbol), so this pass reads the pinned export text
+   * the build already holds. A function whose file is absent is skipped and
+   * counted, never guessed at.
+   */
+  sources: ReadonlyMap<string, string>
+}
+
+export interface Tier3Result {
+  nodes: Node[]
+  edges: Edge[]
+  summary: Record<string, number>
+}
+
+type Origin = 'parameter' | 'assignment' | 'unknown'
+
+interface Accumulator {
+  name: string
+  isParameter: boolean
+  isAssigned: boolean
+  transformations: string[]
+  destinations: string[]
+  evidence: string[]
+  firstLine: number
+}
+
+const PYTHON_KEYWORDS = new Set([
+  'and',
+  'as',
+  'assert',
+  'async',
+  'await',
+  'break',
+  'class',
+  'continue',
+  'def',
+  'del',
+  'elif',
+  'else',
+  'except',
+  'finally',
+  'for',
+  'from',
+  'global',
+  'if',
+  'import',
+  'in',
+  'is',
+  'lambda',
+  'nonlocal',
+  'not',
+  'or',
+  'pass',
+  'raise',
+  'return',
+  'try',
+  'while',
+  'with',
+  'yield',
+  'True',
+  'False',
+  'None',
+])
+
+const TYPESCRIPT_KEYWORDS = new Set([
+  'async',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'export',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'in',
+  'instanceof',
+  'let',
+  'new',
+  'null',
+  'of',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'undefined',
+  'var',
+  'void',
+  'while',
+  'yield',
+])
+
+const PYTHON_EXTENSION = /\.py$/i
+const SCRIPT_EXTENSION = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i
+
+function isFunctionNode(node: Node): boolean {
+  return (node.kind === 'Symbol' || node.kind === 'Module') && node.label.endsWith('()')
+}
+
+function functionNameOf(node: Node): string {
+  const bare = node.label.replace(/\(\)$/, '')
+  const segments = bare.split(/[.::]/).filter((segment) => segment !== '')
+  return segments[segments.length - 1] ?? bare
+}
+
+function localKeyOf(node: Node): string {
+  const local = node.id.slice(node.id.indexOf(':') + 1)
+  const slash = local.indexOf('/')
+  const key = slash === -1 ? local : local.slice(slash + 1)
+  return key.replace(/\s+/g, '_')
+}
+
+/** Cross-language name key: snake_case and camelCase spellings compare equal. */
+function matchKey(value: string): string {
+  return value.toLowerCase().replace(/[_$]/g, '')
+}
+
+function citation(repo: string, file: string, line: number): string {
+  return `${repo}:${file}:${line}`
+}
+
+function stripPythonLine(line: string): string {
+  return line
+    .replace(/'''[\s\S]*?'''|"""[\s\S]*?"""/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/#.*$/, '')
+}
+
+function stripScriptLine(line: string): string {
+  return line
+    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""')
+    .replace(/\/\/.*$/, '')
+}
+
+interface Read {
+  name: string
+  inCall: boolean
+}
+
+/**
+ * Identifiers read in one stripped line. A bare callee name is not a data
+ * point (it names a function, which Tier 2 already models), a keyword is not
+ * one either, and an object key before a colon is not one. A dotted read is
+ * one data point under its full dotted name.
+ */
+function readsOf(line: string, keywords: ReadonlySet<string>): Read[] {
+  const reads: Read[] = []
+  const stack: boolean[] = []
+  const tokenPattern = /[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*/g
+  let cursor = 0
+  for (const match of line.matchAll(tokenPattern)) {
+    const index = match.index ?? 0
+    for (; cursor < index; cursor += 1) {
+      const char = line[cursor] ?? ''
+      if (char === '(') {
+        let back = cursor - 1
+        while (back >= 0 && (line[back] === ' ' || line[back] === '\t')) back -= 1
+        const before = line[back] ?? ''
+        stack.push(/[A-Za-z0-9_$.)\]]/.test(before))
+      } else if (char === ')') {
+        stack.pop()
+      }
+    }
+    const name = match[0]
+    const end = index + name.length
+    let next = end
+    while (next < line.length && (line[next] === ' ' || line[next] === '\t')) next += 1
+    const after = line[next] ?? ''
+    let prev = index - 1
+    while (prev >= 0 && (line[prev] === ' ' || line[prev] === '\t')) prev -= 1
+    const beforeChar = line[prev] ?? ''
+    const dotted = name.includes('.')
+    const isCallee = !dotted && after === '('
+    const isObjectKey = after === ':' && (beforeChar === '{' || beforeChar === ',')
+    if (!keywords.has(name) && !isCallee && !isObjectKey) {
+      reads.push({ name, inCall: stack.some(Boolean) })
+    }
+    cursor = end
+  }
+  return reads
+}
+
+function newAccumulator(name: string, firstLine: number): Accumulator {
+  return {
+    name,
+    isParameter: false,
+    isAssigned: false,
+    transformations: [],
+    destinations: [],
+    evidence: [],
+    firstLine,
+  }
+}
+
+function addDestination(acc: Accumulator, destination: string): void {
+  if (!acc.destinations.includes(destination)) acc.destinations.push(destination)
+}
+
+function addEvidence(acc: Accumulator, evidence: string): void {
+  if (!acc.evidence.includes(evidence)) acc.evidence.push(evidence)
+}
+
+function addTransformation(acc: Accumulator, transformation: string): void {
+  const trimmed = transformation.trim()
+  if (trimmed !== '' && !acc.transformations.includes(trimmed)) {
+    acc.transformations.push(trimmed)
+  }
+}
+
+function recordRead(
+  accs: Map<string, Accumulator>,
+  read: Read,
+  destination: string,
+  repo: string,
+  file: string,
+  line: number,
+): void {
+  const acc = accs.get(read.name) ?? newAccumulator(read.name, line)
+  accs.set(read.name, acc)
+  addDestination(acc, read.inCall && destination !== 'return' ? 'call-argument' : destination)
+  if (read.inCall && destination === 'assignment') {
+    // A call argument that is also assigned keeps both destinations; the
+    // assignment destination was added above only when not already present
+    // as call-argument, so ensure it is recorded too.
+    addDestination(acc, 'assignment')
+  }
+  addEvidence(acc, citation(repo, file, line))
+}
+
+function recordReads(
+  accs: Map<string, Accumulator>,
+  text: string,
+  destination: string,
+  keywords: ReadonlySet<string>,
+  repo: string,
+  file: string,
+  line: number,
+): void {
+  for (const read of readsOf(text, keywords)) {
+    recordRead(accs, read, destination, repo, file, line)
+  }
+}
+
+function assignedAcc(
+  accs: Map<string, Accumulator>,
+  name: string,
+  repo: string,
+  file: string,
+  line: number,
+): Accumulator {
+  const acc = accs.get(name) ?? newAccumulator(name, line)
+  accs.set(name, acc)
+  acc.isAssigned = true
+  addEvidence(acc, citation(repo, file, line))
+  return acc
+}
+
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? ''
+    if (char === '(' || char === '[' || char === '{' || char === '<') depth += 1
+    else if (char === ')' || char === ']' || char === '}' || char === '>') {
+      depth = Math.max(0, depth - 1)
+    } else if (char === ',' && depth === 0) {
+      parts.push(text.slice(start, index))
+      start = index + 1
+    }
+  }
+  parts.push(text.slice(start))
+  return parts
+}
+
+function destructureNames(text: string): string[] {
+  const names: string[] = []
+  const trimmed = text.trim()
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    for (const part of splitTopLevel(trimmed.slice(1, -1))) {
+      const entry = part.split(':').pop() ?? ''
+      const name =
+        entry
+          .replace(/^\.\.\./, '')
+          .split(/[=:(]/)[0]
+          ?.trim() ?? ''
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) names.push(name)
+    }
+    return names
+  }
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    for (const part of splitTopLevel(trimmed.slice(1, -1))) {
+      const name =
+        part
+          .replace(/^\.\.\./, '')
+          .split(/[=:(]/)[0]
+          ?.trim() ?? ''
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) names.push(name)
+    }
+    return names
+  }
+  return []
+}
+
+function pythonParameters(
+  signature: string,
+  accs: Map<string, Accumulator>,
+  line: number,
+  repo: string,
+  file: string,
+): void {
+  for (const part of splitTopLevel(signature)) {
+    const trimmed = part.trim()
+    if (trimmed === '' || trimmed === '/' || trimmed === '*') continue
+    const name =
+      trimmed
+        .replace(/^\*+/, '')
+        .split(/[:=(\s]/)[0]
+        ?.trim() ?? ''
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue
+    if (name === 'self' || name === 'cls') continue
+    const acc = accs.get(name) ?? newAccumulator(name, line)
+    accs.set(name, acc)
+    acc.isParameter = true
+    addEvidence(acc, citation(repo, file, line))
+  }
+}
+
+function scriptParameters(
+  signature: string,
+  accs: Map<string, Accumulator>,
+  line: number,
+  repo: string,
+  file: string,
+): void {
+  for (const raw of splitTopLevel(signature)) {
+    let part = raw.trim()
+    part = part.replace(/^(?:public|private|protected|readonly|override|abstract)\s+/g, '')
+    if (part === '') continue
+    const destructured = destructureNames(part.split(/[:=]/)[0]?.trim() ?? '')
+    const names =
+      destructured.length > 0
+        ? destructured
+        : [
+            part
+              .replace(/^\.\.\./, '')
+              .split(/[:=?(\s]/)[0]
+              ?.trim() ?? '',
+          ]
+    for (const name of names) {
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || name === 'this') continue
+      const acc = accs.get(name) ?? newAccumulator(name, line)
+      accs.set(name, acc)
+      acc.isParameter = true
+      addEvidence(acc, citation(repo, file, line))
+    }
+  }
+}
+
+const ASSIGNMENT_PATTERN =
+  /^\s*(?:(?:const|let|var)\s+)?(this\.[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\])(?:\s*,\s*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\]))*\s*(\*\*|<<|>>|\+|-|\*|\/|%|&|\||\^)?=(?!=)\s*(.*)$/
+
+function assignmentTargets(text: string): string[] {
+  if (text.startsWith('{') || text.startsWith('[')) return destructureNames(text)
+  return [text]
+}
+
+function processAssignmentLine(
+  original: string,
+  stripped: string,
+  keywords: ReadonlySet<string>,
+  repo: string,
+  file: string,
+  line: number,
+  accs: Map<string, Accumulator>,
+): boolean {
+  const match = ASSIGNMENT_PATTERN.exec(stripped)
+  if (match?.[1] === undefined) return false
+  const op = match[2] ?? ''
+  const rhsStripped = match[3] ?? ''
+  const rhsOriginal = (ASSIGNMENT_PATTERN.exec(original)?.[3] ?? rhsStripped)
+    .trim()
+    .replace(/\s*;$/, '')
+  const transformationText = rhsOriginal.replace(/\s+#.*$/, '')
+  const transformation = op === '' ? transformationText : `${op}= ${transformationText}`
+  const targets: string[] = []
+  for (const part of splitTopLevel(match[1])) {
+    targets.push(...assignmentTargets(part.trim()))
+  }
+  for (const target of targets) {
+    const acc = assignedAcc(accs, target, repo, file, line)
+    addTransformation(acc, transformation)
+    if (target.includes('.')) addDestination(acc, 'field-write')
+    if (op !== '') addDestination(acc, 'assignment')
+  }
+  recordReads(accs, rhsStripped, 'assignment', keywords, repo, file, line)
+  return true
+}
+
+function processBodyLine(
+  original: string,
+  stripped: string,
+  keywords: ReadonlySet<string>,
+  repo: string,
+  file: string,
+  line: number,
+  accs: Map<string, Accumulator>,
+): void {
+  const trimmed = stripped.trim()
+  if (trimmed === '') return
+
+  const returnMatch = /^(?:return|yield)\b\s*(.*)$/.exec(trimmed)
+  if (returnMatch?.[1] !== undefined) {
+    recordReads(accs, returnMatch[1], 'return', keywords, repo, file, line)
+    return
+  }
+
+  const forMatch = /^(?:for|foreach)\s+(.+?)\s+(?:in|of)\s+(.+)$/.exec(trimmed)
+  if (forMatch?.[1] !== undefined && forMatch[2] !== undefined) {
+    const targetText = forMatch[1].replace(/^\(\s*(?:const|let|var)\s+/, '').replace(/\)$/, '')
+    for (const part of splitTopLevel(targetText)) {
+      for (const target of assignmentTargets(part.trim())) {
+        assignedAcc(accs, target, repo, file, line)
+      }
+    }
+    const expr = forMatch[2].replace(/\)\s*\{?\s*;?$/, '').replace(/:$/, '')
+    recordReads(accs, expr, 'read', keywords, repo, file, line)
+    return
+  }
+
+  // An assignment is judged on the stripped line; without one, every read is
+  // a plain read, kept as a call argument when it sits inside a call.
+  if (processAssignmentLine(original, stripped, keywords, repo, file, line, accs)) return
+  recordReads(accs, stripped, 'read', keywords, repo, file, line)
+}
+
+function pythonFunction(
+  text: string,
+  name: string,
+  startLine: number,
+  repo: string,
+  file: string,
+): Map<string, Accumulator> | null {
+  const lines = text.split(/\r?\n/)
+  const defPattern = new RegExp(`^([ \\t]*)(?:async\\s+)?def\\s+${name}\\s*\\(`)
+  let defIndex = -1
+  const hinted = startLine - 1
+  if (lines[hinted] !== undefined && defPattern.test(lines[hinted])) {
+    defIndex = hinted
+  } else {
+    defIndex = lines.findIndex((line) => defPattern.test(line))
+  }
+  if (defIndex === -1) return null
+  const defLine = lines[defIndex] ?? ''
+  const indent = (defLine.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length
+  const accs = new Map<string, Accumulator>()
+
+  // The signature may span lines; join until its parentheses balance.
+  let signatureText = defLine
+  let signatureEnd = defIndex
+  const balance = (value: string): number => {
+    let depth = 0
+    for (const char of value) {
+      if (char === '(') depth += 1
+      else if (char === ')') depth -= 1
+    }
+    return depth
+  }
+  while (balance(stripPythonLine(signatureText)) > 0 && signatureEnd + 1 < lines.length) {
+    signatureEnd += 1
+    signatureText += `\n${lines[signatureEnd] ?? ''}`
+  }
+  const open = signatureText.indexOf('(')
+  const close = signatureText.lastIndexOf(')')
+  if (open !== -1 && close > open) {
+    pythonParameters(signatureText.slice(open + 1, close), accs, defIndex + 1, repo, file)
+  }
+
+  for (let index = defIndex + 1; index < lines.length; index += 1) {
+    const raw = lines[index] ?? ''
+    if (raw.trim() === '') continue
+    const lineIndent = (raw.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length
+    if (lineIndent <= indent) break
+    processBodyLine(raw, stripPythonLine(raw), PYTHON_KEYWORDS, repo, file, index + 1, accs)
+  }
+  return accs
+}
+
+function matchingClose(text: string, openIndex: number): number {
+  let depth = 0
+  for (let index = openIndex; index < text.length; index += 1) {
+    const char = text[index] ?? ''
+    if (char === '(') depth += 1
+    else if (char === ')') {
+      depth -= 1
+      if (depth === 0) return index
+    }
+  }
+  return -1
+}
+
+function scriptFunction(
+  text: string,
+  name: string,
+  startLine: number,
+  repo: string,
+  file: string,
+): Map<string, Accumulator> | null {
+  const lines = text.split(/\r?\n/)
+  const strippedLines = lines.map(stripScriptLine)
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const signaturePattern = new RegExp(
+    `(?:function\\s+${escaped}\\s*\\(|${escaped}\\s*=\\s*(?:async\\s*)?(?:function\\s*)?\\(|${escaped}\\s*\\()`,
+  )
+  let sigIndex = startLine - 1
+  if (
+    strippedLines[sigIndex] === undefined ||
+    !signaturePattern.test(strippedLines[sigIndex] ?? '')
+  ) {
+    sigIndex = strippedLines.findIndex((line) => signaturePattern.test(line))
+  }
+  if (sigIndex === -1) return null
+
+  const accs = new Map<string, Accumulator>()
+  const joined = strippedLines.slice(sigIndex).join('\n')
+  const openIndex = joined.indexOf('(')
+  const closeIndex = openIndex === -1 ? -1 : matchingClose(joined, openIndex)
+  if (openIndex === -1 || closeIndex === -1) return null
+  scriptParameters(joined.slice(openIndex + 1, closeIndex), accs, sigIndex + 1, repo, file)
+
+  const afterParams = joined.slice(closeIndex + 1)
+  const arrowIndex = afterParams.indexOf('=>')
+  const braceIndex = afterParams.indexOf('{')
+  const arrowBody = arrowIndex === -1 ? '' : afterParams.slice(arrowIndex + 2).trimStart()
+  const isBlockArrow = arrowIndex !== -1 && arrowBody.startsWith('{')
+  if (braceIndex === -1 || (arrowIndex !== -1 && arrowIndex < braceIndex && !isBlockArrow)) {
+    // Expression-bodied arrow: the expression after `=>` is the return value.
+    if (arrowIndex !== -1 && !isBlockArrow) {
+      const exprLineOffset = afterParams.slice(0, arrowIndex).split('\n').length - 1
+      const exprText = afterParams.slice(arrowIndex + 2).split('\n')[0] ?? ''
+      const lineNumber = sigIndex + exprLineOffset + 1
+      recordReads(accs, exprText, 'return', TYPESCRIPT_KEYWORDS, repo, file, lineNumber)
+    }
+    return accs
+  }
+
+  // Walk lines from the signature, counting braces on stripped lines, until
+  // the opening brace seen after the parameters closes. The opener line
+  // remainder after `{` is body text on that line.
+  let depth = 0
+  let opened = false
+  for (let index = sigIndex; index < lines.length; index += 1) {
+    const stripped = strippedLines[index] ?? ''
+    const original = lines[index] ?? ''
+    let bodyStripped = stripped
+    let bodyOriginal = original
+    if (!opened) {
+      const braceAt = stripped.indexOf('{')
+      if (braceAt === -1) {
+        if (index > sigIndex + 40) break
+        continue
+      }
+      opened = true
+      depth = 1
+      bodyStripped = stripped.slice(braceAt + 1)
+      bodyOriginal = original.slice(original.indexOf('{') + 1)
+      // Braces after the opener on the same line adjust the depth.
+      processBodyLine(
+        bodyOriginal,
+        bodyStripped.replace(/[{}]/g, ' '),
+        TYPESCRIPT_KEYWORDS,
+        repo,
+        file,
+        index + 1,
+        accs,
+      )
+      depth += countBraces(bodyStripped)
+      if (depth <= 0) break
+      continue
+    }
+    depth += countBraces(stripped)
+    if (index === sigIndex) continue
+    processBodyLine(
+      original,
+      stripped.replace(/[{}]/g, ' '),
+      TYPESCRIPT_KEYWORDS,
+      repo,
+      file,
+      index + 1,
+      accs,
+    )
+    if (depth <= 0) break
+  }
+  return accs
+}
+
+function countBraces(line: string): number {
+  let delta = 0
+  for (const char of line) {
+    if (char === '{') delta += 1
+    else if (char === '}') delta -= 1
+  }
+  return delta
+}
+
+interface DraftDataPoint {
+  id: string
+  repo: string
+  functionId: string
+  functionName: string
+  file: string
+  acc: Accumulator
+}
+
+function originOf(acc: Accumulator): Origin {
+  if (acc.isParameter) return 'parameter'
+  if (acc.isAssigned) return 'assignment'
+  return 'unknown'
+}
+
+/**
+ * Tier 3 data-point map over the combined graph.
+ *
+ * The substrate emits no intra-function facts, so inside each Tier 2 function
+ * this pass reads the pinned export text deterministically: parameters are
+ * the origin of a parameter data point, single-line assignments (including
+ * augmented assignments, destructure targets, loop targets and field writes)
+ * are its transformation, and reads record where the value goes (assignment,
+ * call argument, return, field write, or a plain read). Python (`.py`) and
+ * the script family the proving pair uses (`.ts`, `.tsx`, `.js`, `.jsx`,
+ * `.mjs`, `.cjs`, `.mts`, `.cts`) are covered; every other file is skipped
+ * and counted. Strings and comments are stripped before reads are scanned,
+ * nested functions are not separated from their enclosing body, multi-line
+ * expressions contribute their reads but only a single-line right-hand side
+ * becomes transformation text, and a name read but never assigned or
+ * declared a parameter keeps origin `unknown`. Nothing read is dropped: an
+ * unknown-origin data point is still emitted.
+ *
+ * A source data point matches a target one when the containing function
+ * names and the data point names compare equal under case and underscore
+ * folding (so `fetch_inbox` matches `fetchInbox` and `user_id` matches
+ * `userId`), paired in id order. Matched pairs trace with `ports_to` and
+ * carry each other's id as `counterpart`; unmatched points carry
+ * `counterpart: unknown` and `matchStatus: unmatched`, in the Tier 0
+ * convention, so a proof record can report Tier 3 missing instead of a
+ * silent absence. Each data point is contained by its function with a
+ * `tier: tier3` edge, and its props carry `tier`, `origin`,
+ * `transformations`, `destinations` and `evidence` pointers
+ * (`repo:file:line`) for the #67 tier conformance vocabulary.
+ *
+ * The pass is idempotent: running it on its own output adds nothing.
+ */
+export function applyTier3Maps(input: Tier3Input): Tier3Result {
+  const edgeIds = new Set(input.edges.map((edge) => edge.id))
+  const addedEdges: Edge[] = []
+  const addEdge = (edge: Edge): void => {
+    if (edgeIds.has(edge.id)) return
+    edgeIds.add(edge.id)
+    addedEdges.push(edge)
+  }
+
+  const drafts: DraftDataPoint[] = []
+  let functions = 0
+  let skippedFunctions = 0
+  const functionNodes = input.nodes
+    .filter(isFunctionNode)
+    .sort((left, right) => (left.id < right.id ? -1 : 1))
+  for (const fn of functionNodes) {
+    if (fn.file === undefined) {
+      skippedFunctions += 1
+      continue
+    }
+    const text = input.sources.get(`${fn.repo}:${fn.file}`)
+    if (text === undefined) {
+      skippedFunctions += 1
+      continue
+    }
+    const name = functionNameOf(fn)
+    const line = fn.line ?? 1
+    const accs = PYTHON_EXTENSION.test(fn.file)
+      ? pythonFunction(text, name, line, fn.repo, fn.file)
+      : SCRIPT_EXTENSION.test(fn.file)
+        ? scriptFunction(text, name, line, fn.repo, fn.file)
+        : null
+    if (accs === null) {
+      skippedFunctions += 1
+      continue
+    }
+    functions += 1
+    const key = localKeyOf(fn)
+    for (const acc of accs.values()) {
+      drafts.push({
+        id: `${fn.repo}:DataPoint/${key}__${acc.name}`,
+        repo: fn.repo,
+        functionId: fn.id,
+        functionName: name,
+        file: fn.file,
+        acc,
+      })
+    }
+  }
+
+  // Counterpart pairing by folded function and data point names, in id order.
+  const counterpart = new Map<string, string>()
+  const groupKey = (draft: DraftDataPoint): string =>
+    `${matchKey(draft.functionName)}|${matchKey(draft.acc.name)}`
+  const sourcesByKey = new Map<string, DraftDataPoint[]>()
+  const targetsByKey = new Map<string, DraftDataPoint[]>()
+  for (const draft of drafts) {
+    const bucket = draft.repo === input.sourceRepo ? sourcesByKey : targetsByKey
+    if (draft.repo !== input.sourceRepo && draft.repo !== input.targetRepo) continue
+    bucket.set(groupKey(draft), [...(bucket.get(groupKey(draft)) ?? []), draft])
+  }
+  const portEdges: Edge[] = []
+  for (const [key, sources] of sourcesByKey) {
+    const targets = (targetsByKey.get(key) ?? []).sort((a, b) => (a.id < b.id ? -1 : 1))
+    const orderedSources = [...sources].sort((a, b) => (a.id < b.id ? -1 : 1))
+    orderedSources.forEach((source, index) => {
+      const target = targets[index]
+      if (target === undefined) return
+      counterpart.set(source.id, target.id)
+      counterpart.set(target.id, source.id)
+      portEdges.push({
+        id: `${source.id}|ports_to|${target.id}`,
+        source: source.id,
+        target: target.id,
+        relation: 'ports_to',
+        props: { tier: 'tier3' },
+        provenance: 'parsed',
+        evidence: [source.acc.evidence[0] ?? source.id, target.acc.evidence[0] ?? target.id],
+      })
+    })
+  }
+
+  const generated: Node[] = []
+  let matched = 0
+  for (const draft of drafts) {
+    const other = counterpart.get(draft.id)
+    if (other !== undefined) matched += 1
+    const props: JsonObject = {
+      tier: 'tier3',
+      name: draft.acc.name,
+      functionName: draft.functionName,
+      origin: originOf(draft.acc) as Json,
+      transformations: [...draft.acc.transformations] as Json,
+      destinations: [...draft.acc.destinations] as Json,
+      evidence: [...draft.acc.evidence] as Json,
+      counterpart: other ?? 'unknown',
+      matchStatus: other === undefined ? 'unmatched' : 'matched',
+    }
+    const node: Node = {
+      id: draft.id,
+      repo: draft.repo,
+      kind: 'DataPoint',
+      label: draft.acc.name,
+      file: draft.file,
+      line: draft.acc.firstLine,
+      props,
+      provenance: 'parsed',
+      extractor: TIER3_EXTRACTOR,
+    }
+    generated.push(node)
+  }
+  // Regenerated data points replace any same-id node from an earlier run, so
+  // a second application yields the same nodes, never duplicates.
+  const generatedIds = new Set(drafts.map((draft) => draft.id))
+  const mergedNodes: Node[] = [
+    ...input.nodes.filter((node) => !generatedIds.has(node.id)),
+    ...generated,
+  ]
+
+  for (const draft of drafts) {
+    addEdge({
+      id: `${draft.functionId}|contains|${draft.id}`,
+      source: draft.functionId,
+      target: draft.id,
+      relation: 'contains',
+      props: { tier: 'tier3' },
+      provenance: 'parsed',
+      evidence: [...draft.acc.evidence],
+    })
+  }
+  for (const edge of portEdges) addEdge(edge)
+
+  return {
+    nodes: mergedNodes,
+    edges: [...input.edges, ...addedEdges],
+    summary: {
+      tier3Functions: functions,
+      tier3DataPoints: drafts.length,
+      tier3Matched: matched,
+      tier3Unmatched: drafts.length - matched,
+      tier3Edges: addedEdges.length,
+      tier3SkippedFunctions: skippedFunctions,
+    },
+  }
+}
