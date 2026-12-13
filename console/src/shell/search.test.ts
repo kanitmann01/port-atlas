@@ -34,6 +34,15 @@ function card(overrides: Partial<BoardCard> = {}): BoardCard {
     leanness: null,
     ownerConfirmation: null,
     tickets: [],
+    who: null,
+    parentId: null,
+    decisionRefs: [],
+    legacyOverride: null,
+    linkProvenances: [],
+    criteriaRevision: null,
+    advisorPendingCount: 0,
+    advisorConvertedCount: 0,
+    advisorWaivedCount: 0,
     ...overrides,
   }
 }
