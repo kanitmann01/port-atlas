@@ -1,0 +1,85 @@
+# Port Atlas
+
+Port Atlas is a local-first framework for one job: moving behaviour from an old project to a new one without quietly changing it. That job is a faithful transfer. The new system must do today what people can see, do, and rely on in the old system today. A deliberate difference is allowed only as a recorded exception that the owner approves.
+
+The pair of projects is a settings choice, not a built-in constant. `atlas.config.json` in a workspace names exactly one source repository and one target repository (paths, names, roles, GitHub owner and repo), a substrate adapter, and a preferred runner. Node ids and counts key by the names recorded there. The tracked `atlas.config.json` in this repository names the current proving case only: source `agent-desk` porting to target `nexuus-bot`. The framework is exercised against that pair and against a renamed pair in tests; neither pair is the product.
+
+What the tool does, in order:
+
+1. Pins both repositories at chosen commits and extracts a knowledge graph from the pinned exports (substrate extraction plus registry and document extractors, then a deterministic tier pass).
+2. Maps the graph in four tiers: Tier 0 capability, Tier 1 component, Tier 2 code connections, Tier 3 data points. The owner selects work at Tier 0.
+3. Tracks port items with acceptance criteria (current behaviour beside expected behaviour), advisor notes that must become named checks or be waived, and a proof record. Done derives from that proof record plus owner confirmation, never from a note, a link, or ticket state alone.
+4. Prepares job sheets and a dependency-ordered queue with a limited number of simultaneous assignments, and serves a local console (board, items, port map, flows, checklist, runs, proof detail) on 127.0.0.1.
+5. Publishes a Markdown checklist into the target project and pulls ticked boxes back, and exposes the same checklist over MCP to coding agents.
+
+The source project is pinned and read-only. It is never edited, never tested by running it, and never revisited after an item is ported. Writes happen only in the new target project (and in swarm run folders inside the workspace cache, never inside either repository).
+
+## Requirements
+
+- Node.js 22.12 or newer, git on PATH (init reads each repository's origin remote with git).
+- pnpm (the package manager pinned in `package.json`) to install and run this checkout.
+- A substrate tool on PATH for `atlas build`: `graphify` (default) or `graphify-ts`. Pick with `--substrate` at init or in settings.
+- The `gh` CLI, authenticated, for `atlas sync` (it reads the target repository's issues and pull requests).
+- A coding-agent CLI for `atlas run`. Only the `opencode` adapter exists in this build; other known runner names report that plainly instead of failing obscurely.
+
+## Quick start (fresh workspace)
+
+This sequence was verified end to end on 2026-12-13 in a throwaway workspace holding two small throwaway git repositories, with a stub substrate tool on PATH standing in for `graphify` (the same stub contract the automated tests use). The automated version runs at the command-line seam in `src/cli/docs.test.ts` on every check, so the commands below cannot silently stop existing.
+
+Clone and install Port Atlas, then point a short alias at its entry point. The workspace is whichever directory `atlas` runs in, so the alias works from any folder:
+
+```bash
+git clone https://github.com/kanitmann01/port-atlas.git
+cd port-atlas
+pnpm install --frozen-lockfile
+alias atlas='node /path/to/port-atlas/src/cli/main.ts'
+```
+
+Create a fresh workspace directory beside (or anywhere apart from) the two repositories, then initialise it. `--owner` is needed only when a repository has no GitHub origin remote for init to read:
+
+```bash
+mkdir my-port-workspace
+cd my-port-workspace
+atlas init --source ../old-project --target ../new-project --owner <github-owner>
+```
+
+Init writes the tracked config `atlas.config.json`, the tracked registry folder `registry/`, and the ignored cache folder `.atlas/`. Repository names default to their folder names; pass `--source-name` and `--target-name` to record different names. Running init again keeps the existing configuration.
+
+Build the graph. Build pins both repositories at HEAD by default, exports the pinned trees into the cache, extracts them, and loads one graph database:
+
+```bash
+atlas build
+atlas status
+```
+
+Status prints the workspace, the build id, each repository's pinned commit beside its live head (so staleness is visible), node and edge counts, the last sync, item lines, queue lines, and checklist progress when those records exist. Add `--json` to any command for machine-readable output.
+
+Serve the console. The console must be built once in the Port Atlas checkout (`pnpm build` there); serve refuses with a coded error until it is. Serve binds 127.0.0.1 only, on an ephemeral port unless `--port` says otherwise, and prints a URL carrying a one-time token:
+
+```bash
+atlas serve
+```
+
+Open the printed URL promptly: the token in its fragment is exchanged once for an HttpOnly session cookie and is dead afterwards. Press Ctrl+C to stop.
+
+Then read the reference below for the remaining commands (`sync`, `run`, the checklist round trip, and `mcp`) and for how criteria, the queue, the board, and Done derivation work.
+
+## Documentation
+
+- [Command and concept reference](docs/reference.md): every `atlas` command with arguments, output, and exit codes, plus faithful transfer, the tiers, the criteria gate, job sheets and the queue, Done derivation, MCP setup, the security model, adapter extension points, and the deferred decisions.
+- [CONTEXT.md](CONTEXT.md): the plain-word vocabulary (faithful transfer, exception, job sheet, tiers, Done).
+- [docs/decisions.md](docs/decisions.md): the decision log (D1 onward), including the 2026-12-13 realignment rows D12 to D34 that this documentation follows.
+- [docs/design-language.md](docs/design-language.md): the console design master; `console/src/index.css` holds its tokens.
+- [AGENTS.md](AGENTS.md): stack, dev rules, licence rule, and commit conventions for working in this repository.
+
+## Development
+
+```bash
+pnpm install --frozen-lockfile
+pnpm check            # type check, Biome, tests with coverage thresholds
+pnpm check:licenses   # dependency licence gate (MIT required, see AGENTS.md)
+pnpm build            # build the console into console/dist
+pnpm atlas --help     # from this checkout; prints every command and option
+```
+
+Work happens on a `ticket/<n>-<slug>` branch in a git worktree under `.cache/worktrees/`, never on `main`. See `docs/agents/ticket-workflow.md`.
