@@ -88,7 +88,7 @@ Every asset enters with recorded provenance and licence (rule 10). The current s
 | asset | source | licence | record |
 |---|---|---|---|
 | fonts | none shipped; `--font-ui` and `--font-mono` name system families only | not applicable, no font files | `console/src/index.css` |
-| icons | inline SVG, drawn in the source that uses them | project-owned | none yet |
+| icons | hand-drawn inline SVG strokes in `console/src/kit/Icon.tsx`, drawn for this project at 16 by 16 with no icon set imported and no dependency added | project-owned | `console/src/kit/Icon.tsx`, recorded under Floor rule 10; reconsider a library only if the glyph count passes about 40 |
 
 Adding a font file or an icon set goes through the licence gate in `AGENTS.md` first.
 
