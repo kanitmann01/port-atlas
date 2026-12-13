@@ -146,7 +146,15 @@ function seed(workspace: Workspace): void {
         behaviourChecks: [
           { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
         ],
-        exceptions: [],
+        exceptions: [
+          {
+            tier: 'tier1',
+            sourceBehaviour: 'old wording',
+            targetDifference: 'new wording',
+            reason: 'localise',
+            approver: 'owner',
+          },
+        ],
         leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
       }),
     }),
