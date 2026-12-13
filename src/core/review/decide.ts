@@ -25,6 +25,11 @@ import {
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
+import {
+  acceptMappingProposal,
+  type MappingAcceptanceResult,
+  type MappingSkip,
+} from '../registry/mapping.ts'
 import { acceptMinedProposal, type MinedSkip } from '../registry/mining.ts'
 import { type Ontology, ontologyPath, readOntology, writeOntology } from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
@@ -95,6 +100,16 @@ export interface DecisionResult {
   createdItemIds: string[]
   /** Mined entries skipped on acceptance (already covered, or the unknown bucket). */
   skippedMinedEntries: MinedSkip[]
+  /**
+   * Cross-mapping acceptance (ticket #18): items whose proof tiers this call
+   * recorded conformance on. Empty for every other decision. Accepting
+   * conformance sets no parity, approves no exception, and confers no Done.
+   */
+  conformanceItemIds: string[]
+  /** Flow node ids an accepted mapping wrote as confirmed registry flows. */
+  acceptedFlowIds: string[]
+  /** Mapping entries skipped on acceptance (unknown item, or an invalid flow). */
+  skippedMappingEntries: MappingSkip[]
 }
 
 function clock(options: ReviewDecisionOptions): string {
@@ -320,6 +335,12 @@ export interface CompletionResult {
   createdItemIds: string[]
   /** Mined entries skipped on completion (already covered, or the unknown bucket). */
   skippedMinedEntries: MinedSkip[]
+  /** Items this completion recorded mapping conformance on (ticket #18). */
+  conformanceItemIds: string[]
+  /** Flow node ids this completion wrote as confirmed registry flows. */
+  acceptedFlowIds: string[]
+  /** Mapping entries skipped on completion (unknown item, or an invalid flow). */
+  skippedMappingEntries: MappingSkip[]
 }
 
 /** Finish a recorded decision's file writes; no event is ever appended. */
@@ -333,6 +354,9 @@ function completeRecorded(
   let ontology: Ontology | null = null
   let createdItemIds: string[] = []
   let skippedMinedEntries: MinedSkip[] = []
+  let conformanceItemIds: string[] = []
+  let acceptedFlowIds: string[] = []
+  let skippedMappingEntries: MappingSkip[] = []
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
     ontology = readOntology(options.registryDir)
     if (ontology === null) {
@@ -345,6 +369,16 @@ function completeRecorded(
     const mined = acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
     createdItemIds = mined.createdIds
     skippedMinedEntries = mined.skipped
+  }
+  if (recorded.decision === 'accepted' && before.kind === 'ports_to') {
+    // Idempotent: tiers upsert, hints dedupe, flow records overwrite by id.
+    const mapped: MappingAcceptanceResult = acceptMappingProposal({
+      registryDir: options.registryDir,
+      proposal: before,
+    })
+    conformanceItemIds = mapped.conformanceItemIds
+    acceptedFlowIds = mapped.acceptedFlowIds
+    skippedMappingEntries = mapped.skipped
   }
   const after = proposalRecordSchema.parse({
     ...before,
@@ -366,6 +400,9 @@ function completeRecorded(
     ontology,
     createdItemIds,
     skippedMinedEntries,
+    conformanceItemIds,
+    acceptedFlowIds,
+    skippedMappingEntries,
   }
 }
 
@@ -404,6 +441,9 @@ function resultOfCompletion(
     ontology: done.ontology,
     createdItemIds: done.createdItemIds,
     skippedMinedEntries: done.skippedMinedEntries,
+    conformanceItemIds: done.conformanceItemIds,
+    acceptedFlowIds: done.acceptedFlowIds,
+    skippedMappingEntries: done.skippedMappingEntries,
   }
 }
 
@@ -477,6 +517,14 @@ function recordDecision(
     request.action === 'accept' && before.kind === 'feature'
       ? acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
       : null
+  // Accepting a cross-mapping proposal records conformance, tracked_by hints
+  // and confirmed flows on the named item (ticket #18); a generic ports_to
+  // proposal applies nothing. Written before the proposal file, like the
+  // mined items, so a repeat decision completes a lost write.
+  const mapped =
+    request.action === 'accept' && before.kind === 'ports_to'
+      ? acceptMappingProposal({ registryDir: options.registryDir, proposal: before })
+      : null
   writeJsonAtomic(stored.path, asJson(after))
   return {
     key,
@@ -488,6 +536,9 @@ function recordDecision(
     ontology,
     createdItemIds: mined?.createdIds ?? [],
     skippedMinedEntries: mined?.skipped ?? [],
+    conformanceItemIds: mapped?.conformanceItemIds ?? [],
+    acceptedFlowIds: mapped?.acceptedFlowIds ?? [],
+    skippedMappingEntries: mapped?.skipped ?? [],
   }
 }
 
