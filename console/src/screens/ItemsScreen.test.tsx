@@ -314,7 +314,9 @@ describe('the items screen (real in-process handler)', () => {
     first.focus()
     fireEvent.keyDown(first, { key: 'ArrowDown' })
     expect(await screen.findByRole('region', { name: /criteria summary for F-003/i })).toBeVisible()
-    expect(document.activeElement).toBe(rowFor('F-003'))
+    // The virtualised row receiving focus can land after the summary paints
+    // under load; synchronise on the focus itself, not on the summary.
+    await waitFor(() => expect(document.activeElement).toBe(rowFor('F-003')))
   }, 60000)
 
   it('runs the queue forms on a ready item: refusals, preview write-free, assign, release', async () => {
