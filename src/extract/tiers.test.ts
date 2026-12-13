@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Edge, Node } from '../shared/contracts.ts'
+import { nodeIdSchema } from '../shared/ids.ts'
 import type { JsonObject } from '../shared/json.ts'
 import { applyTierMaps } from './tiers.ts'
 
@@ -191,6 +192,27 @@ describe('applyTierMaps tier 0 capability', () => {
       expect(ids.has(entry.target)).toBe(true)
     }
     expect(ports.some((entry) => entry.source === `${SRC}:Capability/unknown`)).toBe(false)
+  })
+
+  it('keeps capability ids valid when an href segment is only whitespace', () => {
+    const nodes: Node[] = [
+      node(`${SRC}:Screen/odd`, 'Screen', 'Odd', {
+        file: 'src/nav.json',
+        line: 2,
+        props: { href: '/ /inbox', label: 'Odd' },
+      }),
+      node(`${SRC}:Screen/inbox-tail`, 'Screen', 'Tail', {
+        file: 'src/nav.json',
+        line: 3,
+        props: { href: '/inbox/ ', label: 'Tail' },
+      }),
+    ]
+    const out = applyTierMaps({ nodes, edges: [], sourceRepo: SRC, targetRepo: TGT })
+    for (const entry of out.nodes) {
+      expect(nodeIdSchema.safeParse(entry.id).success).toBe(true)
+    }
+    expect(out.nodes.some((entry) => entry.id === `${SRC}:Capability/unknown`)).toBe(true)
+    expect(out.nodes.some((entry) => entry.id === `${SRC}:Capability/inbox`)).toBe(true)
   })
 
   it('groups target screens by their view key as sections', () => {

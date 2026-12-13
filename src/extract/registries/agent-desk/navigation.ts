@@ -12,7 +12,8 @@ interface NavigationEntry {
 /** A href as an id key: `/` is root, `/a/b` is `a-b`. */
 export function screenKey(href: string): string {
   const trimmed = href.replace(/^\/+/, '').replace(/\/+$/, '')
-  return trimmed === '' ? 'root' : idKey(trimmed.split('/').join('-'))
+  const key = idKey(trimmed.split('/').join('-'))
+  return key === '' ? 'root' : key
 }
 
 /**

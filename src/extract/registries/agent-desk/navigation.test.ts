@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { run } from './index.ts'
+import { screenKey } from './navigation.ts'
 import { cleanupDirs, tempExport, writeFile } from './test-utils.ts'
 
 afterEach(cleanupDirs)
@@ -56,5 +57,10 @@ describe('the navigation manifest', () => {
     const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => [n.id, n.line])).toEqual([['agent-desk:Screen/inbox', 2]])
+  })
+
+  it('gives a whitespace-only href the root key instead of an empty one', () => {
+    expect(screenKey(' ')).toBe('root')
+    expect(screenKey('/inbox list/')).toBe('inbox-list')
   })
 })

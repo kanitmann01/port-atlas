@@ -66,10 +66,14 @@ function sectionOf(screen: Node): {
     const segments = href.split('/').filter((segment) => segment !== '')
     if (segments.length === 0) return { section: 'unknown', unknown: true }
     const section = segmentKey(segments[0] ?? '')
+    // A segment of only whitespace sanitizes to nothing, which would leave
+    // the capability id with an empty key: treat it as no section at all.
+    if (section === '') return { section: 'unknown', unknown: true }
     const second = segments[1]
+    const subsection = second === undefined ? '' : segmentKey(second)
     return {
       section,
-      ...(second === undefined ? {} : { subsection: segmentKey(second) }),
+      ...(subsection === '' ? {} : { subsection }),
       unknown: false,
     }
   }
