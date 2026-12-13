@@ -176,6 +176,23 @@ describe('the mapping answer schema', () => {
     expect(mappingInstruction()).toContain('confidence is never')
   })
 
+  it('states the exact node id format with pair examples for both sides', () => {
+    const named = mappingInstruction({ sourceName: 'alpha', targetName: 'beta' })
+    expect(named).toContain('<repository>:<Kind>/<local>')
+    expect(named).toContain('alpha:File/')
+    expect(named).toContain('alpha:Symbol/')
+    expect(named).toContain('alpha:Module/')
+    expect(named).toContain('beta:File/')
+    expect(named).toContain('beta:Symbol/')
+    expect(named).toContain('nodeIndex')
+    expect(named).toContain('targetNodeIndex')
+    expect(named).toContain('verbatim')
+    expect(named).toContain('never use a bare file path as a node id')
+    const generic = mappingInstruction()
+    expect(generic).toContain('<source-repository>:File/')
+    expect(generic).toContain('<target-repository>:File/')
+  })
+
   it('drops entries a rejected proposal already carries, by signature', () => {
     const built = buildMappingProposal({
       id: 'P-001',

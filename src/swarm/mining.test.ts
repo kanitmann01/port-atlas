@@ -108,6 +108,28 @@ describe('the mining answer schema', () => {
     expect(miningInstruction()).toContain('confidence is triage colour only')
   })
 
+  it('states the exact node id format with pair examples and the verbatim rule', () => {
+    const named = miningInstruction({ sourceName: 'alpha', targetName: 'beta' })
+    expect(named).toContain('<repository>:<Kind>/<local>')
+    expect(named).toContain('alpha:File/')
+    expect(named).toContain('alpha:Symbol/')
+    expect(named).toContain('alpha:Module/')
+    expect(named).toContain('nodeIndex')
+    expect(named).toContain('verbatim')
+    expect(named).toContain('Never invent a node id')
+    expect(named).toContain('never use a bare file path as a node id')
+    const generic = miningInstruction()
+    expect(generic).toContain('<repository>:<Kind>/<local>')
+    expect(generic).toContain('<repository>:File/')
+  })
+
+  it('refuses an invented file-path sourceNodeId: the builder stays strict', () => {
+    const invented = { ...ENTRY, sourceNodeIds: ['src/ask.py'] }
+    expect(miningAnswerSchema.safeParse({ entries: [invented] }).success).toBe(false)
+    const real = { ...ENTRY, sourceNodeIds: ['agent-desk:File/src/ask.py'] }
+    expect(miningAnswerSchema.safeParse({ entries: [real] }).success).toBe(true)
+  })
+
   it('drops entries a rejected proposal already carries, by signature', () => {
     const built = buildMiningProposal({
       id: 'P-001',

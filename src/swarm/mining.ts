@@ -47,6 +47,7 @@ export function miningAnswerJsonSchema(): unknown {
 export function miningInstruction(pair: OntologyPair = {}): string {
   const source = pair.sourceName ?? 'the source repository'
   const target = pair.targetName ?? 'the target repository'
+  const sourceToken = pair.sourceName ?? '<repository>'
   return [
     'You are mining features for Port Atlas, a tool that tracks the port of',
     `${source} to ${target}.`,
@@ -61,6 +62,11 @@ export function miningInstruction(pair: OntologyPair = {}): string {
     'it traces to, and at least one evidence pointer as a file and line or a',
     'document section from this slice. Give every entry a confidence from 0',
     'to 1: confidence is triage colour only and confers no acceptance.',
+    'Source node ids have the exact format <repository>:<Kind>/<local>, for',
+    `example ${sourceToken}:File/<path in this bundle>, ${sourceToken}:Symbol/<symbol name> and ${sourceToken}:Module/<module name>.`,
+    'Copy every sourceNodeId verbatim from the nodeIndex section of this',
+    'bundle: those are the real graph node ids for the files in this slice.',
+    'Never invent a node id, and never use a bare file path as a node id.',
     'Answer with one JSON object that matches the output schema, and nothing',
     'else: no prose, no code fences.',
   ].join(' ')

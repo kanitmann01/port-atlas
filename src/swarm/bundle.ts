@@ -3,7 +3,7 @@ import { type AdvisorScope, advisorTaskDefinition } from './advisor.ts'
 import { mappingTaskDefinition } from './mapping.ts'
 import { miningTaskDefinition } from './mining.ts'
 import { type OntologyPair, ontologyTaskDefinition } from './ontology.ts'
-import type { PlannedSlice, SliceFile } from './planning.ts'
+import type { PlannedSlice, SliceFile, SliceNodeIndex } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
 export type BundleTask = 'ontology' | 'advisor' | 'mining' | 'mapping'
@@ -40,6 +40,14 @@ export interface BundlePayload {
   content: SliceFile[]
   /** The target side of a mapping bundle; absent on source-only tasks. */
   targetContent?: SliceFile[]
+  /**
+   * Real graph node ids present in the source files (ticket #143), bounded
+   * with an omitted count. Mining and mapping bundles carry it so the runner
+   * copies ids verbatim; absent on ontology and advisor bundles.
+   */
+  nodeIndex?: SliceNodeIndex
+  /** The target side's node index on a mapping bundle; absent elsewhere. */
+  targetNodeIndex?: SliceNodeIndex
   /** JSON schema of the answer the task expects. */
   outputSchema: unknown
 }
@@ -82,6 +90,12 @@ export function buildBundle(input: BundleInput): RunnerBundle {
     vocabulary: definition.vocabulary,
     content: input.slice.files,
     ...(input.slice.targetFiles === undefined ? {} : { targetContent: input.slice.targetFiles }),
+    ...((input.task === 'mining' || input.task === 'mapping') && input.slice.nodeIndex !== undefined
+      ? { nodeIndex: input.slice.nodeIndex }
+      : {}),
+    ...(input.task === 'mapping' && input.slice.targetNodeIndex !== undefined
+      ? { targetNodeIndex: input.slice.targetNodeIndex }
+      : {}),
     outputSchema: definition.outputSchema,
   }
   return {

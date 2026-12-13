@@ -3,11 +3,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { GraphStore } from '../core/graph/store.ts'
-import type { Edge, Node } from '../shared/contracts.ts'
+import type { Edge, Node, PortItem } from '../shared/contracts.ts'
+import { nodeIdSchema } from '../shared/ids.ts'
 import {
   MAX_CHARS_PER_FILE,
   MAX_FILES_PER_SLICE,
+  MAX_NODE_INDEX_ENTRIES,
   MAX_SLICE_CHARS,
+  planMappingSlices,
   planOntologySlices,
   selectOnly,
   sliceChars,
@@ -17,6 +20,20 @@ function node(id: string, kind: string, file?: string, line?: number): Node {
   return {
     id,
     repo: 'agent-desk',
+    kind,
+    label: id.split('/').at(-1) ?? id,
+    ...(file === undefined ? {} : { file }),
+    ...(line === undefined ? {} : { line }),
+    props: {},
+    provenance: 'parsed',
+    extractor: 'test',
+  }
+}
+
+function nodeIn(repo: string, id: string, kind: string, file?: string, line?: number): Node {
+  return {
+    id,
+    repo,
     kind,
     label: id.split('/').at(-1) ?? id,
     ...(file === undefined ? {} : { file }),
@@ -510,6 +527,152 @@ describe('slice excerpts and reports', () => {
       truncated: true,
     })
     expect(sliceChars(slices[0] ?? { files: [] })).toBe(MAX_SLICE_CHARS)
+    store.close()
+  })
+})
+
+describe('slice node index (ticket #143)', () => {
+  function miningFixture() {
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/main', 'Screen', 'navigation.json', 1),
+        node('agent-desk:File/b.ts', 'File', 'b.ts'),
+        node('agent-desk:File/a.ts', 'File', 'a.ts'),
+        node('agent-desk:Symbol/late', 'Symbol', 'a.ts', 20),
+        node('agent-desk:Symbol/early', 'Symbol', 'a.ts', 3),
+        node('agent-desk:Module/bmod', 'Module', 'b.ts', 1),
+        node('agent-desk:Symbol/elsewhere', 'Symbol', 'c.ts', 1),
+        node('agent-desk:File/c.ts', 'File', 'c.ts'),
+      ],
+      [
+        contains('agent-desk:Screen/main', 'agent-desk:File/a.ts'),
+        contains('agent-desk:Screen/main', 'agent-desk:File/b.ts'),
+      ],
+    )
+    const exportDir = exportWith({
+      'navigation.json': '{}\n',
+      'a.ts': 'export const a = 1\n',
+      'b.ts': 'export const b = 2\n',
+      'c.ts': 'export const c = 3\n',
+    })
+    return { store, exportDir }
+  }
+
+  it('lists real File then Symbol/Module ids for a mining slice files', () => {
+    const { store, exportDir } = miningFixture()
+    const slices = planOntologySlices({
+      store,
+      task: 'mining',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportDir,
+    })
+    const index = slices[0]?.nodeIndex
+    expect(index).toEqual({
+      ids: [
+        'agent-desk:File/a.ts',
+        'agent-desk:File/b.ts',
+        'agent-desk:Symbol/early',
+        'agent-desk:Symbol/late',
+        'agent-desk:Module/bmod',
+      ],
+      omitted: 0,
+    })
+    for (const id of index?.ids ?? []) {
+      expect(nodeIdSchema.safeParse(id).success).toBe(true)
+    }
+    store.close()
+  })
+
+  it('leaves the index off ontology slices, so their bundles stay unchanged', () => {
+    const { store, exportDir } = miningFixture()
+    const slices = planOntologySlices({
+      store,
+      task: 'ontology',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportDir,
+    })
+    expect(slices[0]?.nodeIndex).toBeUndefined()
+    store.close()
+  })
+
+  it('caps the index, keeps files first, and states the omitted count', () => {
+    const symbols = Array.from({ length: MAX_NODE_INDEX_ENTRIES + 5 }, (_, index) =>
+      node(`agent-desk:Symbol/sym${index + 1}`, 'Symbol', 'a.ts', index + 1),
+    )
+    const store = storeWith(
+      [
+        node('agent-desk:Screen/main', 'Screen'),
+        node('agent-desk:File/a.ts', 'File', 'a.ts'),
+        ...symbols,
+      ],
+      [contains('agent-desk:Screen/main', 'agent-desk:File/a.ts')],
+    )
+    const slices = planOntologySlices({
+      store,
+      task: 'mining',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'a.ts': 'export const a = 1\n' }),
+    })
+    const index = slices[0]?.nodeIndex
+    expect(index?.ids).toHaveLength(MAX_NODE_INDEX_ENTRIES)
+    expect(index?.ids[0]).toBe('agent-desk:File/a.ts')
+    expect(index?.ids.at(-1)).toBe('agent-desk:Symbol/sym199')
+    expect(index?.ids).not.toContain('agent-desk:Symbol/sym205')
+    expect(index?.omitted).toBe(6)
+    store.close()
+  })
+
+  it('counts index characters in sliceChars but keeps the report excerpt-only', () => {
+    const { store, exportDir } = miningFixture()
+    const slices = planOntologySlices({
+      store,
+      task: 'mining',
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportDir,
+    })
+    const slice = slices[0]
+    const excerptChars = (slice?.files ?? []).reduce((sum, file) => sum + file.text.length, 0)
+    expect(slice?.report.charsIncluded).toBe(excerptChars)
+    expect(sliceChars(slice ?? { files: [] })).toBe(
+      excerptChars + (slice?.nodeIndex?.ids.join('\n').length ?? 0),
+    )
+    store.close()
+  })
+
+  it('indexes both sides of a mapping slice from the current build', () => {
+    const store = storeWith([
+      node('agent-desk:Screen/main', 'Screen', 'src/ask.py', 1),
+      node('agent-desk:File/src/ask.py', 'File', 'src/ask.py'),
+      node('agent-desk:Symbol/Ask', 'Symbol', 'src/ask.py', 2),
+      nodeIn('nexuus-bot', 'nexuus-bot:File/src/ask.ts', 'File', 'src/ask.ts'),
+      nodeIn('nexuus-bot', 'nexuus-bot:Symbol/Ask', 'Symbol', 'src/ask.ts', 4),
+      nodeIn('nexuus-bot', 'nexuus-bot:Symbol/other', 'Symbol', 'src/other.ts', 1),
+    ])
+    const item: PortItem = {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Ask panel',
+      area: 'ask',
+      parity: 'partial',
+      sourceNodeIds: ['agent-desk:File/src/ask.py'],
+      links: [{ targetId: 'nexuus-bot:File/src/ask.ts', parity: 'partial', provenance: 'parsed' }],
+      tickets: [],
+    }
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'src/ask.py': 'class Ask:\n    pass\n' }),
+      targetExportDir: exportWith({ 'src/ask.ts': 'export class Ask {}\n' }),
+      items: [item],
+    })
+    expect(slices[0]?.nodeIndex).toEqual({
+      ids: ['agent-desk:File/src/ask.py', 'agent-desk:Symbol/Ask'],
+      omitted: 0,
+    })
+    expect(slices[0]?.targetNodeIndex).toEqual({
+      ids: ['nexuus-bot:File/src/ask.ts', 'nexuus-bot:Symbol/Ask'],
+      omitted: 0,
+    })
     store.close()
   })
 })

@@ -12,6 +12,12 @@ export const MAX_FILES_PER_SLICE = 40
 export const MAX_CHARS_PER_FILE = 4000
 /** At most this many characters of excerpts in one slice. */
 export const MAX_SLICE_CHARS = 30_000
+/**
+ * At most this many real node ids in one slice's node index (ticket #143).
+ * File nodes come first, so a typical slice keeps its files and its first
+ * symbols even when the cap cuts the tail; the omitted count says so.
+ */
+export const MAX_NODE_INDEX_ENTRIES = 200
 
 export interface SliceFile {
   /** Relative to the export root: no repository or workspace path ever appears. */
@@ -28,6 +34,13 @@ export interface SliceFile {
  * it because those characters are in no window. Sequential windows tile a whole
  * file, so window cut is 0 today; the counter stays so the report shape and the
  * collapse merge keep measuring it exactly.
+ *
+ * The node index (ticket #143) is deliberately outside this excerpt
+ * accounting: the report measures excerpt characters against
+ * MAX_SLICE_CHARS, and the invariant above stays exact only while it does.
+ * The index is a separate bounded section (MAX_NODE_INDEX_ENTRIES ids); its
+ * characters count in sliceChars, which feeds the preflight token estimate,
+ * so bundle-size reporting stays honest without bending the excerpt bound.
  */
 export interface SliceReport {
   /** Files whose whole windowed excerpt fit in the slice. */
@@ -47,6 +60,17 @@ export interface SliceReport {
   truncated: boolean
 }
 
+/**
+ * The real graph node ids for one side of a slice (ticket #143): File nodes
+ * for each included file first, then Symbol and Module nodes contained in
+ * those files by file and line. `omitted` counts the ids the entry cap cut,
+ * so a truncated index says so in the bundle instead of silently ending.
+ */
+export interface SliceNodeIndex {
+  ids: string[]
+  omitted: number
+}
+
 export interface PlannedSlice {
   key: string
   title: string
@@ -64,6 +88,15 @@ export interface PlannedSlice {
    * slices, whose bundles carry the source side only.
    */
   targetFiles?: SliceFile[]
+  /**
+   * Real node ids present in this slice's source files, from the current
+   * graph build (ticket #143). Mining and mapping slices carry it so the
+   * runner copies ids verbatim instead of inventing file-path guesses;
+   * ontology and advisor slices leave it absent.
+   */
+  nodeIndex?: SliceNodeIndex
+  /** The target side's node index on a mapping slice; absent elsewhere. */
+  targetNodeIndex?: SliceNodeIndex
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
   aliases: string[]
@@ -173,6 +206,47 @@ function screenPaths(
   return { paths, missing }
 }
 
+/**
+ * The node index for one side of a slice (ticket #143): the real node ids of
+ * the current build whose file is one of the slice's included files, from
+ * the given repositories. File nodes come first (by file, then id), then
+ * Symbol and Module nodes by file, line and id, so the cap keeps every file
+ * and the earliest symbols of a typical slice. Ids are copied from the graph
+ * verbatim: a file the graph has no node for contributes nothing, never a
+ * guessed id.
+ */
+export function buildNodeIndex(
+  nodes: readonly Node[],
+  files: readonly SliceFile[],
+  repos: ReadonlySet<string>,
+): SliceNodeIndex {
+  const included = new Set(files.map((file) => file.path))
+  const pool = nodes.filter(
+    (node) => node.file !== undefined && included.has(node.file) && repos.has(node.repo),
+  )
+  const byFileThenId = (a: Node, b: Node): number =>
+    (a.file ?? '').localeCompare(b.file ?? '') || a.id.localeCompare(b.id)
+  const fileNodes = pool.filter((node) => node.kind === 'File').sort(byFileThenId)
+  const contained = pool
+    .filter((node) => node.kind === 'Symbol' || node.kind === 'Module')
+    .sort(
+      (a, b) =>
+        (a.file ?? '').localeCompare(b.file ?? '') ||
+        (a.line ?? Number.MAX_SAFE_INTEGER) - (b.line ?? Number.MAX_SAFE_INTEGER) ||
+        a.id.localeCompare(b.id),
+    )
+  const ordered = [...new Set([...fileNodes, ...contained].map((node) => node.id))]
+  return {
+    ids: ordered.slice(0, MAX_NODE_INDEX_ENTRIES),
+    omitted: Math.max(0, ordered.length - MAX_NODE_INDEX_ENTRIES),
+  }
+}
+
+/** Characters one node index adds to a bundle: its ids as one text block. */
+function nodeIndexChars(index: SliceNodeIndex | undefined): number {
+  return index === undefined ? 0 : index.ids.join('\n').length
+}
+
 export interface PlanMappingSlicesInput {
   store: GraphStore
   /** The source repository's name as the workspace config and the graph tag it. */
@@ -209,6 +283,9 @@ function pathsOfNodes(
  */
 export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[] {
   const repo = nodeRepoSchema.parse(input.sourceRepository)
+  // One read of the current build feeds every slice's node index (ticket #143),
+  // the same store access planOntologySlices uses for its source nodes.
+  const allNodes = input.store.listNodes().nodes
   return [...input.items]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((item) => {
@@ -236,12 +313,17 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
         ],
         truncated: source.report.truncated || target.report.truncated,
       }
+      const targetRepos = new Set(
+        targetIds.map((id) => id.slice(0, id.indexOf(':'))).filter((token) => token !== ''),
+      )
       return {
         key: sliceKey({ task: 'mapping', repo, kind: 'Item', name: item.id }),
         title: item.title,
         nodeIds: [...new Set([...item.sourceNodeIds, ...targetIds])].sort(),
         files: source.files,
         targetFiles: target.files,
+        nodeIndex: buildNodeIndex(allNodes, source.files, new Set([repo])),
+        targetNodeIndex: buildNodeIndex(allNodes, target.files, targetRepos),
         report,
         aliases: [],
       } satisfies PlannedSlice
@@ -457,20 +539,36 @@ function screenName(node: Node): string {
  */
 const ROOT_SCREEN = 'root'
 
-/** The text a slice's input digest covers: its excerpts, canonically. */
+/**
+ * The text a slice's input digest covers: its excerpts and node indexes,
+ * canonically, so a changed graph index never reuses a cached answer.
+ */
 export function sliceContent(slice: {
   files: readonly SliceFile[]
   targetFiles?: readonly SliceFile[]
+  nodeIndex?: SliceNodeIndex
+  targetNodeIndex?: SliceNodeIndex
 }): string {
   return canonicalJson({
     files: slice.files,
     ...(slice.targetFiles === undefined ? {} : { targetFiles: slice.targetFiles }),
+    ...(slice.nodeIndex === undefined ? {} : { nodeIndex: slice.nodeIndex }),
+    ...(slice.targetNodeIndex === undefined ? {} : { targetNodeIndex: slice.targetNodeIndex }),
   } as unknown as Json)
 }
 
-/** Characters of excerpts a slice carries: the content the token estimate reads. */
-export function sliceChars(slice: { files: readonly SliceFile[] }): number {
-  return slice.files.reduce((sum, file) => sum + file.text.length, 0)
+/**
+ * Characters a slice carries into its bundle: excerpt characters plus node
+ * index characters (ticket #143). This feeds the preflight token estimate,
+ * so the index counts here even though SliceReport stays excerpt-only.
+ */
+export function sliceChars(slice: {
+  files: readonly SliceFile[]
+  nodeIndex?: SliceNodeIndex
+  targetNodeIndex?: SliceNodeIndex
+}): number {
+  const excerpts = slice.files.reduce((sum, file) => sum + file.text.length, 0)
+  return excerpts + nodeIndexChars(slice.nodeIndex) + nodeIndexChars(slice.targetNodeIndex)
 }
 
 /** The slices --only selects: an exact key, an alias, or a key's tail (`Screen/main`). */
@@ -537,10 +635,27 @@ function makeSlice(
   fields: { key: string; title: string; nodeIds: string[] },
   paths: readonly SlicePath[],
   missing: readonly string[] = [],
+  indexNodes?: readonly Node[],
 ): PlannedSlice {
   const { files, report, cutChars } = readExcerpts(exportDir, paths)
   report.missingPaths.push(...missing)
-  const slice: PlannedSlice = { ...fields, files, report, aliases: [] }
+  const slice: PlannedSlice = {
+    ...fields,
+    files,
+    // Mining slices carry the node index of their files (ticket #143); the
+    // repos are the nodeIds' own tokens, read off the index pool itself.
+    ...(indexNodes === undefined
+      ? {}
+      : {
+          nodeIndex: buildNodeIndex(
+            indexNodes,
+            files,
+            new Set(indexNodes.map((node) => node.repo)),
+          ),
+        }),
+    report,
+    aliases: [],
+  }
   cutCharsOf.set(slice, cutChars)
   return slice
 }
@@ -573,6 +688,7 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
             },
             gathered.paths,
             gathered.missing,
+            input.task === 'mining' ? nodes : undefined,
           )
         })
         .sort((a, b) => a.key.localeCompare(b.key)),
@@ -604,6 +720,8 @@ export function planOntologySlices(input: PlanSlicesInput): PlannedSlice[] {
             nodeIds: group.map((node) => node.id).sort(),
           },
           entries,
+          [],
+          input.task === 'mining' ? nodes : undefined,
         )
       })
       .sort((a, b) => a.key.localeCompare(b.key)),

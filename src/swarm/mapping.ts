@@ -44,6 +44,8 @@ export function mappingAnswerJsonSchema(): unknown {
 export function mappingInstruction(pair: OntologyPair = {}): string {
   const source = pair.sourceName ?? 'the source repository'
   const target = pair.targetName ?? 'the target repository'
+  const sourceToken = pair.sourceName ?? '<source-repository>'
+  const targetToken = pair.targetName ?? '<target-repository>'
   return [
     'You are cross-mapping for Port Atlas, a tool that tracks the port of',
     `${source} to ${target}.`,
@@ -56,6 +58,12 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'least one evidence pointer. An excepted entry also names an exception: the',
     'source behaviour, the target difference, and the reason; it carries no',
     'approver, because the owner approves exceptions later.',
+    'Pointers that name graph nodes have the exact format',
+    '<repository>:<Kind>/<local>: source pointers use the source token, for',
+    `example ${sourceToken}:File/<path in this bundle>, ${sourceToken}:Symbol/<symbol name> and ${sourceToken}:Module/<module name>, copied from the nodeIndex section,`,
+    `and target pointers use the target token, for example ${targetToken}:File/<path in this bundle> and ${targetToken}:Symbol/<symbol name>, copied from the targetNodeIndex section.`,
+    'Copy node ids verbatim from those index sections, never invent one, and',
+    'never use a bare file path as a node id.',
     'Propose no parity value and no confidence: confidence is never',
     'conformance. Then propose tracked_by hints to existing issues, and usage',
     'flows as step trees. Usage flows document source behaviour only: read',
