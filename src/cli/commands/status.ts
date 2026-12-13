@@ -1,4 +1,5 @@
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
+import { queueView } from '../../core/queue/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { countStatuses, deriveStatus, isExceptedProof } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
@@ -46,8 +47,9 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
     }
   })
   const itemCounts = countStatuses(itemStatuses)
+  const queue = queueView(workspace.registryDir)
   if (parsed.json) {
-    io.stdout(JSON.stringify({ ...report, sync, items: itemStatuses, itemCounts }, null, 2))
+    io.stdout(JSON.stringify({ ...report, sync, items: itemStatuses, itemCounts, queue }, null, 2))
   } else {
     const lines = [`workspace  ${report.workspace}`]
     if (report.build === null) {
@@ -91,6 +93,21 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
     if (itemStatuses.length > 0) {
       lines.push(
         `items      ${itemCounts.total} total, ${itemCounts.done} done, ${itemCounts.excepted} excepted, ${itemCounts.notDone} not done`,
+      )
+    }
+    for (const entry of queue.entries) {
+      const holder =
+        entry.assignment === undefined ? '' : ` assigned to ${entry.assignment.agentId}`
+      const readiness = entry.ready
+        ? 'ready'
+        : `not ready (${entry.blockers.map((blocker) => blocker.message).join('; ')})`
+      lines.push(
+        `queue      ${entry.itemId} ${entry.state}${holder} job-sheet r${entry.jobSheet.revision} ${readiness}`,
+      )
+    }
+    if (queue.entries.length > 0) {
+      lines.push(
+        `queue      ${queue.entries.length} queued, ${queue.activeAssignments} assigned (limit ${queue.concurrencyLimit})`,
       )
     }
     io.stdout(lines.join('\n'))

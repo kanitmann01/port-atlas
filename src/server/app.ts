@@ -12,6 +12,7 @@ import { criteriaResource } from './resources/criteria.ts'
 import { healthResource } from './resources/health.ts'
 import { jobsResource } from './resources/jobs.ts'
 import { mapResource } from './resources/map.ts'
+import { queueResource } from './resources/queue.ts'
 import { sessionResource } from './resources/session.ts'
 import { statusResource } from './resources/status.ts'
 import { failWithCode, originGuard, securityHeaders, setSecurityHeaders } from './security.ts'
@@ -59,6 +60,8 @@ export interface ServerApp {
  * - counts:  GET /api/counts (the rail's count slots)
  * - criteria: GET/PUT /api/items/:id/criteria, waive/convert/approve posts
  *             (the pre-porting criteria gate; see resources/criteria.ts)
+ * - queue:    GET /api/queue, enqueue/delete/job-sheet/preview/assign/release
+ *             (job sheets, dependency order and assignment; see resources/queue.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -107,6 +110,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     mapResource,
     countsResource,
     criteriaResource,
+    queueResource,
   ]
   for (const register of resources) register(app, context)
 
