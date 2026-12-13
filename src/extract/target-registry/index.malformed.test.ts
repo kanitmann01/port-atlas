@@ -42,7 +42,11 @@ const fixture = (name: string): string =>
 
 describe('target registry adapter on malformed input', () => {
   it('records an issue when an in-effect setting is not defined and keeps the defined one', async () => {
-    const output = await run({ exportDir: fixture('malformed-in-effect'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-in-effect'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -57,7 +61,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records a parse issue with its path and line and keeps the rest of the export', async () => {
-    const output = await run({ exportDir: fixture('malformed-syntax'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-syntax'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toHaveLength(1)
     expect(output.issues[0]).toMatchObject({ path: 'src/shared/broken.ts', line: 3 })
@@ -66,7 +74,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue for a channel entry that is not a string literal', async () => {
-    const output = await run({ exportDir: fixture('malformed-channel-value'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-channel-value'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -79,7 +91,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue for a preload mapping to an unknown channel key', async () => {
-    const output = await run({ exportDir: fixture('malformed-preload'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-preload'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -92,7 +108,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue for a call site using a method the preload does not expose', async () => {
-    const output = await run({ exportDir: fixture('malformed-call'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-call'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -108,7 +128,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue for a handler registering an unknown channel key', async () => {
-    const output = await run({ exportDir: fixture('malformed-handler'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-handler'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -124,7 +148,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('reads every setting entry shape and an array of in-effect keys', async () => {
-    const output = await run({ exportDir: fixture('setting-shapes'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('setting-shapes'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => [node.id, node.props])).toEqual([
       ['nexuus-bot:Setting/llm_base', { kind: 'text', defaultValue: '', inEffect: false }],
@@ -149,7 +177,11 @@ describe('target registry adapter on malformed input', () => {
   it('records an issue when a file cannot be read and keeps the rest', async () => {
     failing.path = 'unreadable.ts'
     try {
-      const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
+      const output = await run({
+        targetName: 'nexuus-bot',
+        exportDir: fixture('malformed-read'),
+        commit: COMMIT,
+      })
 
       expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/app:get-version'])
       expect(output.issues).toHaveLength(1)
@@ -163,7 +195,11 @@ describe('target registry adapter on malformed input', () => {
   it('records an issue when a directory cannot be listed and keeps the rest', async () => {
     failing.path = 'locked'
     try {
-      const output = await run({ exportDir: fixture('malformed-read'), commit: COMMIT })
+      const output = await run({
+        targetName: 'nexuus-bot',
+        exportDir: fixture('malformed-read'),
+        commit: COMMIT,
+      })
 
       expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/app:get-version'])
       expect(output.issues).toHaveLength(1)
@@ -175,7 +211,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue and drops a node whose id is not valid', async () => {
-    const output = await run({ exportDir: fixture('malformed-id'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('malformed-id'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => node.id)).toEqual(['nexuus-bot:IpcChannel/good:channel'])
     expect(output.issues).toHaveLength(1)
@@ -184,7 +224,11 @@ describe('target registry adapter on malformed input', () => {
   })
 
   it('records an issue when two facts share an id but disagree', async () => {
-    const output = await run({ exportDir: fixture('conflicting-channel'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('conflicting-channel'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => [node.id, node.props])).toEqual([
       ['nexuus-bot:IpcChannel/same:channel', { key: 'first', channel: 'same:channel' }],
@@ -203,7 +247,7 @@ describe('target registry adapter on malformed input', () => {
       opened.length = 0
       const exportDir = resolve(fixture('ipc-channels'))
 
-      await run({ exportDir, commit: COMMIT })
+      await run({ targetName: 'nexuus-bot', exportDir, commit: COMMIT })
 
       expect(opened.length).toBeGreaterThan(0)
       for (const file of opened) {

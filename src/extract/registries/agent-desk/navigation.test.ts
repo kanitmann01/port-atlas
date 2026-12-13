@@ -16,7 +16,7 @@ describe('the navigation manifest', () => {
     ].join('\n')
     writeFile(exportDir, 'src/app/server/static/navigation.json', navigation)
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
       {
@@ -53,7 +53,7 @@ describe('the navigation manifest', () => {
       ['[', '  { "href" : "/inbox", "label": "Inbox" }', ']', ''].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => [n.id, n.line])).toEqual([['agent-desk:Screen/inbox', 2]])
   })

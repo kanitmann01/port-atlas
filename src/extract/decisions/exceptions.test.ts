@@ -14,7 +14,12 @@ afterEach(cleanupTempDirs)
 
 describe('exception table parsing', () => {
   it('turns an exception-table row into a Decision node naming its source', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.nodes).toContainEqual({
       id: 'shared:Decision/EX-1',
@@ -38,7 +43,12 @@ describe('exception table parsing', () => {
   })
 
   it('links an exception decision to the exception table', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.edges).toContainEqual({
       id: 'documented_in|shared:Decision/EX-1|nexuus-bot:Doc/docs/engagement/face-port-exceptions.md',
@@ -52,6 +62,8 @@ describe('exception table parsing', () => {
 
   it('links the source files an exception names to its Decision', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -90,7 +102,12 @@ describe('exception table parsing', () => {
       '| Broken | only two |\n',
     )
 
-    const result = await extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
@@ -102,6 +119,8 @@ describe('exception table parsing', () => {
 
   it('narrows a directory exception to the file its item names', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -124,6 +143,8 @@ describe('exception table parsing', () => {
 
   it('expands brace alternatives in an exception location', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -139,6 +160,8 @@ describe('exception table parsing', () => {
 
   it('records an exception location that resolves to nothing as an issue', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -159,7 +182,13 @@ describe('exception table parsing', () => {
       '| Doc anchor | `docs/adr/0001.md:12:5` | kept | the anchor matters |\n',
     )
 
-    const result = await extractDecisions({ exportDir, exports: exportsOf(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      exports: exportsOf(),
+      commit: PIN,
+    })
 
     expect(result.edges.filter((edge) => edge.target === 'shared:Decision/EX-6')).toEqual([
       {
@@ -184,7 +213,13 @@ describe('exception table parsing', () => {
       '| `gone.test.ts` | `frontend/src/test/` | not carried | gone |\n',
     )
 
-    const result = await extractDecisions({ exportDir, exports: exportsOf(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      exports: exportsOf(),
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',

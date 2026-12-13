@@ -120,7 +120,11 @@ describe('the Python interpreter boundary', () => {
     })
     const stub = useStub(output)
 
-    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: stub.exportDir,
+      commit: 'abc1234',
+    })
 
     const calls = recordedCalls(stub.logFile)
     expect(calls).toHaveLength(1)
@@ -139,7 +143,11 @@ describe('the Python interpreter boundary', () => {
   it('reports a failing interpreter as an issue', async () => {
     const stub = useStub('', 3)
 
-    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: stub.exportDir,
+      commit: 'abc1234',
+    })
 
     expect(result.issues).toEqual([
       { path: 'agent-desk-ast.py', message: 'The AST script failed with exit code 3' },
@@ -150,7 +158,11 @@ describe('the Python interpreter boundary', () => {
   it('reports invalid interpreter output as an issue', async () => {
     const stub = useStub('not json')
 
-    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: stub.exportDir,
+      commit: 'abc1234',
+    })
 
     expect(result.issues).toHaveLength(1)
     expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
@@ -161,7 +173,11 @@ describe('the Python interpreter boundary', () => {
   it('reports an interpreter payload that breaks the JSON contract as an issue', async () => {
     const stub = useStub('{"files": [{"path": 42}]}')
 
-    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: stub.exportDir,
+      commit: 'abc1234',
+    })
 
     expect(result.issues).toHaveLength(1)
     expect(result.issues[0]?.path).toBe('agent-desk-ast.py')
@@ -175,7 +191,7 @@ describe('the Python interpreter boundary', () => {
     const emptyDir = tempExport()
     process.env.PATH = emptyDir
     try {
-      const result = await run({ exportDir, commit: 'abc1234' })
+      const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
       expect(result.issues).toEqual([
         {
@@ -195,7 +211,11 @@ describe('the Python interpreter boundary', () => {
     const stub = useStub('{}')
     process.env.AGENT_DESK_STUB_BIG = '20'
 
-    const result = await run({ exportDir: stub.exportDir, commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: stub.exportDir,
+      commit: 'abc1234',
+    })
 
     expect(result.issues).toHaveLength(1)
     expect(result.issues[0]?.path).toBe('agent-desk-ast.py')

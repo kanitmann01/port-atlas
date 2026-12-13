@@ -42,14 +42,14 @@ function vocabularyExport(): string {
 
 describe('readVocabulary', () => {
   it('reads screen labels with the ids the registry adapter gives their nodes', () => {
-    expect(readVocabulary(vocabularyExport()).screens).toEqual([
+    expect(readVocabulary(vocabularyExport(), 'agent-desk').screens).toEqual([
       { name: 'Dashboard', id: 'agent-desk:Screen/root' },
       { name: 'Inbox', id: 'agent-desk:Screen/inbox' },
     ])
   })
 
   it('reads route handlers as action names with their node ids', () => {
-    expect(readVocabulary(vocabularyExport()).actions).toEqual([
+    expect(readVocabulary(vocabularyExport(), 'agent-desk').actions).toEqual([
       { name: '_send_health', id: 'agent-desk:Action/_send_health' },
       { name: '_send_index_or_dashboard', id: 'agent-desk:Action/_send_index_or_dashboard' },
       { name: '_send_sales_status', id: 'agent-desk:Action/_send_sales_status' },
@@ -63,16 +63,18 @@ describe('readVocabulary', () => {
         { href: '/inbox/again', label: 'Inbox' },
       ]),
     })
-    expect(readVocabulary(dir).screens).toEqual([{ name: 'Inbox', id: 'agent-desk:Screen/inbox' }])
+    expect(readVocabulary(dir, 'agent-desk').screens).toEqual([
+      { name: 'Inbox', id: 'agent-desk:Screen/inbox' },
+    ])
   })
 
   it('skips a navigation manifest it cannot read instead of throwing', () => {
     const dir = writeExport({ 'navigation.json': '{not json', 'other/navigation.json': '{}' })
-    expect(readVocabulary(dir)).toEqual({ screens: [], actions: [] })
+    expect(readVocabulary(dir, 'agent-desk')).toEqual({ screens: [], actions: [] })
   })
 
   it('reads an export with no registries as an empty vocabulary', () => {
-    expect(readVocabulary(writeExport({ 'README.md': '# nothing\n' }))).toEqual({
+    expect(readVocabulary(writeExport({ 'README.md': '# nothing\n' }), 'agent-desk')).toEqual({
       screens: [],
       actions: [],
     })

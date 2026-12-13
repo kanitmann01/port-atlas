@@ -23,7 +23,7 @@ describe('the registered loop steps', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
       {

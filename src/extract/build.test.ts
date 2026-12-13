@@ -8,7 +8,6 @@ import {
 } from '../cli/seam.test-utils.ts'
 import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import type { Node } from '../shared/contracts.ts'
-import { SOURCE_REPOSITORY } from '../shared/repos.ts'
 import { buildGraph, pinnedCommit } from './build.ts'
 import type { Extractor } from './extractor.ts'
 
@@ -45,7 +44,7 @@ function stubNode(id: string, label: string): Node {
  */
 const stubExtractor: Extractor = {
   name: 'stub-extractor',
-  repo: SOURCE_REPOSITORY,
+  repo: 'agent-desk',
   kind: 'registry',
   run: () => ({
     nodes: [
@@ -78,7 +77,19 @@ interface StatusJson {
 describe('the build pipeline', () => {
   it('reports each extractor in byExtractor with the counts counted by hand', async () => {
     const s = seam()
-    expect((await runInProcess(s, ['init', '--owner', 'acme'])).code).toBe(0)
+    expect(
+      (
+        await runInProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'acme',
+        ])
+      ).code,
+    ).toBe(0)
     const workspace = loadWorkspace(s.workspace)
 
     const summary = await buildGraph({ workspace, extractors: [stubExtractor], env: s.env })
@@ -104,7 +115,19 @@ describe('the build pipeline', () => {
 
   it('loads only edges whose endpoints are nodes of the stored graph', async () => {
     const s = seam()
-    expect((await runInProcess(s, ['init', '--owner', 'acme'])).code).toBe(0)
+    expect(
+      (
+        await runInProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'acme',
+        ])
+      ).code,
+    ).toBe(0)
     const workspace = loadWorkspace(s.workspace)
     await buildGraph({ workspace, extractors: [stubExtractor], env: s.env })
 
@@ -122,7 +145,19 @@ describe('the build pipeline', () => {
 
   it('fails the build on a throwing extractor and keeps the previous build current', async () => {
     const s = seam()
-    expect((await runInProcess(s, ['init', '--owner', 'acme'])).code).toBe(0)
+    expect(
+      (
+        await runInProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'acme',
+        ])
+      ).code,
+    ).toBe(0)
     const workspace = loadWorkspace(s.workspace)
     await buildGraph({ workspace, extractors: [stubExtractor], env: s.env })
 
@@ -134,7 +169,7 @@ describe('the build pipeline', () => {
 
     const failing: Extractor = {
       name: 'failing-extractor',
-      repo: SOURCE_REPOSITORY,
+      repo: 'agent-desk',
       kind: 'registry',
       run: () => {
         throw new Error('boom')
@@ -162,12 +197,24 @@ describe('the build pipeline', () => {
 
   it('reports extractor issues as warnings and never fails the build', async () => {
     const s = seam()
-    expect((await runInProcess(s, ['init', '--owner', 'acme'])).code).toBe(0)
+    expect(
+      (
+        await runInProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'acme',
+        ])
+      ).code,
+    ).toBe(0)
     const workspace = loadWorkspace(s.workspace)
 
     const issuing: Extractor = {
       name: 'issuing-extractor',
-      repo: SOURCE_REPOSITORY,
+      repo: 'agent-desk',
       kind: 'registry',
       run: () => ({
         nodes: [],

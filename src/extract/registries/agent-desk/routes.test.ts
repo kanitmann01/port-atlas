@@ -34,7 +34,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(
       result.nodes.filter((n) => n.kind === 'Route').map((n) => [n.id, n.kind, n.label, n.line]),
@@ -90,7 +90,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.edges.filter((e) => e.relation === 'renders')).toEqual([
       {
@@ -132,7 +132,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.filter((n) => n.kind === 'Action')).toEqual([
       {
@@ -185,7 +185,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.edges.filter((e) => e.relation === 'contains')).toEqual([
       {
@@ -215,7 +215,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(
       result.edges.filter((e) => e.relation === 'contains').map((e) => [e.source, e.target]),
@@ -238,7 +238,7 @@ describe('the route table', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => [n.id, n.kind, n.label])).toEqual([
       ['agent-desk:Action/_inbox_accept', 'Action', '_inbox_accept'],
@@ -283,7 +283,7 @@ describe('the route table', () => {
       ['GET_ROUTES = (', '    Route("GET", "/inbox", "_send_inbox"),', ')', ''].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(
       result.nodes.filter((n) => n.kind === 'Action').map((n) => [n.id, n.file, n.line]),

@@ -9,7 +9,11 @@ const fixture = (name: string): string =>
 
 describe('the target registry file links', () => {
   it('contains each Setting in the file its definition was read from', async () => {
-    const output = await run({ exportDir: fixture('settings'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('settings'),
+      commit: COMMIT,
+    })
 
     expect(output.edges).toEqual([
       {

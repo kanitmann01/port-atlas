@@ -1,5 +1,4 @@
 import type { Edge } from '../../shared/contracts.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 import type { Citation } from './provenance.ts'
 import { provenanceCitations } from './provenance.ts'
@@ -14,8 +13,8 @@ export function provenanceEdges(
   sourceTree: ExportTree | null,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
-  sourceName: string = SOURCE_REPOSITORY,
-  targetName: string = TARGET_REPOSITORY,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   const { citations, pathless } = provenanceCitations(exportDir, targetTree.files)
   for (const comment of pathless) {

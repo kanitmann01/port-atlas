@@ -1,7 +1,7 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
 import { byId, citation, idKey, keyOf, labelOf, normalizePath } from './support.ts'
-import { type AstFile, type AstHandler, type AstRoute, NAME, REPO } from './types.ts'
+import { type AstFile, type AstHandler, type AstRoute, NAME } from './types.ts'
 
 /**
  * The id key of one table row: method and path plus every dispatch field that
@@ -16,7 +16,7 @@ function routeKey(row: AstRoute): string {
 }
 
 /** A Route node per table row, with the citation of the row it was read from. */
-export function routeNodes(astFiles: readonly AstFile[], repo: string = REPO): Node[] {
+export function routeNodes(astFiles: readonly AstFile[], repo: string): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const row of file.routes ?? []) {
@@ -46,7 +46,7 @@ export function routeNodes(astFiles: readonly AstFile[], repo: string = REPO): N
 export function actionNodes(
   nodes: readonly Node[],
   handlers: readonly AstHandler[] = [],
-  repo: string = REPO,
+  repo: string,
 ): Node[] {
   const definitions = new Map(handlers.map((handler) => [handler.name, handler]))
   const actions = new Map<string, Node>()

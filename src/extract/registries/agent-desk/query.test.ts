@@ -20,7 +20,7 @@ const META = {
 
 describe('the map query layer', () => {
   it('filters, pages and reads one node with its edges', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
     const store = new GraphStore(':memory:')
     try {
       const build = store.createBuild(META)

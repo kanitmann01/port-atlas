@@ -33,6 +33,8 @@ describe('commit expansion', () => {
     )
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,
@@ -63,6 +65,8 @@ describe('commit expansion', () => {
     )
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,
@@ -86,6 +90,8 @@ describe('commit expansion', () => {
     )
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: copyGoldenExport(),
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,
@@ -104,6 +110,8 @@ describe('commit expansion', () => {
     ])
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,
@@ -128,6 +136,8 @@ describe('commit expansion', () => {
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${source.sha}. | why |`])
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': target.repoDir, 'agent-desk': source.repoDir }),
       exports: exportsOf(),
@@ -153,6 +163,8 @@ describe('commit expansion', () => {
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${target.sha}. | why |`])
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': target.repoDir, 'agent-desk': sourceDir }),
       exports: exportsOf(),
@@ -175,6 +187,8 @@ describe('commit expansion', () => {
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Ported in ${sha}. | why |`])
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,
@@ -222,6 +236,8 @@ describe('commit expansion', () => {
     writeDecisionsLog(exportDir, [`| D9 | 2026-12-08 | Merged in ${merge}. | why |`])
 
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir,
       git: gitOf({ 'nexuus-bot': repoDir }),
       commit: PIN,

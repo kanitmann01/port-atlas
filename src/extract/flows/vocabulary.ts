@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SOURCE_REPOSITORY } from '../../shared/repos.ts'
 import { screenKey } from '../registries/agent-desk/navigation.ts'
 import { keyOf } from '../registries/agent-desk/support.ts'
 import { walkFiles } from '../registries/agent-desk/walk.ts'
@@ -33,10 +32,7 @@ const ROUTE_ROW = /Route\(\s*"[A-Z]+"\s*,\s*"[^"]*"\s*,\s*"([^"]+)"/g
  * link to one of them can never dangle while that adapter runs. A file that
  * cannot be read is skipped; the registry adapter reports it.
  */
-export function readVocabulary(
-  exportDir: string,
-  repository: string = SOURCE_REPOSITORY,
-): FlowVocabulary {
+export function readVocabulary(exportDir: string, repository: string): FlowVocabulary {
   const files = walkFiles(exportDir)
   const screens = new Map<string, NamedNode>()
   for (const file of files) {

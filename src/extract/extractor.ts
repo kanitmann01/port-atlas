@@ -32,9 +32,9 @@ export interface ExtractorInput {
   exports?: Readonly<Record<string, string>> | undefined
   /** Read-only git plumbing, by repository name. It never writes. */
   git?: Readonly<Record<string, GitCapability>> | undefined
-  /** The settings name of the source repository; defaults to the built-in. */
+  /** The settings name of the source repository, bound by the factory. */
   sourceName?: string | undefined
-  /** The settings name of the target repository; defaults to the built-in. */
+  /** The settings name of the target repository, bound by the factory. */
   targetName?: string | undefined
 }
 
@@ -48,7 +48,7 @@ export interface ExtractorResult {
 
 /**
  * One registry or document extractor, registered in the build pipeline's
- * ordered list (REGISTERED_EXTRACTORS in src/extract/build.ts). The build
+ * ordered list (registeredExtractorsFor in src/extract/build.ts). The build
  * runs each one on its repository's export after the substrate step and loads
  * the result through the graph store's integrity checks. A thrown error fails
  * the build; issues are only warnings.

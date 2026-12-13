@@ -24,7 +24,7 @@ function screenFiles(edges: Array<{ source: string; relation: string; target: st
 
 describe('the files that make up a screen', () => {
   it('links each screen to its entry file and the module it reaches', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     expect(screenFiles(result.edges)).toEqual({
       agents: [
@@ -66,7 +66,7 @@ describe('the files that make up a screen', () => {
   })
 
   it('marks the edge parsed and cites the App.tsx branch line', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     expect(
       result.edges.find(
@@ -112,7 +112,7 @@ describe('the files that make up a screen', () => {
       '[{"href": "/", "label": "Dashboard"}, {"href": "/desk", "label": "Desk"}]',
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(screenFiles(result.edges)).toEqual({ desk: ['frontend/src/App.tsx'] })
     expect(result.issues).toEqual([])
@@ -145,7 +145,7 @@ describe('the files that make up a screen', () => {
       '[{"href": "/", "label": "Dashboard"}, {"href": "/ghost", "label": "Ghost"}]',
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(screenFiles(result.edges)).toEqual({ root: ['frontend/src/App.tsx'] })
     expect(result.issues).toEqual([
@@ -158,7 +158,7 @@ describe('the files that make up a screen', () => {
   })
 
   it('counts a screen whose entry file is missing as an issue and links nothing', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     expect(result.issues).toEqual([
       {

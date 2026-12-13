@@ -9,11 +9,11 @@ import { screenFileEdges } from './screen-files.ts'
 import { registryFileEdges, registryNodes } from './settings.ts'
 import { byId, sortIssues } from './support.ts'
 import type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
-import { KIND, NAME, REPO } from './types.ts'
+import { KIND, NAME } from './types.ts'
 import { walkFiles } from './walk.ts'
 
 export type { RegistryAdapterInput, RegistryAdapterResult, RegistryIssue } from './types.ts'
-export { KIND, NAME, REPO } from './types.ts'
+export { KIND, NAME } from './types.ts'
 
 /**
  * Read the source repository's registries from a pinned export: the route table, the
@@ -21,9 +21,11 @@ export { KIND, NAME, REPO } from './types.ts'
  * the app shell's path predicates. Reads only under `exportDir`; a bad file
  * becomes an issue and never stops the rest of the export.
  */
-export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterResult> {
+export async function run(
+  input: RegistryAdapterInput & { sourceName: string },
+): Promise<RegistryAdapterResult> {
   const { exportDir } = input
-  const repo = input.sourceName ?? REPO
+  const repo = input.sourceName
   const files = walkFiles(exportDir)
   const issues: RegistryIssue[] = []
   const python = await readPythonFacts(exportDir, files)
@@ -70,8 +72,7 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
 
 /**
  * The extractor for one settings-named source repository: its nodes key by
- * that name. The build registers this so a renamed pair never depends on the
- * built-in default.
+ * that name. The build registers this bound to the settings source name.
  */
 export function createSourceRegistryExtractor(repository: string): Extractor {
   return {
@@ -81,6 +82,3 @@ export function createSourceRegistryExtractor(repository: string): Extractor {
     run: (input) => run({ ...input, sourceName: repository }),
   }
 }
-
-/** The extractor the build registers for the built-in pair. */
-export const agentDeskRegistry: Extractor = createSourceRegistryExtractor(REPO)

@@ -4,7 +4,7 @@ import { parse } from '@babel/parser'
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import { screenKey } from './navigation.ts'
 import { byId, errorLine, errorMessage, normalizePath } from './support.ts'
-import { NAME, REPO, type RegistryIssue } from './types.ts'
+import { NAME, type RegistryIssue } from './types.ts'
 
 /** A node of the Babel AST, read structurally so no extra types are needed. */
 interface TsNode {
@@ -242,7 +242,7 @@ export function shellFacts(
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
-  repo: string = REPO,
+  repo: string,
 ): { nodes: Node[]; edges: Edge[]; routes: ShellRoute[] } {
   const appFiles = files.filter((file) => file === 'App.tsx' || file.endsWith('/App.tsx'))
   const found: Array<{ file: string; branch: ShellBranch }> = []

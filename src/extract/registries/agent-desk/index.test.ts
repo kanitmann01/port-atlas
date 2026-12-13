@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DanglingEdgesError } from '../../../core/graph/errors.ts'
 import { GraphStore } from '../../../core/graph/store.ts'
 import { type Edge, edgeSchema, nodeSchema } from '../../../shared/contracts.ts'
-import { KIND, NAME, REPO, run } from './index.ts'
+import { KIND, NAME, run } from './index.ts'
 import { cleanupDirs, substrateFile, tempExport, writeFile } from './test-utils.ts'
 
 /** A small export sampled from agent-desk's registries, read-only. */
@@ -29,7 +29,11 @@ afterEach(cleanupDirs)
 
 describe('the agent-desk registry adapter', () => {
   it('returns an empty graph for an empty export', async () => {
-    const result = await run({ exportDir: tempExport(), commit: 'abc1234' })
+    const result = await run({
+      sourceName: 'agent-desk',
+      exportDir: tempExport(),
+      commit: 'abc1234',
+    })
 
     expect(result.nodes).toEqual([])
     expect(result.edges).toEqual([])
@@ -49,7 +53,7 @@ describe('the agent-desk registry adapter', () => {
       ['TOGGLES = {', '    "mail_enabled": False,', '}', ''].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.issues.map((issue) => [issue.path, issue.line ?? null])).toEqual([
       ['frontend/navigation.json', null],
@@ -68,7 +72,7 @@ describe('the agent-desk registry adapter', () => {
   })
 
   it('emits records the shared contracts accept', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     expect(
       result.nodes.filter((node) => !nodeSchema.safeParse(node).success).map((node) => node.id),
@@ -97,7 +101,7 @@ describe('the agent-desk registry adapter', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => [n.id, n.label])).toEqual([
       ['agent-desk:Screen/inbox', '/inbox'],
@@ -115,7 +119,7 @@ describe('the agent-desk registry adapter', () => {
     )
     writeFile(exportDir, 'src/bad.py', 'x = 1\ndef broken(\n')
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => [n.id, n.props])).toEqual([
       ['agent-desk:Setting/fine', { key: 'fine', type: 'toggle', default: true }],
@@ -128,10 +132,10 @@ describe('the agent-desk registry adapter', () => {
   })
 
   it('identifies itself with the exported extractor constants', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     expect([...new Set(result.nodes.map((n) => n.extractor))]).toEqual([NAME])
-    expect([...new Set(result.nodes.map((n) => n.repo))]).toEqual([REPO])
+    expect([...new Set(result.nodes.map((n) => n.repo))]).toEqual(['agent-desk'])
     expect(KIND).toBe('registry')
   })
 
@@ -151,7 +155,7 @@ describe('the agent-desk registry adapter', () => {
     writeFile(liveDir, 'frontend/src/App.tsx', 'if (isLivePath(pathname)) return <LiveApp />\n')
     writeFile(liveDir, 'src/app/server/static/navigation.json', 'not json')
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.map((n) => n.id)).toEqual([
       'agent-desk:Screen/inbox',
@@ -161,7 +165,7 @@ describe('the agent-desk registry adapter', () => {
   })
 
   it('maps the whole fixture export', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
 
     // The graph inventory: which nodes exist and how they connect. The
     // per-family tests pin each node's label, citation and attributes.
@@ -266,7 +270,7 @@ describe('the agent-desk registry adapter', () => {
     ])
   })
   it('loads into the graph store, which rejects a dangling edge', async () => {
-    const result = await run({ exportDir: FIXTURE, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir: FIXTURE, commit: 'abc1234' })
     const store = new GraphStore(':memory:')
     try {
       const build = store.createBuild({

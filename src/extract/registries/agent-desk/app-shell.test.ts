@@ -62,7 +62,7 @@ describe('the app shell', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes.filter((n) => n.kind === 'Flow' || n.kind === 'FlowStep')).toEqual([])
     expect(
@@ -125,7 +125,7 @@ describe('the app shell', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(
       result.edges.filter((e) => e.relation === 'navigates_to').map((e) => [e.source, e.target]),

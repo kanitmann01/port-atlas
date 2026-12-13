@@ -1,5 +1,4 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { Extractor, ExtractorInput, ExtractorIssue, ExtractorResult } from '../extractor.ts'
 import { provenanceEdges } from './citations.ts'
 import { commitEdges } from './commits.ts'
@@ -32,12 +31,6 @@ export function createDecisionsExtractor(sourceName: string, targetName: string)
   }
 }
 
-/** The decisions extractor for the built-in pair. */
-export const decisionsExtractor: Extractor = createDecisionsExtractor(
-  SOURCE_REPOSITORY,
-  TARGET_REPOSITORY,
-)
-
 interface Run {
   input: ExtractorInput
   sourceName: string
@@ -58,9 +51,11 @@ interface Run {
  * only through the read-only git capability of the input. One bad input
  * becomes an issue; it never throws.
  */
-export async function extractDecisions(input: ExtractorInput): Promise<ExtractorResult> {
-  const sourceName = input.sourceName ?? SOURCE_REPOSITORY
-  const targetName = input.targetName ?? TARGET_REPOSITORY
+export async function extractDecisions(
+  input: ExtractorInput & { sourceName: string; targetName: string },
+): Promise<ExtractorResult> {
+  const sourceName = input.sourceName
+  const targetName = input.targetName
   const sourceExportDir = input.exports?.[sourceName]
   const run: Run = {
     input,
@@ -96,6 +91,8 @@ async function addDecisionsLog(text: string, run: Run): Promise<void> {
       run.sourceTree,
       run.issues,
       run.summary,
+      run.sourceName,
+      run.targetName,
     ),
   )
   run.edges.push(...commits)

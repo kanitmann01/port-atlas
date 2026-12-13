@@ -6,6 +6,8 @@ import { extractDecisions } from './index.ts'
 describe('golden fixture', () => {
   it('emits exactly the expected nodes for the golden fixture', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -199,6 +201,8 @@ describe('golden fixture', () => {
 
   it('emits exactly the expected edges and summary for the golden fixture', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,

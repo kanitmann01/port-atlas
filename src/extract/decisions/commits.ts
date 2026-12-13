@@ -1,6 +1,5 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
 import type { Repo } from '../../shared/ids.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorInput, ExtractorIssue, GitCapability } from '../extractor.ts'
 import { DECISIONS_DOC } from './common.ts'
 import type { DecisionsSummary } from './summary.ts'
@@ -18,9 +17,9 @@ function commitSources(
   input: ExtractorInput,
   targetTree: ExportTree,
   sourceTree: ExportTree | null,
+  sourceName: string,
+  targetName: string,
 ): CommitSource[] {
-  const sourceName = input.sourceName ?? SOURCE_REPOSITORY
-  const targetName = input.targetName ?? TARGET_REPOSITORY
   const sources: CommitSource[] = []
   const targetGit = input.git?.[targetName]
   if (targetGit !== undefined) {
@@ -78,8 +77,10 @@ export async function commitEdges(
   sourceTree: ExportTree | null,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
+  targetName: string,
 ): Promise<Edge[]> {
-  const sources = commitSources(input, targetTree, sourceTree)
+  const sources = commitSources(input, targetTree, sourceTree, sourceName, targetName)
   if (sources.length === 0) return []
   const names = sources.map((source) => source.repo)
   const clones = `the local ${names.length === 1 ? 'clone' : 'clones'} of ${names.join(' and ')}`

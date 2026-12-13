@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { edgeSchema, nodeSchema } from '../../shared/contracts.ts'
 import { fileNodeId } from '../../shared/ids.ts'
-import { repo, run } from './index.ts'
+import { run } from './index.ts'
 
 const COMMIT = '4f1c2ab9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3'
 
@@ -26,7 +26,11 @@ const fixture = (name: string): string =>
 
 describe('target registry adapter', () => {
   it('emits one IpcChannel node per IPC_CHANNELS entry', async () => {
-    const output = await run({ exportDir: fixture('ipc-channels'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('ipc-channels'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -67,7 +71,11 @@ describe('target registry adapter', () => {
   })
 
   it('records the preload exposure on each channel', async () => {
-    const output = await run({ exportDir: fixture('preload'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('preload'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -149,7 +157,11 @@ describe('target registry adapter', () => {
   })
 
   it('records each window.desk call site as an Action invoking its channel', async () => {
-    const output = await run({ exportDir: fixture('call-sites'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('call-sites'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -251,7 +263,11 @@ describe('target registry adapter', () => {
   })
 
   it('emits a Setting node per definition, flagged when the setting is in effect', async () => {
-    const output = await run({ exportDir: fixture('settings'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('settings'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -304,7 +320,11 @@ describe('target registry adapter', () => {
   })
 
   it('emits a Screen node per rail view, in rail order', async () => {
-    const output = await run({ exportDir: fixture('rail-views'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('rail-views'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -356,7 +376,11 @@ describe('target registry adapter', () => {
   })
 
   it('emits a DbTable node per sqliteTable with its columns', async () => {
-    const output = await run({ exportDir: fixture('db-tables'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('db-tables'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -397,7 +421,11 @@ describe('target registry adapter', () => {
   })
 
   it('links each IpcChannel to its handler, including handlers registered in a loop', async () => {
-    const output = await run({ exportDir: fixture('handlers'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('handlers'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => [node.id, node.kind, node.line, node.props])).toEqual([
       [
@@ -501,7 +529,11 @@ describe('target registry adapter', () => {
   })
 
   it('records the view path predicates as Actions triggering their Screen', async () => {
-    const output = await run({ exportDir: fixture('path-predicates'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('path-predicates'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes).toEqual([
       {
@@ -614,7 +646,11 @@ describe('target registry adapter', () => {
   })
 
   it('links each Screen to the channels the components it renders invoke', async () => {
-    const output = await run({ exportDir: fixture('screen-channels'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('screen-channels'),
+      commit: COMMIT,
+    })
 
     const screenEdges = output.edges.filter((edge) => edge.source.startsWith('nexuus-bot:Screen/'))
     expect(screenEdges).toEqual([
@@ -655,7 +691,7 @@ describe('target registry adapter', () => {
   })
 
   it.each(GOLDEN_FIXTURES)('emits schema-valid nodes and edges from %s', async (name) => {
-    const output = await run({ exportDir: fixture(name), commit: COMMIT })
+    const output = await run({ targetName: 'nexuus-bot', exportDir: fixture(name), commit: COMMIT })
 
     for (const node of output.nodes) expect(() => nodeSchema.parse(node)).not.toThrow()
     for (const edge of output.edges) expect(() => edgeSchema.parse(edge)).not.toThrow()
@@ -664,7 +700,11 @@ describe('target registry adapter', () => {
   it.each(GOLDEN_FIXTURES)(
     'emits only edges whose endpoints it emitted or the exact File of the other endpoint from %s',
     async (name) => {
-      const output = await run({ exportDir: fixture(name), commit: COMMIT })
+      const output = await run({
+        targetName: 'nexuus-bot',
+        exportDir: fixture(name),
+        commit: COMMIT,
+      })
 
       const byId = new Map(output.nodes.map((node) => [node.id, node]))
       for (const edge of output.edges) {
@@ -672,14 +712,18 @@ describe('target registry adapter', () => {
         const target = byId.get(edge.target)
         // A File node belongs to the substrate, so a registry edge names it
         // exactly: the file property of the other endpoint, never a guess.
-        expect(edge.source).toBe(source?.id ?? fileNodeId(repo, target?.file ?? 'missing'))
-        expect(edge.target).toBe(target?.id ?? fileNodeId(repo, source?.file ?? 'missing'))
+        expect(edge.source).toBe(source?.id ?? fileNodeId('nexuus-bot', target?.file ?? 'missing'))
+        expect(edge.target).toBe(target?.id ?? fileNodeId('nexuus-bot', source?.file ?? 'missing'))
       }
     },
   )
 
   it('records an issue for a rendered element with no component file', async () => {
-    const output = await run({ exportDir: fixture('missing-component'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('missing-component'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {
@@ -691,7 +735,11 @@ describe('target registry adapter', () => {
   })
 
   it('ignores ternaries that are not the view-selection chain', async () => {
-    const output = await run({ exportDir: fixture('view-scope'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('view-scope'),
+      commit: COMMIT,
+    })
 
     expect(
       output.nodes
@@ -704,7 +752,11 @@ describe('target registry adapter', () => {
   })
 
   it('links an event channel to an ipcMain.on handler', async () => {
-    const output = await run({ exportDir: fixture('handler-on'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('handler-on'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => [node.id, node.kind, node.props])).toEqual([
       [
@@ -720,7 +772,11 @@ describe('target registry adapter', () => {
   })
 
   it('records an optional-chained call site as an Action', async () => {
-    const output = await run({ exportDir: fixture('optional-call'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('optional-call'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => node.id)).toEqual([
       'nexuus-bot:Action/call/desk.onMailChanged@src/renderer/src/ask-starters.tsx:2',
@@ -736,7 +792,11 @@ describe('target registry adapter', () => {
   })
 
   it('attributes a screen channel edge only to calls on the exposed API', async () => {
-    const output = await run({ exportDir: fixture('api-attribution'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('api-attribution'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => node.id)).toEqual([
       'nexuus-bot:Action/view/desk',
@@ -747,7 +807,11 @@ describe('target registry adapter', () => {
   })
 
   it('follows one alias level and reports the ones it cannot follow', async () => {
-    const output = await run({ exportDir: fixture('aliased-call'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('aliased-call'),
+      commit: COMMIT,
+    })
 
     expect(output.nodes.map((node) => node.id)).toEqual([
       'nexuus-bot:Action/call/desk.getVersion@src/renderer/src/use-desk.ts:2',
@@ -764,7 +828,11 @@ describe('target registry adapter', () => {
   })
 
   it('records an issue when the preload exposes no API name', async () => {
-    const output = await run({ exportDir: fixture('no-api-name'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('no-api-name'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       { path: 'src/preload/index.ts', line: 5, message: 'preload exposes no API name' },
@@ -778,7 +846,11 @@ describe('target registry adapter', () => {
   })
 
   it('records an issue when the preload exposes more than one API name', async () => {
-    const output = await run({ exportDir: fixture('several-api-names'), commit: COMMIT })
+    const output = await run({
+      targetName: 'nexuus-bot',
+      exportDir: fixture('several-api-names'),
+      commit: COMMIT,
+    })
 
     expect(output.issues).toEqual([
       {

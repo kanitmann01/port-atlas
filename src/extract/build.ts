@@ -16,7 +16,7 @@ import {
 import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
 import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
-import { createDecisionsExtractor, decisionsExtractor } from './decisions/index.ts'
+import { createDecisionsExtractor } from './decisions/index.ts'
 import type {
   Extractor,
   ExtractorIssue,
@@ -38,25 +38,16 @@ import {
   type ImportRunSummary,
   importDanglingError,
 } from './import.ts'
-import { agentDeskRegistry, createSourceRegistryExtractor } from './registries/agent-desk/index.ts'
+import { createSourceRegistryExtractor } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
-import { createTargetRegistryExtractor, targetRegistry } from './target-registry/index.ts'
-
-/**
- * The single ordered registration point for registry and document extractors.
- * Tickets #8 and #9 append their extractors here.
- */
-export const REGISTERED_EXTRACTORS: readonly Extractor[] = [
-  agentDeskRegistry,
-  targetRegistry,
-  decisionsExtractor,
-]
+import { createTargetRegistryExtractor } from './target-registry/index.ts'
 
 /**
  * The registered extractors bound to one workspace's settings names: node
  * ids key by the configured pair, so a renamed workspace builds under its
- * own names and never depends on the built-in defaults.
+ * own names. This is the single ordered registration point for registry and
+ * document extractors.
  */
 export function registeredExtractorsFor(workspace: Workspace): readonly Extractor[] {
   const source = repositoryByRole(workspace.config, 'source')

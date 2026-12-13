@@ -2,7 +2,7 @@ import type { Edge, Node } from '../../../shared/contracts.ts'
 import { fileNodeId } from '../../../shared/ids.ts'
 import type { JsonObject } from '../../../shared/json.ts'
 import { byId, citation, keyOf, labelOf } from './support.ts'
-import { type AstEntry, type AstFile, NAME, REPO } from './types.ts'
+import { type AstEntry, type AstFile, NAME } from './types.ts'
 
 /** One registry family: where it is read, the node it makes and its value key. */
 interface Family {
@@ -40,7 +40,7 @@ function registryNode(file: AstFile, family: Family, entry: AstEntry, repo: stri
  * The settings registries as graph nodes: a Setting per toggle and per text
  * key, a Preference per choice list. The first entry of an id wins.
  */
-export function registryNodes(astFiles: readonly AstFile[], repo: string = REPO): Node[] {
+export function registryNodes(astFiles: readonly AstFile[], repo: string): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const family of FAMILIES) {

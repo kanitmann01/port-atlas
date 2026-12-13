@@ -1,7 +1,7 @@
 import type { Edge, Node } from '../../../shared/contracts.ts'
 import type { JsonObject } from '../../../shared/json.ts'
 import { keyOf, labelOf } from './support.ts'
-import { type AstFile, type AstStep, NAME, REPO } from './types.ts'
+import { type AstFile, type AstStep, NAME } from './types.ts'
 
 /**
  * The registered loop steps as LoopStep nodes under one structural Module:
@@ -9,7 +9,7 @@ import { type AstFile, type AstStep, NAME, REPO } from './types.ts'
  */
 export function loopFacts(
   astFiles: readonly AstFile[],
-  repo: string = REPO,
+  repo: string,
 ): { nodes: Node[]; edges: Edge[] } {
   const registered = new Map<string, { file: AstFile; step: AstStep }>()
   for (const file of astFiles) {

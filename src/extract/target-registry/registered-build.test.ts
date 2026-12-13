@@ -43,7 +43,17 @@ function builtSeam(): Seam {
   copyTree(REGISTERED_FIXTURE, seam.target)
   git(seam.target, 'add', '-A')
   git(seam.target, 'commit', '-q', '-m', 'registries')
-  expect(runAsProcess(seam, ['init', '--owner', 'acme']).code).toBe(0)
+  expect(
+    runAsProcess(seam, [
+      'init',
+      '--source',
+      seam.source,
+      '--target',
+      seam.target,
+      '--owner',
+      'acme',
+    ]).code,
+  ).toBe(0)
   expect(runAsProcess(seam, ['build']).code).toBe(0)
   return seam
 }

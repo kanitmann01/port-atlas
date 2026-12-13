@@ -1,11 +1,13 @@
 import { z } from 'zod'
 import { jsonSchema } from '../../../shared/json.ts'
-import { SOURCE_REPOSITORY } from '../../../shared/repos.ts'
 import type { ExtractorInput, ExtractorIssue, ExtractorResult } from '../../extractor.ts'
 
-/** The extractor identity every node carries. */
+/**
+ * The extractor identity every node carries. This is an internal label for
+ * this adapter, not a repository identity: nodes key by the settings name
+ * the build binds the adapter to.
+ */
 export const NAME = 'agent-desk-registry'
-export const REPO = SOURCE_REPOSITORY
 export const KIND = 'registry'
 
 /** The pin and export a registry adapter reads; the build owns the pin. */

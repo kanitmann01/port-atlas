@@ -1,5 +1,4 @@
 import type { Edge, Node } from '../../shared/contracts.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 import { DECISIONS_EXTRACTOR, EXCEPTIONS_DOC } from './common.ts'
 import type { DecisionsSummary } from './summary.ts'
@@ -136,8 +135,8 @@ export function exceptionCodeEdges(
   targetTree: ExportTree,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
-  sourceName: string = SOURCE_REPOSITORY,
-  targetName: string = TARGET_REPOSITORY,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   return entries.flatMap((entry) =>
     rowCodeEdges(entry, sourceTree, targetTree, issues, summary, sourceName, targetName),

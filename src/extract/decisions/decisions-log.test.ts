@@ -15,7 +15,12 @@ afterEach(cleanupTempDirs)
 
 describe('decisions log parsing', () => {
   it('records an issue for each missing document instead of throwing', async () => {
-    const result = await extractDecisions({ exportDir: tempDir(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: tempDir(),
+      commit: PIN,
+    })
 
     expect(result.issues).toEqual([
       { path: 'docs/engagement/decisions.md', message: 'Decisions log not found in the export' },
@@ -29,13 +34,23 @@ describe('decisions log parsing', () => {
   })
 
   it('turns a decisions log row into a Decision node with its citation', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.nodes).toContainEqual(d1)
   })
 
   it('links a decision to the document that records it', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.edges).toContainEqual({
       id: 'documented_in|shared:Decision/D1|nexuus-bot:Doc/docs/engagement/decisions.md',
@@ -54,7 +69,12 @@ describe('decisions log parsing', () => {
       '| D3 | 2026-12-08 | only three cells |\n',
     )
 
-    const result = await extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -68,7 +88,12 @@ describe('decisions log parsing', () => {
     const exportDir = copyGoldenExport()
     rmSync(join(exportDir, 'docs/engagement/face-port-exceptions.md'))
 
-    const result = await extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/face-port-exceptions.md',
@@ -78,14 +103,24 @@ describe('decisions log parsing', () => {
   })
 
   it('does not read a ticket number out of a hex colour', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     const d99 = result.nodes.find((node) => node.id === 'shared:Decision/D99')
     expect(d99?.props.tickets).toEqual([195])
   })
 
   it('parses a decisions row whose cells contain escaped pipes', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.nodes).toContainEqual({
       id: 'shared:Decision/D70',
@@ -117,7 +152,12 @@ describe('decisions log parsing', () => {
       '| D 3 | 2026-12-08 | spaced id | why |\n',
     )
 
-    const result = await extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',
@@ -134,7 +174,12 @@ describe('decisions log parsing', () => {
       '|  | 2026-12-08 | no id | why |\n',
     )
 
-    const result = await extractDecisions({ exportDir, commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir,
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'docs/engagement/decisions.md',

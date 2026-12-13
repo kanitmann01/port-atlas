@@ -5,6 +5,8 @@ import { extractDecisions } from './index.ts'
 describe('provenance comments', () => {
   it('turns a provenance comment into a references edge to the cited file', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -25,6 +27,8 @@ describe('provenance comments', () => {
 
   it('records a citation whose target is missing as an issue and emits no edge for it', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -43,6 +47,8 @@ describe('provenance comments', () => {
 
   it('records an ambiguous citation as an issue instead of guessing a target', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -60,6 +66,8 @@ describe('provenance comments', () => {
 
   it('resolves a cited package to every file under its directory', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -88,7 +96,12 @@ describe('provenance comments', () => {
   })
 
   it('records a citation as unchecked when no source export is given', async () => {
-    const result = await extractDecisions({ exportDir: goldenExport(), commit: PIN })
+    const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
+      exportDir: goldenExport(),
+      commit: PIN,
+    })
 
     expect(result.issues).toContainEqual({
       path: 'src/main/plugins/render.ts',
@@ -100,6 +113,8 @@ describe('provenance comments', () => {
 
   it('does not read a provenance citation out of a string literal', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -112,6 +127,8 @@ describe('provenance comments', () => {
 
   it('reads no Markdown document, so a fenced example there is never a citation', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -124,6 +141,8 @@ describe('provenance comments', () => {
 
   it('does not cite a fenced example inside a doc comment', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -140,6 +159,8 @@ describe('provenance comments', () => {
 
   it('still cites a real comment outside a fence in the same file', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -157,6 +178,8 @@ describe('provenance comments', () => {
 
   it('emits one edge when a comment cites the same file twice', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -183,6 +206,8 @@ describe('provenance comments', () => {
 
   it('emits no edge for a ported comment that names no path', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -195,6 +220,8 @@ describe('provenance comments', () => {
 
   it('does not pair backticks across lines or accept tokens with whitespace', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -224,6 +251,8 @@ describe('provenance comments', () => {
 
   it('counts summary edges from the deduplicated output', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -235,6 +264,8 @@ describe('provenance comments', () => {
 
   it('does not treat "exported from" as a port provenance comment', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -247,6 +278,8 @@ describe('provenance comments', () => {
 
   it('accepts a path-like provenance citation without backticks', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -273,6 +306,8 @@ describe('provenance comments', () => {
 
   it('records a ported comment that cites no path as an issue', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -288,6 +323,8 @@ describe('provenance comments', () => {
 
   it('does not report a bare prose word as a citation', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -306,6 +343,8 @@ describe('provenance comments', () => {
 
   it('records a file path that cannot form a node id as an issue', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,
@@ -323,6 +362,8 @@ describe('provenance comments', () => {
 
   it('matches a citation written with backslashes', async () => {
     const result = await extractDecisions({
+      sourceName: 'agent-desk',
+      targetName: 'nexuus-bot',
       exportDir: goldenExport(),
       exports: exportsOf(),
       commit: PIN,

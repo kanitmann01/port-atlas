@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { REPOSITORY_NAMES, type RepositoryName } from '../../shared/repos.ts'
+import { isRepositoryToken, type RepositoryName } from '../../shared/repos.ts'
 import type { FlowDocument } from './common.ts'
 
 /** A fixture cut from a real document, with the header that records its origin. */
@@ -38,7 +38,7 @@ export function fixtureFromText(raw: string, name: string): Fixture {
   }
   const repository = meta.get('repository')
   if (repository === undefined) fail(name, 'repository is missing')
-  if (!(REPOSITORY_NAMES as readonly string[]).includes(repository)) {
+  if (!isRepositoryToken(repository) || repository === 'shared' || repository === 'item') {
     fail(name, `repository ${repository} is not a port repository`)
   }
   const path = meta.get('path')

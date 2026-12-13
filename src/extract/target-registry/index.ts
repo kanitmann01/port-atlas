@@ -1,6 +1,5 @@
 import { type Edge, edgeSchema, type Node, nodeSchema } from '../../shared/contracts.ts'
 import { fileNodeId } from '../../shared/ids.ts'
-import { TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { Relation } from '../../shared/vocab.ts'
 import type { Extractor } from '../extractor.ts'
 import { type ChannelFact, collect, type Facts, type PreloadFact } from './facts/index.ts'
@@ -10,7 +9,6 @@ export type { TargetRegistryInput, TargetRegistryIssue, TargetRegistryOutput } f
 
 /** The extractor's identity, ready for registration into the build. */
 export const name = 'target-registry'
-export const repo = TARGET_REPOSITORY
 export const kind = 'registry'
 
 const EXTRACTOR = name
@@ -628,8 +626,10 @@ function emitCallSites(
  * they declare. Every fact is `parsed` with a citation. One unreadable file
  * becomes an issue; it never aborts the rest of the export.
  */
-export async function run(input: TargetRegistryInput): Promise<TargetRegistryOutput> {
-  const repository = input.targetName ?? repo
+export async function run(
+  input: TargetRegistryInput & { targetName: string },
+): Promise<TargetRegistryOutput> {
+  const repository = input.targetName
   const issues: TargetRegistryIssue[] = []
   const { facts } = collect(input.exportDir, issues)
   const graph: Graph = { nodes: new Map(), edges: new Map() }
@@ -667,6 +667,3 @@ export function createTargetRegistryExtractor(repository: string): Extractor {
     run: (input) => run({ ...input, targetName: repository }),
   }
 }
-
-/** The registered extractor for the built-in pair. */
-export const targetRegistry: Extractor = createTargetRegistryExtractor(repo)

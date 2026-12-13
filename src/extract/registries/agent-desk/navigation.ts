@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Node } from '../../../shared/contracts.ts'
 import { byId, errorMessage, idKey, labelOf } from './support.ts'
-import { NAME, REPO, type RegistryIssue } from './types.ts'
+import { NAME, type RegistryIssue } from './types.ts'
 
 interface NavigationEntry {
   href: string
@@ -44,7 +44,7 @@ export function screenNodes(
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
-  repo: string = REPO,
+  repo: string,
 ): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of files) {

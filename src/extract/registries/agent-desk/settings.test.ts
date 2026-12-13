@@ -19,7 +19,7 @@ describe('the settings registries', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
       {
@@ -63,7 +63,7 @@ describe('the settings registries', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
       {
@@ -105,7 +105,7 @@ describe('the settings registries', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.nodes).toEqual([
       {
@@ -150,7 +150,7 @@ describe('the settings registries', () => {
       ].join('\n'),
     )
 
-    const result = await run({ exportDir, commit: 'abc1234' })
+    const result = await run({ sourceName: 'agent-desk', exportDir, commit: 'abc1234' })
 
     expect(result.edges).toEqual([
       {
