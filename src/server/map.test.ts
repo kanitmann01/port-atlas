@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createSeam, git, type Seam } from '../cli/seam.test-utils.ts'
 import { GraphStore } from '../core/graph/store.ts'
+import { savePortItem } from '../core/registry/items.ts'
 import { DB_FILE, initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import { buildGraph } from '../extract/build.ts'
 import { statusReport } from '../extract/status.ts'
@@ -48,6 +49,17 @@ async function boot(): Promise<Fixture> {
   // A node kind no console code knows about, and one node per tier fact, written
   // through the real store. The seam build itself adds Symbol nodes the tier
   // pass classes as tier2Kind unknown, and nothing at Tier 0, 1 or 3.
+  // One seeded port item tracing to the inbox capability (ticket 122).
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id: 'F-001',
+    title: 'Inbox capability',
+    area: 'inbox',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:Capability/inbox'],
+    links: [],
+    tickets: [],
+  })
   const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
   const build = store.currentBuild()
   if (build === null) throw new Error('the fixture build did not become current')
@@ -120,6 +132,61 @@ async function boot(): Promise<Fixture> {
         provenance: 'parsed',
         extractor: 'fixture',
       },
+      {
+        id: 'agent-desk:Capability/unknown',
+        repo: 'agent-desk',
+        kind: 'Capability',
+        label: 'Unknown section',
+        props: { tier: 'tier0', section: 'unknown', unknown: true, counterpart: 'unknown' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'nexuus-bot:Capability/inbox',
+        repo: 'nexuus-bot',
+        kind: 'Capability',
+        label: 'Inbox',
+        props: { tier: 'tier0', section: 'inbox', counterpart: 'agent-desk:Capability/inbox' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Screen/inbox',
+        repo: 'agent-desk',
+        kind: 'Screen',
+        label: 'Inbox screen',
+        props: { href: '/inbox', label: 'Inbox screen' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Screen/root',
+        repo: 'agent-desk',
+        kind: 'Screen',
+        label: 'Dashboard',
+        props: { href: '/', label: 'Dashboard' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Action/_inbox_fetch',
+        repo: 'agent-desk',
+        kind: 'Action',
+        label: '_inbox_fetch',
+        file: 'src/multi.ts',
+        props: {},
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        id: `agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+        repo: 'agent-desk' as const,
+        kind: 'DataPoint',
+        label: `hub point ${index}`,
+        props: { tier: 'tier3', name: `hub${index}`, origin: 'unknown', counterpart: 'unknown' },
+        provenance: 'parsed' as const,
+        extractor: 'fixture',
+      })),
     ],
     [
       {
@@ -140,6 +207,87 @@ async function boot(): Promise<Fixture> {
         provenance: 'parsed',
         evidence: ['agent-desk:src/app.py:1'],
       },
+      {
+        id: 'agent-desk:Capability/inbox|contains|agent-desk:Screen/inbox',
+        source: 'agent-desk:Capability/inbox',
+        target: 'agent-desk:Screen/inbox',
+        relation: 'contains',
+        props: { tier: 'tier0' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Capability/unknown|contains|agent-desk:Screen/root',
+        source: 'agent-desk:Capability/unknown',
+        target: 'agent-desk:Screen/root',
+        relation: 'contains',
+        props: { tier: 'tier0' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Screen/inbox|contains|agent-desk:File/src/multi.ts',
+        source: 'agent-desk:Screen/inbox',
+        target: 'agent-desk:File/src/multi.ts',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Screen/inbox|triggers|agent-desk:Action/_inbox_fetch',
+        source: 'agent-desk:Screen/inbox',
+        target: 'agent-desk:Action/_inbox_fetch',
+        relation: 'triggers',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:File/src/multi.ts|contains|agent-desk:Action/_inbox_fetch',
+        source: 'agent-desk:File/src/multi.ts',
+        target: 'agent-desk:Action/_inbox_fetch',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:File/src/multi.ts|contains|agent-desk:Symbol/fetchInbox()',
+        source: 'agent-desk:File/src/multi.ts',
+        target: 'agent-desk:Symbol/fetchInbox()',
+        relation: 'contains',
+        props: {},
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Symbol/fetchInbox()|contains|agent-desk:DataPoint/fetchInbox__userId',
+        source: 'agent-desk:Symbol/fetchInbox()',
+        target: 'agent-desk:DataPoint/fetchInbox__userId',
+        relation: 'contains',
+        props: { tier: 'tier3' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Capability/inbox|ports_to|nexuus-bot:Capability/inbox',
+        source: 'agent-desk:Capability/inbox',
+        target: 'nexuus-bot:Capability/inbox',
+        relation: 'ports_to',
+        props: { tier: 'tier0' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        id: `agent-desk:Symbol/fetchInbox()|contains|agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+        source: 'agent-desk:Symbol/fetchInbox()',
+        target: `agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+        relation: 'contains',
+        props: { tier: 'tier3' },
+        provenance: 'parsed' as const,
+        evidence: ['agent-desk:src/multi.ts:1'],
+      })),
     ],
   )
   store.close()
@@ -161,13 +309,30 @@ interface MapPage {
     label: string
     file?: string
     tiers: string[]
+    connectionCounts?: Array<{
+      direction: string
+      relation: string
+      otherKind: string
+      otherTier2Kind: string | null
+      count: number
+    }>
+    linkedItems?: Array<{ id: string; status: string }>
+    ancestorCapability?: { id: string; label: string } | null
+    capability?: {
+      screens: number
+      actions: number
+      files: number
+      counterpart: { id: string; label: string } | null
+    }
   }>
   total: number
   offset: number
   limit: number
+  graphTotal: number
   kinds: Array<{ value: string; count: number }>
   repositories: Array<{ value: string; count: number }>
   tiers: Array<{ value: string; count: number }>
+  folders: Array<{ value: string; count: number }>
 }
 
 beforeAll(async () => {
@@ -243,9 +408,9 @@ describe('the map resource', () => {
   it('returns tier counts for the whole build beside kinds and repositories', async () => {
     const page = (await (await call('/api/map?limit=1')).json()) as MapPage
     const counts = new Map(page.tiers.map((entry) => [entry.value, entry.count]))
-    // Whole build, never the page: one capability and one data point were seeded.
-    expect(counts.get('tier0')).toBe(1)
-    expect(counts.get('tier3')).toBe(1)
+    // Whole build, never the page: three capabilities and 61 data points were seeded.
+    expect(counts.get('tier0')).toBe(3)
+    expect(counts.get('tier3')).toBe(61)
     // Tier 1 counts the distinct endpoints of tier1 edges: the seeded file and
     // the symbol its edge triggers, nothing else in this build carries one.
     expect(counts.get('tier1')).toBe(2)
@@ -285,13 +450,18 @@ describe('the map resource', () => {
     ])
     expect(tier1.total).toBe(2)
     // Facets still describe the whole build while a tier filter is active.
-    expect(tier1.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(1)
+    expect(tier1.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(3)
 
-    const tier0 = (await (await call('/api/map?tier=tier0')).json()) as MapPage
-    expect(tier0.nodes.map((node) => node.id)).toEqual(['agent-desk:Capability/inbox'])
+    const tier0 = (await (await call('/api/map?tier=tier0&limit=500')).json()) as MapPage
+    expect(tier0.nodes.map((node) => node.id)).toEqual([
+      'agent-desk:Capability/inbox',
+      'agent-desk:Capability/unknown',
+      'nexuus-bot:Capability/inbox',
+    ])
 
-    const tier3 = (await (await call('/api/map?tier=tier3')).json()) as MapPage
-    expect(tier3.nodes.map((node) => node.id)).toEqual(['agent-desk:DataPoint/fetchInbox__userId'])
+    const tier3 = (await (await call('/api/map?tier=tier3&limit=500')).json()) as MapPage
+    expect(tier3.total).toBe(61)
+    expect(tier3.nodes.map((node) => node.id)).toContain('agent-desk:DataPoint/fetchInbox__userId')
 
     const functions = (await (await call('/api/map?tier=tier2:function')).json()) as MapPage
     expect(functions.nodes.map((node) => node.id)).toEqual(['agent-desk:Symbol/fetchInbox()'])
@@ -366,11 +536,182 @@ describe('the map resource', () => {
     }
     const page = (await (await call('/api/map?limit=1')).json()) as MapPage
     expect(body.counts.map).toBe(page.total)
-    expect(body.counts.items).toBe(0)
+    // The fixture seeds one port item (ticket 122), so the count is a real one.
+    expect(body.counts.items).toBe(1)
     expect(body.counts.tickets).toBeNull()
     // Ticket #103: the review queue source exists, so its empty queue is a
     // real zero; tickets stay unknown until the first sync fills them.
     expect(body.counts.review).toBe(0)
+  })
+
+  it('carries capability facts, counterpart and linked item on capability rows', async () => {
+    const page = (await (
+      await call('/api/map?kind=Capability&repo=agent-desk&limit=500')
+    ).json()) as MapPage
+    const byId = new Map(page.nodes.map((node) => [node.id, node]))
+    const inbox = byId.get('agent-desk:Capability/inbox')
+    expect(inbox?.capability).toEqual({
+      screens: 1,
+      actions: 1,
+      files: 1,
+      counterpart: { id: 'nexuus-bot:Capability/inbox', label: 'Inbox' },
+    })
+    expect(inbox?.linkedItems).toEqual([{ id: 'F-001', status: 'unassessed' }])
+    const unknown = byId.get('agent-desk:Capability/unknown')
+    expect(unknown?.capability).toEqual({ screens: 1, actions: 0, files: 0, counterpart: null })
+    expect(unknown?.linkedItems).toEqual([])
+    // Folders facet and the demoted graph total ride the same answer.
+    expect(page.folders.map((entry) => entry.value)).toContain('src')
+    expect(page.graphTotal).toBeGreaterThan(0)
+  })
+
+  it('pages one hop from a parent in either direction, matching the unpaged hop', async () => {
+    const parent = encodeURIComponent('agent-desk:Capability/inbox')
+    const all = (await (
+      await call(`/api/map?parent=${parent}&relation=contains&direction=out&limit=500`)
+    ).json()) as MapPage
+    expect(all.total).toBe(2)
+    const first = (await (
+      await call(`/api/map?parent=${parent}&relation=contains&direction=out&limit=1&offset=0`)
+    ).json()) as MapPage
+    const second = (await (
+      await call(`/api/map?parent=${parent}&relation=contains&direction=out&limit=1&offset=1`)
+    ).json()) as MapPage
+    expect([...first.nodes, ...second.nodes].map((node) => node.id)).toEqual(
+      all.nodes.map((node) => node.id),
+    )
+    expect(second.total).toBe(all.total)
+
+    const actionParent = encodeURIComponent('agent-desk:Action/_inbox_fetch')
+    const readFrom = (await (
+      await call(`/api/map?parent=${actionParent}&relation=contains&direction=in&limit=500`)
+    ).json()) as MapPage
+    expect(readFrom.nodes.map((node) => node.id)).toEqual(['agent-desk:File/src/multi.ts'])
+
+    const screenParent = encodeURIComponent('agent-desk:Screen/inbox')
+    const triggered = (await (
+      await call(`/api/map?parent=${screenParent}&relation=triggers&direction=out&limit=500`)
+    ).json()) as MapPage
+    expect(triggered.nodes.map((node) => node.id)).toEqual(['agent-desk:Action/_inbox_fetch'])
+  })
+
+  it('pages a hub parent without losing or repeating neighbours', async () => {
+    const parent = encodeURIComponent('agent-desk:Symbol/fetchInbox()')
+    const all = (await (
+      await call(`/api/map?parent=${parent}&relation=contains&direction=out&limit=500`)
+    ).json()) as MapPage
+    expect(all.total).toBe(61)
+    const seen = new Set<string>()
+    for (const offset of [0, 20, 40, 60]) {
+      const page = (await (
+        await call(
+          `/api/map?parent=${parent}&relation=contains&direction=out&limit=20&offset=${offset}`,
+        )
+      ).json()) as MapPage
+      expect(page.total).toBe(61)
+      for (const node of page.nodes) seen.add(node.id)
+    }
+    expect(seen.size).toBe(61)
+  })
+
+  it('carries grouped connection counts on list rows', async () => {
+    const page = (await (
+      await call(`/api/map?q=${encodeURIComponent('multi.ts')}&kind=File&limit=500`)
+    ).json()) as MapPage
+    const file = page.nodes.find((node) => node.id === 'agent-desk:File/src/multi.ts')
+    const containsSymbol = file?.connectionCounts?.find(
+      (entry) =>
+        entry.direction === 'out' && entry.relation === 'contains' && entry.otherKind === 'Symbol',
+    )
+    expect(containsSymbol?.count).toBeGreaterThanOrEqual(1)
+    const containsAction = file?.connectionCounts?.find(
+      (entry) =>
+        entry.direction === 'out' && entry.relation === 'contains' && entry.otherKind === 'Action',
+    )
+    expect(containsAction?.count).toBe(1)
+  })
+
+  it('filters files by folder on the server', async () => {
+    const page = (await (await call('/api/map?kind=File&folder=src&limit=500')).json()) as MapPage
+    expect(page.total).toBeGreaterThan(0)
+    expect(page.nodes.every((node) => node.kind === 'File' && node.file?.startsWith('src/'))).toBe(
+      true,
+    )
+  })
+
+  it('groups detail edges with exact counts capped at 50 per group', async () => {
+    const detail = (await (
+      await call(`/api/map/${encodeURIComponent('agent-desk:Symbol/fetchInbox()')}`)
+    ).json()) as {
+      edgeCount: number
+      edgeGroups: Array<{
+        direction: string
+        relation: string
+        otherKind: string
+        tier: string
+        count: number
+        edges: unknown[]
+      }>
+      ancestorCapability: { id: string; label: string } | null
+      contextItem: { id: string; status: string } | null
+      linkedItemIds: string[]
+    }
+    expect(detail.linkedItemIds).toEqual([])
+    const dataPoints = detail.edgeGroups.find(
+      (group) => group.relation === 'contains' && group.otherKind === 'DataPoint',
+    )
+    expect(dataPoints?.tier).toBe('tier3')
+    expect(dataPoints?.count).toBe(61)
+    expect(dataPoints?.edges).toHaveLength(50)
+    const groupedTotal = detail.edgeGroups.reduce((total, group) => total + group.count, 0)
+    expect(groupedTotal).toBe(detail.edgeCount)
+    // The Part-of context: the symbol sits under the seeded inbox capability.
+    expect(detail.ancestorCapability).toEqual({
+      id: 'agent-desk:Capability/inbox',
+      label: 'Inbox',
+    })
+    expect(detail.contextItem).toEqual({ id: 'F-001', status: 'unassessed' })
+
+    const orphan = (await (
+      await call(`/api/map/${encodeURIComponent('nexuus-bot:Zodiac/orion-1')}`)
+    ).json()) as { ancestorCapability: unknown; contextItem: unknown }
+    expect(orphan.ancestorCapability).toBeNull()
+    expect(orphan.contextItem).toBeNull()
+  })
+
+  it('rejects an unknown direction instead of guessing', async () => {
+    const response = await call('/api/map?parent=agent-desk:Capability/inbox&direction=sideways')
+    expect(response.status).toBe(400)
+  })
+
+  it('recomputes the cached tier facets when the build grows', async () => {
+    const before = (await (await call('/api/map?limit=1')).json()) as MapPage
+    expect(before.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(3)
+    const store = new GraphStore(join(fixture.workspace.cacheDir, DB_FILE))
+    try {
+      const build = store.currentBuild()
+      if (build === null) throw new Error('the fixture build did not become current')
+      store.writeGraph(
+        build.id,
+        [
+          {
+            id: 'agent-desk:Capability/late',
+            repo: 'agent-desk',
+            kind: 'Capability',
+            label: 'Late',
+            props: { tier: 'tier0', section: 'late', counterpart: 'unknown' },
+            provenance: 'parsed',
+            extractor: 'fixture',
+          },
+        ],
+        [],
+      )
+    } finally {
+      store.close()
+    }
+    const after = (await (await call('/api/map?limit=1')).json()) as MapPage
+    expect(after.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(4)
+    expect(after.graphTotal).toBe(before.graphTotal + 1)
   })
 
   it('reports the status fresh, then stale after a commit', async () => {

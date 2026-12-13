@@ -34,8 +34,9 @@ function sumCounts(node: GraphNode, direction: 'in' | 'out', relation: string): 
 function screenDetail(node: GraphNode): string {
   const actions = connectionCount(node, 'out', 'triggers', 'Action')
   const files = connectionCount(node, 'out', 'contains', 'File')
-  const actionsText = actions === 0 ? 'no actions recorded' : `${actions} actions`
-  return `${actionsText}, ${files} files`
+  const actionsText =
+    actions === 0 ? 'no actions recorded' : `${actions} action${actions === 1 ? '' : 's'}`
+  return `${actionsText}, ${files} file${files === 1 ? '' : 's'}`
 }
 
 function definingFileDetail(node: GraphNode): string {
@@ -44,7 +45,7 @@ function definingFileDetail(node: GraphNode): string {
 
 function fileFunctionsDetail(node: GraphNode): string {
   const functions = connectionCount(node, 'out', 'contains', 'Symbol', 'function')
-  return `${exactCount(functions)} functions in this file`
+  return `${exactCount(functions)} function${functions === 1 ? '' : 's'} in this file`
 }
 
 function symbolDetail(node: GraphNode): string {

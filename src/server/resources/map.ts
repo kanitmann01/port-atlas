@@ -474,23 +474,29 @@ function capabilityFactsFor(
      GROUP BY es.source`,
     'files',
   )
-  addCount(
-    `SELECT es.source AS capId, COUNT(DISTINCT ea.target) AS n FROM edges es
-     JOIN edges ea ON ea.build_id = es.build_id AND ea.source = es.target AND ea.relation = 'triggers'
-     JOIN nodes a ON a.build_id = ea.build_id AND a.id = ea.target AND a.kind = 'Action'
-     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
-     GROUP BY es.source`,
-    'actions',
-  )
-  addCount(
-    `SELECT es.source AS capId, COUNT(DISTINCT efa.target) AS n FROM edges es
-     JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
-     JOIN edges efa ON efa.build_id = ef.build_id AND efa.source = ef.target AND efa.relation = 'contains'
-     JOIN nodes a ON a.build_id = efa.build_id AND a.id = efa.target AND a.kind = 'Action'
-     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
-     GROUP BY es.source`,
-    'actions',
-  )
+  // Actions are the distinct union of both paths: triggered by a screen, or
+  // contained in one of the capability's files. One action on both paths
+  // counts once.
+  const actionRows = db
+    .prepare(
+      `SELECT capId, COUNT(DISTINCT targetId) AS n FROM (
+         SELECT es.source AS capId, ea.target AS targetId FROM edges es
+         JOIN edges ea ON ea.build_id = es.build_id AND ea.source = es.target AND ea.relation = 'triggers'
+         JOIN nodes a ON a.build_id = ea.build_id AND a.id = ea.target AND a.kind = 'Action'
+         WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
+         UNION
+         SELECT es.source AS capId, efa.target AS targetId FROM edges es
+         JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
+         JOIN edges efa ON efa.build_id = ef.build_id AND efa.source = ef.target AND efa.relation = 'contains'
+         JOIN nodes a ON a.build_id = efa.build_id AND a.id = efa.target AND a.kind = 'Action'
+         WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
+       ) GROUP BY capId`,
+    )
+    .all(buildId, ...capIds, buildId, ...capIds) as Array<{ capId: string; n: number }>
+  for (const row of actionRows) {
+    const facts = result.get(row.capId)
+    if (facts !== undefined) facts.actions += row.n
+  }
   const counterpartRows = db
     .prepare(
       `SELECT e.source AS capId, e.target AS targetId, n.label AS label FROM edges e
