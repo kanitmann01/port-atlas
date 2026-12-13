@@ -39,6 +39,11 @@ function parseIndex(
  *                         state over the whole history. limit defaults to 100
  *                         and refuses values past 500; offset defaults to 0.
  * - GET  /api/jobs/:id     One job, or 404 CONSOLE_JOB_NOT_FOUND
+ * - POST /api/jobs/:id/cancel
+ *                         Stop a queued or running job: its signal aborts and
+ *                         it lands cancelled. A terminal job comes back
+ *                         unchanged. An unknown id is 404
+ *                         CONSOLE_JOB_NOT_FOUND. Answers { "job": JobRecord }
  *
  * JobRecord is { id, name, type, state, startedBy, done, total, phase,
  * createdAt, startedAt, endedAt, error, preserved }: state is one of queued,
@@ -78,6 +83,18 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
       hasMore: offset + jobs.length < filtered.length,
       states,
     })
+  })
+  app.post('/api/jobs/:id/cancel', (c) => {
+    const job = context.jobs.cancel(c.req.param('id'))
+    if (job === null) {
+      return failWithCode(c, {
+        code: SERVER_CODES.jobNotFound,
+        message: `No job ${c.req.param('id')}`,
+        why: 'The job id is not in this workspace database',
+        fix: 'List the jobs from the Runs screen, then retry the one you meant',
+      })
+    }
+    return c.json({ job })
   })
   app.get('/api/jobs/:id', (c) => {
     const job = context.jobs.get(c.req.param('id'))

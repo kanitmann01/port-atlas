@@ -53,7 +53,7 @@ export async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
     port,
     env: io.env,
     status: () => statusReport(workspace, { env: io.env }),
-    runBuild: (onProgress) => buildGraph({ workspace, env: io.env, onProgress }),
+    runBuild: (onProgress, signal) => buildGraph({ workspace, env: io.env, onProgress, signal }),
   })
   if (parsed.json) {
     io.stdout(JSON.stringify({ url: running.url, host: '127.0.0.1', port: running.port }, null, 2))

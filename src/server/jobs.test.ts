@@ -279,6 +279,77 @@ describe('the build job', () => {
     expect(atMax.status).toBe(200)
   })
 
+  it('answers 404 with a code for cancelling an unknown job', async () => {
+    const made = await fixture()
+    const response = await call(made, '/api/jobs/nope/cancel', { method: 'POST' })
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as { error: { code: string } }
+    expect(body.error.code).toBe('CONSOLE_JOB_NOT_FOUND')
+  })
+
+  it('returns a succeeded job unchanged from cancel, changing nothing', async () => {
+    const made = await fixture()
+    const { job } = (await (await call(made, '/api/jobs/build', { method: 'POST' })).json()) as {
+      job: { id: string }
+    }
+    const finished = await made.server.jobs.waitFor(job.id)
+    expect(finished.state).toBe('succeeded')
+    const response = await call(made, `/api/jobs/${job.id}/cancel`, { method: 'POST' })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { job: typeof finished }
+    expect(body.job).toEqual(finished)
+    expect(made.server.jobs.get(job.id)).toEqual(finished)
+  })
+
+  it('cancels a running stubbed build: the signal fires and the job lands cancelled', async () => {
+    const seam = createSeam()
+    await initWorkspace({
+      root: seam.workspace,
+      source: seam.source,
+      target: seam.target,
+      owner: 'kanitmann01',
+    })
+    const workspace = loadWorkspace(seam.workspace)
+    const seen: { signal: AbortSignal | null } = { signal: null }
+    const server = createServerApp({
+      workspace,
+      version: '0.1.0',
+      port: PORT,
+      env: seam.env,
+      status: () => statusReport(workspace, { env: seam.env }),
+      runBuild: (_onProgress, signal) => {
+        seen.signal = signal
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve({ nodes: 1, edges: 1 }), { once: true })
+        })
+      },
+    })
+    const exchange = await server.app.request(`${ORIGIN}/api/session`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: server.session.token }),
+    })
+    const cookie = (exchange.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+    fixtures.push({ seam, workspace, server, cookie })
+    const made = fixtures[fixtures.length - 1] as Fixture
+
+    const { job } = (await (await call(made, '/api/jobs/build', { method: 'POST' })).json()) as {
+      job: { id: string; state: string }
+    }
+    const response = await call(made, `/api/jobs/${job.id}/cancel`, { method: 'POST' })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      job: { id: string; state: string; endedAt: string | null }
+    }
+    expect(body.job.id).toBe(job.id)
+    expect(body.job.state).toBe('cancelled')
+    expect(body.job.endedAt).not.toBeNull()
+    expect(seen.signal?.aborted).toBe(true)
+    const finished = await made.server.jobs.waitFor(job.id)
+    expect(finished.state).toBe('cancelled')
+    expect(finished.endedAt).toBe(body.job.endedAt)
+  })
+
   it('includes the active job in the status resource', async () => {
     const made = await fixture()
     const before = (await (await call(made, '/api/status')).json()) as { job: unknown }

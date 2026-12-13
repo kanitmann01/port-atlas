@@ -201,6 +201,52 @@ describe('the build pipeline', () => {
     }
   })
 
+  it('refuses coded between steps when the signal aborts and keeps the previous build current', async () => {
+    const s = seam()
+    expect(
+      (
+        await runInProcess(s, [
+          'init',
+          '--source',
+          s.source,
+          '--target',
+          s.target,
+          '--owner',
+          'acme',
+        ])
+      ).code,
+    ).toBe(0)
+    const workspace = loadWorkspace(s.workspace)
+    await buildGraph({ workspace, extractors: [stubExtractor], env: s.env })
+
+    const before = openSeamStore(s)
+    const previous = before.currentBuild()
+    before.close()
+    expect(previous).not.toBeNull()
+
+    const controller = new AbortController()
+    await expect(
+      buildGraph({
+        workspace,
+        extractors: [stubExtractor],
+        env: s.env,
+        signal: controller.signal,
+        onProgress: () => controller.abort(),
+      }),
+    ).rejects.toMatchObject({
+      code: 'ATLAS_BUILD_CANCELLED',
+      message: 'The build was cancelled',
+      preserved: expect.stringContaining(`the previous build ${previous?.id.slice(0, 8)}`),
+    })
+
+    const after = openSeamStore(s)
+    try {
+      expect(after.currentBuild()?.id).toBe(previous?.id)
+    } finally {
+      after.close()
+    }
+  })
+
   it('reports extractor issues as warnings and never fails the build', async () => {
     const s = seam()
     expect(

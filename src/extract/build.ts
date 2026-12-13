@@ -146,6 +146,12 @@ export interface BuildOptions {
   toolTimeoutMs?: number | undefined
   /** Optional progress reporter; the default reports nothing. */
   onProgress?: BuildProgressReporter | undefined
+  /**
+   * Stop the build between steps: when aborted, the build refuses with
+   * ATLAS_BUILD_CANCELLED at the next step boundary and the previous build
+   * stays current, as with any failed build.
+   */
+  signal?: AbortSignal | undefined
 }
 
 /** One step of build progress: a named phase against a real total. */
@@ -353,6 +359,16 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
   try {
     store = openWorkspaceStore(workspace)
     const preserved = preservedBuildText(store.currentBuild())
+    const throwIfCancelled = (): void => {
+      if (options.signal?.aborted !== true) return
+      throw new AtlasError({
+        code: ATLAS_CODES.buildCancelled,
+        message: 'The build was cancelled',
+        why: 'The build was stopped before it finished',
+        fix: 'Start the build again when you are ready',
+        preserved,
+      })
+    }
     // Reading, mapping and merging an import is a counted step of its own; a
     // build without one keeps the six steps and their numbers.
     const progressTotal = BUILD_PROGRESS_TOTAL + (importRequests.length > 0 ? 1 : 0)
@@ -371,6 +387,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     const pins: Pin[] = []
     report('Pinning repositories', 0)
     for (const repository of [source, target]) {
+      throwIfCancelled()
       const requested = repository.role === 'source' ? options.sourceCommit : options.targetCommit
       pins.push(await pinRepository(workspace, repository, requested, preserved, options.env))
       report('Pinning repositories', pins.length)
@@ -395,6 +412,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     const graphs: string[] = []
     let extracted = 2
     for (const pin of pins) {
+      throwIfCancelled()
       const exportDir = exportDirOf(workspace, pin.repository.name, pin.commit)
       const outDir = extractionDirOf(workspace, pin.repository.name)
       try {
@@ -421,6 +439,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
       report(`Extracting ${pin.repository.name}`, extracted)
     }
 
+    throwIfCancelled()
     report('Merging the two graphs', extracted)
     const mergedPath = join(graphDirOf(workspace), 'merged.json')
     let mergedFile: string
@@ -670,6 +689,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
         preserved,
       })
     }
+    throwIfCancelled()
     let build: BuildRecord
     try {
       build = store.createBuild(metadata)
