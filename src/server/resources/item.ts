@@ -6,13 +6,21 @@ import { AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { findPortItem } from '../../core/registry/items.ts'
+import { seedTier0Items } from '../../core/registry/seed.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
+import { repositoryByRole } from '../../core/workspace/config.ts'
+import type { NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { openGraphStore } from '../graph-facts.ts'
 import { failWithCode } from '../security.ts'
 
 /**
- * The item read route (ticket #95):
+ * The item routes (tickets #95 and #120):
+ * - POST /api/items/seed-tier0
+ *     { createdIds, skipped: [{ nodeId, reason }], sourceRepo }
+ *   Seeds one port item per source Tier 0 capability of the current build
+ *   through the registry loader and saver; see core registry seed.ts.
  * - GET /api/items/:id
  *     { itemId, item, proof, proofPresent, proofDigest, criteria,
  *       criteriaRevision, gate, queue, board, lifecycle }
@@ -53,6 +61,40 @@ function failFromError(c: Context, error: unknown): Response {
 
 export function itemResource(app: Hono, context: ResourceContext): void {
   const registryDir = context.workspace.registryDir
+
+  // Seed port items from Tier 0 capabilities (ticket #120): one item per
+  // Capability node of the configured source repository in the current
+  // build, through the same registry loader and saver every other writer
+  // uses. Registered before the item read so the literal segment wins.
+  // No current build, or a build with no source Tier 0 capability, refuses
+  // coded and writes nothing; already-covered capabilities are skipped.
+  app.post('/api/items/seed-tier0', (c) => {
+    try {
+      const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
+      const store = openGraphStore(context.workspace)
+      let result: ReturnType<typeof seedTier0Items>
+      try {
+        const build = store?.currentBuild() ?? null
+        result = seedTier0Items({
+          registryDir,
+          sourceRepo,
+          capabilities:
+            store === null || build === null
+              ? null
+              : store.listNodes({ repo: sourceRepo as NodeRepo, kind: 'Capability' }).nodes,
+        })
+      } finally {
+        store?.close()
+      }
+      return c.json({
+        createdIds: result.createdIds,
+        skipped: result.skipped,
+        sourceRepo: result.sourceRepo,
+      })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
 
   app.get('/api/items/:id', (c) => {
     const itemId = c.req.param('id')

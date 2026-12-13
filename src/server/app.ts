@@ -69,7 +69,8 @@ export interface ServerApp {
  *             (job sheets, dependency order and assignment; see resources/queue.ts)
  * - board:    GET /api/board, GET /api/items, return and owner gate posts
  *             (derived columns and checking gates; see resources/board.ts)
- * - item:     GET /api/items/:id (one item with proof, criteria, gate, queue
+ * - item:     POST /api/items/seed-tier0 (seed items from Tier 0 capabilities),
+ *             GET /api/items/:id (one item with proof, criteria, gate, queue
  *             state, both labelled status vocabularies and the proof digest
  *             this route solely issues; see resources/item.ts)
  * - checklist: GET/POST /api/checklist, rename/move/link/remove/tick posts

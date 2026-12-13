@@ -1,4 +1,6 @@
 import type { Hono } from 'hono'
+import { AtlasError } from '../../core/errors.ts'
+import { loadPortItems } from '../../core/registry/items.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
@@ -141,10 +143,13 @@ function options(counts: Record<string, number>): Array<{ value: string; count: 
  *   and tier3. An unknown tier value matches no node, like an unknown kind.
  * - GET /api/map/:id
  *     { node, commit: "<pin of the node's repo>" | null,
+ *       linkedItemIds: ["F-001", ...],
  *       edges: [{ id, relation, direction: "in" | "out",
  *                 other: { id, label, kind, repo } }] }
  *   The node carries its tiers as well; edge properties stay dropped here, so
- *   grouping never depends on this route.
+ *   grouping never depends on this route. `linkedItemIds` names every port
+ *   item whose `sourceNodeIds` carries this node (ticket #120), so selecting
+ *   a seeded capability traces to its item.
  */
 export function mapResource(app: Hono, context: ResourceContext): void {
   app.get('/api/map', (c) => {
@@ -235,6 +240,9 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         ),
       )
       const pins = build === null ? {} : buildPins(build.metadata)
+      const linkedItemIds = loadPortItems(context.workspace.registryDir)
+        .filter((item) => item.sourceNodeIds.includes(id))
+        .map((item) => item.id)
       return c.json({
         node: {
           ...node,
@@ -244,6 +252,7 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           ),
         },
         commit: pins[node.repo] ?? null,
+        linkedItemIds,
         edges: edges.map((edge) => {
           const otherId = edge.source === id ? edge.target : edge.source
           const other = endpoints.get(otherId)
@@ -258,6 +267,17 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           }
         }),
       })
+    } catch (error) {
+      if (error instanceof AtlasError) {
+        return failWithCode(c, {
+          code: error.code,
+          message: error.message,
+          why: error.why,
+          fix: error.fix,
+          preserved: error.preserved,
+        })
+      }
+      throw error
     } finally {
       store?.close()
     }
