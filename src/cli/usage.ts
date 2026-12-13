@@ -12,6 +12,11 @@ Commands:
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
   run     Run a swarm task over the graph: atlas run ontology
+  mcp     Serve the checklist MCP tools over stdio for coding agents
+  publish-checklist
+          Write the Markdown checklist to its configured path in the target
+  pull-checklist
+          Import ticked boxes from the published checklist (--check reports drift)
 
 Global options:
   --json  Print the result as JSON (every command)
@@ -41,6 +46,11 @@ sync options:
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one
+
+publish-checklist and pull-checklist options:
+  --check                 Report drift (ids that differ) without writing; exits 1 on drift
+  --checklist-path <path> Path inside the target repository (default: the configured
+                          checklist path, or docs/port-checklist.md)
 
 run options:
   --runner <name>       Runner to use, wins over detection (only opencode has an adapter)

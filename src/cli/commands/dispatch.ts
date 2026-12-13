@@ -4,6 +4,7 @@ import * as importCli from '../import.ts'
 import type { CliIo } from '../render.ts'
 import { usageText } from '../usage.ts'
 import { buildCommand } from './build.ts'
+import { mcpCommand, publishChecklistCommand, pullChecklistCommand } from './checklist.ts'
 import { initCommand } from './init.ts'
 import { runCommand } from './run.ts'
 import { serveCommand } from './serve.ts'
@@ -49,6 +50,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await serveCommand(parsed, io)
       case 'run':
         return await runCommand(parsed, io)
+      case 'publish-checklist':
+        return await publishChecklistCommand(parsed, io)
+      case 'pull-checklist':
+        return await pullChecklistCommand(parsed, io)
+      case 'mcp':
+        return await mcpCommand(parsed, io)
       default:
         throw new UsageError(`Unknown command: ${parsed.command}`)
     }

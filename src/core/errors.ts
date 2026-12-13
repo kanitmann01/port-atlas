@@ -95,4 +95,13 @@ export const ATLAS_CODES = {
   boardGateBlocked: 'ATLAS_BOARD_GATE_BLOCKED',
   boardStaleRevision: 'ATLAS_BOARD_STALE_REVISION',
   boardAlreadyConfirmed: 'ATLAS_BOARD_ALREADY_CONFIRMED',
+  checklistInvalid: 'ATLAS_CHECKLIST_INVALID',
+  checklistEntryUnknown: 'ATLAS_CHECKLIST_ENTRY_UNKNOWN',
+  checklistStaleRevision: 'ATLAS_CHECKLIST_STALE_REVISION',
+  checklistProofRequired: 'ATLAS_CHECKLIST_PROOF_REQUIRED',
+  checklistProofMismatch: 'ATLAS_CHECKLIST_PROOF_MISMATCH',
+  checklistNotHolder: 'ATLAS_CHECKLIST_NOT_HOLDER',
+  checklistAlreadyDone: 'ATLAS_CHECKLIST_ALREADY_DONE',
+  checklistParentInvalid: 'ATLAS_CHECKLIST_PARENT_INVALID',
+  ticketUnknown: 'ATLAS_TICKET_UNKNOWN',
 } as const

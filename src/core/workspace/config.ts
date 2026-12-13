@@ -78,6 +78,12 @@ export const workspaceConfigSchema = z
     repositories: z.array(repositoryConfigSchema).length(2),
     adapters: z.object({ substrate: substrateNameSchema }),
     runner: z.string().min(1),
+    /**
+     * Where the published checklist lives inside the target repository
+     * (ticket #74). Optional: workspaces configured before the field
+     * existed publish to the default path in the checklist module.
+     */
+    checklist: z.object({ path: repositoryPathSchema }).optional(),
   })
   .superRefine((config, ctx) => {
     for (const role of ['source', 'target'] as const) {

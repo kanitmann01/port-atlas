@@ -1,3 +1,4 @@
+import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
@@ -48,8 +49,15 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   })
   const itemCounts = countStatuses(itemStatuses)
   const queue = queueView(workspace.registryDir)
+  const checklist = loadChecklistView(workspace.registryDir).progress
   if (parsed.json) {
-    io.stdout(JSON.stringify({ ...report, sync, items: itemStatuses, itemCounts, queue }, null, 2))
+    io.stdout(
+      JSON.stringify(
+        { ...report, sync, items: itemStatuses, itemCounts, queue, checklist },
+        null,
+        2,
+      ),
+    )
   } else {
     const lines = [`workspace  ${report.workspace}`]
     if (report.build === null) {
@@ -104,6 +112,9 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       lines.push(
         `queue      ${entry.itemId} ${entry.state}${holder} job-sheet r${entry.jobSheet.revision} ${readiness}`,
       )
+    }
+    if (checklist.total > 0) {
+      lines.push(`checklist  ${checklist.done} done of ${checklist.total}`)
     }
     if (queue.entries.length > 0) {
       lines.push(

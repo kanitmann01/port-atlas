@@ -505,3 +505,74 @@ export const queueRecordSchema = z
     })
   })
 export type QueueRecord = z.infer<typeof queueRecordSchema>
+
+export const CHECKLIST_ENTRY_STATUSES = ['open', 'done'] as const
+export const checklistEntryStatusSchema = z.enum(CHECKLIST_ENTRY_STATUSES)
+export type ChecklistEntryStatus = z.infer<typeof checklistEntryStatusSchema>
+
+/**
+ * One checklist entry (ticket #74): the tracked record agents tick and the
+ * console edits. `criteriaRevision` and `doneWhen` are snapshots derived
+ * from the linked item's approved criteria when the entry is added or
+ * linked; `proofRef` is the evidence pointer a tick was recorded against;
+ * `rev` is the entry's own optimistic-concurrency revision, bumped by every
+ * write. An entry with no item carries criteria revision 0 and an empty
+ * `doneWhen`.
+ */
+export const checklistEntrySchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string().min(1),
+    parentId: z.string().min(1).optional(),
+    itemId: itemIdSchema.optional(),
+    ticket: ticketRefSchema.optional(),
+    criteriaRevision: z.number().int().nonnegative(),
+    doneWhen: z.string(),
+    proofRef: z.string().min(1).optional(),
+    status: checklistEntryStatusSchema,
+    rev: z.number().int().positive(),
+  })
+  .superRefine((entry, ctx) => {
+    if (entry.parentId !== undefined && entry.parentId === entry.id) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An entry cannot be its own parent',
+        path: ['parentId'],
+      })
+    }
+  })
+export type ChecklistEntry = z.infer<typeof checklistEntrySchema>
+
+/**
+ * The tracked checklist record (`registry/checklist.json`, ticket #74): one
+ * record per entry in the queue store's single-file pattern, with stable
+ * ids, tree parents that must exist, and no duplicate ids.
+ */
+export const checklistRecordSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    entries: z.array(checklistEntrySchema),
+  })
+  .superRefine((record, ctx) => {
+    const seen = new Set<string>()
+    record.entries.forEach((entry, index) => {
+      if (seen.has(entry.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate checklist entry ${entry.id}`,
+          path: ['entries', index, 'id'],
+        })
+      }
+      seen.add(entry.id)
+    })
+    record.entries.forEach((entry, index) => {
+      if (entry.parentId !== undefined && !seen.has(entry.parentId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Checklist entry ${entry.id} names missing parent ${entry.parentId}`,
+          path: ['entries', index, 'parentId'],
+        })
+      }
+    })
+  })
+export type ChecklistRecord = z.infer<typeof checklistRecordSchema>

@@ -78,6 +78,14 @@ export const KNOWN_EVENT_KINDS = [
   'board.exceptionApproved',
   'board.leannessApproved',
   'board.doneConfirmed',
+  'checklist.added',
+  'checklist.renamed',
+  'checklist.moved',
+  'checklist.removed',
+  'checklist.linked',
+  'checklist.ticked',
+  'checklist.published',
+  'checklist.pulled',
 ] as const
 
 /**

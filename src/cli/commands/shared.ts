@@ -20,6 +20,7 @@ export const VALUE_FLAGS = [
   'concurrency',
   ...importCli.IMPORT_VALUE_FLAGS,
   'only',
+  'checklist-path',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {
