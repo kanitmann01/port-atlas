@@ -1,12 +1,19 @@
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Hono } from 'hono'
 import { AtlasError } from '../../core/errors.ts'
+import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { loadFlows } from '../../core/registry/flows.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
+import { effectiveDecision, recordedDecisions } from '../../core/review/queue.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
 import { DB_FILE, type Workspace } from '../../core/workspace/config.ts'
+import { stepIdOf } from '../../extract/flows/records.ts'
+import type { DocumentedFlow } from '../../extract/flows/shapes.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
+import { parseNodeId } from '../../shared/ids.ts'
+import { genericProposalSchema, mappingContentSchema, proposalKey } from '../../shared/proposal.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { buildPins } from '../graph-facts.ts'
@@ -17,6 +24,9 @@ const MAX_LIMIT = 500
 const SQL_CHUNK = 400
 const DETAIL_GROUP_EDGE_CAP = 50
 const ANCESTOR_MAX_DEPTH = 6
+/** Caps on the proposal-store read behind proposed canvas edges (ticket #18). */
+const PROPOSED_PROPOSAL_FILE_CAP = 200
+const PROPOSED_EDGE_CAP = 500
 
 /** The four map tiers in tier order, as they ride on nodes, edges and props. */
 export const MAP_TIERS = ['tier0', 'tier1', 'tier2', 'tier3'] as const
@@ -955,6 +965,192 @@ function enrichRows(
   })
 }
 
+interface ProposedMappingEdge {
+  id: string
+  source: string
+  target: string
+  relation: string
+  tier: string
+  outcome: string
+}
+
+function proposalFilesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  const files: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) files.push(...proposalFilesUnder(full))
+    else if (entry.isFile() && entry.name.endsWith('.json')) files.push(full)
+  }
+  return files.sort()
+}
+
+/**
+ * Pending cross-mapping proposal edges for the canvas (ticket #18): one
+ * dashed candidate per conformance entry whose old and new pointers are
+ * graph node ids. Bounded by construction: only the `ports_to` proposal
+ * folder is read, at most PROPOSED_PROPOSAL_FILE_CAP files in path order and
+ * at most PROPOSED_EDGE_CAP edges. Decided proposals never appear here: an
+ * accepted entry is drawn from the item proof instead, solid with the graph.
+ */
+function proposedMappingEdges(workspace: Workspace): ProposedMappingEdge[] {
+  const dir = join(workspace.cacheDir, 'proposals', 'ports_to')
+  const files = proposalFilesUnder(dir).slice(0, PROPOSED_PROPOSAL_FILE_CAP)
+  if (files.length === 0) return []
+  const decisions = recordedDecisions(new EventLog(join(workspace.registryDir, 'events.jsonl')))
+  const edges: ProposedMappingEdge[] = []
+  for (const path of files) {
+    if (edges.length >= PROPOSED_EDGE_CAP) break
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(path, 'utf8'))
+    } catch {
+      continue
+    }
+    const parsed = genericProposalSchema.safeParse(raw)
+    if (!parsed.success || parsed.data.kind !== 'ports_to') continue
+    if (effectiveDecision(parsed.data, decisions) !== 'pending') continue
+    const content = mappingContentSchema.safeParse(parsed.data.content)
+    if (!content.success) continue
+    for (const entry of content.data.conformance) {
+      if (edges.length >= PROPOSED_EDGE_CAP) break
+      if (entry.targetPointer === undefined) continue
+      if (parseNodeId(entry.sourcePointer) === null) continue
+      if (parseNodeId(entry.targetPointer) === null) continue
+      edges.push({
+        id: `proposed-${proposalKey(parsed.data.runId, parsed.data.id)}-${entry.tier}`,
+        source: entry.sourcePointer,
+        target: entry.targetPointer,
+        relation: 'ports_to',
+        tier: entry.tier,
+        outcome: entry.outcome,
+      })
+    }
+  }
+  return edges
+}
+
+/** One accepted registry flow as a synthetic Flow graph row (ticket #18). */
+function registryFlowNode(flow: DocumentedFlow): RowNode {
+  const repo = flow.id.slice(0, flow.id.indexOf(':'))
+  return {
+    id: flow.id,
+    repo,
+    kind: 'Flow',
+    label: flow.name,
+    file: flow.sourceDocument.path,
+    line: flow.sourceDocument.startLine,
+    props: {
+      kind: flow.kind,
+      stepCount: flow.steps.length,
+      sourceDocument: { ...flow.sourceDocument },
+    },
+    provenance: flow.provenance,
+    extractor: 'cross-mapping',
+  }
+}
+
+/** One accepted flow step as a synthetic FlowStep graph row (ticket #18). */
+function registryFlowStepNode(
+  flow: DocumentedFlow,
+  step: DocumentedFlow['steps'][number],
+): RowNode {
+  const repo = flow.id.slice(0, flow.id.indexOf(':'))
+  return {
+    id: stepIdOf(flow.id, step.index),
+    repo,
+    kind: 'FlowStep',
+    label: step.text,
+    file: step.evidence.path,
+    line: step.evidence.startLine,
+    props: {
+      index: step.index,
+      flowId: flow.id,
+      endLine: step.evidence.endLine,
+      caseVariants: [],
+      unknown: [],
+      ...(step.itemId === undefined ? {} : { itemId: step.itemId }),
+    },
+    provenance: flow.provenance,
+    extractor: 'cross-mapping',
+  }
+}
+
+/**
+ * The detail answer for one accepted registry flow or step (ticket #18), in
+ * the same shape the graph detail route carries, or null when the id names
+ * neither. Steps answer with no edges; the flow answers with its steps as
+ * incoming step_of edges, which is all the Flows screen reads.
+ */
+function registryFlowDetail(registryDir: string, id: string): Record<string, unknown> | null {
+  const flows = loadFlows(registryDir)
+  const flow = flows.find((candidate) => candidate.id === id)
+  if (flow !== undefined) {
+    const edges = flow.steps.map((step) => ({
+      id: `${stepIdOf(flow.id, step.index)}|step_of|${flow.id}`,
+      relation: 'step_of',
+      direction: 'in',
+      other: {
+        id: stepIdOf(flow.id, step.index),
+        label: step.text,
+        kind: 'FlowStep',
+        repo: flow.id.slice(0, flow.id.indexOf(':')),
+      },
+    }))
+    return {
+      node: { ...registryFlowNode(flow), tiers: [] },
+      commit: null,
+      linkedItemIds: [],
+      linkedItems: [],
+      ancestorCapability: null,
+      contextItem: null,
+      edgeCount: edges.length,
+      edgeGroups:
+        edges.length === 0
+          ? []
+          : [
+              {
+                direction: 'in',
+                relation: 'step_of',
+                otherKind: 'FlowStep',
+                tier: 'none',
+                count: edges.length,
+                edges,
+              },
+            ],
+      edges,
+    }
+  }
+  for (const candidate of flows) {
+    const step = candidate.steps.find((entry) => stepIdOf(candidate.id, entry.index) === id)
+    if (step !== undefined) {
+      return {
+        node: { ...registryFlowStepNode(candidate, step), tiers: [] },
+        commit: null,
+        linkedItemIds: [],
+        linkedItems: [],
+        ancestorCapability: null,
+        contextItem: null,
+        edgeCount: 0,
+        edgeGroups: [],
+        edges: [],
+      }
+    }
+  }
+  return null
+}
+
+/** Whether one registry flow matches the list route's repo and search filters. */
+function flowMatchesFilters(flow: DocumentedFlow, filters: ListFilters): boolean {
+  const node = registryFlowNode(flow)
+  if (filters.repo !== undefined && filters.repo !== '' && node.repo !== filters.repo) return false
+  if (filters.q !== undefined && filters.q !== '') {
+    const haystack = `${node.label} ${node.file ?? ''} ${node.id}`.toLowerCase()
+    return haystack.includes(filters.q.toLowerCase())
+  }
+  return true
+}
+
 /** The edges whose both ends sit in one page of nodes, for the canvas (ticket 5). */
 function edgesAmongPage(
   db: Db,
@@ -1101,12 +1297,35 @@ export function mapResource(app: Hono, context: ResourceContext): void {
             : undefined
         page = listNodesSql(db, build.id, filters, facets.tier1Ids, limit, offset, tierOnlyTotal)
       }
+      // Accepted proposed flows ride the Flow picker as synthetic rows
+      // (ticket #18): bounded by the registry flows folder, appended at
+      // offset 0 where the picker reads, deduped against the graph page.
+      let nodes = enrichRows(db, build.id, context.workspace.registryDir, page.nodes)
+      let total = page.total
+      if (filters.kind === 'Flow' && offset === 0) {
+        const present = new Set(nodes.map((node) => node.id as string))
+        const synthetic = loadFlows(context.workspace.registryDir)
+          .filter((flow) => flowMatchesFilters(flow, filters))
+          .filter((flow) => !present.has(flow.id))
+          .map((flow) => ({
+            ...registryFlowNode(flow),
+            tiers: [] as string[],
+            connectionCounts: [],
+            linkedItems: [],
+            ancestorCapability: null,
+          }))
+        nodes = [...nodes, ...synthetic]
+        total += synthetic.length
+      }
       return c.json({
-        nodes: enrichRows(db, build.id, context.workspace.registryDir, page.nodes),
+        nodes,
         ...(c.req.query('edges') === '1'
           ? { edges: edgesAmongPage(db, build.id, page.nodes) }
           : {}),
-        total: page.total,
+        ...(c.req.query('proposed') === '1'
+          ? { proposedEdges: proposedMappingEdges(context.workspace) }
+          : {}),
+        total,
         offset,
         limit,
         graphTotal: facets.graphTotal,
@@ -1126,6 +1345,10 @@ export function mapResource(app: Hono, context: ResourceContext): void {
     try {
       const build = store?.currentBuild() ?? null
       const node = build === null ? undefined : store?.getNodes([id])[0]
+      if (node === undefined && store !== null && build !== null) {
+        const synthetic = registryFlowDetail(context.workspace.registryDir, id)
+        if (synthetic !== null) return c.json(synthetic)
+      }
       if (node === undefined || store === null || build === null) {
         return failWithCode(c, {
           code: SERVER_CODES.nodeNotFound,

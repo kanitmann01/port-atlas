@@ -2,7 +2,9 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createSeam, git, type Seam } from '../cli/seam.test-utils.ts'
 import { GraphStore } from '../core/graph/store.ts'
-import { savePortItem } from '../core/registry/items.ts'
+import { saveFlow } from '../core/registry/flows.ts'
+import { findPortItem, savePortItem } from '../core/registry/items.ts'
+import { writeProposalFixture } from '../core/review/fixture.test-utils.ts'
 import { DB_FILE, initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import { buildGraph } from '../extract/build.ts'
 import { statusReport } from '../extract/status.ts'
@@ -808,5 +810,116 @@ describe('the map resource', () => {
     const source = stale.repositories.find((repo) => repo.name === 'agent-desk')
     expect(source?.stale).toBe(true)
     expect(source?.head).not.toBe(source?.pinnedCommit)
+  })
+
+  it('hides pending mapping edges by default and serves them only with proposed=1 (ticket #18)', async () => {
+    writeProposalFixture(fixture.workspace.cacheDir, {
+      runId: 'run-map18',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      item: 'F-001',
+      content: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:Capability/inbox',
+            targetPointer: 'nexuus-bot:Zodiac/orion-1',
+            evidence: ['agent-desk:Capability/inbox'],
+          },
+        ],
+      },
+    })
+    const plain = (await (await call('/api/map?limit=5')).json()) as MapPage & {
+      proposedEdges?: unknown[]
+    }
+    expect(plain.proposedEdges).toBeUndefined()
+    const asked = (await (await call('/api/map?limit=5&proposed=1')).json()) as MapPage & {
+      proposedEdges?: Array<{ source: string; target: string; tier: string; outcome: string }>
+    }
+    expect(asked.proposedEdges).toEqual([
+      {
+        id: 'proposed-run-map18/P-001-tier0',
+        source: 'agent-desk:Capability/inbox',
+        target: 'nexuus-bot:Zodiac/orion-1',
+        relation: 'ports_to',
+        tier: 'tier0',
+        outcome: 'matched',
+      },
+    ])
+
+    // Accepting through the real handler records conformance on the item and
+    // the proposal stops being a dashed candidate: confirmed draws from proof.
+    const decided = await call('/api/review/run-map18/P-001/decide', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'accept' }),
+    })
+    expect(decided.status).toBe(200)
+    const body = (await decided.json()) as { conformanceItemIds?: string[] }
+    expect(body.conformanceItemIds).toEqual(['F-001'])
+    expect(findPortItem(fixture.workspace.registryDir, 'F-001')?.proof?.tiers).toEqual([
+      {
+        tier: 'tier0',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Capability/inbox',
+        targetPointer: 'nexuus-bot:Zodiac/orion-1',
+      },
+    ])
+    const after = (await (await call('/api/map?limit=5&proposed=1')).json()) as MapPage & {
+      proposedEdges?: unknown[]
+    }
+    expect(after.proposedEdges).toEqual([])
+  })
+
+  it('serves an accepted registry flow in the Flow picker and its step detail (ticket #18)', async () => {
+    saveFlow(fixture.workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'agent-desk:Flow/sign-in',
+      name: 'Sign in',
+      kind: 'ticket-spec',
+      sourceDocument: {
+        repository: 'agent-desk',
+        path: 'docs/PRD.md',
+        startLine: 3,
+        endLine: 5,
+      },
+      provenance: 'confirmed',
+      steps: [
+        {
+          index: 1,
+          text: 'Open the sign-in screen',
+          evidence: { repository: 'agent-desk', path: 'docs/PRD.md', startLine: 3, endLine: 4 },
+          mentions: [],
+        },
+        {
+          index: 2,
+          text: 'Submit the form',
+          evidence: { repository: 'agent-desk', path: 'docs/PRD.md', startLine: 5, endLine: 5 },
+          mentions: [],
+        },
+      ],
+    })
+    const page = (await (await call('/api/map?kind=Flow&limit=500')).json()) as MapPage
+    const flow = page.nodes.find((node) => node.id === 'agent-desk:Flow/sign-in') as
+      | { provenance: string; props: { stepCount: number } }
+      | undefined
+    expect(flow?.provenance).toBe('confirmed')
+    expect(flow?.props.stepCount).toBe(2)
+
+    const detail = (await (
+      await call(`/api/map/${encodeURIComponent('agent-desk:Flow/sign-in')}`)
+    ).json()) as { edges: Array<{ relation: string; direction: string; other: { id: string } }> }
+    expect(detail.edges.map((edge) => edge.other.id)).toEqual([
+      'agent-desk:FlowStep/sign-in/1',
+      'agent-desk:FlowStep/sign-in/2',
+    ])
+    const step = (await (
+      await call(`/api/map/${encodeURIComponent('agent-desk:FlowStep/sign-in/2')}`)
+    ).json()) as { node: { label: string; props: Record<string, unknown> } }
+    expect(step.node.label).toBe('Submit the form')
+    expect(step.node.props.index).toBe(2)
   })
 })
