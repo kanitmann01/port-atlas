@@ -353,6 +353,8 @@ export const portItemSchema = z.object({
   statusOverride: statusOverrideSchema.optional(),
   proof: proofRecordSchema.optional(),
   criteria: acceptanceCriteriaSchema.optional(),
+  /** Item ids this item must follow in the queue (dependencies, ticket #71). */
+  dependsOn: z.array(itemIdSchema).optional(),
   checklistItemIds: z.array(z.string().min(1)).optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>
@@ -378,3 +380,128 @@ export const ticketFactsSchema = z
     }
   })
 export type TicketFacts = z.infer<typeof ticketFactsSchema>
+
+/**
+ * One behaviour to preserve on a job sheet, copied from one approved
+ * criterion: the named check is the criterion id, and `evidence` points at
+ * the tier maps or source material behind both sides.
+ */
+export const jobSheetBehaviourSchema = z.object({
+  criterionId: z.string().min(1),
+  tier: proofTierSchema,
+  currentBehaviour: z.string().min(1),
+  expectedBehaviour: z.string().min(1),
+  evidence: z.array(z.string().min(1)),
+})
+export type JobSheetBehaviour = z.infer<typeof jobSheetBehaviourSchema>
+
+/** One advisor note with its disposition, as the job sheet hands it over. */
+export const jobSheetAdvisorDispositionSchema = z.object({
+  noteId: z.string().min(1),
+  text: z.string().min(1),
+  disposition: advisorNoteDispositionSchema.optional(),
+})
+export type JobSheetAdvisorDisposition = z.infer<typeof jobSheetAdvisorDispositionSchema>
+
+/**
+ * The job sheet for one item (ticket #71): an immutable snapshot generated
+ * from the item, its approved criteria and its advisor dispositions, stored
+ * in the tracked queue record. Regenerating after a criteria change moves
+ * to a new `revision`; a sheet handed out by assignment never changes under
+ * the agent holding it. `area` is the Tier 0 capability section the queue
+ * orders by.
+ */
+export const jobSheetSchema = z.object({
+  itemId: itemIdSchema,
+  title: z.string().min(1),
+  area: z.string().min(1),
+  revision: z.number().int().positive(),
+  generatedAt: z.iso.datetime({ offset: true }),
+  criteriaRevision: z.number().int().nonnegative(),
+  sourcePointers: z.array(z.string().min(1)),
+  behaviourToPreserve: z.array(jobSheetBehaviourSchema),
+  targetConventions: z.array(z.string().min(1)),
+  doneMeaning: z.array(z.string().min(1)),
+  approvedExceptions: z.array(proofExceptionSchema),
+  advisorDispositions: z.array(jobSheetAdvisorDispositionSchema),
+})
+export type JobSheet = z.infer<typeof jobSheetSchema>
+
+/**
+ * One assignment of a queued job sheet to an agent identity. `sourcePath`
+ * is recorded as the pinned read-only source; `targetPath` is the only
+ * place the agent may work, and it never resolves inside the source.
+ */
+export const queueAssignmentSchema = z.object({
+  agentId: z.string().min(1),
+  assignedAt: z.iso.datetime({ offset: true }),
+  targetPath: z.string().min(1),
+  sourcePath: z.string().min(1),
+})
+export type QueueAssignment = z.infer<typeof queueAssignmentSchema>
+
+export const QUEUE_ENTRY_STATES = ['waiting', 'assigned'] as const
+export const queueEntryStateSchema = z.enum(QUEUE_ENTRY_STATES)
+export type QueueEntryState = z.infer<typeof queueEntryStateSchema>
+
+/**
+ * One queued item: its job sheet snapshot and, while assigned, who holds
+ * it. An entry is `assigned` exactly when an assignment is recorded.
+ */
+export const queueEntrySchema = z
+  .object({
+    itemId: itemIdSchema,
+    queuedAt: z.iso.datetime({ offset: true }),
+    state: queueEntryStateSchema,
+    jobSheet: jobSheetSchema,
+    assignment: queueAssignmentSchema.optional(),
+  })
+  .superRefine((entry, ctx) => {
+    if (entry.state === 'assigned' && entry.assignment === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An assigned queue entry needs an assignment record',
+        path: ['assignment'],
+      })
+    }
+    if (entry.state === 'waiting' && entry.assignment !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A waiting queue entry carries no assignment',
+        path: ['assignment'],
+      })
+    }
+    if (entry.jobSheet.itemId !== entry.itemId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The job sheet belongs to a different item',
+        path: ['jobSheet', 'itemId'],
+      })
+    }
+  })
+export type QueueEntry = z.infer<typeof queueEntrySchema>
+
+/**
+ * The tracked queue record (`registry/queue.json`, ticket #71): every
+ * queued job sheet with its assignment, persisted across restarts. One
+ * entry per item, so an item can never be queued (or assigned) twice.
+ */
+export const queueRecordSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    entries: z.array(queueEntrySchema),
+  })
+  .superRefine((record, ctx) => {
+    const seen = new Set<string>()
+    record.entries.forEach((entry, index) => {
+      if (seen.has(entry.itemId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate queue entry for ${entry.itemId}`,
+          path: ['entries', index, 'itemId'],
+        })
+      }
+      seen.add(entry.itemId)
+    })
+  })
+export type QueueRecord = z.infer<typeof queueRecordSchema>

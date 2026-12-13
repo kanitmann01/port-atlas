@@ -83,4 +83,11 @@ export const ATLAS_CODES = {
   criteriaGateBlocked: 'ATLAS_CRITERIA_GATE_BLOCKED',
   criteriaNoteUnknown: 'ATLAS_CRITERIA_NOTE_UNKNOWN',
   criteriaCriterionUnknown: 'ATLAS_CRITERIA_CRITERION_UNKNOWN',
+  queueInvalid: 'ATLAS_QUEUE_INVALID',
+  queueNotQueued: 'ATLAS_QUEUE_NOT_QUEUED',
+  queueNotReady: 'ATLAS_QUEUE_NOT_READY',
+  queueAlreadyAssigned: 'ATLAS_QUEUE_ALREADY_ASSIGNED',
+  queueNotAssigned: 'ATLAS_QUEUE_NOT_ASSIGNED',
+  queueLimitReached: 'ATLAS_QUEUE_LIMIT_REACHED',
+  queueTargetInSource: 'ATLAS_QUEUE_TARGET_IN_SOURCE',
 } as const

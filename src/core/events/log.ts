@@ -70,6 +70,10 @@ export const KNOWN_EVENT_KINDS = [
   'criteria.converted',
   'criteria.waived',
   'criteria.approved',
+  'queue.enqueued',
+  'queue.assigned',
+  'queue.released',
+  'queue.removed',
 ] as const
 
 /**

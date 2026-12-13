@@ -1,0 +1,100 @@
+import type { PortItem } from '../../shared/contracts.ts'
+import { criteriaGate } from '../criteria/gate.ts'
+import { deriveStatus } from '../status/engine.ts'
+
+/**
+ * Queue order and readiness (ticket #71), as pure rules over the registry
+ * items. Order: dependencies first, then the Tier 0 capability section
+ * (the item `area`), then the item id. Readiness: the criteria gate
+ * passes and every dependency is done or absent. The two blocker kinds
+ * stay distinct in every answer, so a reader can tell a gate refusal from
+ * a dependency refusal without guessing.
+ */
+
+export type QueueBlockerKind = 'criteria-gate' | 'dependency'
+
+export interface QueueBlocker {
+  kind: QueueBlockerKind
+  message: string
+  /** The blocking dependency item id, for dependency blockers only. */
+  dependencyId?: string | undefined
+}
+
+function compareItems(a: PortItem, b: PortItem): number {
+  if (a.area !== b.area) return a.area < b.area ? -1 : 1
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  return 0
+}
+
+/**
+ * The queued item ids in queue order. Kahn's algorithm over the
+ * dependencies that are themselves queued, always taking the ready root
+ * with the smallest (area, id). A dependency cycle cannot stall the
+ * queue: its remaining items follow in (area, id) order, and readiness
+ * still names each cyclic dependency as not done.
+ */
+export function orderQueuedItems(items: readonly PortItem[]): string[] {
+  const queued = new Map(items.map((item) => [item.id, item]))
+  const pendingDeps = new Map<string, Set<string>>()
+  for (const item of items) {
+    const deps = new Set((item.dependsOn ?? []).filter((dep) => dep !== item.id && queued.has(dep)))
+    pendingDeps.set(item.id, deps)
+  }
+  const order: string[] = []
+  const remaining = new Set(queued.keys())
+  while (remaining.size > 0) {
+    const ready = [...remaining]
+      .map((id) => queued.get(id) as PortItem)
+      .filter((item) => pendingDeps.get(item.id)?.size === 0)
+      .sort(compareItems)
+    if (ready.length === 0) {
+      // Cycle: emit the rest in (area, id) order so nothing is dropped.
+      const rest = [...remaining].map((id) => queued.get(id) as PortItem).sort(compareItems)
+      for (const item of rest) order.push(item.id)
+      break
+    }
+    const next = ready[0] as PortItem
+    order.push(next.id)
+    remaining.delete(next.id)
+    for (const deps of pendingDeps.values()) deps.delete(next.id)
+  }
+  return order
+}
+
+/** Done for queue purposes: verified by proof, or skipped (never holds a queue back). */
+function isDependencySatisfied(item: PortItem): boolean {
+  const { status } = deriveStatus(item, [])
+  return status === 'verified' || status === 'skipped'
+}
+
+/**
+ * Every reason an item is not ready, gate blockers first, then dependency
+ * blockers in the order the item names them. A dependency absent from the
+ * registry counts as satisfied (done-or-absent); a dependency present but
+ * not done blocks, naming the item and its derived status.
+ */
+export function queueBlockers(
+  item: PortItem,
+  itemsById: ReadonlyMap<string, PortItem>,
+): QueueBlocker[] {
+  const blockers: QueueBlocker[] = []
+  for (const message of criteriaGate(item.criteria).blockers) {
+    blockers.push({ kind: 'criteria-gate', message })
+  }
+  for (const dependencyId of item.dependsOn ?? []) {
+    const dependency = itemsById.get(dependencyId)
+    if (dependency === undefined) continue
+    if (isDependencySatisfied(dependency)) continue
+    const { status } = deriveStatus(dependency, [])
+    blockers.push({
+      kind: 'dependency',
+      dependencyId,
+      message: `dependency ${dependencyId} is not done (${status})`,
+    })
+  }
+  return blockers
+}
+
+export function isQueueReady(item: PortItem, itemsById: ReadonlyMap<string, PortItem>): boolean {
+  return queueBlockers(item, itemsById).length === 0
+}
