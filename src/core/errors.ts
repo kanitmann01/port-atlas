@@ -79,6 +79,7 @@ export const ATLAS_CODES = {
   importCommitMismatch: 'ATLAS_IMPORT_COMMIT_MISMATCH',
   itemInvalid: 'ATLAS_ITEM_INVALID',
   itemUnknown: 'ATLAS_ITEM_UNKNOWN',
+  itemSeedEmpty: 'ATLAS_ITEM_SEED_EMPTY',
   criteriaMissing: 'ATLAS_CRITERIA_MISSING',
   criteriaStaleRevision: 'ATLAS_CRITERIA_STALE_REVISION',
   criteriaGateBlocked: 'ATLAS_CRITERIA_GATE_BLOCKED',
