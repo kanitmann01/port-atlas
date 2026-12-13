@@ -26,6 +26,31 @@ export type JobBuildHandler = (
   signal: AbortSignal,
 ) => Promise<JobOutcome>
 
+/** What a finished sync reports back to its job: records fetched and cached total. */
+export interface JobSyncOutcome {
+  fetched: number
+  total: number
+}
+
+/**
+ * The work a sync job runs (ticket #15): one read-only pass over the
+ * configured target repository through gh. The server wires it wrapping
+ * syncTickets, so core never imports the tracker module.
+ */
+export type JobSyncHandler = (
+  onProgress: (progress: JobProgress) => void,
+  signal: AbortSignal,
+) => Promise<JobSyncOutcome>
+
+/** The error a cancelled sync carries; a settling handler may refine it. */
+export const SYNC_CANCELLED_ERROR: JobError = {
+  code: ATLAS_CODES.runCancelled,
+  message: 'The sync was cancelled',
+  why: 'The sync was stopped before it finished',
+  fix: 'Start the sync again when you are ready',
+  preserved: 'the ticket cache keeps whatever the sync already stored',
+}
+
 /** The preserved line a cancelled build carries until its handler settles. */
 export const CANCELLED_PRESERVED = 'no cancelled build becomes current'
 
@@ -43,6 +68,8 @@ export interface JobRunnerOptions {
   env?: NodeJS.ProcessEnv | undefined
   /** The build to run; without one a started build fails with a clear code. */
   runBuild?: JobBuildHandler | undefined
+  /** The sync to run; without one a started sync fails with a clear code. */
+  runSync?: JobSyncHandler | undefined
 }
 
 function jobError(error: unknown): JobError {
@@ -71,12 +98,14 @@ function jobError(error: unknown): JobError {
 export class JobRunner {
   private readonly store: JobStore
   private readonly runBuildHandler: JobBuildHandler | undefined
+  private readonly runSyncHandler: JobSyncHandler | undefined
   private readonly running = new Map<string, Promise<JobRecord>>()
   private readonly controllers = new Map<string, AbortController>()
   private closed = false
 
   constructor(options: JobRunnerOptions) {
     this.runBuildHandler = options.runBuild
+    this.runSyncHandler = options.runSync
     this.store = new JobStore(join(options.workspace.cacheDir, DB_FILE))
     this.store.interruptUnfinished()
   }
@@ -104,23 +133,80 @@ export class JobRunner {
 
   /** Start the build job, or return the one already queued or running. */
   startBuild(startedBy = 'console'): JobRecord {
+    return this.startJob('Build graph', 'build', startedBy, (job, signal) =>
+      this.runJob(
+        job,
+        signal,
+        'Pinning repositories',
+        {
+          message: 'No build handler is wired into this server',
+          why: 'The job runner was made without the build it should run',
+          fix: 'Report this: atlas serve should always wire the build',
+        },
+        CANCELLED_ERROR,
+        (onProgress) =>
+          this.runBuildHandler === undefined
+            ? null
+            : this.runBuildHandler(onProgress, signal).then(
+                (outcome) => `Built ${outcome.nodes} nodes and ${outcome.edges} edges`,
+              ),
+      ),
+    )
+  }
+
+  /**
+   * Start the ticket sync job, or return the job already queued or running.
+   * One job at a time across both kinds: a sync never runs beside a build,
+   * and a second sync request joins the running one instead of starting a
+   * competing read (ticket #15 serialises syncs through this one slot).
+   */
+  startSync(startedBy = 'console'): JobRecord {
+    return this.startJob('Sync GitHub tickets', 'sync', startedBy, (job, signal) =>
+      this.runJob(
+        job,
+        signal,
+        'Reading GitHub',
+        {
+          message: 'No sync handler is wired into this server',
+          why: 'The job runner was made without the sync it should run',
+          fix: 'Report this: atlas serve should always wire the sync',
+        },
+        SYNC_CANCELLED_ERROR,
+        (onProgress) =>
+          this.runSyncHandler === undefined
+            ? null
+            : this.runSyncHandler(onProgress, signal).then(
+                (outcome) =>
+                  `Synced ${outcome.total} ticket${outcome.total === 1 ? '' : 's'} (${outcome.fetched} fetched)`,
+              ),
+      ),
+    )
+  }
+
+  /** Create one job and run it, or return the active job instead of a second. */
+  private startJob(
+    name: string,
+    type: string,
+    startedBy: string,
+    run: (job: JobRecord, signal: AbortSignal) => Promise<JobRecord>,
+  ): JobRecord {
     const active = this.store.active()
     if (active !== null) return active
     // A cancelled job whose handler is still settling is still in flight:
-    // starting another build beside it would run two builds at once.
+    // starting another job beside it would run two handlers at once.
     for (const id of this.running.keys()) {
       const job = this.store.get(id)
       if (job !== null && job.state === 'cancelled') return job
     }
-    const job = this.store.create({ name: 'Build graph', type: 'build', startedBy })
+    const job = this.store.create({ name, type, startedBy })
     const controller = new AbortController()
     this.controllers.set(job.id, controller)
-    const run = this.runBuild(job, controller.signal)
-    this.running.set(job.id, run)
-    // The handler-less build settles before it is even registered here, so
-    // its runBuild finally cannot clean up: this registration always can.
-    void run.then(() => {
-      if (this.running.get(job.id) === run) this.running.delete(job.id)
+    const running = run(job, controller.signal)
+    this.running.set(job.id, running)
+    // The handler-less job settles before it is even registered here, so its
+    // runJob finally cannot clean up: this registration always can.
+    void running.then(() => {
+      if (this.running.get(job.id) === running) this.running.delete(job.id)
       this.controllers.delete(job.id)
     })
     return job
@@ -138,11 +224,12 @@ export class JobRunner {
     if (job === null) return null
     if (job.state !== 'queued' && job.state !== 'running') return job
     this.controllers.get(id)?.abort()
+    const cancelledError = job.type === 'sync' ? SYNC_CANCELLED_ERROR : CANCELLED_ERROR
     return this.store.update(id, {
       state: 'cancelled',
       phase: 'Cancelled',
-      error: CANCELLED_ERROR,
-      preserved: CANCELLED_PRESERVED,
+      error: cancelledError,
+      preserved: cancelledError.preserved ?? CANCELLED_PRESERVED,
       endedAt: new Date().toISOString(),
     })
   }
@@ -179,43 +266,51 @@ export class JobRunner {
     })
   }
 
-  private async runBuild(job: JobRecord, signal: AbortSignal): Promise<JobRecord> {
+  /**
+   * Run one job kind to a landing: the handler reports progress and settles
+   * into the phase line a success carries, or null when no handler is wired.
+   * Cancelled landings keep the kind's own error, so a cancelled sync never
+   * reads as a cancelled build.
+   */
+  private async runJob(
+    job: JobRecord,
+    signal: AbortSignal,
+    initialPhase: string,
+    missing: Omit<JobError, 'code'>,
+    cancelledError: JobError,
+    execute: (onProgress: (progress: JobProgress) => void) => Promise<string> | null,
+  ): Promise<JobRecord> {
     this.store.update(job.id, {
       state: 'running',
       startedAt: new Date().toISOString(),
-      phase: 'Pinning repositories',
+      phase: initialPhase,
     })
-    const handler = this.runBuildHandler
-    if (handler === undefined) {
+    const running = execute((progress) => {
+      if (this.closed || signal.aborted) return
+      this.store.update(job.id, {
+        phase: progress.phase,
+        done: progress.done,
+        total: progress.total,
+      })
+    })
+    if (running === null) {
       this.controllers.delete(job.id)
       return this.store.update(job.id, {
         state: 'failed',
-        error: {
-          code: 'ATLAS_INTERNAL',
-          message: 'No build handler is wired into this server',
-          why: 'The job runner was made without the build it should run',
-          fix: 'Report this: atlas serve should always wire the build',
-        },
+        error: { code: 'ATLAS_INTERNAL', ...missing },
         endedAt: new Date().toISOString(),
       })
     }
     try {
-      const outcome = await handler((progress) => {
-        if (this.closed || signal.aborted) return
-        this.store.update(job.id, {
-          phase: progress.phase,
-          done: progress.done,
-          total: progress.total,
-        })
-      }, signal)
+      const succeededPhase = await running
       if (this.closed) return this.store.get(job.id) as JobRecord
       const current = this.store.get(job.id) as JobRecord
       if (signal.aborted || current.state === 'cancelled') {
-        return current.state === 'cancelled' ? current : this.landCancelled(job.id, CANCELLED_ERROR)
+        return current.state === 'cancelled' ? current : this.landCancelled(job.id, cancelledError)
       }
       return this.store.update(job.id, {
         state: 'succeeded',
-        phase: `Built ${outcome.nodes} nodes and ${outcome.edges} edges`,
+        phase: succeededPhase,
         endedAt: new Date().toISOString(),
       })
     } catch (error) {
