@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -394,6 +395,11 @@ describe('the checklist MCP tools (in-memory client)', () => {
     } finally {
       child.stdin.end()
       child.kill()
+      // Windows refuses to delete a folder a just-killed child still holds open.
+      await Promise.race([
+        once(child, 'exit').catch(() => undefined),
+        new Promise((resolvePromise) => setTimeout(resolvePromise, 5000)),
+      ])
     }
   }, 30000)
 })
