@@ -127,11 +127,18 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
   }
 }
 
-/** Render the shell against the in-process server, with fast job polling. */
+/**
+ * Render the shell against the in-process server, with fast job polling.
+ * The jsdom address bar persists across tests in a file, and the shell
+ * now writes its view there (ticket 21), so each render starts from a
+ * clean URL unless `initialSearch` names the link being opened.
+ */
 export function renderConsole(
   fixture: ConsoleFixture,
   props: Partial<AppProps> = {},
+  initialSearch = '',
 ): RenderResult {
+  window.history.replaceState(null, '', `/${initialSearch}`)
   return render(<App api={fixture.api} jobPollMs={25} {...props} />)
 }
 

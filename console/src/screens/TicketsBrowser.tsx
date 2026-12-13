@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
 import type {
   TicketDetailView,
@@ -31,12 +31,21 @@ import type { ScreenProps } from '../shell/screen-props.ts'
  */
 export function TicketsBrowser(props: ScreenProps) {
   const { api, keyHandler, onSummary, onChips, graphVersion } = props
+  const { urlParams, onUrlParams, onFocusRecord } = props
   const [ledger, setLedger] = useState<TicketsLedgerView | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
-  const [tab, setTab] = useState<TicketTab>('all')
-  const [search, setSearch] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // URL state (ticket 21): seed once from the link this mounting opened with.
+  const [tab, setTab] = useState<TicketTab>(() =>
+    urlParams?.tab === 'open' || urlParams?.tab === 'closed' || urlParams?.tab === 'not-linked'
+      ? urlParams.tab
+      : 'all',
+  )
+  const [search, setSearch] = useState(() => urlParams?.q ?? '')
+  const [selectedId, setSelectedId] = useState<string | null>(() => urlParams?.focus ?? null)
+  const linkedFocusRef = useRef<string | null>(urlParams?.focus ?? null)
+  const linkedCheckedRef = useRef(false)
+  const [linkedNote, setLinkedNote] = useState<string | null>(null)
   const [detail, setDetail] = useState<TicketDetailView | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
 
@@ -69,6 +78,52 @@ export function TicketsBrowser(props: ScreenProps) {
   const rows = ledger?.tickets ?? []
   const selected = rows.find((row) => String(row.number) === selectedId) ?? rows[0] ?? null
   const selectedRowId = selected === null ? null : String(selected.number)
+
+  // URL state (ticket 21): write tab, search and focus back as they change,
+  // report the focused record, and note a stale linked focus once settled.
+  useEffect(() => {
+    onUrlParams?.({
+      tab: tab === 'all' ? null : tab,
+      q: search === '' ? null : search,
+      focus: selectedRowId,
+    })
+  }, [onUrlParams, search, selectedRowId, tab])
+
+  useEffect(() => {
+    onFocusRecord?.(
+      selected === null
+        ? null
+        : {
+            kind: 'ticket',
+            id: String(selected.number),
+            label: `#${selected.number}`,
+            destination: 'tickets',
+          },
+    )
+  }, [onFocusRecord, selected])
+
+  useEffect(() => {
+    return () => onFocusRecord?.(null)
+  }, [onFocusRecord])
+
+  useEffect(() => {
+    const linked = linkedFocusRef.current
+    if (
+      linked === null ||
+      linkedCheckedRef.current ||
+      ledger === null ||
+      ledger.counts.all === 0 ||
+      rows.length === 0
+    ) {
+      return
+    }
+    linkedCheckedRef.current = true
+    if (!rows.some((row) => String(row.number) === linked)) {
+      setLinkedNote(
+        `The linked ticket #${linked} is not in this view, so the first matching ticket is selected instead.`,
+      )
+    }
+  }, [ledger, rows])
 
   useEffect(() => {
     if (ledger !== null) onSummary(`${ledger.tickets.length} of ${ledger.counts.all} tickets`)
@@ -209,6 +264,17 @@ export function TicketsBrowser(props: ScreenProps) {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
+      {linkedNote === null ? null : (
+        <p
+          role="note"
+          className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2"
+        >
+          <span className="min-w-0 flex-1">{linkedNote}</span>
+          <Button variant="quiet" onClick={() => setLinkedNote(null)}>
+            Dismiss link note
+          </Button>
+        </p>
+      )}
       <p className="flex flex-wrap items-center gap-2 text-body-sm text-text-2">
         <Icon name="alert" className="text-text" />
         {ledger.sync === null

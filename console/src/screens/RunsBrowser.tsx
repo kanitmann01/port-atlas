@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
 import type { Job, JobListPage, JobState } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
@@ -119,15 +119,27 @@ function progressText(job: Job): string {
  */
 export function RunsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onSummary, onChips, keyHandler } = props
-  const { graphVersion } = props
+  const { graphVersion, urlParams, onUrlParams, onFocusRecord } = props
   const [page, setPage] = useState<JobListPage | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [cancellingId, setCancellingId] = useState<string | null>(null)
   const [cancelError, setCancelError] = useState<string | null>(null)
-  const [stateFilter, setStateFilter] = useState<'all' | JobState>('all')
-  const [offset, setOffset] = useState(0)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // URL state (ticket 21): seed filter, page and focus once from the link.
+  const [stateFilter, setStateFilter] = useState<'all' | JobState>(() =>
+    urlParams?.state !== undefined &&
+    (urlParams.state === 'all' || JOB_STATES.includes(urlParams.state as JobState))
+      ? (urlParams.state as 'all' | JobState)
+      : 'all',
+  )
+  const [offset, setOffset] = useState(() => {
+    const parsed = Number(urlParams?.offset ?? '0')
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+  })
+  const [selectedId, setSelectedId] = useState<string | null>(() => urlParams?.focus ?? null)
+  const linkedFocusRef = useRef<string | null>(urlParams?.focus ?? null)
+  const linkedCheckedRef = useRef(false)
+  const [linkedNote, setLinkedNote] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<Date | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
 
@@ -185,6 +197,52 @@ export function RunsBrowser(props: ScreenProps) {
   const rows = page?.jobs ?? []
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0] ?? null
   const selectedRowId = selected?.id ?? null
+
+  // URL state (ticket 21): write state, page and focus back as they change,
+  // report the focused record, and note a stale linked focus once settled.
+  useEffect(() => {
+    onUrlParams?.({
+      state: stateFilter === 'all' ? null : stateFilter,
+      offset: offset === 0 ? null : String(offset),
+      focus: selectedRowId,
+    })
+  }, [offset, onUrlParams, selectedRowId, stateFilter])
+
+  useEffect(() => {
+    onFocusRecord?.(
+      selected === null
+        ? null
+        : {
+            kind: 'run',
+            id: selected.id,
+            label: selected.name,
+            destination: 'runs',
+          },
+    )
+  }, [onFocusRecord, selected])
+
+  useEffect(() => {
+    return () => onFocusRecord?.(null)
+  }, [onFocusRecord])
+
+  useEffect(() => {
+    const linked = linkedFocusRef.current
+    if (
+      linked === null ||
+      linkedCheckedRef.current ||
+      page === null ||
+      page.total === 0 ||
+      rows.length === 0
+    ) {
+      return
+    }
+    linkedCheckedRef.current = true
+    if (!rows.some((row) => row.id === linked)) {
+      setLinkedNote(
+        `The linked job ${linked} is not on this page, so the first job here is selected instead.`,
+      )
+    }
+  }, [page, rows])
   const activeJob =
     job !== null && (job.state === 'queued' || job.state === 'running')
       ? job
@@ -299,6 +357,17 @@ export function RunsBrowser(props: ScreenProps) {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
+      {linkedNote === null ? null : (
+        <p
+          role="note"
+          className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2"
+        >
+          <span className="min-w-0 flex-1">{linkedNote}</span>
+          <Button variant="quiet" onClick={() => setLinkedNote(null)}>
+            Dismiss link note
+          </Button>
+        </p>
+      )}
       {activeJob !== null ? (
         <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
           <Icon name="clock" className="text-text" />

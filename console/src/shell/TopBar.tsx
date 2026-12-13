@@ -22,12 +22,14 @@ export function TopBar({
   tabs,
   syncLabel,
   onOpenPalette,
+  onOpenSearch,
 }: {
   destination: DestinationMeta
   chips: readonly FilterChip[]
   tabs: readonly ViewTab[]
   syncLabel: string
   onOpenPalette(): void
+  onOpenSearch?(): void
 }) {
   return (
     <header className="flex min-h-14 min-w-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-rule px-6 py-1.5 max-[1000px]:px-4">
@@ -47,6 +49,13 @@ export function TopBar({
       <TopBarFilters chips={chips} />
       <div className="grow" />
       <span className="whitespace-nowrap text-body-sm text-muted">{syncLabel}</span>
+      {onOpenSearch === undefined ? null : (
+        <Button variant="quiet" onClick={onOpenSearch} aria-haspopup="dialog">
+          <Icon name="search" />
+          Search
+          <Kbd>/</Kbd>
+        </Button>
+      )}
       <Button variant="quiet" onClick={onOpenPalette} aria-haspopup="dialog">
         <Icon name="search" />
         Open palette

@@ -22,12 +22,12 @@ import {
   filterDescription,
   folderLabel,
   hasFilters,
-  initialPortMapView,
   isCapabilityEntry,
   isUnknownCapability,
   kindPlural,
   type PortMapRootMode,
   type PortMapViewState,
+  portMapViewFromParams,
   wholeGraphGroups,
 } from './port-map-view.ts'
 import { usePortMapKeys } from './use-port-map-keys.ts'
@@ -55,8 +55,12 @@ function asStatus(value: string): Status | null {
 /** The Port map list once a build exists: the filter row, the paging and the list. */
 export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
   const { api, keyHandler, onPeek, onOpen, onOpenProof, graphVersion, density } = props
-  const { onSummary, onChips, status } = props
-  const [view, setView] = useState<PortMapViewState>(initialPortMapView)
+  const { onSummary, onChips, status, urlParams, onUrlParams, onFocusRecord } = props
+  // URL state (ticket 21): seed the whole view once from the opening link.
+  const [view, setView] = useState<PortMapViewState>(() => portMapViewFromParams(urlParams))
+  const linkedFocusRef = useRef<string | null>(urlParams?.focus ?? null)
+  const linkedResolvedRef = useRef(false)
+  const [linkedNote, setLinkedNote] = useState<string | null>(null)
   const sourceRepo = status.repositories.find((repo) => repo.role === 'source')?.name ?? ''
   const page = usePortMapPage(api, view, sourceRepo)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -65,10 +69,74 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
     setView((current) => ({ ...current, ...next }))
   usePortMapShell({ view, setView, page, graphVersion, status, scrollRef, onSummary, onChips })
   const entry = isCapabilityEntry(view)
+  const selectedNode = page.rows[selected] ?? null
+
+  // URL state (ticket 21): resolve the linked focused node against the
+  // loaded rows once, then write filters and focus back as they change and
+  // report the focused node to the shell palette.
+  useEffect(() => {
+    const linked = linkedFocusRef.current
+    if (linked === null || linkedResolvedRef.current || page.rows.length === 0 || page.loading) {
+      return
+    }
+    linkedResolvedRef.current = true
+    const ordered =
+      entry && view.rootMode === 'capabilities' ? capabilitiesInOrder(page.rows) : page.rows
+    const index = ordered.findIndex((node) => node.id === linked)
+    if (index >= 0) {
+      setView((current) => ({ ...current, selected: index }))
+    } else {
+      setLinkedNote(
+        `The linked node ${linked} is not in this view, so the first matching node is selected instead.`,
+      )
+    }
+  }, [entry, page.loading, page.rows, view.rootMode])
+
+  useEffect(() => {
+    onUrlParams?.({
+      repo: view.repo === '' ? null : view.repo,
+      kind: view.kind === '' ? null : view.kind,
+      tier: view.tier === CAPABILITIES_TIER ? null : view.tier,
+      q: view.q === '' ? null : view.q,
+      root: view.rootMode === 'capabilities' ? null : view.rootMode,
+      folder: view.folder,
+      whole: view.wholeGraph ? '1' : null,
+      dp: view.includeDataPoints ? '1' : null,
+      focus: selectedNode?.id ?? null,
+    })
+  }, [onUrlParams, selectedNode, view])
+
+  useEffect(() => {
+    onFocusRecord?.(
+      selectedNode === null
+        ? null
+        : {
+            kind: 'node',
+            id: selectedNode.id,
+            label: selectedNode.label,
+            destination: 'map',
+          },
+    )
+  }, [onFocusRecord, selectedNode])
+
+  useEffect(() => {
+    return () => onFocusRecord?.(null)
+  }, [onFocusRecord])
   const wholeGraphReady = entry && view.wholeGraph && view.q.trim().length >= WHOLE_GRAPH_MIN_CHARS
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-4 max-[1000px]:px-4">
       <PortMapFilters view={view} onChange={change} counts={page} />
+      {linkedNote === null ? null : (
+        <p
+          role="note"
+          className="mb-3 flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2"
+        >
+          <span className="min-w-0 flex-1">{linkedNote}</span>
+          <Button variant="quiet" onClick={() => setLinkedNote(null)}>
+            Dismiss link note
+          </Button>
+        </p>
+      )}
       {entry ? (
         <EntryControls view={view} onChange={change} />
       ) : (

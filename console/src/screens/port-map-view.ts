@@ -42,6 +42,34 @@ export const initialPortMapView: PortMapViewState = {
   includeDataPoints: false,
 }
 
+/**
+ * The view a link opens with (ticket 21): the URL keys over the initial
+ * view. Values arrive validated by shell/url-state.ts; anything missing
+ * or unrecognised keeps its default, so a stale key alone never breaks
+ * the view. The focused node (`focus`) resolves against loaded rows in
+ * the browser once they arrive.
+ */
+export function portMapViewFromParams(
+  params: Readonly<Record<string, string | undefined>> | undefined,
+): PortMapViewState {
+  if (params === undefined) return initialPortMapView
+  const tier = params.tier
+  return {
+    ...initialPortMapView,
+    repo: params.repo ?? '',
+    kind: params.kind ?? '',
+    tier:
+      tier === undefined || tier === CAPABILITIES_TIER || MAP_TIER_LABELS[tier] !== undefined
+        ? (tier ?? CAPABILITIES_TIER)
+        : CAPABILITIES_TIER,
+    q: params.q ?? '',
+    rootMode: params.root === 'all-files' ? 'all-files' : 'capabilities',
+    folder: params.folder ?? null,
+    wholeGraph: params.whole === '1',
+    includeDataPoints: params.dp === '1',
+  }
+}
+
 /** Whether the view sits on the capability-first entry (either root). */
 export function isCapabilityEntry(view: PortMapViewState): boolean {
   return view.tier === CAPABILITIES_TIER

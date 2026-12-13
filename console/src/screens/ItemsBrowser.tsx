@@ -45,11 +45,14 @@ import { noPortItemsSentence } from './no-items-empty.ts'
 export function ItemsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onOpenProof } = props
   const { keyHandler, onSummary, onChips, graphVersion } = props
+  const { urlParams, onUrlParams, onFocusRecord } = props
   const [rows, setRows] = useState<BoardCard[] | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
-  const [search, setSearch] = useState('')
-  const [area, setArea] = useState('all')
+  // URL state (ticket 21): seed search, area, and focus once from the link
+  // this mounting opened with; the other #16 filters start at their defaults.
+  const [search, setSearch] = useState(() => urlParams?.q ?? '')
+  const [area, setArea] = useState(() => urlParams?.area ?? 'all')
   const [lifecycleFilter, setLifecycleFilter] = useState('all')
   const [columnFilter, setColumnFilter] = useState('all')
   const [whoFilter, setWhoFilter] = useState('all')
@@ -57,7 +60,10 @@ export function ItemsBrowser(props: ScreenProps) {
   const [provenanceFilter, setProvenanceFilter] = useState('all')
   const [sortKey, setSortKey] = useState('queue')
   const [viewMode, setViewMode] = useState<'list' | 'tree'>('list')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => urlParams?.focus ?? null)
+  const linkedFocusRef = useRef<string | null>(urlParams?.focus ?? null)
+  const linkedCheckedRef = useRef(false)
+  const [linkedNote, setLinkedNote] = useState<string | null>(null)
   const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(new Set())
   const [pendingById, setPendingById] = useState<Readonly<Record<string, string>>>({})
   const [rollbackById, setRollbackById] = useState<Readonly<Record<string, string>>>({})
@@ -179,6 +185,53 @@ export function ItemsBrowser(props: ScreenProps) {
       return next
     })
   }, [])
+
+  // URL state (ticket 21): write filters and focus back as they change, report
+  // the focused record to the shell palette, and note a stale linked focus
+  // once the rows settle (falling back to the first matching row).
+  useEffect(() => {
+    onUrlParams?.({
+      q: search === '' ? null : search,
+      area: area === 'all' ? null : area,
+      focus: selectedRowId,
+    })
+  }, [area, onUrlParams, search, selectedRowId])
+
+  useEffect(() => {
+    onFocusRecord?.(
+      selected === null
+        ? null
+        : {
+            kind: 'item',
+            id: selected.itemId,
+            label: selected.itemId,
+            destination: 'items',
+          },
+    )
+  }, [onFocusRecord, selected])
+
+  useEffect(() => {
+    return () => onFocusRecord?.(null)
+  }, [onFocusRecord])
+
+  useEffect(() => {
+    const linked = linkedFocusRef.current
+    if (
+      linked === null ||
+      linkedCheckedRef.current ||
+      rows === null ||
+      rows.length === 0 ||
+      filtered.length === 0
+    ) {
+      return
+    }
+    linkedCheckedRef.current = true
+    if (!filtered.some((row) => row.itemId === linked)) {
+      setLinkedNote(
+        `The linked item ${linked} is not in this view, so the first matching item is selected instead.`,
+      )
+    }
+  }, [filtered, rows])
 
   useEffect(() => {
     if (rows !== null) onSummary(`${filtered.length} of ${rows.length} items`)
@@ -492,6 +545,17 @@ export function ItemsBrowser(props: ScreenProps) {
 
   return (
     <div className="flex min-h-0 flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
+      {linkedNote === null ? null : (
+        <p
+          role="note"
+          className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2"
+        >
+          <span className="min-w-0 flex-1">{linkedNote}</span>
+          <Button variant="quiet" onClick={() => setLinkedNote(null)}>
+            Dismiss link note
+          </Button>
+        </p>
+      )}
       {status?.stale === true ? (
         <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
           <Icon name="alert" className="text-text" />

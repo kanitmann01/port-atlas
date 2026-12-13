@@ -14,9 +14,12 @@ import type { Peek } from './use-peek.ts'
 
 export interface ShellKeys {
   paletteOpen: boolean
+  searchOpen: boolean
   helpOpen: boolean
   openPalette(): void
   closePalette(): void
+  openSearch(): void
+  closeSearch(): void
   openHelp(): void
   closeHelp(): void
 }
@@ -31,6 +34,7 @@ interface KeyActionContext {
   event: KeyboardEvent
   chordPending: boolean
   paletteOpen: boolean
+  searchOpen: boolean
   helpOpen: boolean
   peek: PeekState | null
   focused: PeekState | null
@@ -38,6 +42,7 @@ interface KeyActionContext {
   keyHandler: RefObject<ScreenKeyHandler | null>
   chordTimer: RefObject<ReturnType<typeof setTimeout> | null>
   setPaletteOpen: Dispatch<SetStateAction<boolean>>
+  setSearchOpen: Dispatch<SetStateAction<boolean>>
   setHelpOpen: Dispatch<SetStateAction<boolean>>
   setChordPending: Dispatch<SetStateAction<boolean>>
   setPeek: Dispatch<SetStateAction<PeekState | null>>
@@ -53,11 +58,19 @@ function handleKeyAction(action: KeyAction, context: KeyActionContext): void {
     case 'palette':
       event.preventDefault()
       context.setPaletteOpen((open) => !open)
+      context.setSearchOpen(false)
+      context.setHelpOpen(false)
+      return
+    case 'search':
+      event.preventDefault()
+      context.setSearchOpen((open) => !open)
+      context.setPaletteOpen(false)
       context.setHelpOpen(false)
       return
     case 'escape':
       event.preventDefault()
       if (context.paletteOpen) context.setPaletteOpen(false)
+      else if (context.searchOpen) context.setSearchOpen(false)
       else if (context.helpOpen) context.setHelpOpen(false)
       else if (context.peek !== null) context.setPeek(null)
       else if (context.focused !== null) context.back()
@@ -67,6 +80,7 @@ function handleKeyAction(action: KeyAction, context: KeyActionContext): void {
       event.preventDefault()
       context.setHelpOpen((open) => !open)
       context.setPaletteOpen(false)
+      context.setSearchOpen(false)
       return
     case 'chord':
       event.preventDefault()
@@ -105,6 +119,7 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
   const { goTo, keyHandler } = props
   const { peek, focused, setPeek, back } = props.peek
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [chordPending, setChordPending] = useState(false)
   const chordTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -116,12 +131,13 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
         (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
       const action = resolveKey(
         { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey },
-        { chordPending, typing, overlayOpen: paletteOpen || helpOpen },
+        { chordPending, typing, overlayOpen: paletteOpen || searchOpen || helpOpen },
       )
       handleKeyAction(action, {
         event,
         chordPending,
         paletteOpen,
+        searchOpen,
         helpOpen,
         peek,
         focused,
@@ -129,6 +145,7 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
         keyHandler,
         chordTimer,
         setPaletteOpen,
+        setSearchOpen,
         setHelpOpen,
         setChordPending,
         setPeek,
@@ -137,12 +154,26 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [chordPending, paletteOpen, helpOpen, peek, focused, goTo, keyHandler, setPeek, back])
+  }, [
+    chordPending,
+    paletteOpen,
+    searchOpen,
+    helpOpen,
+    peek,
+    focused,
+    goTo,
+    keyHandler,
+    setPeek,
+    back,
+  ])
   return {
     paletteOpen,
+    searchOpen,
     helpOpen,
     openPalette: () => setPaletteOpen(true),
     closePalette: () => setPaletteOpen(false),
+    openSearch: () => setSearchOpen(true),
+    closeSearch: () => setSearchOpen(false),
     openHelp: () => setHelpOpen(true),
     closeHelp: () => setHelpOpen(false),
   }

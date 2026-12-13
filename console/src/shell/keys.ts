@@ -45,6 +45,7 @@ export type KeyAction =
   | { type: 'chord' }
   | { type: 'navigate'; destination: DestinationId }
   | { type: 'palette' }
+  | { type: 'search' }
   | { type: 'help' }
   | { type: 'escape' }
   | { type: 'move'; delta: 1 | -1 }
@@ -74,6 +75,8 @@ export function resolveKey(input: KeyInput, context: KeyContext): KeyAction {
       return { type: 'chord' }
     case '?':
       return { type: 'help' }
+    case '/':
+      return { type: 'search' }
     case 'j':
     case 'ArrowDown':
       return { type: 'move', delta: 1 }

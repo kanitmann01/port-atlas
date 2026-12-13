@@ -3,6 +3,18 @@ import type { ApiClient, ApiError } from '../api/client.ts'
 import type { Job, StatusReport } from '../api/types.ts'
 import type { Density } from './density.ts'
 import type { DestinationId } from './destination-ids.ts'
+import type { UrlParams } from './url-state.ts'
+
+/**
+ * The record a screen has focused (ticket 21): the palette acts on this
+ * record. It carries identity and words only, never a writable state.
+ */
+export interface FocusRecord {
+  kind: 'item' | 'ticket' | 'run' | 'node'
+  id: string
+  label: string
+  destination: DestinationId
+}
 
 /** What the shell forwards to the active screen's list. */
 export interface ScreenKeyHandler {
@@ -50,4 +62,14 @@ export interface ScreenProps {
   onSummary(summary: string): void
   /** The screen shows its active filters as top-bar chips. */
   onChips(chips: FilterChip[]): void
+  /**
+   * The validated URL params this mounting opened with (ticket 21): the
+   * screen seeds its filters and focused record from them once. Absent on
+   * screens mounted outside the shell.
+   */
+  urlParams?: UrlParams
+  /** Write this screen's filter and focus keys back to the URL; null removes a key. */
+  onUrlParams?(patch: Partial<Record<keyof UrlParams, string | null>>): void
+  /** Report the focused record so the palette can act on it; null clears it. */
+  onFocusRecord?(record: FocusRecord | null): void
 }
