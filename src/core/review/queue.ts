@@ -205,13 +205,20 @@ export function reviewItem(
   const content =
     proposal.kind === 'ontology'
       ? { types: proposal.types, relations: proposal.relations }
-      : proposal.content
+      : proposal.kind === 'advisor'
+        ? { module: proposal.module, notes: proposal.notes }
+        : proposal.content
   return {
     key: proposalKey(proposal.runId, proposal.id),
     id: proposal.id,
     runId: proposal.runId,
     kind: proposal.kind,
-    title: proposal.kind === 'ontology' ? (proposal.title ?? proposal.slice) : proposal.title,
+    title:
+      proposal.kind === 'ontology'
+        ? (proposal.title ?? proposal.slice)
+        : proposal.kind === 'advisor'
+          ? (proposal.title ?? proposal.module)
+          : proposal.title,
     item: proposal.item ?? null,
     sourceEvidence: [...proposal.sourceEvidence],
     targetEvidence: [...(proposal.targetEvidence ?? [])],

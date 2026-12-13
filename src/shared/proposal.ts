@@ -5,7 +5,14 @@ import { paritySchema } from './contracts.ts'
  * The kinds of proposal a run can produce, in the order Review counts them.
  * The ontology is approved once; every other kind is decided per proposal.
  */
-export const PROPOSAL_KINDS = ['ontology', 'feature', 'ports_to', 'tracked_by', 'flow'] as const
+export const PROPOSAL_KINDS = [
+  'ontology',
+  'feature',
+  'ports_to',
+  'tracked_by',
+  'flow',
+  'advisor',
+] as const
 export const proposalKindSchema = z.enum(PROPOSAL_KINDS)
 export type ProposalKind = z.infer<typeof proposalKindSchema>
 
@@ -128,6 +135,32 @@ export const ontologyProposalSchema = z.strictObject({
 })
 export type OntologyProposal = z.infer<typeof ontologyProposalSchema>
 
+/** One risk note in an advisor proposal, before the owner disposes of it. */
+export const advisorProposalNoteSchema = z.strictObject({
+  id: z.string().min(1),
+  text: z.string().min(1),
+  evidence: z.array(z.string().min(1)).optional(),
+})
+export type AdvisorProposalNote = z.infer<typeof advisorProposalNoteSchema>
+
+/**
+ * The advisor proposal written by the advisor pass: risk notes only, for the
+ * one item and module named in the job. It edits nothing; each note later
+ * becomes a named check in the item criteria or is waived by the owner.
+ */
+export const advisorProposalSchema = z.strictObject({
+  ...proposalBaseFields,
+  kind: z.literal('advisor'),
+  /** The item this advice is about (a port item id such as F-012). */
+  item: z.string().min(1),
+  /** The one module the advisor was allowed to read. */
+  module: z.string().min(1),
+  /** The slice key this answer came from. */
+  slice: z.string().min(1),
+  notes: z.array(advisorProposalNoteSchema),
+})
+export type AdvisorProposal = z.infer<typeof advisorProposalSchema>
+
 /** The other proposal kinds: their content is opaque to the review queue. */
 export const OTHER_PROPOSAL_KINDS = ['feature', 'ports_to', 'tracked_by', 'flow'] as const
 
@@ -144,6 +177,7 @@ export type GenericProposal = z.infer<typeof genericProposalSchema>
 /** Any proposal in the cache, whatever produced it. */
 export const proposalRecordSchema = z.discriminatedUnion('kind', [
   ontologyProposalSchema,
+  advisorProposalSchema,
   genericProposalSchema,
 ])
 export type ProposalRecord = z.infer<typeof proposalRecordSchema>

@@ -435,6 +435,7 @@ export type EditableField = 'note' | 'title' | 'types' | 'relations'
 /** What Review may edit per kind; the rest is the swarm's record. */
 export const EDITABLE_FIELDS: Record<ProposalKind, readonly EditableField[]> = {
   ontology: ['note', 'types', 'relations'],
+  advisor: ['note', 'title'],
   feature: ['note', 'title'],
   ports_to: ['note', 'title'],
   tracked_by: ['note', 'title'],

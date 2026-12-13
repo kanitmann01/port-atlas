@@ -1,6 +1,13 @@
 import { mkdirSync } from 'node:fs'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { addTokenUsage, type EventLog, type TokenUsage } from '../core/events/log.ts'
+import {
+  type AdvisorAnswer,
+  type AdvisorScope,
+  advisorAnswerSchema,
+  advisorTaskDefinition,
+  buildAdvisorProposal,
+} from './advisor.ts'
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
 import type { OntologyAnswer } from './ontology.ts'
@@ -12,7 +19,7 @@ import {
 } from './ontology.ts'
 import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
-import { writeProposal } from './proposals.ts'
+import { writeAdvisorProposal, writeProposal } from './proposals.ts'
 import {
   outcomeError,
   progressPercent,
@@ -25,7 +32,7 @@ import {
 } from './rules.ts'
 import type { Runner } from './runner.ts'
 
-export type TaskName = 'ontology'
+export type TaskName = 'ontology' | 'advisor'
 
 /** A small default: two CLIs at once is plenty for one local machine. */
 export const DEFAULT_CONCURRENCY = 2
@@ -97,6 +104,8 @@ export interface StartRunInput {
   runnerName: string
   /** The settings-named pair the ontology instruction and digest cover. */
   pair?: OntologyPair | undefined
+  /** The item and module an advisor run is scoped to; required for `advisor`. */
+  advisor?: AdvisorScope | undefined
   model?: string | undefined
   timeoutMs?: number | undefined
   now?: (() => Date) | undefined
@@ -181,8 +190,36 @@ function cancelRun(context: RunContext): void {
   notify(context)
 }
 
+/** The task definition a slice's digest and bundle cover, by task. */
+function taskDefinitionFor(input: StartRunInput, slice: PlannedSlice): unknown {
+  if (input.task === 'advisor') {
+    return advisorTaskDefinition(input.advisor ?? { itemId: '', module: slice.title })
+  }
+  return ontologyTaskDefinition(input.pair ?? {})
+}
+
+/** Refuse an advisor run with no scope: it would have nothing to read only. */
+function assertAdvisorScope(input: StartRunInput): void {
+  if (input.task !== 'advisor') return
+  if (
+    input.advisor !== undefined &&
+    input.advisor.itemId !== '' &&
+    input.advisor.module.trim() !== ''
+  ) {
+    return
+  }
+  throw new AtlasError({
+    code: ATLAS_CODES.taskUnsupported,
+    message: 'An advisor run needs its item and the module named in the job',
+    why: 'no item id and module scope was given, so the reading cannot be restricted to one module',
+    fix: 'Pass advisor: { itemId, module } naming the job sheet module',
+    preserved: 'nothing was changed: no slice was run',
+  })
+}
+
 /** Run the planned slices through the Runner, at most `concurrency` at once. */
 export function startRun(input: StartRunInput): RunHandle {
+  assertAdvisorScope(input)
   const context = createContext(input)
   return {
     runId: input.runId,
@@ -298,7 +335,7 @@ async function runSlice(context: RunContext, index: number): Promise<void> {
     task: context.input.task,
     key: slice.key,
     content: sliceContent(slice),
-    definition: ontologyTaskDefinition(context.input.pair ?? {}),
+    definition: taskDefinitionFor(context.input, slice),
   })
   entry.digest = digest
   if (reuseCachedSlice(context, slice, entry, digest)) return
@@ -356,7 +393,13 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
   let failure: { code: string; message: string } | undefined
   try {
     for await (const event of runner.run(
-      buildBundle({ runId: input.runId, task: input.task, slice, pair: input.pair }),
+      buildBundle({
+        runId: input.runId,
+        task: input.task,
+        slice,
+        pair: input.pair,
+        advisor: input.advisor,
+      }),
       { cwd: input.runFolder, model: input.model, timeoutMs: input.timeoutMs },
     )) {
       if (event.type === 'message') {
@@ -404,7 +447,8 @@ async function attemptSlice(
       cancelSlice(context, slice, entry, attempt.tokens, time)
       return
     }
-    const parsed = attempt.failure === undefined ? parseAnswer(attempt.text) : null
+    const parsed =
+      attempt.failure === undefined ? parseAnswer(context.input.task, attempt.text) : null
     if (parsed !== null && 'answer' in parsed) {
       succeedSlice(context, index, slice, entry, digest, parsed.answer, attempt.tokens, time)
       return
@@ -435,29 +479,52 @@ function failOrRetry(
   return false
 }
 
+type SliceAnswer = OntologyAnswer | AdvisorAnswer
+
 function succeedSlice(
   context: RunContext,
   index: number,
   slice: PlannedSlice,
   entry: SliceResult,
   digest: string,
-  answer: OntologyAnswer,
+  answer: SliceAnswer,
   tokens: TokenUsage | undefined,
   time: string,
 ): void {
-  const proposal = buildOntologyProposal({
-    id: proposalId(index),
-    runId: context.input.runId,
-    slice,
-    answer,
-    createdAt: time,
-  })
-  writeProposal(context.input.cacheDir, context.input.runId, proposal)
-  entry.proposalId = proposal.id
+  if (context.input.task === 'advisor') {
+    const proposal = buildAdvisorProposal({
+      id: proposalId(index),
+      runId: context.input.runId,
+      slice,
+      answer: answer as AdvisorAnswer,
+      scope: context.input.advisor ?? { itemId: '', module: slice.title },
+      createdAt: time,
+    })
+    writeAdvisorProposal(context.input.cacheDir, context.input.runId, proposal)
+    entry.proposalId = proposal.id
+  } else {
+    const proposal = buildOntologyProposal({
+      id: proposalId(index),
+      runId: context.input.runId,
+      slice,
+      answer: answer as OntologyAnswer,
+      createdAt: time,
+    })
+    writeProposal(context.input.cacheDir, context.input.runId, proposal)
+    entry.proposalId = proposal.id
+  }
   entry.state = 'succeeded'
   delete entry.reason
   saveSlice(context, slice.key, digest, 'succeeded', entry.tokensUsed, JSON.stringify(answer))
-  logCall(context, slice.key, entry.attempts, 'succeeded', tokens, { proposal: proposal.id }, time)
+  logCall(
+    context,
+    slice.key,
+    entry.attempts,
+    'succeeded',
+    tokens,
+    { proposal: entry.proposalId },
+    time,
+  )
 }
 
 /** A running slice when the run is cancelled: kept as failed, with its reason. */
@@ -494,7 +561,7 @@ function logCall(
   })
 }
 
-function parseAnswer(text: string): { answer: OntologyAnswer } | { reason: string } {
+function parseAnswer(task: TaskName, text: string): { answer: SliceAnswer } | { reason: string } {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -503,7 +570,10 @@ function parseAnswer(text: string): { answer: OntologyAnswer } | { reason: strin
       reason: `the answer is not JSON: ${error instanceof Error ? error.message : String(error)}`,
     }
   }
-  const result = ontologyAnswerSchema.safeParse(parsed)
+  const result =
+    task === 'advisor'
+      ? advisorAnswerSchema.safeParse(parsed)
+      : ontologyAnswerSchema.safeParse(parsed)
   if (!result.success) {
     return {
       reason: `the answer does not match the proposal schema: ${result.error.issues
@@ -511,5 +581,5 @@ function parseAnswer(text: string): { answer: OntologyAnswer } | { reason: strin
         .join('; ')}`,
     }
   }
-  return { answer: result.data }
+  return { answer: result.data as SliceAnswer }
 }

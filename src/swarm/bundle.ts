@@ -1,9 +1,10 @@
 import { canonicalJson, type Json } from '../shared/json.ts'
+import { type AdvisorScope, advisorTaskDefinition } from './advisor.ts'
 import { type OntologyPair, ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice, SliceFile } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
-export type BundleTask = 'ontology'
+export type BundleTask = 'ontology' | 'advisor'
 
 export interface BundleInput {
   runId: string
@@ -13,6 +14,8 @@ export interface BundleInput {
   instruction?: string | undefined
   /** The settings-named pair the instruction names; generic when absent. */
   pair?: OntologyPair | undefined
+  /** The item and module an advisor bundle is scoped to. */
+  advisor?: AdvisorScope | undefined
 }
 
 /** The JSON one slice's bundle carries. */
@@ -20,6 +23,10 @@ export interface BundlePayload {
   runId: string
   slice: string
   task: BundleTask
+  /** The item an advisor bundle is about; absent on ontology bundles. */
+  item?: string
+  /** The one module an advisor bundle may read; absent on ontology bundles. */
+  module?: string
   instruction: string
   /** The floor vocabulary: a starting point the swarm may extend. */
   vocabulary: { kinds: string[]; relations: string[] }
@@ -36,14 +43,22 @@ export function bundleFileName(sliceKey: string): string {
 
 /**
  * Serialize one slice's bundle: sorted keys, relative paths, no credentials
- * and no repository path. It is the only thing the CLI reads.
+ * and no repository path. It is the only thing the CLI reads. An advisor
+ * bundle names its item and the one module it may read, and carries only
+ * that slice's files.
  */
 export function buildBundle(input: BundleInput): RunnerBundle {
-  const definition = ontologyTaskDefinition(input.pair ?? {})
+  const definition =
+    input.task === 'advisor'
+      ? advisorTaskDefinition(input.advisor ?? { itemId: '', module: input.slice.title })
+      : ontologyTaskDefinition(input.pair ?? {})
   const payload: BundlePayload = {
     runId: input.runId,
     slice: input.slice.key,
     task: input.task,
+    ...(input.task === 'advisor' && input.advisor !== undefined
+      ? { item: input.advisor.itemId, module: input.advisor.module }
+      : {}),
     instruction: input.instruction ?? definition.instruction,
     vocabulary: definition.vocabulary,
     content: input.slice.files,
