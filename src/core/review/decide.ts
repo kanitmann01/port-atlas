@@ -25,6 +25,7 @@ import {
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
+import { acceptMinedProposal, type MinedSkip } from '../registry/mining.ts'
 import { type Ontology, ontologyPath, readOntology, writeOntology } from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import {
@@ -68,6 +69,12 @@ export interface DecisionRequest {
   action: DecisionAction
   /** A duplicate names the proposal it duplicates, by key. */
   duplicateOf?: string | undefined
+  /**
+   * Why a proposal is rejected (ticket #14). Kept with the rejected proposal
+   * as its owner note, in the proposal file and the event log, so a later
+   * mining run does not propose the same entries again.
+   */
+  reason?: string | undefined
 }
 
 export interface DecisionResult {
@@ -80,6 +87,14 @@ export interface DecisionResult {
   event: EventRecord | null
   /** The ontology written by accepting an ontology proposal. */
   ontology: Ontology | null
+  /**
+   * Registry items created by accepting a mined feature proposal (ticket
+   * #14), in allocation order; empty for every other decision. Accepting a
+   * mined entry creates items only: no criteria, no porting starts.
+   */
+  createdItemIds: string[]
+  /** Mined entries skipped on acceptance (already covered, or the unknown bucket). */
+  skippedMinedEntries: MinedSkip[]
 }
 
 function clock(options: ReviewDecisionOptions): string {
@@ -209,12 +224,43 @@ function resolveDuplicate(
   return duplicateTarget(options, key, request.duplicateOf)
 }
 
+function invalidDecision(key: string, why: string, fix: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.duplicateInvalid,
+    message: `Cannot decide ${key} as requested`,
+    why,
+    fix,
+    preserved: 'the proposal is unchanged and stays in the queue',
+  })
+}
+
+/** A rejection reason names the decision it belongs to, or it is refused. */
+function resolveReason(key: string, request: DecisionRequest): string | undefined {
+  if (request.reason === undefined) return undefined
+  if (request.action !== 'reject') {
+    throw invalidDecision(
+      key,
+      'Only a rejection carries a reason',
+      'Drop reason, or decide the proposal as a rejection',
+    )
+  }
+  if (request.reason.trim() === '') {
+    throw invalidDecision(
+      key,
+      'A rejection reason is empty',
+      'Give the reason the proposal is rejected, or drop reason',
+    )
+  }
+  return request.reason.trim()
+}
+
 function needsDecisionWrite(proposal: ProposalRecord, recorded: RecordedDecision): boolean {
   return (
     proposal.decision !== recorded.decision ||
     proposal.decidedAt !== recorded.decidedAt ||
     proposal.decidedBy !== recorded.decidedBy ||
     proposal.duplicateOf !== recorded.duplicateOf ||
+    (recorded.note !== undefined && proposal.note !== recorded.note) ||
     (recorded.decision === 'accepted' && proposal.provenance !== 'confirmed')
   )
 }
@@ -270,6 +316,10 @@ export interface CompletionResult {
   /** What this call wrote, in repair order; empty when nothing was missing. */
   completed: MissingPart[]
   ontology: Ontology | null
+  /** Mined items this completion created (none when they already existed). */
+  createdItemIds: string[]
+  /** Mined entries skipped on completion (already covered, or the unknown bucket). */
+  skippedMinedEntries: MinedSkip[]
 }
 
 /** Finish a recorded decision's file writes; no event is ever appended. */
@@ -281,6 +331,8 @@ function completeRecorded(
   const before = stored.proposal
   const completed: MissingPart[] = []
   let ontology: Ontology | null = null
+  let createdItemIds: string[] = []
+  let skippedMinedEntries: MinedSkip[] = []
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
     ontology = readOntology(options.registryDir)
     if (ontology === null) {
@@ -288,12 +340,19 @@ function completeRecorded(
       completed.push('ontology')
     }
   }
+  if (recorded.decision === 'accepted' && before.kind === 'feature') {
+    // Idempotent: entries already carrying an item are skipped as covered.
+    const mined = acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
+    createdItemIds = mined.createdIds
+    skippedMinedEntries = mined.skipped
+  }
   const after = proposalRecordSchema.parse({
     ...before,
     decision: recorded.decision,
     decidedAt: recorded.decidedAt,
     decidedBy: recorded.decidedBy,
     ...(recorded.duplicateOf === undefined ? {} : { duplicateOf: recorded.duplicateOf }),
+    ...(recorded.note === undefined ? {} : { note: recorded.note }),
     ...(recorded.decision === 'accepted' ? { provenance: 'confirmed' } : {}),
   })
   if (canonicalJson(asJson(after)) !== canonicalJson(asJson(before))) {
@@ -305,6 +364,8 @@ function completeRecorded(
     decision: recorded.decision,
     completed,
     ontology,
+    createdItemIds,
+    skippedMinedEntries,
   }
 }
 
@@ -341,6 +402,8 @@ function resultOfCompletion(
     duplicateOf: recorded.duplicateOf ?? null,
     event: null,
     ontology: done.ontology,
+    createdItemIds: done.createdItemIds,
+    skippedMinedEntries: done.skippedMinedEntries,
   }
 }
 
@@ -380,6 +443,7 @@ function recordDecision(
   const before = stored.proposal
   const decision = ACTION_DECISION[request.action]
   const duplicateOf = resolveDuplicate(options, key, request)
+  const reason = resolveReason(key, request)
   const time = clock(options)
   if (request.action === 'accept' && before.kind === 'ontology') {
     assertOntologyAvailable(options.registryDir)
@@ -390,6 +454,7 @@ function recordDecision(
     decidedAt: time,
     decidedBy: REVIEW_ACTOR,
     ...(duplicateOf === undefined ? {} : { duplicateOf }),
+    ...(reason === undefined ? {} : { note: reason }),
     ...(decision === 'accepted' ? { provenance: 'confirmed' } : {}),
   })
   const event = options.eventLog.append({
@@ -404,6 +469,14 @@ function recordDecision(
     request.action === 'accept' && before.kind === 'ontology'
       ? writeApprovedOntology(options.registryDir, before, time)
       : null
+  // Accepting a mined feature proposal creates its registry items (ticket
+  // #14); a generic feature proposal creates nothing. Items are written
+  // before the proposal file, like the ontology, so a repeat decision
+  // completes whichever write a crash lost.
+  const mined =
+    request.action === 'accept' && before.kind === 'feature'
+      ? acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
+      : null
   writeJsonAtomic(stored.path, asJson(after))
   return {
     key,
@@ -413,6 +486,8 @@ function recordDecision(
     duplicateOf: duplicateOf ?? null,
     event,
     ontology,
+    createdItemIds: mined?.createdIds ?? [],
+    skippedMinedEntries: mined?.skipped ?? [],
   }
 }
 

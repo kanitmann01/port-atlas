@@ -35,6 +35,8 @@ export interface RecordedDecision {
   decidedAt: string
   decidedBy: string
   duplicateOf?: string | undefined
+  /** The owner note on the decided proposal (a rejection reason, ticket #14). */
+  note?: string | undefined
 }
 
 /** Everything the Review screen shows for one proposal. */
@@ -135,6 +137,7 @@ const decisionAfterSchema = z.object({
   decidedAt: z.iso.datetime({ offset: true }),
   decidedBy: z.string().min(1),
   duplicateOf: z.string().min(1).optional(),
+  note: z.string().optional(),
 })
 
 const DECISION_KINDS: ReadonlySet<string> = new Set(Object.values(DECISION_EVENT_KINDS))

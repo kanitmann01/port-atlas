@@ -96,7 +96,12 @@ function isUnknownBucket(node: Node): boolean {
   )
 }
 
-function nextItemNumber(items: readonly PortItem[]): number {
+/**
+ * The next item number after the highest existing one: ids are allocated
+ * from the maximum numeric suffix plus one, so an id is never reused.
+ * Shared by mining acceptance, which allocates the same way.
+ */
+export function nextItemNumber(items: readonly PortItem[]): number {
   let highest = 0
   for (const item of items) {
     const match = /^F-(\d+)$/.exec(item.id)
