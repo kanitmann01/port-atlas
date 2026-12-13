@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -402,6 +403,91 @@ describe('the review screen (real in-process handler)', () => {
       await waitFor(() => expect(screen.queryByText('Incomplete recorded decisions')).toBeNull())
       expect(eventKinds(fixture)).toEqual(['review.accepted'])
       expect(await screen.findByText('No undecided proposals')).toBeVisible()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows source against target for a mapping proposal and keeps a rejection reason (ticket #18)', async () => {
+    const key = 'run-map18/P-001'
+    const fixture = await boot((workspace) => {
+      savePortItem(workspace.registryDir, item({ id: 'F-001', title: 'Ask panel' }))
+      writeProposalFixture(workspace.cacheDir, {
+        runId: 'run-map18',
+        id: 'P-001',
+        kind: 'ports_to',
+        createdAt: '2026-12-11T10:00:00.000Z',
+        item: 'F-001',
+        title: 'Cross-mapping for F-001',
+        content: {
+          itemId: 'F-001',
+          conformance: [
+            {
+              tier: 'tier1',
+              outcome: 'excepted',
+              sourcePointer: 'agent-desk:Screen/main',
+              targetPointer: 'nexuus-bot:Screen/main',
+              evidence: ['agent-desk:Screen/main'],
+            },
+          ],
+          exceptions: [
+            {
+              tier: 'tier1',
+              sourceBehaviour: 'old opens a modal dialog',
+              targetDifference: 'new opens a panel',
+              reason: 'the shell has no dialog host',
+            },
+          ],
+          trackedBy: [{ number: 261, kind: 'pr' }],
+          flows: [
+            {
+              id: 'sign-in',
+              name: 'Sign in',
+              steps: [
+                {
+                  index: 1,
+                  text: 'Open the sign-in screen',
+                  evidence: {
+                    repository: 'agent-desk',
+                    path: 'docs/PRD.md',
+                    startLine: 3,
+                    endLine: 5,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      })
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Cross-mapping for F-001')).toBeVisible()
+      // Source on the left, target on the right, before any decision action.
+      expect(screen.getByText(/Source \(old item F-001\)/)).toBeVisible()
+      expect(screen.getByText(/Target \(new item\)/)).toBeVisible()
+      expect(screen.getAllByText(/agent-desk:Screen\/main/).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/nexuus-bot:Screen\/main/).length).toBeGreaterThan(0)
+      expect(screen.getByText(/old opens a modal dialog to new opens a panel/)).toBeVisible()
+      expect(screen.getByText(/approves no exception, and nothing is marked Done/)).toBeVisible()
+      expect(screen.getByText(new RegExp(`Tracked-by hint: pr #${261}`))).toBeVisible()
+      expect(screen.getByText(/Proposed flow: Sign in/)).toBeVisible()
+
+      fireEvent.change(screen.getByLabelText(`Rejection reason for proposal ${key} (optional)`), {
+        target: { value: 'wrong tier split' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: `Reject proposal ${key}` }))
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: `Accept proposal ${key}` })).toBeNull(),
+      )
+      const kept = JSON.parse(
+        readFileSync(
+          join(fixture.workspace.cacheDir, 'proposals', 'ports_to', 'run-map18', 'P-001.json'),
+          'utf8',
+        ),
+      ) as { decision: string; note?: string }
+      expect(kept.decision).toBe('rejected')
+      expect(kept.note).toBe('wrong tier split')
     } finally {
       fixture.cleanup()
     }

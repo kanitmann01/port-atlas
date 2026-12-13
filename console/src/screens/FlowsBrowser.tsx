@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { Provenance } from '../../../src/shared/vocab.ts'
 import type { ApiError } from '../api/client.ts'
 import type { GraphNode } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
@@ -6,6 +7,8 @@ import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { FirstRunEmptyState } from '../kit/FirstRunEmptyState.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { NoResultsEmptyState } from '../kit/NoResultsEmptyState.tsx'
+import { ProvenanceChip } from '../kit/ProvenanceChip.tsx'
+import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import { exactCount } from '../shell/counts.ts'
@@ -18,6 +21,15 @@ import {
 } from './flows-view.ts'
 import { FLOW_PICKER_LIMIT, useFlowPicker, useFlowSteps } from './use-flows.ts'
 
+type ProvenanceFilter = 'all' | 'parsed' | 'confirmed'
+
+function provenanceOf(node: GraphNode): Provenance | null {
+  const value = node.provenance
+  return value === 'parsed' || value === 'proposed' || value === 'confirmed' || value === 'override'
+    ? value
+    : null
+}
+
 /**
  * The flows explorer once a build exists (ticket 100, under D14 and D23): a
  * picker of Flow nodes from the map list reads, then the selected flow's
@@ -28,11 +40,19 @@ import { FLOW_PICKER_LIMIT, useFlowPicker, useFlowSteps } from './use-flows.ts'
 export function FlowsBrowser(props: ScreenProps) {
   const { api, keyHandler, onPeek, onOpen, graphVersion, startBuild, onSummary, onChips } = props
   const [q, setQ] = useState('')
+  const [provenanceFilter, setProvenanceFilter] = useState<ProvenanceFilter>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const picker = useFlowPicker(api, q, graphVersion)
   const flows = picker.flows
-  const selected = flows.find((flow) => flow.id === selectedId) ?? flows[0] ?? null
-  const selectedIndex = selected === null ? 0 : flows.indexOf(selected)
+  // Provenance told apart (ticket #18): parsed flows are documented facts,
+  // confirmed flows are accepted proposals. Unaccepted proposals never reach
+  // this picker; they stay in Review only.
+  const visibleFlows =
+    provenanceFilter === 'all'
+      ? flows
+      : flows.filter((flow) => provenanceOf(flow) === provenanceFilter)
+  const selected = visibleFlows.find((flow) => flow.id === selectedId) ?? visibleFlows[0] ?? null
+  const selectedIndex = selected === null ? 0 : Math.max(0, visibleFlows.indexOf(selected))
   const steps = useFlowSteps(api, selected?.id ?? null)
   const pickerRef = useRef<HTMLDivElement | null>(null)
 
@@ -41,9 +61,9 @@ export function FlowsBrowser(props: ScreenProps) {
   useEffect(() => {
     keyHandler.current = {
       move: (delta) => {
-        if (flows.length === 0) return
-        const next = Math.min(Math.max(selectedIndex + delta, 0), flows.length - 1)
-        const flow = flows[next]
+        if (visibleFlows.length === 0) return
+        const next = Math.min(Math.max(selectedIndex + delta, 0), visibleFlows.length - 1)
+        const flow = visibleFlows[next]
         if (flow !== undefined) setSelectedId(flow.id)
         pickerRef.current?.focus()
       },
@@ -82,6 +102,16 @@ export function FlowsBrowser(props: ScreenProps) {
   return (
     <div className="flex h-full min-h-0 flex-col px-6 py-4 max-[1000px]:px-4">
       <div className="mb-3 flex flex-wrap items-center gap-3">
+        <Select
+          label="Provenance"
+          value={provenanceFilter}
+          options={[
+            { value: 'all', label: 'All provenances' },
+            { value: 'parsed', label: 'Parsed (documented)' },
+            { value: 'confirmed', label: 'Confirmed (accepted proposals)' },
+          ]}
+          onChange={(value) => setProvenanceFilter(value as ProvenanceFilter)}
+        />
         <TextInput
           label="Search flows"
           icon="search"
@@ -111,20 +141,29 @@ export function FlowsBrowser(props: ScreenProps) {
           />
         </div>
       )}
-      <FlowsContent
-        loading={picker.loading}
-        error={picker.error}
-        flows={flows}
-        q={q}
-        selectedIndex={selectedIndex}
-        pickerRef={pickerRef}
-        onSelect={setSelectedId}
-        onOpen={onOpen}
-        onClear={() => setQ('')}
-        onRebuild={startBuild}
-        steps={steps}
-        flow={selected}
-      />
+      {flows.length > 0 && visibleFlows.length === 0 && !picker.loading ? (
+        <NoResultsEmptyState
+          title="No flows with this provenance"
+          description={`No loaded flow is ${provenanceFilter === 'parsed' ? 'parsed (documented)' : 'confirmed (an accepted proposal)'}. Show every provenance to see all ${flows.length} loaded flows.`}
+          clearLabel="Show all provenances"
+          onClear={() => setProvenanceFilter('all')}
+        />
+      ) : (
+        <FlowsContent
+          loading={picker.loading}
+          error={picker.error}
+          flows={visibleFlows}
+          q={q}
+          selectedIndex={selectedIndex}
+          pickerRef={pickerRef}
+          onSelect={setSelectedId}
+          onOpen={onOpen}
+          onClear={() => setQ('')}
+          onRebuild={startBuild}
+          steps={steps}
+          flow={selected}
+        />
+      )}
       {q === '' && flows.length > 0 ? (
         <p className="pt-2 text-caption text-muted">
           j and k move, Space peeks, Enter opens the flow. A step link opens its node in the Port
@@ -259,6 +298,9 @@ function FlowRow({
       <span className="min-w-0 flex-1 truncate text-text" title={flow.label}>
         {flow.label}
       </span>
+      {provenanceOf(flow) === null ? null : (
+        <ProvenanceChip provenance={provenanceOf(flow) as Provenance} />
+      )}
       {stepCount === null ? null : (
         <span className="flex-none text-muted tabular-nums">{stepCount} steps</span>
       )}
@@ -285,7 +327,12 @@ function FlowStepsPane({
       aria-label={`Steps of ${flow.label}`}
       className="min-h-0 overflow-auto rounded-card border border-rule px-[var(--cell-x)] py-3"
     >
-      <h2 className="text-title font-semibold break-words text-text">{flow.label}</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-title font-semibold break-words text-text">{flow.label}</h2>
+        {provenanceOf(flow) === null ? null : (
+          <ProvenanceChip provenance={provenanceOf(flow) as Provenance} />
+        )}
+      </div>
       <p className="pb-2 text-body-sm text-muted">
         {flow.kind} · {flow.repo}
         {typeof flow.props.stepCount === 'number' ? ` · ${flow.props.stepCount} steps` : ''}

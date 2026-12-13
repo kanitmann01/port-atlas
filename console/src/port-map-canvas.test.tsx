@@ -5,6 +5,7 @@ import { cleanup, configure, fireEvent, screen, waitFor } from '@testing-library
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GraphStore } from '../../src/core/graph/store.ts'
 import { savePortItem } from '../../src/core/registry/items.ts'
+import { writeProposalFixture } from '../../src/core/review/fixture.test-utils.ts'
 import { DB_FILE, type Workspace } from '../../src/core/workspace/config.ts'
 import { bootConsole, type ConsoleFixture, renderConsole } from './test/harness.tsx'
 
@@ -352,6 +353,44 @@ describe('the Port map canvas', () => {
       offset: 0,
     })
     expect(unasked.edges).toBeUndefined()
+  })
+
+  it('hides pending mapping proposals by default and draws them dashed with Show proposed links (ticket #18)', async () => {
+    writeProposalFixture(fixture.workspace.cacheDir, {
+      runId: 'run-canvas18',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      item: 'F-001',
+      content: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:Screen/inbox',
+            targetPointer: 'nexuus-bot:Capability/inbox',
+            evidence: ['agent-desk:Screen/inbox'],
+          },
+        ],
+      },
+    })
+    const canvas = await openCanvas()
+    await waitFor(() =>
+      expect(canvas.querySelector('[data-testid="rf__edge-e-cap-ports"]')).not.toBeNull(),
+    )
+    // Hidden by default: no proposed edge is drawn.
+    expect(canvas.querySelector('[data-testid*="proposed-run-canvas18"]')).toBeNull()
+    expect(screen.getByLabelText(/Show proposed links/)).not.toBeChecked()
+
+    fireEvent.click(screen.getByLabelText(/Show proposed links/))
+    const proposed = await waitFor(() => {
+      const element = canvas.querySelector('[data-testid*="proposed-run-canvas18"]')
+      if (element === null) throw new Error('proposed edge not drawn yet')
+      return element
+    })
+    // Dashed, and labelled as proposed beside its relation.
+    expect(proposed.outerHTML).toContain('6 4')
   })
 
   it('draws tier-layered nodes with relation edges and conformance words', async () => {

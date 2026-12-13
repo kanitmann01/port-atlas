@@ -181,6 +181,7 @@ export function ReviewBrowser(props: ScreenProps) {
   const [needsReread, setNeedsReread] = useState(status?.stale === true)
   const [sessionDecided, setSessionDecided] = useState(0)
   const [duplicateOf, setDuplicateOf] = useState<Record<string, string>>({})
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({})
   const [editOpen, setEditOpen] = useState<Record<string, boolean>>({})
   const [editDrafts, setEditDrafts] = useState<Record<string, EditDraft>>({})
   const cardRefs = useRef(new Map<string, HTMLElement>())
@@ -349,15 +350,23 @@ export function ReviewBrowser(props: ScreenProps) {
     }
     setPendingKey(`decide:${proposal.key}:${action}`)
     try {
+      const reason = action === 'reject' ? (rejectReasons[proposal.key] ?? '').trim() : ''
       const result = await api.decideProposal(proposal.key, {
         action,
         ...(named === undefined ? {} : { duplicateOf: named }),
+        ...(reason === '' ? {} : { reason }),
       })
       setSessionDecided((count) => count + 1)
       setNotice(
         `${DECISION_LABELS[result.decision] ?? result.decision} recorded for ${proposal.key} as ${result.decidedBy} at ${result.decidedAt}. The decision is in the proposal cache and the event log.` +
           (result.createdItemIds !== undefined && result.createdItemIds.length > 0
             ? ` Created port item${result.createdItemIds.length === 1 ? '' : 's'} ${result.createdItemIds.join(', ')} in Items.`
+            : '') +
+          (result.conformanceItemIds !== undefined && result.conformanceItemIds.length > 0
+            ? ` Recorded conformance on ${result.conformanceItemIds.join(', ')}: no parity was set, no exception was approved, and nothing was marked Done.`
+            : '') +
+          (result.acceptedFlowIds !== undefined && result.acceptedFlowIds.length > 0
+            ? ` Accepted flow${result.acceptedFlowIds.length === 1 ? '' : 's'} ${result.acceptedFlowIds.join(', ')} now appear in Flows.`
             : ''),
       )
       await load('afterWrite')
@@ -694,6 +703,7 @@ export function ReviewBrowser(props: ScreenProps) {
                     pendingKey={pendingKey}
                     needsReread={needsReread}
                     duplicateValue={duplicateOf[proposal.key] ?? ''}
+                    rejectReason={rejectReasons[proposal.key] ?? ''}
                     editIsOpen={editOpen[proposal.key] === true}
                     draft={editDrafts[proposal.key] ?? draftOf(proposal)}
                     refusal={
@@ -710,6 +720,9 @@ export function ReviewBrowser(props: ScreenProps) {
                     onCardKeyDown={onCardKeyDown}
                     onDuplicate={(value) =>
                       setDuplicateOf((current) => ({ ...current, [proposal.key]: value }))
+                    }
+                    onRejectReason={(value) =>
+                      setRejectReasons((current) => ({ ...current, [proposal.key]: value }))
                     }
                     onToggleEdit={() => {
                       setEditDrafts((current) =>
@@ -742,18 +755,112 @@ export function ReviewBrowser(props: ScreenProps) {
   )
 }
 
+interface MappingConformanceView {
+  tier: string
+  outcome: string
+  sourcePointer: string
+  targetPointer?: string | undefined
+  evidence: string[]
+}
+
+interface MappingContentView {
+  itemId: string
+  conformance: MappingConformanceView[]
+  exceptions?: Array<{
+    tier: string
+    sourceBehaviour: string
+    targetDifference: string
+    reason: string
+  }>
+  trackedBy?: Array<{ number: number; kind: string }>
+  flows?: Array<{ id: string; name: string; steps: Array<{ index: number; text: string }> }>
+}
+
+/** The mapping content of a ports_to proposal, or null for every other shape. */
+function mappingContentOf(proposal: ReviewProposalView): MappingContentView | null {
+  if (proposal.kind !== 'ports_to') return null
+  const content = proposal.content as MappingContentView | null
+  if (content === null || !Array.isArray(content.conformance)) return null
+  return content
+}
+
+/**
+ * The source-versus-target summary for a cross-mapping proposal (ticket #18):
+ * the old side on the left, the new side on the right, per tier, with the
+ * exceptions, ticket hints and proposed flows the decision applies. Copy
+ * stays honest: accepting records conformance only.
+ */
+function MappingSummary({ content }: { content: MappingContentView }) {
+  return (
+    <div className="flex flex-col gap-2" data-mapping-summary={content.itemId}>
+      <div className="grid grid-cols-1 gap-2 min-[720px]:grid-cols-2">
+        <div className="rounded-control border border-rule bg-surface-2 px-2 py-1">
+          <p className="text-body-sm font-semibold text-text">Source (old item {content.itemId})</p>
+          {content.conformance.map((entry) => (
+            <p key={entry.tier} className="text-body-sm break-words text-text-2">
+              {entry.tier} ({entry.outcome}): {entry.sourcePointer}
+              <span className="text-caption text-muted">
+                {' '}
+                Evidence: {entry.evidence.join(', ')}
+              </span>
+            </p>
+          ))}
+        </div>
+        <div className="rounded-control border border-rule bg-surface-2 px-2 py-1">
+          <p className="text-body-sm font-semibold text-text">Target (new item)</p>
+          {content.conformance.map((entry) => (
+            <p key={entry.tier} className="text-body-sm break-words text-text-2">
+              {entry.tier} ({entry.outcome}): {entry.targetPointer ?? 'no target pointer (missing)'}
+            </p>
+          ))}
+        </div>
+      </div>
+      {(content.exceptions ?? []).map((exception) => (
+        <p
+          key={`${exception.tier}:${exception.targetDifference}`}
+          className="text-body-sm text-text-2"
+        >
+          <span className="font-semibold">Exception ({exception.tier}):</span>{' '}
+          {exception.sourceBehaviour} to {exception.targetDifference} because {exception.reason}.
+          Accepting records this exception on the item unapproved: owner approval happens on the
+          proof detail, acceptance alone approves no exception, and nothing is marked Done.
+        </p>
+      ))}
+      {(content.trackedBy ?? []).map((hint) => (
+        <p key={`${hint.kind}:${hint.number}`} className="text-body-sm text-text-2">
+          Tracked-by hint: {hint.kind} #{hint.number} (a hint only, until accepted)
+        </p>
+      ))}
+      {(content.flows ?? []).map((flow) => (
+        <div key={flow.id} className="flex flex-col gap-0.5">
+          <p className="text-body-sm font-semibold text-text">
+            Proposed flow: {flow.name} (source behaviour only)
+          </p>
+          {flow.steps.map((step) => (
+            <p key={step.index} className="text-body-sm break-words text-text-2">
+              Step {step.index}: {step.text}
+            </p>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function ProposalCard({
   proposal,
   others,
   pendingKey,
   needsReread,
   duplicateValue,
+  rejectReason,
   editIsOpen,
   draft,
   refusal,
   registerRef,
   onCardKeyDown,
   onDuplicate,
+  onRejectReason,
   onToggleEdit,
   onDraft,
   onDecide,
@@ -764,12 +871,14 @@ function ProposalCard({
   pendingKey: string | null
   needsReread: boolean
   duplicateValue: string
+  rejectReason: string
   editIsOpen: boolean
   draft: EditDraft
   refusal: Refusal | null
   registerRef(element: HTMLElement | null): void
   onCardKeyDown(event: KeyboardEvent<HTMLElement>, key: string): void
   onDuplicate(value: string): void
+  onRejectReason(value: string): void
   onToggleEdit(): void
   onDraft(draft: EditDraft): void
   onDecide(action: 'accept' | 'reject' | 'duplicate' | 'snooze'): void
@@ -809,11 +918,15 @@ function ProposalCard({
         </p>
         <div className="flex flex-col gap-0.5">
           <p className="text-body-sm font-semibold text-text">Content</p>
-          {lines.map((line) => (
-            <p key={line} className="text-body-sm break-words whitespace-pre-wrap text-text-2">
-              {line}
-            </p>
-          ))}
+          {mappingContentOf(proposal) === null ? (
+            lines.map((line) => (
+              <p key={line} className="text-body-sm break-words whitespace-pre-wrap text-text-2">
+                {line}
+              </p>
+            ))
+          ) : (
+            <MappingSummary content={mappingContentOf(proposal) as MappingContentView} />
+          )}
         </div>
         <p className="text-body-sm break-words text-text-2">
           <span className="font-semibold">Source evidence:</span>{' '}
@@ -922,6 +1035,11 @@ function ProposalCard({
         </div>
       ) : null}
 
+      <TextInput
+        label={`Rejection reason for proposal ${proposal.key} (optional)`}
+        value={rejectReason}
+        onChange={onRejectReason}
+      />
       <div className="flex flex-wrap items-start gap-2 border-t border-rule pt-2">
         <Button
           variant="primary"

@@ -14,6 +14,8 @@ export interface MapQuery {
   folder?: string | undefined
   /** Ask for the page's among-node edges too, for the canvas (ticket 5). */
   edges?: boolean | undefined
+  /** Ask for pending mapping proposal edges too, for the canvas (ticket #18). */
+  proposed?: boolean | undefined
 }
 
 /** The query string for the map resource: set filters only, fixed order. */
@@ -32,6 +34,7 @@ export function mapQueryString(query: MapQuery): string {
   }
   if (query.folder !== undefined && query.folder !== '') params.set('folder', query.folder)
   if (query.edges === true) params.set('edges', '1')
+  if (query.proposed === true) params.set('proposed', '1')
   params.set('limit', String(query.limit))
   params.set('offset', String(query.offset))
   return params.toString()

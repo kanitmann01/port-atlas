@@ -78,12 +78,18 @@ export interface MapEdgeRef {
   source: string
   target: string
   relation: string
+  /** The tier a proposed mapping edge claims (ticket #18); graph edges omit it. */
+  tier?: string
+  /** The conformance outcome a proposed mapping edge claims (ticket #18). */
+  outcome?: string
 }
 
 export interface MapPage {
   nodes: GraphNode[]
   /** Edges with both ends in `nodes`, present only when the query asked for them (ticket 5). */
   edges?: MapEdgeRef[]
+  /** Pending mapping proposal edges, only when the query asked for them (ticket #18). */
+  proposedEdges?: MapEdgeRef[]
   total: number
   offset: number
   limit: number
@@ -907,6 +913,10 @@ export interface ReviewDecisionResult {
   ontology: unknown
   /** Items created by accepting a mined proposal (ticket #14); empty otherwise. */
   createdItemIds?: string[]
+  /** Items an accepted mapping recorded conformance on (ticket #18); empty otherwise. */
+  conformanceItemIds?: string[]
+  /** Flow ids an accepted mapping wrote as confirmed flows (ticket #18). */
+  acceptedFlowIds?: string[]
 }
 
 /** The edit body: only the fields the proposal kind allows core to edit. */

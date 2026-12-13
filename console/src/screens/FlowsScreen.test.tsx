@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { cleanup, configure, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GraphStore } from '../../../src/core/graph/store.ts'
+import { saveFlow } from '../../../src/core/registry/flows.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
 import { bootConsole, type ConsoleFixture, renderConsole } from '../test/harness.tsx'
 
@@ -443,6 +444,44 @@ describe('the Flows explorer', () => {
       built.cleanup()
     }
   }, 60000)
+
+  it('tells parsed from confirmed flows apart with a chip and a provenance filter (ticket #18)', async () => {
+    saveFlow(fixture.workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'agent-desk:Flow/accepted-checkout',
+      name: 'Accepted checkout',
+      kind: 'ticket-spec',
+      sourceDocument: { repository: 'agent-desk', path: 'docs/PRD.md', startLine: 1, endLine: 2 },
+      provenance: 'confirmed',
+      steps: [
+        {
+          index: 1,
+          text: 'Open checkout',
+          evidence: { repository: 'agent-desk', path: 'docs/PRD.md', startLine: 1, endLine: 2 },
+          mentions: [],
+        },
+      ],
+    })
+    const list = await openFlows()
+    await waitFor(() => expect(optionsOf(list)).toHaveLength(3))
+    const accepted = screen.getByRole('option', { name: 'Accepted checkout, Flow, agent-desk' })
+    expect(accepted).toHaveTextContent('Confirmed')
+    expect(screen.getByRole('option', { name: 'Sign in, Flow, agent-desk' })).toHaveTextContent(
+      'Parsed',
+    )
+
+    fireEvent.change(screen.getByLabelText('Provenance'), { target: { value: 'confirmed' } })
+    await waitFor(() => expect(optionsOf(list)).toHaveLength(1))
+    expect(optionsOf(list)[0]?.getAttribute('aria-label')).toBe(
+      'Accepted checkout, Flow, agent-desk',
+    )
+    const steps = screen.getByRole('region', { name: 'Steps of Accepted checkout' })
+    expect(await within(steps).findByText('Open checkout')).toBeVisible()
+    expect(steps).toHaveTextContent('Confirmed')
+
+    fireEvent.change(screen.getByLabelText('Provenance'), { target: { value: 'parsed' } })
+    await waitFor(() => expect(optionsOf(list)).toHaveLength(2))
+  }, 30000)
 
   it('preserves the stale banner over the explorer', async () => {
     const stale = await bootConsole({ build: true, stale: true, afterBuild: seedFlows })

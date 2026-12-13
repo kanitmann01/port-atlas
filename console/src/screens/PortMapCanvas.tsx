@@ -120,6 +120,8 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
   const { onSummary } = props
   const [baseNodes, setBaseNodes] = useState<GraphNode[]>([])
   const [baseEdges, setBaseEdges] = useState<MapEdgeRef[]>([])
+  const [proposedEdges, setProposedEdges] = useState<MapEdgeRef[]>([])
+  const [showProposed, setShowProposed] = useState(false)
   const [extraNodes, setExtraNodes] = useState<GraphNode[]>([])
   const [extraEdges, setExtraEdges] = useState<MapEdgeRef[]>([])
   const [total, setTotal] = useState(0)
@@ -154,11 +156,13 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
         limit: CANVAS_NODE_CAP,
         offset: 0,
         edges: true,
+        proposed: true,
       })
       .then((page) => {
         if (cancelled) return
         setBaseNodes(page.nodes)
         setBaseEdges(page.edges ?? [])
+        setProposedEdges(page.proposedEdges ?? [])
         setExtraNodes([])
         setExtraEdges([])
         setExpanded(new Map())
@@ -184,6 +188,17 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
     () => drawnEdges([...baseEdges, ...extraEdges], drawnIds),
     [baseEdges, extraEdges, drawnIds],
   )
+  // Pending mapping proposals (ticket #18): hidden by default, dashed when
+  // the owner turns on Show proposed links, and never over a confirmed edge.
+  const proposedDrawn = useMemo(() => {
+    if (!showProposed) return []
+    const solidPairs = new Set(
+      edges.map((edge) => `${edge.source}|${edge.target}|${edge.relation}`),
+    )
+    return drawnEdges(proposedEdges, drawnIds).filter(
+      (edge) => !solidPairs.has(`${edge.source}|${edge.target}|${edge.relation}`),
+    )
+  }, [showProposed, proposedEdges, drawnIds, edges])
 
   // Proof reads for the linked items among drawn nodes: conformance words.
   const linkedIds = useMemo(() => linkedItemIdsOf(nodes), [nodes])
@@ -210,7 +225,10 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
     return map
   }, [nodes, proofs])
 
-  const positions = useMemo(() => layoutPositions(nodes, edges), [nodes, edges])
+  const positions = useMemo(
+    () => layoutPositions(nodes, [...edges, ...proposedDrawn]),
+    [nodes, edges, proposedDrawn],
+  )
 
   const flowNodes = useMemo<PortMapFlowNode[]>(
     () =>
@@ -239,14 +257,23 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
   }, [])
 
   const flowEdges = useMemo<Edge[]>(
-    () =>
-      edges.map((edge) => ({
+    () => [
+      ...edges.map((edge) => ({
         id: edge.id,
         source: edge.source,
         target: edge.target,
         label: edge.relation === '' ? undefined : edge.relation,
       })),
-    [edges],
+      ...proposedDrawn.map((edge) => ({
+        id: edge.id,
+        source: edge.source,
+        target: edge.target,
+        label: edge.relation === '' ? 'ports_to proposed' : `${edge.relation} proposed`,
+        style: { strokeDasharray: '6 4' },
+        data: { proposed: true },
+      })),
+    ],
+    [edges, proposedDrawn],
   )
 
   const focusedNode = nodes.find((node) => node.id === focusedId) ?? null
@@ -457,6 +484,19 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
           : `All ${exactCount(nodes.length)} matching nodes are drawn, in tier layers.`}{' '}
         Arrow keys, j and k move focus; Space or E expands one hop; Enter selects.
       </p>
+      <label className="flex items-center gap-2 pb-2 text-body-sm text-text-2">
+        <input
+          type="checkbox"
+          checked={showProposed}
+          onChange={(event) => setShowProposed(event.target.checked)}
+        />
+        Show proposed links
+        {showProposed
+          ? proposedDrawn.length === 0
+            ? ' (none pending among drawn nodes)'
+            : ` (${proposedDrawn.length} pending, dashed)`
+          : ' (pending mapping proposals are hidden)'}
+      </label>
       {capped ? (
         <div
           role="note"

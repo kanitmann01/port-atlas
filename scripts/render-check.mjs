@@ -17,6 +17,7 @@ import { chromium } from '@playwright/test'
 import { EventLog } from '../src/core/events/log.ts'
 import { GraphStore } from '../src/core/graph/store.ts'
 import { JobStore } from '../src/core/jobs/store.ts'
+import { saveFlow } from '../src/core/registry/flows.ts'
 import { savePortItem } from '../src/core/registry/items.ts'
 import { writeProposalFixture } from '../src/core/review/fixture.test-utils.ts'
 import { DB_FILE, initWorkspace, loadWorkspace } from '../src/core/workspace/config.ts'
@@ -210,6 +211,51 @@ function seedChartHistory(workspace) {
 }
 
 /**
+ * Seed one pending cross-mapping proposal and one accepted flow (ticket #18),
+ * so the Review capture shows the source-versus-target summary and the Flows
+ * capture shows confirmed provenance beside the parsed fixture flows.
+ */
+function seedCrossMapping(workspace) {
+  writeProposalFixture(workspace.cacheDir, {
+    runId: 'run-20261213T110000Z-render',
+    id: 'P-001',
+    kind: 'ports_to',
+    createdAt: '2026-12-13T11:00:00.000Z',
+    item: PROOF_ITEM_ID,
+    title: 'Cross-mapping for the zoom item',
+    content: {
+      itemId: PROOF_ITEM_ID,
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:File/zoom.py',
+          targetPointer: 'nexuus-bot:File/zoom.ts',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      trackedBy: [{ number: 18, kind: 'issue' }],
+    },
+  })
+  saveFlow(workspace.registryDir, {
+    schemaVersion: 1,
+    id: 'agent-desk:Flow/accepted-zoom',
+    name: 'Zoom by pointer (accepted proposal)',
+    kind: 'ticket-spec',
+    sourceDocument: { repository: 'agent-desk', path: 'MVP.md', startLine: 1, endLine: 2 },
+    provenance: 'confirmed',
+    steps: [
+      {
+        index: 1,
+        text: 'Move the pointer over the canvas',
+        evidence: { repository: 'agent-desk', path: 'MVP.md', startLine: 1, endLine: 2 },
+        mentions: [],
+      },
+    ],
+  })
+}
+
+/**
  * Seed one capability chain (ticket 122) so the capability entry and one
  * drill-down hop render in the captures: capability to screen to file.
  */
@@ -307,6 +353,7 @@ async function prepareFixture() {
   seedProofItem(workspace)
   seedReviewQueue(workspace)
   seedChartHistory(workspace)
+  seedCrossMapping(workspace)
   seedPortMapCapability(workspace)
   return { seam, workspace, env: seam.env }
 }
