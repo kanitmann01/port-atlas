@@ -84,7 +84,7 @@ describe('the console shell', () => {
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     const cases: Array<{ chord: string; action: string | null }> = [
       { chord: 'o', action: 'Build the graph' },
-      { chord: 'i', action: null },
+      { chord: 'i', action: 'Build the graph' },
       { chord: 'b', action: 'Build the graph' },
       { chord: 'm', action: 'Build the graph' },
       { chord: 'f', action: 'Build the graph' },

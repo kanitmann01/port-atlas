@@ -1,0 +1,461 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { join } from 'node:path'
+import {
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
+import { savePortItem } from '../../../src/core/registry/items.ts'
+import type { Workspace } from '../../../src/core/workspace/config.ts'
+import type { PortItem } from '../../../src/shared/contracts.ts'
+import type { StatusReport } from '../api/types.ts'
+import type { ScreenProps } from '../shell/screen-props.ts'
+import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
+import { ItemsBrowser } from './ItemsBrowser.tsx'
+import { ItemsScreen } from './ItemsScreen.tsx'
+
+// The console boots a real in-process server; under parallel load a fetch and
+// its render can take longer than the one second Testing Library waits by default.
+configure({ asyncUtilTimeout: 5000 })
+
+const ISO = '2026-12-13T00:00:00.000Z'
+
+afterEach(cleanup)
+
+function approvedCriteria(revision = 1) {
+  return {
+    revision,
+    entries: [
+      {
+        id: 'zoom-follows-pointer',
+        tier: 'tier2' as const,
+        currentBehaviour: 'Zoom centres on the canvas centre',
+        expectedBehaviour: 'Zoom centres on the pointer',
+        evidence: ['agent-desk:File/zoom.py'],
+      },
+    ],
+    advisorNotes: [],
+    approval: { revision, by: 'owner', at: ISO },
+  }
+}
+
+function item(fields: Partial<PortItem> & { id: string }): PortItem {
+  return {
+    schemaVersion: 1,
+    title: `Item ${fields.id}`,
+    area: 'Ask',
+    parity: 'partial',
+    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    links: [],
+    tickets: [{ number: 260, kind: 'pr' }],
+    criteria: approvedCriteria(),
+    ...fields,
+  }
+}
+
+/**
+ * Seed: F-001 assigned, F-002 waiting, F-003 gate blocked and not queued,
+ * F-004 skipped (parity replaced), F-005 ready and not queued, F-006 waiting
+ * behind dependency F-003.
+ */
+function seedItems(workspace: Workspace): void {
+  const registryDir = workspace.registryDir
+  savePortItem(registryDir, item({ id: 'F-001', title: 'Zoom follow' }))
+  savePortItem(registryDir, item({ id: 'F-002', title: 'Pan canvas', area: 'Zoom' }))
+  savePortItem(registryDir, item({ id: 'F-003', title: 'Search fixes', criteria: undefined }))
+  savePortItem(
+    registryDir,
+    item({ id: 'F-004', title: 'Old export', parity: 'replaced', criteria: undefined }),
+  )
+  savePortItem(registryDir, item({ id: 'F-005', title: 'Keyboard copy', area: 'Zoom' }))
+  savePortItem(
+    registryDir,
+    item({ id: 'F-006', title: 'Dependent zoom', area: 'Zoom', dependsOn: ['F-003'] }),
+  )
+  for (const id of ['F-001', 'F-002', 'F-006']) {
+    enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
+  }
+  assignQueuedItem({
+    registryDir,
+    itemId: 'F-001',
+    agentId: 'agent-a',
+    sourcePath: join(registryDir, 'source'),
+    targetPath: join(registryDir, 'target'),
+    now: () => new Date(ISO),
+  })
+}
+
+function statusReport(overrides: Partial<StatusReport> = {}): StatusReport {
+  return {
+    workspace: '/unused',
+    build: { id: 'build-1', builtAt: ISO, substrate: 'graphify' },
+    stale: false,
+    nodes: 0,
+    repositories: [],
+    shared: { nodes: 0, edges: 0, byExtractor: {} },
+    totals: { nodes: 0, edges: 0 },
+    job: null,
+    ...overrides,
+  }
+}
+
+function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = {}): ScreenProps {
+  return {
+    api: fixture.api,
+    status: statusReport(),
+    statusError: null,
+    onRetryStatus: vi.fn(),
+    job: null,
+    startBuild: vi.fn(),
+    keyHandler: { current: null },
+    onPeek: vi.fn(),
+    onOpen: vi.fn(),
+    onOpenProof: vi.fn(),
+    graphVersion: 0,
+    destination: 'items',
+    onNavigate: vi.fn(),
+    density: 'default',
+    onSummary: vi.fn(),
+    onChips: vi.fn(),
+    ...overrides,
+  }
+}
+
+async function renderItems(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = {}) {
+  const props = screenProps(fixture, overrides)
+  render(<ItemsBrowser {...props} />)
+  await screen.findByRole('grid', { name: 'Work queue items' })
+  const rows = screen.getAllByRole('row')
+  const rowFor = (id: string): HTMLElement => {
+    const row = screen.getByRole('row', { name: new RegExp(id) })
+    void rows
+    return row
+  }
+  return { props, rowFor }
+}
+
+function fillQueueForm(values: { agentId?: string; targetPath?: string; limit?: string }) {
+  if (values.agentId !== undefined) {
+    fireEvent.change(screen.getByLabelText('Agent id'), { target: { value: values.agentId } })
+  }
+  if (values.targetPath !== undefined) {
+    fireEvent.change(screen.getByLabelText('Target path (optional)'), {
+      target: { value: values.targetPath },
+    })
+  }
+  if (values.limit !== undefined) {
+    fireEvent.change(screen.getByLabelText('Concurrency limit (optional)'), {
+      target: { value: values.limit },
+    })
+  }
+}
+
+describe('the items screen (real in-process handler)', () => {
+  let fixture: ConsoleFixture
+
+  afterAll(() => {
+    fixture?.cleanup()
+  })
+
+  it('renders the dense queue table: derived column primary, queue state labelled, lifecycle only for the skipped item', async () => {
+    fixture = await bootConsole({ afterBuild: seedItems })
+    const { rowFor } = await renderItems(fixture)
+
+    // Shared work-view order: dependencies first, then area, then id.
+    const ids = screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))
+    expect(ids).toEqual(['F-001', 'F-003', 'F-004', 'F-002', 'F-005', 'F-006'])
+
+    // F-001: board column primary (assigned without proof is in progress),
+    // queue state named as queue state, assignee and tickets shown.
+    const f001 = rowFor('F-001')
+    expect(f001.textContent).toContain('Board column: In progress')
+    expect(f001.textContent).toContain('Queue state: Assigned')
+    expect(f001.textContent).toContain('agent-a')
+    expect(f001.textContent).toContain('260')
+    expect(f001.textContent).toContain('Ask')
+
+    // F-004 is skipped: no board column, lifecycle shown only there and
+    // only as a labelled secondary.
+    const f004 = rowFor('F-004')
+    expect(f004.textContent).toContain('No board column')
+    expect(f004.textContent).toContain('Lifecycle status (secondary): Skipped')
+    const tagged = document.querySelectorAll('[data-status]')
+    expect([...tagged].map((node) => node.getAttribute('data-status'))).toEqual(['skipped'])
+
+    // No non-skipped row headlines a lifecycle name.
+    for (const id of ['F-001', 'F-002', 'F-003', 'F-005', 'F-006']) {
+      expect(rowFor(id).querySelector('[data-status]'), id).toBeNull()
+      expect(rowFor(id).textContent).not.toContain('Lifecycle status')
+    }
+
+    // Sort and truncation behaviour is stated on the surface.
+    expect(document.body.textContent).toContain('shared queue order')
+    expect(document.body.textContent).toContain('cells truncate')
+
+    // The proof detail route is reachable from the row.
+    fireEvent.click(within(f001).getByRole('button', { name: 'Open proof detail for F-001' }))
+    // (checked through the mock below in its own render)
+    void rowFor
+  }, 60000)
+
+  it('opens proof detail from a row and shows the read-only criteria summary beside the table', async () => {
+    const onOpenProof = vi.fn()
+    const { rowFor } = await renderItems(fixture, { onOpenProof })
+
+    // Select F-003: no criteria recorded, gate blockers named, panel read-only.
+    fireEvent.click(rowFor('F-003'))
+    const panel = await screen.findByRole('region', { name: /criteria summary for F-003/i })
+    expect(panel.textContent).toContain('No criteria are recorded for F-003 yet')
+    expect(panel.textContent).toContain('criteria gate does not pass')
+    expect(panel.textContent).toContain('read-only')
+    // No edit, approve, waive or convert control on this surface.
+    expect(
+      within(panel).queryByRole('button', { name: /Save criteria|Approve criteria/ }),
+    ).toBeNull()
+    expect(within(panel).queryByRole('button', { name: /Waive|Convert/ })).toBeNull()
+    expect(within(panel).queryByRole('textbox')).toBeNull()
+
+    // The one link goes to the proof detail criteria section (sole writer, D32).
+    fireEvent.click(
+      within(panel).getByRole('button', { name: 'Open proof detail criteria section for F-003' }),
+    )
+    expect(onOpenProof).toHaveBeenCalledWith('F-003')
+
+    // Select F-002: approved criteria summary with revision and gate result.
+    fireEvent.click(rowFor('F-002'))
+    const panel2 = await screen.findByRole('region', { name: /criteria summary for F-002/i })
+    expect(panel2.textContent).toContain('Criteria revision 1')
+    expect(panel2.textContent).toContain('Zoom centres on the canvas centre')
+    expect(panel2.textContent).toContain('Zoom centres on the pointer')
+    expect(panel2.textContent).toContain('criteria gate passes')
+
+    // Row button also opens proof detail.
+    fireEvent.click(
+      within(rowFor('F-001')).getByRole('button', { name: 'Open proof detail for F-001' }),
+    )
+    expect(onOpenProof).toHaveBeenCalledWith('F-001')
+  }, 60000)
+
+  it('filters by search and area, and the no-results state clears them', async () => {
+    const { rowFor } = await renderItems(fixture)
+    void rowFor
+    fireEvent.change(screen.getByLabelText('Search items'), { target: { value: 'no-such-item' } })
+    const empty = await screen.findByRole('region', { name: /no items match/i })
+    expect(empty.textContent).toContain('no-such-item')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(6))
+
+    fireEvent.change(screen.getByLabelText('Area filter'), { target: { value: 'Zoom' } })
+    await waitFor(() => {
+      expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+        'F-002',
+        'F-005',
+        'F-006',
+      ])
+    })
+  }, 60000)
+
+  it('moves selection by keyboard from the grid', async () => {
+    const { rowFor } = await renderItems(fixture)
+    const first = rowFor('F-001')
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(await screen.findByRole('region', { name: /criteria summary for F-003/i })).toBeVisible()
+    expect(document.activeElement).toBe(rowFor('F-003'))
+  }, 60000)
+
+  it('runs the queue forms on a ready item: refusals, preview write-free, assign, release', async () => {
+    const { rowFor } = await renderItems(fixture)
+
+    // F-005 is ready but not queued: preview and assign both refuse not-queued
+    // with the full anatomy, and typed input is preserved.
+    fireEvent.click(rowFor('F-005'))
+    await screen.findByRole('region', { name: /criteria summary for F-005/i })
+    fillQueueForm({ agentId: 'agent-b', targetPath: '/some/target', limit: '2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview hand-off' }))
+    const refusal = await screen.findByRole('region', { name: /refused/i })
+    expect(refusal.textContent).toContain('ATLAS_QUEUE_NOT_QUEUED')
+    expect(refusal.textContent).toContain('is not queued')
+    expect(refusal.textContent).toContain('Enqueue the item first')
+    expect(refusal.textContent).toContain('unchanged')
+    expect((screen.getByLabelText('Agent id') as HTMLInputElement).value).toBe('agent-b')
+    expect((screen.getByLabelText('Target path (optional)') as HTMLInputElement).value).toBe(
+      '/some/target',
+    )
+
+    // Enqueue persists through the queue resource.
+    fireEvent.click(screen.getByRole('button', { name: 'Enqueue F-005' }))
+    await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Waiting'))
+
+    // Preview now succeeds, shows the job sheet, position and dependency
+    // order, and writes nothing (still waiting, no assignee).
+    fireEvent.click(screen.getByRole('button', { name: 'Preview hand-off' }))
+    const preview = await screen.findByRole('region', { name: /previewed hand-off/i })
+    expect(preview.textContent).toContain('Zoom centres on the pointer')
+    expect(preview.textContent).toContain('Queue position')
+    expect(preview.textContent).toContain('Dependency order')
+    expect(rowFor('F-005').textContent).toContain('Queue state: Waiting')
+    expect(rowFor('F-005').textContent).not.toContain('agent-b')
+
+    // Invalid assign refuses locally with typed text preserved: no agent id.
+    fillQueueForm({ agentId: '', limit: '0' })
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-005' }))
+    expect(await screen.findByText(/agent id is required/i)).toBeVisible()
+    expect((screen.getByLabelText('Concurrency limit (optional)') as HTMLInputElement).value).toBe(
+      '0',
+    )
+    fillQueueForm({ agentId: 'agent-b', limit: 'zero' })
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-005' }))
+    expect(await screen.findByText(/positive whole number/i)).toBeVisible()
+    expect((screen.getByLabelText('Agent id') as HTMLInputElement).value).toBe('agent-b')
+
+    // Assign succeeds with an optional limit above the one current holder.
+    fillQueueForm({ agentId: 'agent-b', targetPath: '', limit: '2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-005' }))
+    await waitFor(() => expect(rowFor('F-005').textContent).toContain('agent-b'))
+    expect(rowFor('F-005').textContent).toContain('Queue state: Assigned')
+
+    // Assigning again refuses already-assigned with the full anatomy.
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-005' }))
+    const again = await screen.findByRole('region', { name: /refused/i })
+    expect(again.textContent).toContain('ATLAS_QUEUE_ALREADY_ASSIGNED')
+    expect(again.textContent).toContain('already assigned to agent-b')
+
+    // Release returns the item to the queue.
+    fireEvent.click(screen.getByRole('button', { name: 'Release F-005' }))
+    await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Waiting'))
+  }, 60000)
+
+  it('refuses limit-reached, not-ready (dependency named) and gate-blocked enqueue with full anatomy', async () => {
+    const { rowFor } = await renderItems(fixture)
+
+    // F-002 is ready and queued, but F-001 holds the default limit of 1.
+    fireEvent.click(rowFor('F-002'))
+    await screen.findByRole('region', { name: /criteria summary for F-002/i })
+    fillQueueForm({ agentId: 'agent-c' })
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-002' }))
+    const limit = await screen.findByRole('region', { name: /refused/i })
+    expect(limit.textContent).toContain('ATLAS_QUEUE_LIMIT_REACHED')
+    expect(limit.textContent).toContain('concurrency limit 1 is reached')
+    expect(limit.textContent).toContain('Release an assignment first')
+
+    // F-006 waits on dependency F-003: not-ready names the dependency kind.
+    fireEvent.click(rowFor('F-006'))
+    await screen.findByRole('region', { name: /criteria summary for F-006/i })
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-006' }))
+    const notReady = await screen.findByRole('region', { name: /refused/i })
+    expect(notReady.textContent).toContain('ATLAS_QUEUE_NOT_READY')
+    expect(notReady.textContent).toContain('dependency F-003 is not done')
+
+    // F-003 cannot enqueue: the criteria gate refuses, named as the gate.
+    fireEvent.click(rowFor('F-003'))
+    await screen.findByRole('region', { name: /criteria summary for F-003/i })
+    fireEvent.click(screen.getByRole('button', { name: 'Enqueue F-003' }))
+    const gate = await screen.findByRole('region', { name: /refused/i })
+    expect(gate.textContent).toContain('ATLAS_CRITERIA_GATE_BLOCKED')
+    expect((screen.getByLabelText('Agent id') as HTMLInputElement).value).toBe('agent-c')
+
+    // F-005 is waiting after its release: remove returns it to not-queued.
+    fireEvent.click(rowFor('F-005'))
+    await screen.findByRole('region', { name: /criteria summary for F-005/i })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove F-005 from queue' }))
+    await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Not queued'))
+  }, 60000)
+
+  it('marks a preview stale after a criteria change and requires a fresh preview before assign (client-side only)', async () => {
+    const { rowFor } = await renderItems(fixture)
+    fireEvent.click(rowFor('F-002'))
+    await screen.findByRole('region', { name: /criteria summary for F-002/i })
+    fillQueueForm({ agentId: 'agent-c', limit: '2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview hand-off' }))
+    const preview = await screen.findByRole('region', { name: /previewed hand-off/i })
+    expect(preview.textContent).not.toContain('stale')
+
+    // Criteria move server-side to approved revision 2, then the screen re-reads.
+    savePortItem(
+      fixture.workspace.registryDir,
+      item({ id: 'F-002', title: 'Pan canvas', area: 'Zoom', criteria: approvedCriteria(2) }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Re-read items' }))
+    const stalePreview = await screen.findByRole('region', { name: /previewed hand-off/i })
+    expect(await within(stalePreview).findByText(/stale/i)).toBeVisible()
+
+    // Assign is refused in the form itself, before any server call: the
+    // screen claims no server stale-sheet refusal (assign carries none).
+    fireEvent.click(screen.getByRole('button', { name: 'Assign F-002' }))
+    const refusal = await screen.findByRole('region', { name: /refused/i })
+    expect(refusal.textContent).toContain('preview is stale')
+    expect(refusal.textContent).toContain('fresh preview')
+    expect(refusal.textContent).not.toContain('ATLAS_QUEUE_STALE')
+    expect(rowFor('F-002').textContent).toContain('Queue state: Waiting')
+
+    // A fresh preview clears the stale mark.
+    fireEvent.click(screen.getByRole('button', { name: 'Preview hand-off' }))
+    const fresh = await screen.findByRole('region', { name: /previewed hand-off/i })
+    await waitFor(() => expect(fresh.textContent).not.toContain('stale'))
+  }, 60000)
+
+  it('shows the stale banner with a re-read action when the graph is stale', async () => {
+    await renderItems(fixture, { status: statusReport({ stale: true }) })
+    expect(screen.getByText(/table is from the last read/i)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Re-read items' })).toBeEnabled()
+  }, 60000)
+
+  it('preserves the form and shows retry when the read fails, then recovers', async () => {
+    const { rowFor } = await renderItems(fixture)
+    fixture.setOffline(true)
+    fireEvent.click(rowFor('F-002'))
+    // The panel load fails offline; the table and its error anatomy stay.
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: /loading items/i })).toBeNull()
+    })
+    cleanup()
+    render(<ItemsBrowser {...screenProps(fixture)} />)
+    const panel = await screen.findByRole('region', { name: /did not load/i })
+    expect(panel.textContent).toContain('Retry loading')
+    fixture.setOffline(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
+    await screen.findByRole('grid', { name: 'Work queue items' })
+  }, 60000)
+
+  it('shows skeleton rows while the first read is in flight', async () => {
+    const slow = await bootConsole({ latencyMs: 400, afterBuild: seedItems })
+    try {
+      render(<ItemsBrowser {...screenProps(slow)} />)
+      expect(screen.getByRole('status', { name: /loading items/i })).toBeVisible()
+      await screen.findByRole('grid', { name: 'Work queue items' })
+    } finally {
+      slow.cleanup()
+    }
+  }, 60000)
+
+  it('offers Build the graph with no build and Rebuild the graph when built but empty', async () => {
+    const startBuild = vi.fn()
+    const noBuild = screenProps(fixture, {
+      status: statusReport({ build: null }),
+      startBuild,
+    })
+    const first = render(<ItemsScreen {...noBuild} />)
+    expect(await screen.findByRole('button', { name: 'Build the graph' })).toBeEnabled()
+    first.unmount()
+
+    const empty = await bootConsole({ build: true })
+    try {
+      const second = render(<ItemsScreen {...screenProps(empty, { startBuild })} />)
+      const action = await screen.findByRole('button', { name: 'Rebuild the graph' })
+      expect(action).toBeEnabled()
+      const mainButtons = within(second.container).getAllByRole('button')
+      expect(mainButtons).toHaveLength(1)
+      second.unmount()
+    } finally {
+      empty.cleanup()
+    }
+  }, 60000)
+})

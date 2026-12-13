@@ -294,7 +294,7 @@ describe('the Port map list', () => {
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     const expected: Record<string, { text: string; buttons: number }> = {
       o: { text: 'The overview shows how far the port has come and what needs you.', buttons: 1 },
-      i: { text: 'The item registry is empty.', buttons: 0 },
+      i: { text: 'The item registry is empty.', buttons: 1 },
       b: {
         text: 'Cards appear when port items exist. Build the graph to mine them.',
         buttons: 1,

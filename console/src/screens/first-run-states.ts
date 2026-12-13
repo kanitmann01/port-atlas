@@ -20,7 +20,7 @@ export interface EmptyConfig {
  * soon as it has a real action, and app.test.tsx fails if a listed view gains
  * one or an unlisted view has none.
  */
-export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['items', 'tickets']
+export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['tickets']
 
 /**
  * First-run states, shown only when no graph build exists: what goes there,
@@ -37,6 +37,7 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   items: {
     title: 'No port items yet',
     body: 'Items are the features of the port, each with its status and owner. They come from the graph of both repositories.',
+    action: { label: 'Build the graph', kind: 'build' },
   },
   board: {
     title: 'No cards yet',
@@ -88,6 +89,7 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   items: {
     title: 'No port items yet',
     body: 'The item registry is empty. Items are the features of the port, each with its status and owner, from the graph of both repositories.',
+    action: { label: 'Rebuild the graph', kind: 'build' },
   },
   board: {
     title: 'No cards yet',
