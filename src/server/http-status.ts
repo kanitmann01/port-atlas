@@ -19,6 +19,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [SERVER_CODES.jobNotFound]: 404,
   [SERVER_CODES.itemNotFound]: 404,
   [ATLAS_CODES.itemUnknown]: 404,
+  [ATLAS_CODES.itemInvalid]: 500,
   [ATLAS_CODES.criteriaMissing]: 404,
   [ATLAS_CODES.criteriaNoteUnknown]: 404,
   [ATLAS_CODES.criteriaStaleRevision]: 409,
