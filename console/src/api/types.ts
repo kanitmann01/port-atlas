@@ -127,6 +127,88 @@ export interface StatusReport {
 
 export interface Counts {
   counts: Record<string, number | null>
+  itemCounts?: { total: number; done: number; excepted: number; notDone: number }
+  /**
+   * The overview payload (ticket 103): every dashboard count from the
+   * extended counts route, each group labelled with its vocabulary.
+   * Lifecycle counts and board column counts are separate groups and
+   * never share a slot (D29). `flows` stays null (no count source) and
+   * ticket counts stay null before the first sync.
+   */
+  overview?: OverviewCounts | null
+}
+
+export type NeedsYouKind = 'blocked' | 'awaiting-confirmation' | 'advisor-note' | 'criteria-gate'
+
+export interface NeedsYouEntry {
+  kind: NeedsYouKind
+  itemId: string
+  title: string
+  detail: string
+  noteId?: string
+}
+
+export interface OverviewCounts {
+  asOf: string
+  mapNodes: number | null
+  lifecycle: {
+    vocabulary: string
+    label: string
+    total: number
+    byStatus: Record<string, number>
+    done: number
+    exceptedDone: number
+  }
+  board: {
+    vocabulary: string
+    label: string
+    total: number
+    byColumn: Record<string, number>
+  }
+  queue: {
+    vocabulary: string
+    label: string
+    total: number
+    waiting: number
+    assigned: number
+    ready: number
+    notReady: number
+  }
+  checklist: {
+    vocabulary: string
+    label: string
+    done: number
+    total: number
+    open: number
+  }
+  jobs: {
+    vocabulary: string
+    label: string
+    total: number
+    active: number
+    byState: Record<string, number>
+  }
+  tickets: {
+    vocabulary: string
+    label: string
+    all: number | null
+    open: number | null
+    closed: number | null
+    merged: number | null
+    linked: number | null
+    notLinked: number | null
+    neverSynced: boolean
+    lastSyncAt: string | null
+  }
+  review: {
+    vocabulary: string
+    label: string
+    pending: number
+    incomplete: number
+    decided: number
+  }
+  flows: null
+  needsYou: NeedsYouEntry[]
 }
 
 /**

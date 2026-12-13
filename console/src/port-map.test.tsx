@@ -278,14 +278,18 @@ describe('the Port map list', () => {
     expect(within(rail).getByRole('button', { name: 'Tickets' })).toBeVisible()
   })
 
-  it('is not first-run once a build exists: Overview describes the build', async () => {
+  it('is not first-run once a build exists: Overview is the real dashboard', async () => {
     renderConsole(fixture)
     fireEvent.keyDown(window, { key: 'g' })
     fireEvent.keyDown(window, { key: 'o' })
-    expect(await screen.findByRole('heading', { name: 'The graph is built' })).toBeVisible()
-    expect(screen.getByText(/The graph is built from agent-desk at/)).toBeVisible()
+    // Ticket 103: Overview counts from /api/counts only, so the built
+    // fixture shows the real graph total (309, as the rail does) and an
+    // empty needs-you panel, with no build action offered.
+    const graphTile = await screen.findByRole('button', { name: /Graph nodes, count 309/ })
+    expect(graphTile).toBeVisible()
+    expect(screen.getByText(/Nothing needs you right now/)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Build the graph' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Open the Port map' }))
+    fireEvent.click(graphTile)
     expect(await screen.findByRole('heading', { level: 1, name: 'Port map' })).toBeVisible()
   })
 
@@ -293,7 +297,8 @@ describe('the Port map list', () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     const expected: Record<string, { text: string; buttons: number }> = {
-      o: { text: 'The overview shows how far the port has come and what needs you.', buttons: 1 },
+      // No 'o': ticket 103 made Overview a real dashboard once built, so
+      // it has no built-empty sentence to hold here.
       i: { text: 'The item registry is empty.', buttons: 1 },
       b: {
         text: 'Cards appear when port items exist. Build the graph to mine them.',
