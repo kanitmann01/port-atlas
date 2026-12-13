@@ -72,11 +72,50 @@ export const repositoryConfigSchema = z.object({
 })
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>
 
+/**
+ * Selectable extractor adapter kinds per registry/document slot. The first
+ * kind in each list is today's implementation and the default when a slot
+ * is absent from settings; each `*-alias` kind maps to the same factory
+ * registered under that second name, so a non-default selection is visible
+ * in the build summary without changing the extracted output.
+ */
+export const ADAPTER_KINDS = {
+  sourceRegistry: ['agent-desk-registry', 'source-registry-alias'],
+  targetRegistry: ['target-registry', 'target-registry-alias'],
+  sourceFlows: ['source-flows', 'source-flows-alias'],
+  targetFlows: ['target-flows', 'target-flows-alias'],
+  decisions: ['decisions', 'decisions-alias'],
+} as const
+export type AdapterKindSlot = keyof typeof ADAPTER_KINDS
+export interface ResolvedAdapterKinds {
+  sourceRegistry: string
+  targetRegistry: string
+  sourceFlows: string
+  targetFlows: string
+  decisions: string
+}
+export const DEFAULT_ADAPTER_KINDS: ResolvedAdapterKinds = {
+  sourceRegistry: ADAPTER_KINDS.sourceRegistry[0],
+  targetRegistry: ADAPTER_KINDS.targetRegistry[0],
+  sourceFlows: ADAPTER_KINDS.sourceFlows[0],
+  targetFlows: ADAPTER_KINDS.targetFlows[0],
+  decisions: ADAPTER_KINDS.decisions[0],
+}
+
+const adapterKindSchema = z.string().min(1)
+
 export const workspaceConfigSchema = z
   .object({
     schemaVersion: z.literal(1),
     repositories: z.array(repositoryConfigSchema).length(2),
-    adapters: z.object({ substrate: substrateNameSchema }),
+    adapters: z.object({
+      substrate: substrateNameSchema,
+      sourceRegistry: adapterKindSchema.optional(),
+      targetRegistry: adapterKindSchema.optional(),
+      sourceFlows: adapterKindSchema.optional(),
+      targetFlows: adapterKindSchema.optional(),
+      decisions: adapterKindSchema.optional(),
+    }),
     runner: z.string().min(1),
     /**
      * Where the published checklist lives inside the target repository
@@ -96,6 +135,16 @@ export const workspaceConfigSchema = z
         })
       }
     }
+    for (const slot of Object.keys(ADAPTER_KINDS) as AdapterKindSlot[]) {
+      const kind = config.adapters[slot]
+      if (kind !== undefined && !(ADAPTER_KINDS[slot] as readonly string[]).includes(kind)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Unknown ${slot} adapter kind "${kind}" (known kinds: ${ADAPTER_KINDS[slot].join(', ')})`,
+          path: ['adapters', slot],
+        })
+      }
+    }
     const names = config.repositories.map((repository) => repository.name)
     if (new Set(names).size !== names.length) {
       ctx.addIssue({
@@ -106,6 +155,18 @@ export const workspaceConfigSchema = z
     }
   })
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>
+
+/** The configured adapter kind per slot, with today's implementations as defaults. */
+export function adapterKindsOf(config: WorkspaceConfig): ResolvedAdapterKinds {
+  const adapters = config.adapters as Partial<ResolvedAdapterKinds> | undefined
+  return {
+    sourceRegistry: adapters?.sourceRegistry ?? DEFAULT_ADAPTER_KINDS.sourceRegistry,
+    targetRegistry: adapters?.targetRegistry ?? DEFAULT_ADAPTER_KINDS.targetRegistry,
+    sourceFlows: adapters?.sourceFlows ?? DEFAULT_ADAPTER_KINDS.sourceFlows,
+    targetFlows: adapters?.targetFlows ?? DEFAULT_ADAPTER_KINDS.targetFlows,
+    decisions: adapters?.decisions ?? DEFAULT_ADAPTER_KINDS.decisions,
+  }
+}
 
 export interface Workspace {
   root: string

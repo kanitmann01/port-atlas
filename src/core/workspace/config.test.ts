@@ -58,6 +58,25 @@ describe('workspaceConfigSchema', () => {
     expect(workspaceConfigSchema.parse(valid).repositories).toHaveLength(2)
   })
 
+  it('accepts a non-default adapter kind selection per slot', () => {
+    const parsed = workspaceConfigSchema.parse({
+      ...valid,
+      adapters: { substrate: 'graphify', sourceRegistry: 'source-registry-alias' },
+    })
+    expect(parsed.adapters.sourceRegistry).toBe('source-registry-alias')
+  })
+
+  it('rejects an unknown adapter kind naming the kind', () => {
+    const parsed = workspaceConfigSchema.safeParse({
+      ...valid,
+      adapters: { substrate: 'graphify', sourceRegistry: 'bogus-kind' },
+    })
+    expect(parsed.success).toBe(false)
+    if (!parsed.success) {
+      expect(JSON.stringify(parsed.error.issues)).toContain('bogus-kind')
+    }
+  })
+
   it('accepts a renamed pair beside the built-in names', () => {
     const renamed = {
       schemaVersion: 1,

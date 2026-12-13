@@ -5,6 +5,7 @@ import { ExecutableNotFoundError } from '../core/exec/exec.ts'
 import type { BuildRecord, RepoCounts } from '../core/graph/store.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import {
+  adapterKindsOf,
   CONFIG_FILE,
   DB_FILE,
   type RepositoryConfig,
@@ -52,15 +53,78 @@ import { applyTierMaps } from './tiers.ts'
  * own names. This is the single ordered registration point for registry and
  * document extractors.
  */
+type RepoExtractorFactory = (repository: string) => Extractor
+
+function withExtractorName(extractor: Extractor, name: string): Extractor {
+  return { ...extractor, name }
+}
+
+function aliased(factory: RepoExtractorFactory, kind: string): RepoExtractorFactory {
+  return (repository) => withExtractorName(factory(repository), kind)
+}
+
+/**
+ * The selectable adapter kinds per slot (workspace settings
+ * `adapters.<slot>`): each kind names a factory, and alias kinds register
+ * the same implementation under that second name so the build summary
+ * shows the selection. An unknown kind is a coded config error naming it.
+ */
+const SOURCE_REGISTRY_FACTORIES: Record<string, RepoExtractorFactory> = {
+  'agent-desk-registry': (repository) => createSourceRegistryExtractor(repository),
+  'source-registry-alias': aliased(
+    (repository) => createSourceRegistryExtractor(repository),
+    'source-registry-alias',
+  ),
+}
+const TARGET_REGISTRY_FACTORIES: Record<string, RepoExtractorFactory> = {
+  'target-registry': (repository) => createTargetRegistryExtractor(repository),
+  'target-registry-alias': aliased(
+    (repository) => createTargetRegistryExtractor(repository),
+    'target-registry-alias',
+  ),
+}
+const SOURCE_FLOWS_FACTORIES: Record<string, RepoExtractorFactory> = {
+  'source-flows': (repository) => createSourceFlowsExtractor(repository),
+  'source-flows-alias': aliased(
+    (repository) => createSourceFlowsExtractor(repository),
+    'source-flows-alias',
+  ),
+}
+const TARGET_FLOWS_FACTORIES: Record<string, RepoExtractorFactory> = {
+  'target-flows': (repository) => createTargetFlowsExtractor(repository),
+  'target-flows-alias': aliased(
+    (repository) => createTargetFlowsExtractor(repository),
+    'target-flows-alias',
+  ),
+}
+const DECISIONS_FACTORIES: Record<string, (source: string, target: string) => Extractor> = {
+  decisions: (source, target) => createDecisionsExtractor(source, target),
+  'decisions-alias': (source, target) =>
+    withExtractorName(createDecisionsExtractor(source, target), 'decisions-alias'),
+}
+
+function factoryFor<T>(factories: Record<string, T>, kind: string, slot: string): T {
+  const factory = factories[kind]
+  if (factory !== undefined) return factory
+  throw new AtlasError({
+    code: ATLAS_CODES.configInvalid,
+    message: `Unknown ${slot} adapter kind "${kind}"`,
+    why: `known ${slot} kinds: ${Object.keys(factories).join(', ')}`,
+    fix: `Set adapters.${slot} to a known kind in ${CONFIG_FILE}, or remove it to use the default`,
+    preserved: 'nothing was changed: the workspace was only read',
+  })
+}
+
 export function registeredExtractorsFor(workspace: Workspace): readonly Extractor[] {
   const source = repositoryByRole(workspace.config, 'source')
   const target = repositoryByRole(workspace.config, 'target')
+  const kinds = adapterKindsOf(workspace.config)
   return [
-    createSourceRegistryExtractor(source.name),
-    createTargetRegistryExtractor(target.name),
-    createSourceFlowsExtractor(source.name),
-    createTargetFlowsExtractor(target.name),
-    createDecisionsExtractor(source.name, target.name),
+    factoryFor(SOURCE_REGISTRY_FACTORIES, kinds.sourceRegistry, 'sourceRegistry')(source.name),
+    factoryFor(TARGET_REGISTRY_FACTORIES, kinds.targetRegistry, 'targetRegistry')(target.name),
+    factoryFor(SOURCE_FLOWS_FACTORIES, kinds.sourceFlows, 'sourceFlows')(source.name),
+    factoryFor(TARGET_FLOWS_FACTORIES, kinds.targetFlows, 'targetFlows')(target.name),
+    factoryFor(DECISIONS_FACTORIES, kinds.decisions, 'decisions')(source.name, target.name),
   ]
 }
 

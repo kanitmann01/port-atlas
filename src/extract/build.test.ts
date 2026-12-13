@@ -6,9 +6,15 @@ import {
   runInProcess,
   type Seam,
 } from '../cli/seam.test-utils.ts'
-import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
+import {
+  initWorkspace,
+  loadWorkspace,
+  type Workspace,
+  workspaceConfigSchema,
+  workspaceFrom,
+} from '../core/workspace/config.ts'
 import type { Node } from '../shared/contracts.ts'
-import { buildGraph, pinnedCommit } from './build.ts'
+import { buildGraph, pinnedCommit, registeredExtractorsFor } from './build.ts'
 import type { Extractor } from './extractor.ts'
 
 const seams: Seam[] = []
@@ -260,5 +266,72 @@ describe('buildGraph errors', () => {
     const summary = await buildGraph({ workspace: renamed, extractors: [], env: s.env })
     expect(summary.repositories.map((repository) => repository.name)).toContain('renamed')
     expect(pinnedCommit(summary.metadata, 'renamed')).not.toBeNull()
+  })
+})
+
+describe('adapter kind selection', () => {
+  function workspaceWith(adapters: Record<string, string>): Workspace {
+    const config = workspaceConfigSchema.parse({
+      schemaVersion: 1,
+      repositories: [
+        {
+          path: '../legacy-app',
+          github: { owner: 'acme', name: 'legacy-app' },
+          role: 'source',
+          name: 'legacy-app',
+        },
+        {
+          path: '../shiny-app',
+          github: { owner: 'acme', name: 'shiny-app' },
+          role: 'target',
+          name: 'shiny-app',
+        },
+      ],
+      adapters: { substrate: 'graphify', ...adapters },
+      runner: 'hermes',
+    })
+    return workspaceFrom('/tmp/atlas-adapter-kinds', config)
+  }
+
+  it('defaults to today implementations for a renamed pair', () => {
+    const names = registeredExtractorsFor(workspaceWith({})).map((extractor) => extractor.name)
+    expect(names).toEqual([
+      'agent-desk-registry',
+      'target-registry',
+      'source-flows',
+      'target-flows',
+      'decisions',
+    ])
+  })
+
+  it('honours a non-default alias kind selection under the renamed pair', () => {
+    const extractors = registeredExtractorsFor(
+      workspaceWith({ sourceRegistry: 'source-registry-alias', decisions: 'decisions-alias' }),
+    )
+    expect(extractors.map((extractor) => extractor.name)).toEqual([
+      'source-registry-alias',
+      'target-registry',
+      'source-flows',
+      'target-flows',
+      'decisions-alias',
+    ])
+    expect(extractors.map((extractor) => extractor.repo)).toEqual([
+      'legacy-app',
+      'shiny-app',
+      'legacy-app',
+      'shiny-app',
+      'shiny-app',
+    ])
+  })
+
+  it('refuses an unknown kind with a coded config error naming it', () => {
+    const workspace = workspaceWith({})
+    const broken = {
+      ...workspace.config,
+      adapters: { ...workspace.config.adapters, sourceRegistry: 'bogus-kind' },
+    }
+    expect(() => registeredExtractorsFor(workspaceFrom(workspace.root, broken))).toThrow(
+      /bogus-kind/,
+    )
   })
 })
