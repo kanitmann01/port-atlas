@@ -11,9 +11,11 @@ import {
   within,
 } from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { GraphStore } from '../../../src/core/graph/store.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
-import { savePortItem } from '../../../src/core/registry/items.ts'
+import { loadPortItems, savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
+import { DB_FILE } from '../../../src/core/workspace/config.ts'
 import type { PortItem } from '../../../src/shared/contracts.ts'
 import type { StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
@@ -90,6 +92,35 @@ function seedItems(workspace: Workspace): void {
     targetPath: join(registryDir, 'target'),
     now: () => new Date(ISO),
   })
+}
+
+/** Source Tier 0 capabilities (plus one target capability) in the built graph. */
+function seedCapabilities(workspace: Workspace): void {
+  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const build = store.currentBuild()
+    if (build === null) throw new Error('the fixture has no current build')
+    const capability = (id: string, label: string, section: string) => ({
+      id,
+      repo: id.slice(0, id.indexOf(':')),
+      kind: 'Capability',
+      label,
+      props: { tier: 'tier0', section, counterpart: 'unknown' },
+      provenance: 'parsed' as const,
+      extractor: 'fixture',
+    })
+    store.writeGraph(
+      build.id,
+      [
+        capability('agent-desk:Capability/seeded-inbox', 'Seeded inbox', 'seeded-inbox'),
+        capability('agent-desk:Capability/seeded-ask', 'Seeded ask', 'seeded-ask'),
+        capability('nexuus-bot:Capability/seeded-ask', 'Seeded ask target', 'seeded-ask'),
+      ],
+      [],
+    )
+  } finally {
+    store.close()
+  }
 }
 
 function statusReport(overrides: Partial<StatusReport> = {}): StatusReport {
@@ -438,7 +469,7 @@ describe('the items screen (real in-process handler)', () => {
     }
   }, 60000)
 
-  it('offers Build the graph with no build and Rebuild the graph when built but empty', async () => {
+  it('offers Build the graph with no build, and seeds from Tier 0 capabilities when built but empty', async () => {
     const startBuild = vi.fn()
     const noBuild = screenProps(fixture, {
       status: statusReport({ build: null }),
@@ -446,15 +477,38 @@ describe('the items screen (real in-process handler)', () => {
     })
     const first = render(<ItemsScreen {...noBuild} />)
     expect(await screen.findByRole('button', { name: 'Build the graph' })).toBeEnabled()
+    expect(
+      screen.queryByRole('button', { name: 'Create items from Tier 0 capabilities' }),
+    ).toBeNull()
     first.unmount()
 
-    const empty = await bootConsole({ build: true })
+    const empty = await bootConsole({ build: true, afterBuild: seedCapabilities })
     try {
-      const second = render(<ItemsScreen {...screenProps(empty, { startBuild })} />)
-      const action = await screen.findByRole('button', { name: 'Rebuild the graph' })
+      const second = render(
+        <ItemsScreen
+          {...screenProps(empty, { startBuild, status: statusReport({ nodes: 42 }) })}
+        />,
+      )
+      const action = await screen.findByRole('button', {
+        name: 'Create items from Tier 0 capabilities',
+      })
       expect(action).toBeEnabled()
+      expect(screen.queryByRole('button', { name: 'Rebuild the graph' })).toBeNull()
+      expect(document.body.textContent).toContain('The graph is built (42 nodes)')
+      expect(document.body.textContent).toContain(
+        'building or rebuilding the graph does not create them',
+      )
       const mainButtons = within(second.container).getAllByRole('button')
       expect(mainButtons).toHaveLength(1)
+
+      fireEvent.click(action)
+      await screen.findByRole('grid', { name: 'Work queue items' })
+      expect(await screen.findByText(/port items? from Tier 0 capabilities\./)).toBeVisible()
+      const items = loadPortItems(empty.workspace.registryDir)
+      const seededSources = items.flatMap((item) => item.sourceNodeIds)
+      expect(seededSources).toContain('agent-desk:Capability/seeded-ask')
+      expect(seededSources).toContain('agent-desk:Capability/seeded-inbox')
+      expect(seededSources).not.toContain('nexuus-bot:Capability/seeded-ask')
       second.unmount()
     } finally {
       empty.cleanup()

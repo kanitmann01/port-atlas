@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { cleanup, configure, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GraphStore } from '../../src/core/graph/store.ts'
+import { savePortItem } from '../../src/core/registry/items.ts'
 import { DB_FILE, type Workspace } from '../../src/core/workspace/config.ts'
 import { bootConsole, type ConsoleFixture, renderConsole } from './test/harness.tsx'
 
@@ -50,6 +51,17 @@ function seedGraph(workspace: Workspace): void {
 
 /** Tier facts written through the real store: one per tier plus a page beyond 500. */
 function seedTierGraph(workspace: Workspace): void {
+  // One seeded item tracing to the Tier 0 capability below (ticket 120).
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id: 'F-001',
+    title: 'Inbox capability',
+    area: 'inbox',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:Capability/inbox'],
+    links: [],
+    tickets: [],
+  })
   const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
   try {
     const build = store.currentBuild()
@@ -299,9 +311,12 @@ describe('the Port map list', () => {
     const expected: Record<string, { text: string; buttons: number }> = {
       // No 'o': ticket 103 made Overview a real dashboard once built, so
       // it has no built-empty sentence to hold here.
-      i: { text: 'The item registry is empty.', buttons: 1 },
+      i: {
+        text: 'building or rebuilding the graph does not create them',
+        buttons: 1,
+      },
       b: {
-        text: 'Cards appear when port items exist. Build the graph to mine them.',
+        text: 'building or rebuilding the graph does not create them',
         buttons: 1,
       },
       f: {
@@ -501,6 +516,22 @@ describe('the Port map tiers', () => {
       expect(rowsOf(list).length).toBeGreaterThan(2)
     })
   })
+
+  it('names the linked port item in the node detail and opens its proof detail', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.change(screen.getByLabelText('Search nodes'), {
+      target: { value: 'Capability/inbox' },
+    })
+    await waitFor(() => expect(rowsOf(list)).toHaveLength(1))
+    fireEvent.keyDown(window, { key: ' ' })
+    const peek = await screen.findByRole('complementary', { name: 'Details' })
+    expect(await within(peek).findByText('Port item F-001')).toBeVisible()
+    fireEvent.click(within(peek).getByRole('button', { name: 'Open proof detail for F-001' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Proof record for F-001' })).toBeVisible(),
+    )
+  }, 60000)
 
   it('filters Tier 2 by its tier2Kind subclass', async () => {
     const list = await openMap()

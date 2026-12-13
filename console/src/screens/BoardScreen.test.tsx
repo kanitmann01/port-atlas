@@ -270,11 +270,24 @@ describe('the board loading and error states', () => {
     }
   }, 60000)
 
-  it('shows the first-run empty state when no items exist', async () => {
+  it('shows the graph-built empty state with no items, and no build-to-mine wording', async () => {
     const empty = await bootConsole()
     try {
-      render(<BoardBrowser {...screenProps(empty)} />)
+      const onNavigate = vi.fn()
+      render(
+        <BoardBrowser
+          {...screenProps(empty, { onNavigate, status: statusReport({ nodes: 7 }) })}
+        />,
+      )
       expect(await screen.findByText('No cards yet')).toBeVisible()
+      expect(document.body.textContent).toContain('The graph is built (7 nodes)')
+      expect(document.body.textContent).toContain(
+        'building or rebuilding the graph does not create them',
+      )
+      expect(document.body.textContent).not.toContain('Build the graph to mine them')
+      expect(screen.queryByRole('button', { name: 'Build the graph' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Items' }))
+      expect(onNavigate).toHaveBeenCalledWith('items')
     } finally {
       empty.cleanup()
     }

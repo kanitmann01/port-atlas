@@ -61,7 +61,19 @@ export interface NodeEdge {
 export interface NodeDetail {
   node: GraphNode
   commit: string | null
+  /**
+   * Port items whose sourceNodeIds carry this node (ticket 120), in item
+   * id order from the registry read. Empty when no item traces to the node.
+   */
+  linkedItemIds?: string[]
   edges: NodeEdge[]
+}
+
+/** The seed answer (ticket 120): POST /api/items/seed-tier0. */
+export interface SeedTier0Result {
+  createdIds: string[]
+  skipped: Array<{ nodeId: string; reason: 'already-covered' | 'unknown-bucket' }>
+  sourceRepo: string
 }
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'partial' | 'cancelled'

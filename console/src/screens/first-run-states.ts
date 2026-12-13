@@ -88,13 +88,13 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   items: {
     title: 'No port items yet',
-    body: 'The item registry is empty. Items are the features of the port, each with its status and owner, from the graph of both repositories.',
-    action: { label: 'Rebuild the graph', kind: 'build' },
+    body: 'No port items exist yet, and building or rebuilding the graph does not create them. Create one item per Tier 0 capability of the source repository.',
+    action: { label: 'Create items from Tier 0 capabilities', kind: 'navigate', to: 'items' },
   },
   board: {
     title: 'No cards yet',
-    body: 'Cards appear when port items exist. Build the graph to mine them, then see what is moving and what is stuck.',
-    action: { label: 'Build the graph', kind: 'build' },
+    body: 'Cards appear when port items exist. No port items exist yet, and building or rebuilding the graph does not create them. Seed items from Tier 0 capabilities on the Items screen.',
+    action: { label: 'Open Items', kind: 'navigate', to: 'items' },
   },
   map: {
     title: 'The graph is empty',

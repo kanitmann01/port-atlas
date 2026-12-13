@@ -317,6 +317,8 @@ describe('the checklist first-run, no-results, loading and error states', () => 
         <ChecklistScreen {...screenProps(fixture, { status: statusReport({ build: null }) })} />,
       )
       expect(await screen.findByText('No checklist entries yet')).toBeVisible()
+      // No build here, so the graph-built-but-no-items sentence stays out.
+      expect(screen.queryByText(/no port items exist yet/)).toBeNull()
       fireEvent.change(screen.getByLabelText('New entry title'), {
         target: { value: 'First requirement' },
       })
@@ -329,6 +331,21 @@ describe('the checklist first-run, no-results, loading and error states', () => 
       expect(await screen.findByText('No entries match this filter')).toBeVisible()
       fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
       expect(await screen.findByRole('article', { name: /First requirement/ })).toBeVisible()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('says the graph is built but no port items exist yet, in the built empty state', async () => {
+    const fixture = await bootConsole({ build: true })
+    try {
+      render(<ChecklistScreen {...screenProps(fixture, { status: statusReport({ nodes: 9 }) })} />)
+      expect(await screen.findByText('No checklist entries yet')).toBeVisible()
+      expect(await screen.findByText(/no port items exist yet/)).toBeVisible()
+      expect(document.body.textContent).toContain('The graph is built (9 nodes)')
+      expect(document.body.textContent).toContain(
+        'building or rebuilding the graph does not create them',
+      )
     } finally {
       fixture.cleanup()
     }

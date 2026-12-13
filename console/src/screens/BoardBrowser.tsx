@@ -10,6 +10,7 @@ import { ParityBadge } from '../kit/ParityBadge.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { noPortItemsSentence } from './no-items-empty.ts'
 
 /**
  * The board once a build exists (ticket #72): kanban columns by derived
@@ -25,8 +26,17 @@ import type { ScreenProps } from '../shell/screen-props.ts'
  * keys (or j and k) move between cards.
  */
 export function BoardBrowser(props: ScreenProps) {
-  const { api, status, keyHandler, graphVersion, startBuild, onSummary, onChips, onOpenProof } =
-    props
+  const {
+    api,
+    status,
+    keyHandler,
+    graphVersion,
+    startBuild,
+    onSummary,
+    onChips,
+    onOpenProof,
+    onNavigate,
+  } = props
   const [view, setView] = useState<BoardView | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [retrying, setRetrying] = useState(false)
@@ -135,13 +145,22 @@ export function BoardBrowser(props: ScreenProps) {
   }
 
   if (view.cards.length === 0) {
+    const builtSentence = noPortItemsSentence(status)
     return (
       <div className="px-6 py-5 max-[1000px]:px-4">
-        <FirstRunEmptyState
-          title="No cards yet"
-          description="Cards appear when port items exist. Build the graph to mine them."
-          action={{ label: 'Build the graph', onClick: startBuild }}
-        />
+        {builtSentence !== null ? (
+          <FirstRunEmptyState
+            title="No cards yet"
+            description={`${builtSentence} Seed items from Tier 0 capabilities on the Items screen, and their cards appear here.`}
+            action={{ label: 'Open Items', onClick: () => onNavigate('items') }}
+          />
+        ) : (
+          <FirstRunEmptyState
+            title="No cards yet"
+            description="Cards appear when port items exist. Build the graph to mine them."
+            action={{ label: 'Build the graph', onClick: startBuild }}
+          />
+        )}
       </div>
     )
   }

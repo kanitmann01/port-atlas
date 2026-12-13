@@ -23,12 +23,14 @@ export function PeekPanel({
   onOpen,
   onRetry,
   onPromote,
+  onOpenProof,
 }: {
   state: PeekState
   onClose(): void
   onOpen(nodeId: string): void
   onRetry(): void
   onPromote(): void
+  onOpenProof?: ((itemId: string) => void) | undefined
 }) {
   return (
     <aside
@@ -56,7 +58,7 @@ export function PeekPanel({
             <Skeleton rows={4} label="Loading the details" />
           </div>
         ) : (
-          <NodeFacts detail={state.detail} onOpen={onOpen} />
+          <NodeFacts detail={state.detail} onOpen={onOpen} onOpenProof={onOpenProof} />
         )}
       </div>
     </aside>

@@ -18,6 +18,7 @@ import { Skeleton } from '../kit/Skeleton.tsx'
 import { Textarea } from '../kit/Textarea.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { noPortItemsSentence } from './no-items-empty.ts'
 
 const OWNER = 'owner'
 
@@ -169,6 +170,7 @@ export function ReviewBrowser(props: ScreenProps) {
   const [reloadError, setReloadError] = useState<Refusal | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [advisorRows, setAdvisorRows] = useState<AdvisorIndexRow[] | null>(null)
+  const [boardItemCount, setBoardItemCount] = useState<number | null>(null)
   const [advisorError, setAdvisorError] = useState<Refusal | null>(null)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
   const [refusal, setRefusal] = useState<{ key: string; scope: string; refusal: Refusal } | null>(
@@ -186,6 +188,7 @@ export function ReviewBrowser(props: ScreenProps) {
   const loadAdvisorIndex = useCallback(async (): Promise<void> => {
     try {
       const board = await api.board()
+      setBoardItemCount(board.rows.length)
       const rows: AdvisorIndexRow[] = []
       for (const card of board.rows) {
         const pending = pendingNoteIds(card.gateBlockers)
@@ -640,7 +643,12 @@ export function ReviewBrowser(props: ScreenProps) {
           ) : firstRun ? (
             <FirstRunEmptyState
               title="Nothing to review yet"
-              description="Swarm proposals land here when a run writes them to the proposal cache, and pending advisor notes land in the index above. Decide each proposal once, from its content and evidence."
+              description={
+                'Swarm proposals land here when a run writes them to the proposal cache, and pending advisor notes land in the index above. Decide each proposal once, from its content and evidence.' +
+                (boardItemCount === 0 && noPortItemsSentence(status) !== null
+                  ? ` ${noPortItemsSentence(status)} Seed items from Tier 0 capabilities on the Items screen.`
+                  : '')
+              }
               action={{ label: 'Re-read the queue', onClick: () => void load('reread') }}
             />
           ) : (

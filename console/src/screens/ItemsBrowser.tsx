@@ -15,6 +15,7 @@ import { TableHeader } from '../kit/TableHeader.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { FirstRunScreen } from './FirstRunScreen.tsx'
+import { noPortItemsSentence } from './no-items-empty.ts'
 
 /**
  * The items work queue (ticket #98): one dense table over the shared work
@@ -41,6 +42,9 @@ export function ItemsBrowser(props: ScreenProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [itemRead, setItemRead] = useState<ItemReadView | null>(null)
   const [itemReadError, setItemReadError] = useState<string | null>(null)
+  const [seeding, setSeeding] = useState(false)
+  const [seedNotice, setSeedNotice] = useState<string | null>(null)
+  const [seedError, setSeedError] = useState<Refusal | null>(null)
 
   const load = useCallback(async (): Promise<BoardCard[] | null> => {
     try {
@@ -67,6 +71,40 @@ export function ItemsBrowser(props: ScreenProps) {
       setRetrying(false)
     }
   }, [load])
+
+  // Seed from Tier 0 capabilities (ticket 120): the server writes one item
+  // per source capability and reports skips; then reload so the new rows
+  // show, keeping the created count as the notice over the table.
+  const seedTier0 = useCallback(async (): Promise<void> => {
+    setSeeding(true)
+    setSeedError(null)
+    try {
+      const result = await api.seedTier0Items()
+      const created = result.createdIds.length
+      const covered = result.skipped.filter((skip) => skip.reason === 'already-covered').length
+      const buckets = result.skipped.filter((skip) => skip.reason === 'unknown-bucket').length
+      const parts: string[] = []
+      if (covered > 0) {
+        parts.push(
+          `Skipped ${covered} ${covered === 1 ? 'capability' : 'capabilities'} already carrying an item.`,
+        )
+      }
+      if (buckets > 0) {
+        parts.push(
+          `Skipped ${buckets} unknown-section bucket ${buckets === 1 ? 'capability' : 'capabilities'} with no section.`,
+        )
+      }
+      setSeedNotice(
+        `Created ${created} port item${created === 1 ? '' : 's'} from Tier 0 capabilities.` +
+          (parts.length === 0 ? '' : ` ${parts.join(' ')}`),
+      )
+      await load()
+    } catch (cause) {
+      setSeedError(refusalOf(cause))
+    } finally {
+      setSeeding(false)
+    }
+  }, [api, load])
 
   const areas = [...new Set((rows ?? []).map((row) => row.area))].sort()
   const filtered = (rows ?? []).filter((row) => {
@@ -191,6 +229,32 @@ export function ItemsBrowser(props: ScreenProps) {
   }
 
   if (rows.length === 0) {
+    const builtSentence = noPortItemsSentence(status)
+    if (builtSentence !== null) {
+      return (
+        <div className="flex flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
+          <section className="grid min-h-[min(40vh,320px)] content-center justify-items-center gap-2 rounded-card border border-dashed border-rule-strong p-8 text-center">
+            <h2 className="text-title font-semibold text-text">No port items yet</h2>
+            <p className="max-w-[52ch] text-body-sm text-muted">{builtSentence}</p>
+            <p className="max-w-[52ch] text-body-sm text-muted">
+              Create one item per Tier 0 capability of the source repository. Seeding is idempotent:
+              a capability that already carries an item is skipped, never duplicated.
+            </p>
+            <div className="mt-1 flex flex-wrap justify-center gap-2">
+              <Button variant="primary" pending={seeding} onClick={() => void seedTier0()}>
+                Create items from Tier 0 capabilities
+              </Button>
+            </div>
+            {seedNotice === null ? null : (
+              <p aria-live="polite" className="max-w-[52ch] text-body-sm text-text-2">
+                {seedNotice}
+              </p>
+            )}
+          </section>
+          {seedError === null ? null : <RefusalPanel refusal={seedError} itemRead={null} />}
+        </div>
+      )
+    }
     return (
       <div className="px-6 py-5 max-[1000px]:px-4">
         <FirstRunScreen
@@ -225,6 +289,14 @@ export function ItemsBrowser(props: ScreenProps) {
           out of date.
         </p>
       ) : null}
+      {seedNotice === null ? null : (
+        <p
+          aria-live="polite"
+          className="rounded-card border border-rule bg-surface px-3 py-2 text-body-sm text-text-2"
+        >
+          {seedNotice}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <TextInput label="Search items" value={search} onChange={setSearch} icon="search" />
         <Select

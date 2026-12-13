@@ -36,6 +36,7 @@ import type {
   ReviewProposalView,
   ReviewQueueView,
   SaveCriteriaDraftInput,
+  SeedTier0Result,
   StatusReport,
   TicketDetailView,
   TicketsLedgerView,
@@ -83,6 +84,8 @@ export interface ApiClient {
   board(): Promise<BoardView>
   items(): Promise<BoardCard[]>
   item(itemId: string): Promise<ItemReadView>
+  /** Seed port items from Tier 0 capabilities (ticket 120). */
+  seedTier0Items(): Promise<SeedTier0Result>
   approveException(itemId: string, input: ApproveExceptionInput): Promise<BoardCard | null>
   approveLeanness(itemId: string, input: ApproveLeannessInput): Promise<BoardCard | null>
   confirmDone(itemId: string, input: ConfirmDoneInput): Promise<BoardCard | null>
@@ -225,6 +228,11 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     board: () => request<BoardView>('/api/board'),
     items: async () => (await request<{ items: BoardCard[] }>('/api/items')).items,
     item: (itemId) => request<ItemReadView>(`/api/items/${encodeURIComponent(itemId)}`),
+    seedTier0Items: () =>
+      request<SeedTier0Result>('/api/items/seed-tier0', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
     approveException: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(

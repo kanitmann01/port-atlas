@@ -10,6 +10,7 @@ import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { noPortItemsSentence } from './no-items-empty.ts'
 
 /** The single-owner console records CRUD edits as the owner. */
 const OWNER = 'owner'
@@ -99,6 +100,7 @@ interface EditDraft {
 export function ChecklistBrowser(props: ScreenProps) {
   const { api, status, keyHandler, graphVersion, onSummary, onChips } = props
   const [view, setView] = useState<ChecklistView | null>(null)
+  const [itemCount, setItemCount] = useState<number | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [filter, setFilter] = useState<ChecklistFilter>('all')
@@ -120,6 +122,14 @@ export function ChecklistBrowser(props: ScreenProps) {
       setError(null)
     } catch (cause) {
       setError(cause instanceof ApiErrorClass ? cause : (cause as ApiError))
+      return
+    }
+    // The built-but-no-items sentence (ticket 120) may only claim that no
+    // items exist when the read proves it; a failed read claims nothing.
+    try {
+      setItemCount((await api.items()).length)
+    } catch {
+      setItemCount(null)
     }
   }, [api])
 
@@ -409,6 +419,12 @@ export function ChecklistBrowser(props: ScreenProps) {
           <p className="max-w-[52ch] text-body-sm text-muted">
             Entries are added here and ticked by agents with recorded proof.
           </p>
+          {itemCount === 0 && noPortItemsSentence(status) !== null ? (
+            <p className="max-w-[52ch] text-body-sm text-muted">
+              {noPortItemsSentence(status)} Seed items from Tier 0 capabilities on the Items screen,
+              then link entries to them here.
+            </p>
+          ) : null}
         </section>
         {addForm}
       </div>

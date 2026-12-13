@@ -13,12 +13,14 @@ export function NodePage({
   onBack,
   onOpen,
   onRetry,
+  onOpenProof,
 }: {
   detail: NodeDetail | null
   error: ApiError | null
   onBack(): void
   onOpen(nodeId: string): void
   onRetry(): void
+  onOpenProof?: ((itemId: string) => void) | undefined
 }) {
   return (
     <div className="h-full overflow-auto">
@@ -38,7 +40,7 @@ export function NodePage({
         </div>
       ) : (
         <div className="max-w-[860px]">
-          <NodeFacts detail={detail} onOpen={onOpen} />
+          <NodeFacts detail={detail} onOpen={onOpen} onOpenProof={onOpenProof} />
         </div>
       )}
     </div>

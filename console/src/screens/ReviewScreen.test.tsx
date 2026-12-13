@@ -278,6 +278,11 @@ describe('the review screen (real in-process handler)', () => {
       renderReview(fixture)
       expect(await screen.findByText('Nothing to review yet')).toBeVisible()
       expect(screen.getByText(/No pending advisor notes/)).toBeVisible()
+      // Built (per the status props) with no items: the honest sentence names it.
+      expect(
+        await screen.findByText(/building or rebuilding the graph does not create them/),
+      ).toBeVisible()
+      expect(screen.getByText(/no port items exist yet/)).toBeVisible()
       fireEvent.click(screen.getByRole('button', { name: 'Re-read the queue' }))
       expect(await screen.findByText('Nothing to review yet')).toBeVisible()
     } finally {
