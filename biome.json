@@ -4,6 +4,7 @@
     "includes": [
       "src/**",
       "console/**",
+      "e2e/**",
       "scripts/**",
       "*.ts",
       "*.mjs",

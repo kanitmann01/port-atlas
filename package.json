@@ -13,14 +13,15 @@
     "atlas": "node src/cli/main.ts",
     "dev": "vite --config console/vite.config.ts",
     "build": "vite build --config console/vite.config.ts",
-    "check": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.console.json && biome check . && pnpm test:coverage",
+    "check": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.console.json && tsc --noEmit -p tsconfig.e2e.json && biome check . && pnpm test:coverage",
     "check:licenses": "node scripts/check-licenses.mjs",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
-    "render:check": "node scripts/render-check.mjs"
+    "render:check": "node scripts/render-check.mjs",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@babel/parser": "8.1.6",
