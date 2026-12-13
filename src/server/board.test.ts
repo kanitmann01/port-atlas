@@ -238,14 +238,28 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     expect(blocked?.blockers.join(' ')).toMatch(/leanness breach.*zoom-helper/)
     expect(blocked?.ownerConfirmation).toBeNull()
 
+    // The gate routes require the digest the item read route issued (D30).
+    const digest = (
+      (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+        proofDigest: string
+      }
+    ).proofDigest
+    expect(digest).toMatch(/^[0-9a-f]{64}$/)
+
     // Final confirmation refuses while substantive blockers remain.
-    const early = await call(server, cookie, '/api/board/F-001/confirm-done', { by: 'Dana' })
+    const early = await call(server, cookie, '/api/board/F-001/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: digest,
+    })
     expect(early.status).toBe(409)
 
     // Owner approvals, recorded with who: exception first, still blocked on leanness.
+    // The same digest stays valid across approvals, because the digest
+    // excludes the owner approval fields those actions write.
     const approved = await call(server, cookie, '/api/board/F-001/approve-exception', {
       by: 'Dana',
       targetDifference: 'new wording',
+      expectedProofDigest: digest,
     })
     expect(approved.status).toBe(200)
     const midBoard = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
@@ -253,7 +267,10 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     expect(mid?.column).toBe('blocked')
     expect(mid?.unapprovedExceptionCount).toBe(0)
 
-    const leanness = await call(server, cookie, '/api/board/F-001/approve-leanness', { by: 'Dana' })
+    const leanness = await call(server, cookie, '/api/board/F-001/approve-leanness', {
+      by: 'Dana',
+      expectedProofDigest: digest,
+    })
     expect(leanness.status).toBe(200)
     const checkingBoard = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
     expect(checkingBoard.cards.find((card) => card.itemId === 'F-001')?.column).toBe(
@@ -261,7 +278,10 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     )
 
     // Only now can the owner confirm done.
-    const confirmed = await call(server, cookie, '/api/board/F-001/confirm-done', { by: 'Dana' })
+    const confirmed = await call(server, cookie, '/api/board/F-001/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: digest,
+    })
     expect(confirmed.status).toBe(200)
     const finalBoard = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
     const done = finalBoard.cards.find((card) => card.itemId === 'F-001')
@@ -307,8 +327,192 @@ describe('the board HTTP surface (real builder, real handler)', () => {
         })
       ).status,
     ).toBe(409)
+    // No proof is recorded, so no digest the read route issued can match:
+    // the digest guard refuses with 409 before anything is written.
+    const noProof = await call(server, cookie, '/api/board/F-001/approve-leanness', {
+      by: 'Dana',
+      expectedProofDigest: '0'.repeat(64),
+    })
+    expect(noProof.status).toBe(409)
+    expect((noProof.json as unknown as { error: { code: string } }).error.code).toBe(
+      'ATLAS_BOARD_STALE_PROOF_DIGEST',
+    )
+    // A gate call with no digest at all is a bad body, not a silent pass.
     expect(
       (await call(server, cookie, '/api/board/F-001/approve-leanness', { by: 'Dana' })).status,
-    ).toBe(409)
+    ).toBe(400)
+  })
+
+  it('refuses every gate action on a stale digest after a second return, preserving the newer proof', async () => {
+    const { server, cookie } = await boot()
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    expect(
+      (
+        await call(server, cookie, '/api/board/F-001/return', {
+          by: 'agent-a',
+          proof: returnedProof(),
+          expectedCriteriaRevision: 1,
+        })
+      ).status,
+    ).toBe(200)
+    const firstRead = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proofDigest: string
+    }
+    const firstDigest = firstRead.proofDigest
+
+    // The same holder returns again: the proof is replaced and every owner
+    // approval the submitted proof carried is stripped by the core store.
+    const secondProof = returnedProof()
+    secondProof.behaviourChecks = [
+      { kind: 'unit', name: 'zoom works differently', result: 'passed', evidence: 'pr-261' },
+    ]
+    expect(
+      (
+        await call(server, cookie, '/api/board/F-001/return', {
+          by: 'agent-a',
+          proof: secondProof,
+          expectedCriteriaRevision: 1,
+        })
+      ).status,
+    ).toBe(200)
+    const secondRead = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proofDigest: string
+      proof: typeof secondProof
+    }
+    const secondDigest = secondRead.proofDigest
+    expect(secondDigest).not.toBe(firstDigest)
+
+    const attempts: Array<{ path: string; body: Record<string, unknown> }> = [
+      {
+        path: '/api/board/F-001/approve-exception',
+        body: { by: 'Dana', targetDifference: 'new wording' },
+      },
+      { path: '/api/board/F-001/approve-leanness', body: { by: 'Dana' } },
+      { path: '/api/board/F-001/confirm-done', body: { by: 'Dana' } },
+    ]
+    for (const attempt of attempts) {
+      const refused = await call(server, cookie, attempt.path, {
+        ...attempt.body,
+        expectedProofDigest: firstDigest,
+      })
+      expect(refused.status, attempt.path).toBe(409)
+      const error = (refused.json as unknown as { error: Record<string, string> }).error
+      expect(error.code).toBe('ATLAS_BOARD_STALE_PROOF_DIGEST')
+      // The refusal names the digest acted on, the current digest and the
+      // current criteria revision, with the full anatomy present.
+      expect(error.message).toContain(firstDigest)
+      expect(error.message).toContain(secondDigest)
+      expect(error.message).toContain('criteria revision 1')
+      expect(error.why).toBeTruthy()
+      expect(error.fix).toBeTruthy()
+      expect(error.preserved).toContain('unchanged')
+    }
+
+    // The newer proof is preserved exactly as the second return recorded it.
+    const preserved = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proof: Record<string, unknown>
+    }
+    expect(preserved.proof).toEqual({
+      behaviourChecks: secondProof.behaviourChecks,
+      tiers: secondProof.tiers,
+      exceptions: [
+        { sourceBehaviour: 'old wording', targetDifference: 'new wording', reason: 'localise' },
+      ],
+      leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    })
+
+    // The same actions with the fresh digest proceed under the existing rules.
+    for (const attempt of attempts) {
+      const accepted = await call(server, cookie, attempt.path, {
+        ...attempt.body,
+        expectedProofDigest: secondDigest,
+      })
+      const expected = attempt.path.endsWith('confirm-done') ? 200 : 200
+      expect(accepted.status, attempt.path).toBe(expected)
+    }
+    const after = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proofDigest: string
+    }
+    // Approvals do not rotate the digest (D30 exclusion).
+    expect(after.proofDigest).toBe(secondDigest)
+  })
+
+  it('refuses confirmation after a criteria redraft from the criteria gate, not the digest guard', async () => {
+    const { server, cookie } = await boot()
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    expect(
+      (
+        await call(server, cookie, '/api/board/F-001/return', {
+          by: 'agent-a',
+          proof: returnedProof(),
+          expectedCriteriaRevision: 1,
+        })
+      ).status,
+    ).toBe(200)
+    const digest = (
+      (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+        proofDigest: string
+      }
+    ).proofDigest
+    expect(
+      (
+        await call(server, cookie, '/api/board/F-001/approve-exception', {
+          by: 'Dana',
+          targetDifference: 'new wording',
+          expectedProofDigest: digest,
+        })
+      ).status,
+    ).toBe(200)
+    expect(
+      (
+        await call(server, cookie, '/api/board/F-001/approve-leanness', {
+          by: 'Dana',
+          expectedProofDigest: digest,
+        })
+      ).status,
+    ).toBe(200)
+
+    // The owner redrafts criteria: revision 2 is unapproved, and the digest
+    // (which excludes criteria) still matches the read.
+    const put = await server.app.request(`${ORIGIN}/api/items/F-001/criteria`, {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        expectedRevision: 1,
+        entries: [
+          {
+            id: 'zoom-follows-pointer',
+            tier: 'tier2',
+            currentBehaviour: 'Zoom centres on the canvas centre',
+            expectedBehaviour: 'Zoom centres on the pointer from the corner',
+            evidence: ['agent-desk:File/zoom.py'],
+          },
+        ],
+      }),
+    })
+    expect(put.status).toBe(200)
+    const digestAfter = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proofDigest: string
+      criteriaRevision: number
+    }
+    expect(digestAfter.proofDigest).toBe(digest)
+    expect(digestAfter.criteriaRevision).toBe(2)
+
+    const refused = await call(server, cookie, '/api/board/F-001/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: digest,
+    })
+    expect(refused.status).toBe(409)
+    const error = (refused.json as unknown as { error: Record<string, string> }).error
+    expect(error.code).toBe('ATLAS_BOARD_GATE_BLOCKED')
+    expect(error.why).toContain('criteria revision 2 is not approved')
+    expect(error.fix).toBeTruthy()
+    expect(error.preserved).toContain('unchanged')
   })
 })

@@ -91,6 +91,7 @@ export const ATLAS_CODES = {
   queueLimitReached: 'ATLAS_QUEUE_LIMIT_REACHED',
   queueTargetInSource: 'ATLAS_QUEUE_TARGET_IN_SOURCE',
   boardProofMissing: 'ATLAS_BOARD_PROOF_MISSING',
+  boardStaleProofDigest: 'ATLAS_BOARD_STALE_PROOF_DIGEST',
   boardExceptionUnknown: 'ATLAS_BOARD_EXCEPTION_UNKNOWN',
   boardGateBlocked: 'ATLAS_BOARD_GATE_BLOCKED',
   boardStaleRevision: 'ATLAS_BOARD_STALE_REVISION',

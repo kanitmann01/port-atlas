@@ -7,9 +7,10 @@ import {
   recordAgentReturn,
 } from '../../core/board/store.ts'
 import { loadWorkView } from '../../core/board/view.ts'
-import { AtlasError } from '../../core/errors.ts'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { proofDigest } from '../../core/proof/digest.ts'
 import { findPortItem } from '../../core/registry/items.ts'
-import { proofRecordSchema } from '../../shared/contracts.ts'
+import { type PortItem, proofRecordSchema } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { failWithCode } from '../security.ts'
@@ -20,21 +21,35 @@ import { failWithCode } from '../security.ts'
  * - GET  /api/board                              { columns, cards, rows, areas }
  * - GET  /api/items                              { items } (same builder)
  * - POST /api/board/:itemId/return               { by, proof, expectedCriteriaRevision }
- * - POST /api/board/:itemId/approve-exception    { by, targetDifference }
- * - POST /api/board/:itemId/approve-leanness     { by }
- * - POST /api/board/:itemId/confirm-done         { by }
+ * - POST /api/board/:itemId/approve-exception    { by, targetDifference, expectedProofDigest }
+ * - POST /api/board/:itemId/approve-leanness     { by, expectedProofDigest }
+ * - POST /api/board/:itemId/confirm-done         { by, expectedProofDigest }
  * Board and items read one builder, so they share one ordering and one
  * derived status per item. Every write answers { card } for the stored
  * item, re-derived after the write. A return strips owner approvals from
  * the submitted proof (in the core store); only the owner actions can
  * approve an exception or a leanness breach or confirm done.
+ *
+ * The expected-proof guard (ticket #96, Ticket B in spec #90, decision
+ * D30): each of the three owner gate routes requires the proof digest the
+ * caller read from the item read route, the sole issuer. A stale digest
+ * (for example after a second return from the same holder replaced the
+ * proof and stripped approvals) is refused with 409 before anything is
+ * written, naming the digest acted on, the current digest and the current
+ * criteria revision. The digest excludes the owner approval fields, so
+ * approvals themselves never rotate it; a criteria redraft also leaves it
+ * unchanged, and any refusal then comes from the criteria gate instead.
  */
 
-const byBodySchema = z.object({ by: z.string().min(1) })
+const gateBodySchema = z.object({
+  by: z.string().min(1),
+  expectedProofDigest: z.string().min(1),
+})
 
 const approveExceptionBodySchema = z.object({
   by: z.string().min(1),
   targetDifference: z.string().min(1),
+  expectedProofDigest: z.string().min(1),
 })
 
 const returnBodySchema = z.object({
@@ -77,6 +92,28 @@ async function parseJson(c: Context): Promise<unknown> {
   }
 }
 
+/**
+ * Refuse a gate action whose expected digest no longer matches the stored
+ * proof, before anything is written. Returns null when the digest matches
+ * (approvals excluded, so a just-read digest survives the owner actions).
+ */
+function staleDigestRefusal(c: Context, item: PortItem, expected: string): Response | null {
+  const current = item.proof === undefined ? null : proofDigest(item.proof)
+  if (current !== null && current === expected) return null
+  const revision = item.criteria?.revision ?? 0
+  return failWithCode(c, {
+    code: ATLAS_CODES.boardStaleProofDigest,
+    message:
+      `The proof for ${item.id} changed since it was read: acted on digest ${expected}, ` +
+      `current digest ${current ?? '(no proof recorded)'}, criteria revision ${revision}`,
+    why:
+      `the stored proof digest is ${current ?? '(no proof recorded)'} at criteria revision ${revision}, ` +
+      `so the proof this action was based on is stale (a return replaces the proof and strips owner approvals)`,
+    fix: `Re-read item ${item.id} for its current proof and digest at criteria revision ${revision}, then retry the gate action`,
+    preserved: 'the newer proof record is unchanged, with no approval written',
+  })
+}
+
 function itemNotFound(c: Context, itemId: string): Response {
   return failWithCode(c, {
     code: SERVER_CODES.itemNotFound,
@@ -115,9 +152,12 @@ export function boardResource(app: Hono, context: ResourceContext): void {
 
   app.post('/api/board/:itemId/approve-exception', async (c) => {
     const itemId = c.req.param('itemId')
-    if (findPortItem(registryDir, itemId) === null) return itemNotFound(c, itemId)
+    const item = findPortItem(registryDir, itemId)
+    if (item === null) return itemNotFound(c, itemId)
     const parsed = approveExceptionBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+    if (stale !== null) return stale
     try {
       approveProofException({
         registryDir,
@@ -134,9 +174,12 @@ export function boardResource(app: Hono, context: ResourceContext): void {
 
   app.post('/api/board/:itemId/approve-leanness', async (c) => {
     const itemId = c.req.param('itemId')
-    if (findPortItem(registryDir, itemId) === null) return itemNotFound(c, itemId)
-    const parsed = byBodySchema.safeParse(await parseJson(c))
+    const item = findPortItem(registryDir, itemId)
+    if (item === null) return itemNotFound(c, itemId)
+    const parsed = gateBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+    if (stale !== null) return stale
     try {
       approveLeannessBreach({ registryDir, itemId, by: parsed.data.by })
       const view = loadWorkView(registryDir)
@@ -148,9 +191,12 @@ export function boardResource(app: Hono, context: ResourceContext): void {
 
   app.post('/api/board/:itemId/confirm-done', async (c) => {
     const itemId = c.req.param('itemId')
-    if (findPortItem(registryDir, itemId) === null) return itemNotFound(c, itemId)
-    const parsed = byBodySchema.safeParse(await parseJson(c))
+    const item = findPortItem(registryDir, itemId)
+    if (item === null) return itemNotFound(c, itemId)
+    const parsed = gateBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+    if (stale !== null) return stale
     try {
       confirmItemDone({ registryDir, itemId, by: parsed.data.by })
       const view = loadWorkView(registryDir)

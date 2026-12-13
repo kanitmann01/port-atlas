@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import {
   approveCriteria,
+  attachAdvisorNotes,
   convertAdvisorNote,
   saveCriteriaDraft,
   waiveAdvisorNote,
@@ -22,6 +23,11 @@ import { failWithCode } from '../security.ts'
  *     The gate record is the queryable predicate later queue assignment reads.
  * - PUT  /api/items/:id/criteria
  *     { expectedRevision, entries, advisorNotes? } draft under a new revision
+ * - POST /api/items/:id/criteria/notes/attach
+ *     { expectedRevision, notes: [{ id, text, evidence? }] }
+ *     (ticket #96: the core attach operation beside the other criteria
+ *     routes; this resource stays the only criteria writer, and the
+ *     proof detail criteria section is its only writing surface)
  * - POST /api/items/:id/criteria/notes/:noteId/waive
  *     { expectedRevision, by, reason? }
  * - POST /api/items/:id/criteria/notes/:noteId/convert
@@ -55,6 +61,19 @@ const convertBodySchema = z.object({
 const approveBodySchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
   by: z.string().min(1),
+})
+
+const attachBodySchema = z.object({
+  expectedRevision: z.number().int().nonnegative(),
+  notes: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        text: z.string().min(1),
+        evidence: z.array(z.string().min(1)).optional(),
+      }),
+    )
+    .min(1),
 })
 
 function gateBody(item: PortItem) {
@@ -159,6 +178,25 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
         noteId: c.req.param('noteId'),
         by: parsed.data.by,
         ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
+      })
+      return c.json(gateBody(saved))
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.post('/api/items/:id/criteria/notes/attach', async (c) => {
+    const itemId = c.req.param('id')
+    const item = knownItem(context, c, itemId)
+    if (item instanceof Response) return item
+    const parsed = attachBodySchema.safeParse(await parseJson(c))
+    if (!parsed.success) return badBody(c, parsed.error)
+    try {
+      const saved = attachAdvisorNotes({
+        registryDir,
+        itemId,
+        expectedRevision: parsed.data.expectedRevision,
+        notes: parsed.data.notes,
       })
       return c.json(gateBody(saved))
     } catch (error) {

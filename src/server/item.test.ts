@@ -260,12 +260,15 @@ describe('the item read route (real builder, real handler)', () => {
     expect(((await forged.json()) as ItemReadBody).proofDigest).toBe(first.proofDigest)
 
     // Owner approvals are outputs of the gate actions, so applying them after
-    // reading must not invalidate the just-read digest.
+    // reading must not invalidate the just-read digest. The gate routes now
+    // require that digest (ticket #96); the first-read digest stays valid
+    // across all three approvals because they are excluded from it.
     expect(
       (
         await call(server, cookie, '/api/board/F-001/approve-exception', {
           by: 'Dana',
           targetDifference: 'new wording',
+          expectedProofDigest: first.proofDigest,
         })
       ).status,
     ).toBe(200)
@@ -275,7 +278,12 @@ describe('the item read route (real builder, real handler)', () => {
     ).toBe(first.proofDigest)
 
     expect(
-      (await call(server, cookie, '/api/board/F-001/approve-leanness', { by: 'Dana' })).status,
+      (
+        await call(server, cookie, '/api/board/F-001/approve-leanness', {
+          by: 'Dana',
+          expectedProofDigest: first.proofDigest,
+        })
+      ).status,
     ).toBe(200)
     expect(
       ((await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody)
@@ -285,7 +293,12 @@ describe('the item read route (real builder, real handler)', () => {
     // Confirming done adds owner confirmation: still the same digest, and the
     // item derives verified / done through proof and owner confirmation.
     expect(
-      (await call(server, cookie, '/api/board/F-001/confirm-done', { by: 'Dana' })).status,
+      (
+        await call(server, cookie, '/api/board/F-001/confirm-done', {
+          by: 'Dana',
+          expectedProofDigest: first.proofDigest,
+        })
+      ).status,
     ).toBe(200)
     const confirmed = (await call(server, cookie, '/api/items/F-001'))
       .json as unknown as ItemReadBody

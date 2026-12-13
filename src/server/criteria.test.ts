@@ -219,6 +219,108 @@ describe('the criteria gate HTTP surface (real builder, real handler)', () => {
     expect(afterBody.criteria.entries[0]?.expectedBehaviour).toBe('newer behaviour')
   })
 
+  it('attaches advisor notes beside the criteria routes, idempotently, with stale refusal anatomy', async () => {
+    const { server, cookie } = await boot()
+    const draft = await server.app.request(`${ORIGIN}/api/items/F-012/criteria`, {
+      method: 'PUT',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, entries: [entry] }),
+    })
+    expect(draft.status).toBe(200)
+
+    const attached = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, {
+        expectedRevision: 1,
+        notes: [{ id: 'note-9', text: 'watch resize', evidence: ['agent-desk:File/pan.py'] }],
+      }),
+    )
+    expect(attached.status).toBe(200)
+    const attachedBody = (await attached.json()) as {
+      criteria: {
+        revision: number
+        advisorNotes: Array<{ id: string; text: string; evidence?: string[] }>
+      }
+      gate: { passes: boolean; pendingNotes: string[] }
+    }
+    expect(attachedBody.criteria.revision).toBe(2)
+    expect(attachedBody.criteria.advisorNotes).toEqual([
+      { id: 'note-9', text: 'watch resize', evidence: ['agent-desk:File/pan.py'] },
+    ])
+    expect(attachedBody.gate.pendingNotes).toEqual(['note-9'])
+
+    // Attaching the same note again writes nothing and keeps the revision.
+    const again = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, {
+        expectedRevision: 2,
+        notes: [{ id: 'note-9', text: 'watch resize' }],
+      }),
+    )
+    expect(again.status).toBe(200)
+    expect(((await again.json()) as typeof attachedBody).criteria.revision).toBe(2)
+
+    // A stale attach refuses with the full anatomy and keeps the newer notes.
+    const stale = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, {
+        expectedRevision: 1,
+        notes: [{ id: 'note-10', text: 'watch pan' }],
+      }),
+    )
+    expect(stale.status).toBe(409)
+    const staleBody = (await stale.json()) as {
+      error: { code: string; message: string; why?: string; fix?: string; preserved?: string }
+    }
+    expect(staleBody.error.code).toBe('ATLAS_CRITERIA_STALE_REVISION')
+    expect(staleBody.error.message).toContain('revision 2')
+    expect(staleBody.error.why ?? '').toContain('revision 2')
+    expect(staleBody.error.fix ?? '').toContain('revision 2')
+    expect(staleBody.error.preserved ?? '').toContain('unchanged')
+    const after = await server.app.request(`${ORIGIN}/api/items/F-012/criteria`, authed(cookie))
+    const afterBody = (await after.json()) as {
+      criteria: { advisorNotes: Array<{ id: string }> }
+    }
+    expect(afterBody.criteria.advisorNotes.map((note) => note.id)).toEqual(['note-9'])
+  })
+
+  it('attaches notes onto an item with no criteria yet as its first draft', async () => {
+    const { server, cookie } = await boot()
+    const attached = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, {
+        expectedRevision: 0,
+        notes: [{ id: 'note-1', text: 'watch pan' }],
+      }),
+    )
+    expect(attached.status).toBe(200)
+    const body = (await attached.json()) as {
+      criteria: { revision: number; entries: unknown[]; advisorNotes: Array<{ id: string }> }
+    }
+    expect(body.criteria.revision).toBe(1)
+    expect(body.criteria.entries).toEqual([])
+    expect(body.criteria.advisorNotes.map((note) => note.id)).toEqual(['note-1'])
+  })
+
+  it('refuses attach for an unknown item and a malformed attach body at the resource boundary', async () => {
+    const { server, cookie } = await boot()
+    const missing = await server.app.request(
+      `${ORIGIN}/api/items/F-999/criteria/notes/attach`,
+      authed(cookie, { expectedRevision: 0, notes: [{ id: 'note-1', text: 'watch pan' }] }),
+    )
+    expect(missing.status).toBe(404)
+    const bad = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, { expectedRevision: 0, notes: [{ id: 'note-1' }] }),
+    )
+    expect(bad.status).toBe(400)
+    const empty = await server.app.request(
+      `${ORIGIN}/api/items/F-012/criteria/notes/attach`,
+      authed(cookie, { expectedRevision: 0, notes: [] }),
+    )
+    expect(empty.status).toBe(400)
+  })
+
   it('answers 404 for an unknown item and 400 for a malformed draft body', async () => {
     const { server, cookie } = await boot()
     const missing = await server.app.request(`${ORIGIN}/api/items/F-999/criteria`, authed(cookie))

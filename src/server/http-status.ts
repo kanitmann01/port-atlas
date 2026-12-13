@@ -33,6 +33,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.queueLimitReached]: 409,
   [ATLAS_CODES.queueTargetInSource]: 409,
   [ATLAS_CODES.boardProofMissing]: 409,
+  [ATLAS_CODES.boardStaleProofDigest]: 409,
   [ATLAS_CODES.boardExceptionUnknown]: 404,
   [ATLAS_CODES.boardGateBlocked]: 409,
   [ATLAS_CODES.boardStaleRevision]: 409,
