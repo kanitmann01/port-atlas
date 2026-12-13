@@ -1,3 +1,5 @@
+import { loadPortItems } from '../../core/registry/items.ts'
+import { countStatuses, deriveStatus, isExceptedProof } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { statusReport } from '../../extract/status.ts'
 import { formatAge, type SyncStatus, syncStatus } from '../../tracker/sync.ts'
@@ -25,8 +27,25 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // The graph report comes from extract; the sync section from the tracker,
   // combined here because neither module may import the other.
   const sync = syncStatus(workspace)
+  // Registry items derive through the status engine with no synced ticket
+  // facts, so a referenced ticket counts as open until a sync supplies facts.
+  // Proof records are decided before ticket rules, so their outcome (and the
+  // not-done reason) does not depend on unsynced facts.
+  const itemStatuses = loadPortItems(workspace.registryDir).map((item) => {
+    const derived = deriveStatus(item, [])
+    const done = derived.status === 'verified'
+    return {
+      id: item.id,
+      title: item.title,
+      status: derived.status,
+      reason: derived.reason,
+      done,
+      excepted: done && isExceptedProof(item.proof),
+    }
+  })
+  const itemCounts = countStatuses(itemStatuses)
   if (parsed.json) {
-    io.stdout(JSON.stringify({ ...report, sync }, null, 2))
+    io.stdout(JSON.stringify({ ...report, sync, items: itemStatuses, itemCounts }, null, 2))
   } else {
     const lines = [`workspace  ${report.workspace}`]
     if (report.build === null) {
@@ -62,6 +81,15 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       `graph      ${report.totals.nodes} nodes, ${report.totals.edges} edges, ${report.stale ? 'stale' : 'fresh'}`,
     )
     lines.push(syncText(sync))
+    for (const item of itemStatuses) {
+      const exceptedNote = item.excepted ? ' excepted' : ''
+      lines.push(`item       ${item.id} ${item.status}${exceptedNote}  ${item.reason}`)
+    }
+    if (itemStatuses.length > 0) {
+      lines.push(
+        `items      ${itemCounts.total} total, ${itemCounts.done} done, ${itemCounts.excepted} excepted, ${itemCounts.notDone} not done`,
+      )
+    }
     io.stdout(lines.join('\n'))
   }
   return EXIT_OK

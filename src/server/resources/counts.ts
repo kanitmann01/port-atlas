@@ -1,4 +1,6 @@
 import type { Hono } from 'hono'
+import { loadPortItems } from '../../core/registry/items.ts'
+import { countStatuses, deriveStatus, isExceptedProof } from '../../core/status/engine.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
 
@@ -8,7 +10,8 @@ import { openGraphStore } from '../graph-facts.ts'
  * { "counts": { overview, items, board, map, flows, checklist, tickets, review, runs } }
  * A number is shown only where it is real; null means unknown and stays empty.
  * This ticket knows the Port map count (nodes in the current build) and the
- * empty item registry (0). Later tickets fill the rest of the same object.
+ * registry item count, with `itemCounts` beside it so excepted-but-done work
+ * stays visible. Later tickets fill the rest of the same object.
  */
 export function countsResource(app: Hono, context: ResourceContext): void {
   app.get('/api/counts', (c) => {
@@ -19,10 +22,18 @@ export function countsResource(app: Hono, context: ResourceContext): void {
     } finally {
       store?.close()
     }
+    const items = loadPortItems(context.workspace.registryDir)
+    const itemCounts = countStatuses(
+      items.map((item) => {
+        const derived = deriveStatus(item, [])
+        const done = derived.status === 'verified'
+        return { status: derived.status, excepted: done && isExceptedProof(item.proof) }
+      }),
+    )
     return c.json({
       counts: {
         overview: null,
-        items: 0,
+        items: items.length,
         board: null,
         map,
         flows: null,
@@ -31,6 +42,7 @@ export function countsResource(app: Hono, context: ResourceContext): void {
         review: null,
         runs: null,
       },
+      itemCounts,
     })
   })
 }
