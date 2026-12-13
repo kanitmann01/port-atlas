@@ -123,6 +123,8 @@ export function RunsBrowser(props: ScreenProps) {
   const [page, setPage] = useState<JobListPage | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
+  const [cancellingId, setCancellingId] = useState<string | null>(null)
+  const [cancelError, setCancelError] = useState<string | null>(null)
   const [stateFilter, setStateFilter] = useState<'all' | JobState>('all')
   const [offset, setOffset] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -161,6 +163,24 @@ export function RunsBrowser(props: ScreenProps) {
   const refresh = useCallback((): void => {
     setRefreshTick((tick) => tick + 1)
   }, [])
+
+  const stopJob = useCallback(
+    async (id: string): Promise<void> => {
+      setCancellingId(id)
+      setCancelError(null)
+      try {
+        await api.cancelJob(id)
+      } catch (cause) {
+        setCancelError(
+          cause instanceof ApiErrorClass ? cause.message : 'The job could not be stopped',
+        )
+      } finally {
+        setCancellingId(null)
+        await load()
+      }
+    },
+    [api, load],
+  )
 
   const rows = page?.jobs ?? []
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0] ?? null
@@ -364,7 +384,15 @@ export function RunsBrowser(props: ScreenProps) {
                 />
               </div>
             </div>
-            {selected === null ? null : <JobDetail job={selected} onRetryBuild={startBuild} />}
+            {selected === null ? null : (
+              <JobDetail
+                job={selected}
+                onRetryBuild={startBuild}
+                onStop={() => void stopJob(selected.id)}
+                stopping={cancellingId === selected.id}
+                stopError={cancellingId === null ? cancelError : null}
+              />
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-body-sm text-text-2" aria-live="polite">
@@ -440,11 +468,24 @@ function toGridRow(job: Job) {
   }
 }
 
-function JobDetail({ job, onRetryBuild }: { job: Job; onRetryBuild(): void }) {
+function JobDetail({
+  job,
+  onRetryBuild,
+  onStop,
+  stopping,
+  stopError,
+}: {
+  job: Job
+  onRetryBuild(): void
+  onStop(): void
+  stopping: boolean
+  stopError: string | null
+}) {
   const started = job.startedAt ?? job.createdAt
   const duration = formatDuration(started, job.endedAt)
   const preserved = job.preserved ?? job.error?.preserved ?? null
   const isFailedBuild = job.state === 'failed' && job.type === 'build'
+  const canStop = job.state === 'queued' || job.state === 'running'
   return (
     <section
       className="flex w-full flex-none flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3 min-[1400px]:w-80"
@@ -481,6 +522,22 @@ function JobDetail({ job, onRetryBuild }: { job: Job; onRetryBuild(): void }) {
       {preserved === null ? null : (
         <p className="text-body-sm break-words text-muted">Preserved: {preserved}</p>
       )}
+      {canStop ? (
+        <div className="flex flex-col gap-1">
+          <div>
+            <Button variant="primary" onClick={onStop} pending={stopping}>
+              Stop job
+            </Button>
+          </div>
+          <p className="text-caption text-muted">
+            Stop aborts the job now. A build stopped this way never becomes current; the previous
+            build stays current.
+          </p>
+          {stopError === null ? null : (
+            <p className="text-body-sm break-words text-bad">Could not stop the job: {stopError}</p>
+          )}
+        </div>
+      ) : null}
       {isFailedBuild ? (
         <div className="flex flex-col gap-1">
           <div>

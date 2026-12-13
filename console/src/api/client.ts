@@ -76,6 +76,7 @@ export interface ApiClient {
   map(query: MapQuery): Promise<MapPage>
   node(id: string): Promise<NodeDetail>
   startBuild(): Promise<Job>
+  cancelJob(id: string): Promise<Job>
   job(id: string): Promise<Job>
   activeJob(): Promise<Job | null>
   exchangeToken(token: string): Promise<void>
@@ -210,6 +211,12 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     node: (id) => request<NodeDetail>(`/api/map/${encodeURIComponent(id)}`),
     startBuild: async () =>
       (await request<{ job: Job }>('/api/jobs/build', { method: 'POST' })).job,
+    cancelJob: async (id) =>
+      (
+        await request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+          method: 'POST',
+        })
+      ).job,
     job: async (id) => (await request<{ job: Job }>(`/api/jobs/${id}`)).job,
     activeJob: async () => (await request<{ job: Job | null }>('/api/jobs/active')).job,
     exchangeToken: async (token) => {

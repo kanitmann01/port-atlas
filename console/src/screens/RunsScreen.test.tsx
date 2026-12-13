@@ -340,6 +340,54 @@ describe('the runs screen (real in-process handler)', () => {
     }
   }, 60000)
 
+  it('offers Stop job only for a queued or running detail, and stopping lands it cancelled', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Finished build',
+            type: 'build',
+            startedBy: 'console',
+            state: 'succeeded',
+            startedAt: '2026-12-13T00:00:00.000Z',
+            endedAt: '2026-12-13T00:02:00.000Z',
+          },
+          {
+            name: 'Running build',
+            type: 'build',
+            startedBy: 'console',
+            state: 'running',
+            startedAt: '2026-12-13T05:00:00.000Z',
+            done: 3,
+            total: 6,
+            phase: 'Extracting nexuus-bot',
+          },
+        ]),
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      // The newest row (the running build) is selected first: Stop is there.
+      const stop = screen.getByRole('button', { name: 'Stop job' })
+      expect(stop).toBeEnabled()
+      // A terminal job's detail offers no stop.
+      fireEvent.click(rowFor(/Finished build/))
+      await screen.findByRole('region', { name: /job detail for Finished build/i })
+      expect(screen.queryByRole('button', { name: 'Stop job' })).toBeNull()
+      // Stopping the running job cancels it through the real handler, and the
+      // refresh after it shows Cancelled with no stop left to offer.
+      fireEvent.click(rowFor(/Running build/))
+      await screen.findByRole('region', { name: /job detail for Running build/i })
+      fireEvent.click(screen.getByRole('button', { name: 'Stop job' }))
+      await waitFor(() => expect(rowFor(/Running build/).textContent).toContain('Cancelled'))
+      const detail = await screen.findByRole('region', { name: /job detail for Running build/i })
+      expect(detail.textContent).toContain('Cancelled')
+      expect(detail.textContent).toContain('ATLAS_BUILD_CANCELLED')
+      expect(screen.queryByRole('button', { name: 'Stop job' })).toBeNull()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
   it('shows the first-run state naming what starts a job when history is empty', async () => {
     const own = await bootConsole()
     try {
