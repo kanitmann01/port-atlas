@@ -4,7 +4,7 @@ import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { AtlasError } from '../../core/errors.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
-import { DB_FILE } from '../../core/workspace/config.ts'
+import { DB_FILE, type Workspace } from '../../core/workspace/config.ts'
 import { openTrackerStore, repositoryKey } from '../../tracker/sync.ts'
 import type { SyncState, TicketRecord, TrackerStore } from '../../tracker/tickets.ts'
 import { SERVER_CODES } from '../codes.ts'
@@ -148,6 +148,66 @@ function failFromError(c: Context, error: unknown): Response {
  * because nothing has filled it, and the screen names the sync step.
  */
 
+export interface SyncedLedger {
+  rows: Array<ReturnType<typeof ledgerRow>>
+  counts: {
+    all: number
+    open: number
+    closed: number
+    merged: number
+    linked: number
+    notLinked: number
+  }
+  sync: TicketSyncView | null
+  neverSynced: boolean
+}
+
+/**
+ * The whole synced ledger and its whole-store counts, read without creating
+ * the database file (ticket #103): the tickets resource and the counts
+ * route read this one builder, so an overview ticket count can never
+ * disagree with the ledger screen behind its link. Before the first sync
+ * the counts are the store zeroes with `neverSynced: true`; callers that
+ * must show unknown rather than zero (the rail slot, the overview) read
+ * that flag and show no number.
+ */
+export function loadSyncedLedger(workspace: Workspace): SyncedLedger {
+  const dbPath = join(workspace.cacheDir, DB_FILE)
+  const repository = repositoryKey(workspace)
+  const empty: SyncedLedger = {
+    rows: [],
+    counts: { all: 0, open: 0, closed: 0, merged: 0, linked: 0, notLinked: 0 },
+    sync: null,
+    neverSynced: true,
+  }
+  if (!existsSync(dbPath)) return empty
+  const store = openTrackerStore(workspace)
+  try {
+    const byTicket = portItemIdsByTicket(workspace.registryDir)
+    const rows = store
+      .listTickets(repository)
+      .map((record) => ledgerRow(record, byTicket.get(record.number) ?? []))
+    const sync = syncView(store.syncState(repository), new Date())
+    const stored = store.ticketCounts(repository)
+    const linked = rows.filter((row) => row.linkedItems.length > 0).length
+    return {
+      rows,
+      counts: {
+        all: stored.total,
+        open: stored.open,
+        closed: stored.closed + stored.merged,
+        merged: stored.merged,
+        linked,
+        notLinked: stored.total - linked,
+      },
+      sync,
+      neverSynced: sync === null,
+    }
+  } finally {
+    store.close()
+  }
+}
+
 export function ticketsResource(app: Hono, context: ResourceContext): void {
   const workspace = context.workspace
   const dbPath = join(workspace.cacheDir, DB_FILE)
@@ -169,39 +229,16 @@ export function ticketsResource(app: Hono, context: ResourceContext): void {
     if (!tab.success) return badTab(c, tabRaw)
     const query = (c.req.query('q') ?? '').trim().toLowerCase()
     try {
-      return readStore((store) => {
-        if (store === null) {
-          return c.json({
-            tickets: [],
-            counts: { all: 0, open: 0, closed: 0, merged: 0, linked: 0, notLinked: 0 },
-            sync: null,
-            neverSynced: true,
-            order: 'number ascending',
-          })
-        }
-        const byTicket = portItemIdsByTicket(workspace.registryDir)
-        const rows = store
-          .listTickets(repository)
-          .map((record) => ledgerRow(record, byTicket.get(record.number) ?? []))
-        const sync = syncView(store.syncState(repository), new Date())
-        const stored = store.ticketCounts(repository)
-        const linked = rows.filter((row) => row.linkedItems.length > 0).length
-        const counts = {
-          all: stored.total,
-          open: stored.open,
-          closed: stored.closed + stored.merged,
-          merged: stored.merged,
-          linked,
-          notLinked: stored.total - linked,
-        }
-        const visible = rows.filter((row) => matchesTab(row, tab.data) && matchesSearch(row, query))
-        return c.json({
-          tickets: visible,
-          counts,
-          sync,
-          neverSynced: sync === null,
-          order: 'number ascending',
-        })
+      const ledger = loadSyncedLedger(workspace)
+      const visible = ledger.rows.filter(
+        (row) => matchesTab(row, tab.data) && matchesSearch(row, query),
+      )
+      return c.json({
+        tickets: visible,
+        counts: ledger.counts,
+        sync: ledger.sync,
+        neverSynced: ledger.neverSynced,
+        order: 'number ascending',
       })
     } catch (error) {
       return failFromError(c, error)

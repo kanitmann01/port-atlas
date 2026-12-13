@@ -368,7 +368,9 @@ describe('the map resource', () => {
     expect(body.counts.map).toBe(page.total)
     expect(body.counts.items).toBe(0)
     expect(body.counts.tickets).toBeNull()
-    expect(body.counts.review).toBeNull()
+    // Ticket #103: the review queue source exists, so its empty queue is a
+    // real zero; tickets stay unknown until the first sync fills them.
+    expect(body.counts.review).toBe(0)
   })
 
   it('reports the status fresh, then stale after a commit', async () => {

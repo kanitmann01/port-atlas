@@ -94,6 +94,27 @@ async function parseJson(c: Context): Promise<unknown> {
   }
 }
 
+/**
+ * The review counts the overview shows (ticket #103), read through the same
+ * core queue and event log the review resource serves, so a pending count
+ * here can never disagree with the queue behind its link. `decided` counts
+ * cache proposals the event log has decided, exactly as the queue read
+ * reports it.
+ */
+export function loadReviewQueueCounts(cacheDir: string, registryDir: string) {
+  const options = {
+    cacheDir,
+    registryDir,
+    eventLog: new EventLog(join(registryDir, 'events.jsonl')),
+  }
+  const queue = reviewQueue(options)
+  const decisions = recordedDecisions(options.eventLog)
+  const decided = loadProposals(cacheDir).filter((stored) =>
+    decisions.has(proposalKey(stored.proposal.runId, stored.proposal.id)),
+  ).length
+  return { queue, pending: queue.total, incomplete: queue.incomplete.length, decided }
+}
+
 export function reviewResource(app: Hono, context: ResourceContext): void {
   const registryDir = context.workspace.registryDir
   const cacheDir = context.workspace.cacheDir
@@ -105,13 +126,8 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
 
   app.get('/api/review', (c) => {
     try {
-      const opts = options()
-      const queue = reviewQueue(opts)
-      const decisions = recordedDecisions(opts.eventLog)
-      const decidedCount = loadProposals(cacheDir).filter((stored) =>
-        decisions.has(proposalKey(stored.proposal.runId, stored.proposal.id)),
-      ).length
-      return c.json({ ...queue, decidedCount })
+      const counts = loadReviewQueueCounts(cacheDir, registryDir)
+      return c.json({ ...counts.queue, decidedCount: counts.decided })
     } catch (error) {
       return failFromError(c, error)
     }
