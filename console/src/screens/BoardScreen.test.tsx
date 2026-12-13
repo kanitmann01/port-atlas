@@ -183,6 +183,16 @@ describe('the board screen (real in-process handler)', () => {
     expect(doneColumn.textContent).toContain('Confirmed by owner')
   }, 60000)
 
+  it('shows the derived board columns only, never a lifecycle tag on a card', async () => {
+    render(<BoardBrowser {...screenProps(fixture)} />)
+    await screen.findByRole('region', { name: /Waiting/ })
+    // Board cards carry the derived column (heading and reason) only: no
+    // lifecycle StatusTag (its `data-status` marker) renders anywhere here.
+    expect(document.querySelectorAll('[data-status]')).toHaveLength(0)
+    expect(screen.queryByText('In review')).toBeNull()
+    expect(screen.queryByText('In port')).toBeNull()
+  }, 60000)
+
   it('filters by Tier 0 area and names the emptied columns', async () => {
     render(<BoardBrowser {...screenProps(fixture)} />)
     await screen.findByRole('region', { name: /Waiting/ })
@@ -227,7 +237,7 @@ describe('the board screen (real in-process handler)', () => {
 
   it('shows the stale notice above the board', async () => {
     render(<BoardBrowser {...screenProps(fixture, { status: statusReport({ stale: true }) })} />)
-    expect(await screen.findByText(/derived statuses may be out of date/i)).toBeVisible()
+    expect(await screen.findByText(/derived board columns may be out of date/i)).toBeVisible()
     expect(await screen.findByRole('region', { name: /Waiting/ })).toBeVisible()
   }, 60000)
 })

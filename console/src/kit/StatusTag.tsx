@@ -1,6 +1,12 @@
 import type { ReactNode } from 'react'
 import type { Status } from '../../../src/shared/vocab.ts'
 
+/**
+ * Labels for the lifecycle vocabulary: the eight engine-derived lifecycle
+ * statuses, of which only a hand-set status override is ever stored. A
+ * surface showing this tag labels it as lifecycle status. The Board does
+ * not use this tag: it shows the five derived board columns only.
+ */
 export const STATUS_LABELS = {
   unassessed: 'Unassessed',
   missing: 'Missing',

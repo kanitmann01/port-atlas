@@ -1,6 +1,5 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import type { Parity } from '../../../src/shared/contracts.ts'
-import type { Status } from '../../../src/shared/vocab.ts'
 import { type ApiError, ApiError as ApiErrorClass } from '../api/client.ts'
 import type { BoardCard, BoardView } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
@@ -10,7 +9,6 @@ import { Icon } from '../kit/Icon.tsx'
 import { ParityBadge } from '../kit/ParityBadge.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
-import { StatusTag } from '../kit/StatusTag.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 
 /** The owner identity the single-owner console records on gate actions. */
@@ -18,7 +16,10 @@ const OWNER = 'owner'
 
 /**
  * The board once a build exists (ticket #72): kanban columns by derived
- * state, never by hand. There is no drag and no status setter here: a card
+ * state, never by hand. Cards show the derived board column only (its
+ * heading and reason): the engine-derived lifecycle status is never shown
+ * on this surface, so no card renames a lifecycle status to a column name
+ * or the reverse. There is no drag and no status setter here: a card
  * moves only when its queue assignment, proof record or criteria gate
  * changes, and the only actions on a card are the owner gates (approve an
  * exception, approve a leanness breach, confirm done), each recorded with
@@ -186,14 +187,14 @@ export function BoardBrowser(props: ScreenProps) {
       {status?.stale === true ? (
         <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
           <Icon name="alert" className="text-text" />
-          The graph is stale, so derived statuses may be out of date.
+          The graph is stale, so derived board columns may be out of date.
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <Select label="Area" value={area} options={areaOptions} onChange={setArea} />
         <p className="max-w-[52ch] text-body-sm text-muted">
-          Columns are derived from queue, proof and criteria state. The owner gates below are the
-          only actions that move proof toward done.
+          Board columns are a derived projection from queue, proof and criteria state; they are
+          never stored. The owner gates below are the only actions that move proof toward done.
         </p>
       </div>
       <div className="flex items-start gap-3 overflow-x-auto pb-2">
@@ -284,9 +285,6 @@ function BoardCardView({
       <span className="flex flex-wrap items-center gap-1.5 text-caption text-muted">
         <span className="font-mono">{card.itemId}</span>
         <ParityBadge parity={card.parity as Parity} />
-        <span title={card.statusReason}>
-          <StatusTag status={card.status as Status} />
-        </span>
       </span>
       <p className="text-body-sm text-text-2">{card.columnReason}</p>
       <p className="text-caption text-muted">
