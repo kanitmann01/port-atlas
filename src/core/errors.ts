@@ -77,4 +77,10 @@ export const ATLAS_CODES = {
   importUnsupported: 'ATLAS_IMPORT_UNSUPPORTED',
   importCommitMismatch: 'ATLAS_IMPORT_COMMIT_MISMATCH',
   itemInvalid: 'ATLAS_ITEM_INVALID',
+  itemUnknown: 'ATLAS_ITEM_UNKNOWN',
+  criteriaMissing: 'ATLAS_CRITERIA_MISSING',
+  criteriaStaleRevision: 'ATLAS_CRITERIA_STALE_REVISION',
+  criteriaGateBlocked: 'ATLAS_CRITERIA_GATE_BLOCKED',
+  criteriaNoteUnknown: 'ATLAS_CRITERIA_NOTE_UNKNOWN',
+  criteriaCriterionUnknown: 'ATLAS_CRITERIA_CRITERION_UNKNOWN',
 } as const

@@ -65,6 +65,11 @@ export const KNOWN_EVENT_KINDS = [
   'review.duplicate',
   'review.snoozed',
   'review.edited',
+  'criteria.drafted',
+  'criteria.advisorNotesAttached',
+  'criteria.converted',
+  'criteria.waived',
+  'criteria.approved',
 ] as const
 
 /**

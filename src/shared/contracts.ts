@@ -238,6 +238,105 @@ export const proofRecordSchema = z
   })
 export type ProofRecord = z.infer<typeof proofRecordSchema>
 
+/**
+ * One acceptance criterion: current behaviour in the source beside the
+ * expected behaviour in the target, for one graph tier, with the evidence
+ * pointers (tier map entries or source documents) that back both sides.
+ */
+export const criterionEntrySchema = z.object({
+  id: z.string().min(1),
+  tier: proofTierSchema,
+  currentBehaviour: z.string().min(1),
+  expectedBehaviour: z.string().min(1),
+  evidence: z.array(z.string().min(1)),
+})
+export type CriterionEntry = z.infer<typeof criterionEntrySchema>
+
+/**
+ * What the owner did with one advisor note. A conversion names the criterion
+ * (the named check) it became; a waiver records who waived it and why. Both
+ * record `by` and `at`, so a note can never evaporate without a trace.
+ */
+export const advisorNoteDispositionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('converted'),
+    criterionId: z.string().min(1),
+    by: z.string().min(1),
+    at: z.iso.datetime({ offset: true }),
+  }),
+  z.object({
+    kind: z.literal('waived'),
+    by: z.string().min(1),
+    at: z.iso.datetime({ offset: true }),
+    reason: z.string().min(1).optional(),
+  }),
+])
+export type AdvisorNoteDisposition = z.infer<typeof advisorNoteDispositionSchema>
+
+/** One risk note left by the advisor pass, with its disposition when decided. */
+export const advisorNoteSchema = z.object({
+  id: z.string().min(1),
+  text: z.string().min(1),
+  evidence: z.array(z.string().min(1)).optional(),
+  disposition: advisorNoteDispositionSchema.optional(),
+})
+export type AdvisorNote = z.infer<typeof advisorNoteSchema>
+
+/** The owner approval of one criteria revision: which revision, by whom, when. */
+export const criteriaApprovalSchema = z.object({
+  revision: z.number().int().positive(),
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+})
+export type CriteriaApproval = z.infer<typeof criteriaApprovalSchema>
+
+/**
+ * The acceptance criteria for one item, stored with the item under a revision.
+ * Every draft, disposition and attachment moves to a new revision and clears
+ * any approval, so an approval always speaks for the exact text it approved.
+ * A converted note must name a criterion that is in the entries (validated
+ * here, and again by the gate rule for records built by hand).
+ */
+export const acceptanceCriteriaSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    entries: z.array(criterionEntrySchema),
+    advisorNotes: z.array(advisorNoteSchema),
+    approval: criteriaApprovalSchema.optional(),
+  })
+  .superRefine((criteria, ctx) => {
+    const entryIds = new Set<string>()
+    criteria.entries.forEach((entry, index) => {
+      if (entryIds.has(entry.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate criterion id ${entry.id}`,
+          path: ['entries', index, 'id'],
+        })
+      }
+      entryIds.add(entry.id)
+    })
+    const noteIds = new Set<string>()
+    criteria.advisorNotes.forEach((note, index) => {
+      if (noteIds.has(note.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate advisor note id ${note.id}`,
+          path: ['advisorNotes', index, 'id'],
+        })
+      }
+      noteIds.add(note.id)
+      if (note.disposition?.kind === 'converted' && !entryIds.has(note.disposition.criterionId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Advisor note ${note.id} is converted to criterion ${note.disposition.criterionId}, which is not in the criteria`,
+          path: ['advisorNotes', index, 'disposition', 'criterionId'],
+        })
+      }
+    })
+  })
+export type AcceptanceCriteria = z.infer<typeof acceptanceCriteriaSchema>
+
 /** One source feature tracked through the port, stored as one JSON file. */
 export const portItemSchema = z.object({
   schemaVersion: z.literal(1),
@@ -253,6 +352,7 @@ export const portItemSchema = z.object({
   decisionRefs: z.array(z.string().min(1)).optional(),
   statusOverride: statusOverrideSchema.optional(),
   proof: proofRecordSchema.optional(),
+  criteria: acceptanceCriteriaSchema.optional(),
   checklistItemIds: z.array(z.string().min(1)).optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>

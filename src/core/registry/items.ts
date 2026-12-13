@@ -1,7 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PortItem, portItemSchema } from '../../shared/contracts.ts'
+import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { writeJsonAtomic } from './write.ts'
 
 /** The tracked folder holding one JSON file per port item. */
 export const ITEMS_DIR = 'items'
@@ -48,4 +50,41 @@ export function loadPortItems(registryDir: string): PortItem[] {
     items.push(parsed.data)
   }
   return items
+}
+
+/** The file one item lives in: `<registryDir>/items/<id>.json`. */
+export function itemPath(registryDir: string, itemId: string): string {
+  return join(registryDir, ITEMS_DIR, `${itemId}.json`)
+}
+
+/** One item by id, or null when no item file carries that id. */
+export function findPortItem(registryDir: string, itemId: string): PortItem | null {
+  return loadPortItems(registryDir).find((item) => item.id === itemId) ?? null
+}
+
+/**
+ * One item by id, or an error that names the id: the writers that mutate an
+ * item (criteria drafts, dispositions, approvals) refuse an unknown item
+ * instead of inventing one.
+ */
+export function requirePortItem(registryDir: string, itemId: string): PortItem {
+  const item = findPortItem(registryDir, itemId)
+  if (item !== null) return item
+  throw new AtlasError({
+    code: ATLAS_CODES.itemUnknown,
+    message: `No port item ${itemId}`,
+    why: `No file under ${join(registryDir, ITEMS_DIR)} carries the id ${itemId}`,
+    fix: 'Read the item ids from the registry items folder, then retry',
+    preserved: 'nothing was changed',
+  })
+}
+
+/**
+ * Write one item back through the one atomic writer, validated as a whole, so
+ * a mutation that breaks the item schema writes nothing.
+ */
+export function savePortItem(registryDir: string, item: PortItem): PortItem {
+  const validated = portItemSchema.parse(item)
+  writeJsonAtomic(itemPath(registryDir, validated.id), asJson(validated))
+  return validated
 }
