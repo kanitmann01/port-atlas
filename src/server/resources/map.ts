@@ -91,6 +91,8 @@ interface FacetCache {
   repositories: Array<{ value: string; count: number }>
   folders: Array<{ value: string; count: number }>
   graphTotal: number
+  /** Distinct endpoints of tier1 edges, cached so the tier1 filter never rescans edges. */
+  tier1Ids: string[]
 }
 
 /**
@@ -103,11 +105,8 @@ interface FacetCache {
  */
 let facetCache: FacetCache | null = null
 
-function countWhere(db: Db, sql: string, buildId: string, secondBuildId?: string): number {
-  const row =
-    secondBuildId === undefined
-      ? (db.prepare(sql).get(buildId) as { n: number })
-      : (db.prepare(sql).get(buildId, secondBuildId) as { n: number })
+function countWhere(db: Db, sql: string, buildId: string): number {
+  const row = db.prepare(sql).get(buildId) as { n: number }
   return row.n
 }
 
@@ -138,16 +137,15 @@ function facetsForBuild(store: Store, buildId: string): FacetCache {
      WHERE build_id = ? AND (kind = 'DataPoint' OR json_extract(props, '$.tier') = 'tier3')`,
     buildId,
   )
-  const tier1 = countWhere(
-    db,
-    `SELECT COUNT(*) AS n FROM (
-       SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
+  const tier1Rows = db
+    .prepare(
+      `SELECT source AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
        UNION
-       SELECT target AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'
-     )`,
-    buildId,
-    buildId,
-  )
+       SELECT target AS id FROM edges WHERE build_id = ? AND json_extract(props, '$.tier') = 'tier1'`,
+    )
+    .all(buildId, buildId) as Array<{ id: string }>
+  const tier1Ids = tier1Rows.map((row) => row.id)
+  const tier1 = tier1Ids.length
   const tier2Rows = db
     .prepare(
       `SELECT json_extract(props, '$.tier2Kind') AS value, COUNT(*) AS count FROM nodes
@@ -180,6 +178,7 @@ function facetsForBuild(store: Store, buildId: string): FacetCache {
     repositories: byColumn('repo'),
     folders: folderRows.map((row) => ({ value: row.value, count: row.count })),
     graphTotal: nodeTotal,
+    tier1Ids,
   }
   return facetCache
 }
@@ -191,12 +190,20 @@ function escapeLike(value: string): string {
 /**
  * The SQL condition for one tier filter value, over a nodes alias `n`, or
  * `1 = 0` for a value no node can match (an unknown tier, like an unknown
- * kind). The tier1 arm is a subquery over the tier1 edges, so the filter
- * stays in the database with the paging.
+ * kind). The tier1 arm matches the facet cache's endpoint ids, so the
+ * filter stays in the database with the paging and never rescans edges.
  */
-function tierCondition(tier: string): string {
+function tierCondition(
+  tier: string,
+  params: Record<string, string | number>,
+  tier1Ids: readonly string[],
+): string {
   if (tier === 'tier0') {
-    return `(n.kind = 'Capability' OR json_extract(n.props, '$.tier') = 'tier0')`
+    // Two indexed arms unioned, so the planner never scans every node's props.
+    return `n.id IN (
+      SELECT id FROM nodes WHERE build_id = @buildId AND kind = 'Capability'
+      UNION
+      SELECT id FROM nodes WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier0')`
   }
   if (tier === 'tier3') {
     return `(n.kind = 'DataPoint' OR json_extract(n.props, '$.tier') = 'tier3')`
@@ -210,10 +217,19 @@ function tierCondition(tier: string): string {
     return `(n.kind IN ('Symbol', 'Module') AND json_extract(n.props, '$.tier2Kind') = '${subclass}')`
   }
   if (tier === 'tier1') {
-    return `n.id IN (
-      SELECT source FROM edges WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier1'
-      UNION
-      SELECT target FROM edges WHERE build_id = @buildId AND json_extract(props, '$.tier') = 'tier1')`
+    // The cached endpoint ids (see facetsForBuild), chunked under the variable limit.
+    if (tier1Ids.length === 0) return '1 = 0'
+    const groups: string[] = []
+    for (let start = 0; start < tier1Ids.length; start += SQL_CHUNK) {
+      const chunk = tier1Ids.slice(start, start + SQL_CHUNK)
+      const names = chunk.map((unused, index) => {
+        const name = `tier1Id${start + index}`
+        params[name] = unused
+        return `@${name}`
+      })
+      groups.push(`n.id IN (${names.join(', ')})`)
+    }
+    return `(${groups.join(' OR ')})`
   }
   return '1 = 0'
 }
@@ -236,7 +252,11 @@ function folderCondition(folder: string): string {
  * Which nodes one page holds, as SQL over a nodes alias `n`: the plain
  * repo, kind, search, tier and folder conditions the list route shares.
  */
-function nodeConditions(filters: ListFilters, params: Record<string, string | number>): string[] {
+function nodeConditions(
+  filters: ListFilters,
+  params: Record<string, string | number>,
+  tier1Ids: readonly string[],
+): string[] {
   const conditions: string[] = []
   if (filters.repo !== undefined && filters.repo !== '') {
     conditions.push('n.repo = @repo')
@@ -253,7 +273,7 @@ function nodeConditions(filters: ListFilters, params: Record<string, string | nu
     params.q = `%${escapeLike(filters.q)}%`
   }
   if (filters.tier !== undefined && filters.tier !== '') {
-    conditions.push(tierCondition(filters.tier))
+    conditions.push(tierCondition(filters.tier, params, tier1Ids))
   }
   if (filters.folder !== undefined && filters.folder !== '') {
     conditions.push(folderCondition(filters.folder))
@@ -282,11 +302,12 @@ function listNodesSql(
   db: Db,
   buildId: string,
   filters: ListFilters,
+  tier1Ids: readonly string[],
   limit: number,
   offset: number,
 ): NodePageRows {
   const params: Record<string, string | number> = { buildId, limit, offset }
-  const conditions = ['n.build_id = @buildId', ...nodeConditions(filters, params)]
+  const conditions = ['n.build_id = @buildId', ...nodeConditions(filters, params, tier1Ids)]
   const where = conditions.join(' AND ')
   const totalRow = db.prepare(`SELECT COUNT(*) AS n FROM nodes n WHERE ${where}`).get(params) as {
     n: number
@@ -312,6 +333,7 @@ function listNeighborsSql(
   direction: string,
   relation: string | undefined,
   filters: ListFilters,
+  tier1Ids: readonly string[],
   limit: number,
   offset: number,
 ): NodePageRows {
@@ -333,7 +355,7 @@ function listNeighborsSql(
     conditions.push('e.relation = @relation')
     params.relation = relation
   }
-  conditions.push(...nodeConditions(filters, params))
+  conditions.push(...nodeConditions(filters, params, tier1Ids))
   const where = conditions.join(' AND ')
   const totalRow = db
     .prepare(`SELECT COUNT(*) AS n FROM edges e ${join} WHERE ${where}`)
@@ -515,9 +537,13 @@ function capabilityFactsFor(
 }
 
 /**
- * The capability each returned row sits under, from one recursive climb over
- * incoming contains and triggers edges (at most six hops): the nearest
- * Capability ancestor, or null when the row answers to none. A capability
+ * The capability each returned row sits under, from a level-by-level climb
+ * over incoming contains and triggers edges (at most six hops): the nearest
+ * Capability ancestor, or null when the row answers to none. The climb runs
+ * one indexed parent query per level over the distinct frontier ids and
+ * stops expanding a row once its capability is found: a recursive CTE over
+ * the same hops enumerates paths and takes minutes on the live build
+ * (measured, ticket 122), where this finishes in milliseconds. A capability
  * row itself reports null here; its own entry facts carry its identity.
  */
 function ancestorCapabilityFor(
@@ -528,41 +554,84 @@ function ancestorCapabilityFor(
   const result = new Map<string, { id: string; label: string } | null>()
   if (nodes.length === 0) return result
   const ids = nodes.map((node) => node.id)
-  const relations = DRILL_RELATIONS.map((relation) => `'${relation}'`).join(', ')
   for (const id of ids) result.set(id, null)
-  for (let start = 0; start < ids.length; start += SQL_CHUNK) {
-    const chunk = ids.slice(start, start + SQL_CHUNK)
-    const placeholders = chunk.map(() => '?').join(', ')
-    const rows = db
-      .prepare(
-        `WITH RECURSIVE up(start_id, id, depth) AS (
-           SELECT id, id, 0 FROM nodes WHERE build_id = ? AND id IN (${placeholders})
-           UNION ALL
-           SELECT up.start_id, e.source, up.depth + 1
-           FROM up JOIN edges e ON e.build_id = ? AND e.target = up.id
-           WHERE up.depth < ${ANCESTOR_MAX_DEPTH} AND e.relation IN (${relations})
-         )
-         SELECT up.start_id AS startId, up.id AS id, n.label AS label, MIN(up.depth) AS depth
-         FROM up JOIN nodes n ON n.build_id = ? AND n.id = up.id
-         WHERE n.kind = 'Capability' AND up.depth > 0
-         GROUP BY up.start_id, up.id, n.label`,
-      )
-      .all(buildId, ...chunk, buildId, buildId) as Array<{
-      startId: string
-      id: string
-      label: string
-      depth: number
-    }>
-    const best = new Map<string, { id: string; label: string; depth: number }>()
-    for (const row of rows) {
-      const current = best.get(row.startId)
-      if (current === undefined || row.depth < current.depth) {
-        best.set(row.startId, { id: row.id, label: row.label, depth: row.depth })
+  const relations = DRILL_RELATIONS.map(() => '?').join(', ')
+  const parentsOf = (frontierIds: readonly string[]): Map<string, string[]> => {
+    const parents = new Map<string, string[]>()
+    for (let start = 0; start < frontierIds.length; start += SQL_CHUNK) {
+      const chunk = frontierIds.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT target, source FROM edges
+           WHERE build_id = ? AND target IN (${placeholders}) AND relation IN (${relations})`,
+        )
+        .all(buildId, ...chunk, ...DRILL_RELATIONS) as Array<{ target: string; source: string }>
+      for (const row of rows) {
+        const list = parents.get(row.target) ?? []
+        list.push(row.source)
+        parents.set(row.target, list)
       }
     }
-    for (const [startId, ancestor] of best) {
-      result.set(startId, { id: ancestor.id, label: ancestor.label })
+    return parents
+  }
+  const kindsOf = (wanted: readonly string[]): Map<string, { kind: string; label: string }> => {
+    const found = new Map<string, { kind: string; label: string }>()
+    for (let start = 0; start < wanted.length; start += SQL_CHUNK) {
+      const chunk = wanted.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT id, kind, label FROM nodes WHERE build_id = ? AND id IN (${placeholders})`)
+        .all(buildId, ...chunk) as Array<{ id: string; kind: string; label: string }>
+      for (const row of rows) found.set(row.id, { kind: row.kind, label: row.label })
     }
+    return found
+  }
+  for (let start = 0; start < ids.length; start += SQL_CHUNK) {
+    const chunk = ids.slice(start, start + SQL_CHUNK)
+    const visited = new Map(chunk.map((id) => [id, new Set<string>([id])]))
+    let frontier = new Map(chunk.map((id) => [id, new Set<string>([id])]))
+    const found = new Map<string, { id: string; label: string }>()
+    for (let depth = 1; depth <= ANCESTOR_MAX_DEPTH; depth += 1) {
+      const frontierIds = new Set<string>()
+      for (const [owner, members] of frontier) {
+        if (found.has(owner)) continue
+        for (const member of members) frontierIds.add(member)
+      }
+      if (frontierIds.size === 0) break
+      const parents = parentsOf([...frontierIds])
+      const nextByOwner = new Map<string, Set<string>>()
+      const nextAll = new Set<string>()
+      for (const [owner, members] of frontier) {
+        if (found.has(owner)) continue
+        const seen = visited.get(owner) ?? new Set<string>()
+        const next = new Set<string>()
+        for (const member of members) {
+          for (const parent of parents.get(member) ?? []) {
+            if (seen.has(parent)) continue
+            next.add(parent)
+            nextAll.add(parent)
+          }
+        }
+        nextByOwner.set(owner, next)
+      }
+      if (nextAll.size === 0) break
+      const nextKinds = kindsOf([...nextAll])
+      for (const [owner, next] of nextByOwner) {
+        const seen = visited.get(owner) ?? new Set<string>()
+        for (const member of next) seen.add(member)
+        visited.set(owner, seen)
+        const capabilities = [...next]
+          .filter((member) => nextKinds.get(member)?.kind === 'Capability')
+          .sort()
+        const first = capabilities[0]
+        if (first !== undefined) {
+          found.set(owner, { id: first, label: nextKinds.get(first)?.label ?? first })
+        }
+      }
+      frontier = nextByOwner
+    }
+    for (const [owner, ancestor] of found) result.set(owner, ancestor)
   }
   return result
 }
@@ -692,6 +761,7 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         (filters.tier === undefined || filters.tier === '') &&
         (filters.folder === undefined || filters.folder === '') &&
         (parent === undefined || parent === '')
+      const facets = facetsForBuild(store, build.id)
       let page: NodePageRows
       if (plain) {
         const base = {
@@ -711,13 +781,13 @@ export function mapResource(app: Hono, context: ResourceContext): void {
           direction.value,
           relation,
           filters,
+          facets.tier1Ids,
           limit,
           offset,
         )
       } else {
-        page = listNodesSql(db, build.id, filters, limit, offset)
+        page = listNodesSql(db, build.id, filters, facets.tier1Ids, limit, offset)
       }
-      const facets = facetsForBuild(store, build.id)
       return c.json({
         nodes: enrichRows(db, build.id, context.workspace.registryDir, page.nodes),
         total: page.total,
