@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { type ApiError, ApiError as ApiErrorClass } from '../api/client.ts'
-import type { ChecklistEntry, ChecklistView } from '../api/types.ts'
+import type { ChecklistEntry, ChecklistPastePreview, ChecklistView } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { Icon } from '../kit/Icon.tsx'
@@ -8,6 +8,7 @@ import { NoResultsEmptyState } from '../kit/NoResultsEmptyState.tsx'
 import { Progress } from '../kit/Progress.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
+import { Textarea } from '../kit/Textarea.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { noPortItemsSentence } from './no-items-empty.ts'
@@ -94,8 +95,10 @@ interface EditDraft {
  * progress. Entries add, rename, nest, link and remove through the same
  * store the MCP tools use; ticking is only ever on proof (the holder, a
  * proof reference from the item proof record, and the read revisions), so
- * a stale tick is refused inline with the newer entry kept. Keyboard:
- * Tab reaches every control, arrows or j/k move between entries.
+ * a stale tick is refused inline with the newer entry kept. Pasted
+ * lines preview first (ticket #22) and confirm only under the preview's
+ * checklist revision. Keyboard: Tab reaches every control, arrows or
+ * j/k move between entries.
  */
 export function ChecklistBrowser(props: ScreenProps) {
   const { api, status, keyHandler, graphVersion, onSummary, onChips } = props
@@ -111,6 +114,10 @@ export function ChecklistBrowser(props: ScreenProps) {
   const [addItemId, setAddItemId] = useState('')
   const [addTicketNumber, setAddTicketNumber] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
+  const [pasteText, setPasteText] = useState('')
+  const [pastePreview, setPastePreview] = useState<ChecklistPastePreview | null>(null)
+  const [pasteError, setPasteError] = useState<string | null>(null)
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null)
   const [tickDrafts, setTickDrafts] = useState<Record<string, TickDraft>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null)
@@ -256,6 +263,52 @@ export function ChecklistBrowser(props: ScreenProps) {
       setAddTicketNumber('')
       setAddError(null)
     }).catch(() => undefined)
+  }
+
+  const submitPastePreview = async (): Promise<void> => {
+    setPasteError(null)
+    setPasteNotice(null)
+    setPendingKey('paste-preview')
+    try {
+      const preview = await api.previewChecklistPaste(pasteText)
+      if (preview.entries.length === 0) {
+        setPastePreview(null)
+        setPasteNotice(
+          'Nothing to add: the paste has no non-empty lines, so no entries were created.',
+        )
+        return
+      }
+      setPastePreview(preview)
+    } catch (cause) {
+      setPasteError(failureText(cause))
+    } finally {
+      setPendingKey(null)
+    }
+  }
+
+  const cancelPaste = (): void => {
+    setPastePreview(null)
+    setPasteText('')
+    setPasteError(null)
+    setPasteNotice(null)
+  }
+
+  const submitPasteConfirm = async (): Promise<void> => {
+    if (pastePreview === null) return
+    setPasteError(null)
+    setPasteNotice(null)
+    setPendingKey('paste-confirm')
+    try {
+      await api.confirmChecklistPaste(pastePreview.entries, pastePreview.checklistRevision, OWNER)
+      cancelPaste()
+      await load()
+    } catch (cause) {
+      // A stale confirm keeps the preview on screen with the refusal
+      // inline: nothing was written, and the owner re-previews or cancels.
+      setPasteError(failureText(cause))
+    } finally {
+      setPendingKey(null)
+    }
   }
 
   const submitTick = (entry: ChecklistEntry): void => {
@@ -407,6 +460,78 @@ export function ChecklistBrowser(props: ScreenProps) {
         <p role="alert" className="text-body-sm text-bad">
           {entryErrors.__add__}
         </p>
+      )}
+    </section>
+  )
+
+  const pasteForm = (
+    <section
+      aria-label="Paste a list of entries"
+      className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
+    >
+      <Textarea
+        label="Pasted list, one entry per line"
+        value={pasteText}
+        rows={4}
+        onChange={(value) => {
+          setPasteText(value)
+          // Editing the text voids any preview taken from the old text.
+          setPastePreview(null)
+          setPasteError(null)
+          setPasteNotice(null)
+        }}
+      />
+      <p className="max-w-[72ch] text-caption text-muted">
+        One entry is added per non-empty line. Leading bullets (-, *, •), numbers (1. or 1)) and
+        task checkboxes ([ ] or [x]) are stripped. Indentation is ignored, so every line starts at
+        the root level; nest afterwards with Edit. Duplicate lines are kept as separate entries with
+        distinct ids. Pasted entries start open and unticked, with no proof.
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          variant="primary"
+          pending={pendingKey === 'paste-preview'}
+          onClick={() => void submitPastePreview()}
+        >
+          Preview pasted entries
+        </Button>
+      </div>
+      {pasteNotice === null ? null : (
+        <p role="status" className="text-body-sm text-muted">
+          {pasteNotice}
+        </p>
+      )}
+      {pasteError === null ? null : (
+        <p role="alert" className="text-body-sm break-words text-bad">
+          {pasteError}
+        </p>
+      )}
+      {pastePreview === null ? null : (
+        <fieldset aria-label="Paste preview" className="m-0 flex flex-col gap-2 border-0 p-0">
+          <p className="text-body-sm text-text">
+            {pastePreview.entries.length} entr{pastePreview.entries.length === 1 ? 'y' : 'ies'} will
+            be added, one per line:
+          </p>
+          <ul className="flex list-none flex-col gap-1 p-0">
+            {pastePreview.entries.map((entry) => (
+              <li key={entry.id} className="flex flex-wrap items-center gap-2 text-body-sm">
+                <span className="font-semibold text-text">{entry.title}</span>
+                <span className="font-mono text-caption text-muted">{entry.id}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              variant="primary"
+              pending={pendingKey === 'paste-confirm'}
+              onClick={() => void submitPasteConfirm()}
+            >
+              Add {pastePreview.entries.length} pasted entr
+              {pastePreview.entries.length === 1 ? 'y' : 'ies'}
+            </Button>
+            <Button onClick={cancelPaste}>Cancel paste</Button>
+          </div>
+        </fieldset>
       )}
     </section>
   )
@@ -650,6 +775,9 @@ export function ChecklistBrowser(props: ScreenProps) {
         </p>
       </div>
       {addForm}
+      {/* The paste panel rides the populated checklist only: the empty
+          state keeps its exactly one action (Add an entry, D10). */}
+      {pasteForm}
       {visibleEntries.length === 0 ? (
         <NoResultsEmptyState
           title="No entries match this filter"

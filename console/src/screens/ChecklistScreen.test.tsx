@@ -378,3 +378,128 @@ describe('the checklist first-run, no-results, loading and error states', () => 
     }
   }, 60000)
 })
+
+describe('pasting a list of lines (ticket #22)', () => {
+  const PASTE_LABEL = 'Pasted list, one entry per line'
+
+  // The paste panel rides the populated checklist: the empty state keeps
+  // its exactly one action (Add an entry), so each case seeds one entry.
+  const seeded = () =>
+    bootConsole({
+      afterBuild: (workspace) =>
+        addChecklistEntry({ registryDir: workspace.registryDir, title: 'Existing entry' }),
+    })
+
+  it('previews one entry per non-empty line with its id, then confirm creates them open and unticked', async () => {
+    const fixture = await seeded()
+    try {
+      render(<ChecklistBrowser {...screenProps(fixture)} />)
+      await screen.findByRole('article', { name: /Existing entry/ })
+      fireEvent.change(screen.getByLabelText(PASTE_LABEL), {
+        target: {
+          value: '- Alpha line\n\n2. Beta line\n  - Gamma line\n- [x] Delta looked done',
+        },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Preview pasted entries' }))
+      expect(await screen.findByText('4 entries will be added, one per line:')).toBeVisible()
+      const preview = document.querySelector('[aria-label="Paste preview"]') as HTMLElement
+      expect(preview.textContent).toContain('Alpha line')
+      expect(preview.textContent).toContain('alpha-line')
+      expect(preview.textContent).toContain('Beta line')
+      expect(preview.textContent).toContain('Gamma line')
+      expect(preview.textContent).toContain('Delta looked done')
+      // Nothing pasted exists before the owner confirms.
+      expect((await fixture.api.checklist()).entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+      ])
+      expect(screen.queryByRole('article', { name: /Alpha line/ })).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add 4 pasted entries' }))
+      for (const title of ['Alpha line', 'Beta line', 'Gamma line', 'Delta looked done']) {
+        const article = await screen.findByRole('article', { name: new RegExp(title) })
+        expect(article.textContent).toContain('Open')
+        expect(article.textContent).not.toContain('Proof:')
+      }
+      const stored = await fixture.api.checklist()
+      expect(stored.entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+        'Alpha line',
+        'Beta line',
+        'Gamma line',
+        'Delta looked done',
+      ])
+      expect(stored.entries.every((entry) => entry.status === 'open')).toBe(true)
+      expect(stored.entries.every((entry) => entry.proofRef === undefined)).toBe(true)
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('tells the owner an empty paste adds nothing, and cancel writes nothing', async () => {
+    const fixture = await seeded()
+    try {
+      render(<ChecklistBrowser {...screenProps(fixture)} />)
+      await screen.findByRole('article', { name: /Existing entry/ })
+      fireEvent.change(screen.getByLabelText(PASTE_LABEL), { target: { value: ' \n\n  \n' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Preview pasted entries' }))
+      expect(await screen.findByText(/Nothing to add/)).toBeVisible()
+      expect((await fixture.api.checklist()).entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+      ])
+
+      fireEvent.change(screen.getByLabelText(PASTE_LABEL), {
+        target: { value: 'Cancel me one\nCancel me two' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Preview pasted entries' }))
+      expect(await screen.findByText('2 entries will be added, one per line:')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel paste' }))
+      await waitFor(() =>
+        expect(screen.queryByText('2 entries will be added, one per line:')).toBeNull(),
+      )
+      expect((await fixture.api.checklist()).entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+      ])
+      expect(screen.queryByRole('article', { name: /Cancel me/ })).toBeNull()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows a stale paste confirm inline, writes none of the pasted entries, and keeps the preview', async () => {
+    const fixture = await seeded()
+    try {
+      render(<ChecklistBrowser {...screenProps(fixture)} />)
+      await screen.findByRole('article', { name: /Existing entry/ })
+      fireEvent.change(screen.getByLabelText(PASTE_LABEL), {
+        target: { value: 'Stale one\nStale two' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Preview pasted entries' }))
+      await screen.findByText('2 entries will be added, one per line:')
+
+      // Another writer changes the checklist between preview and confirm.
+      addChecklistEntry({ registryDir: fixture.workspace.registryDir, title: 'Interloper entry' })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add 2 pasted entries' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toContain('changed since this paste was previewed')
+      expect(screen.getByText('2 entries will be added, one per line:')).toBeVisible()
+      const stored = await fixture.api.checklist()
+      expect(stored.entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+        'Interloper entry',
+      ])
+
+      // Cancelling after the refusal still writes nothing.
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel paste' }))
+      await waitFor(() =>
+        expect(screen.queryByText('2 entries will be added, one per line:')).toBeNull(),
+      )
+      expect((await fixture.api.checklist()).entries.map((entry) => entry.title)).toEqual([
+        'Existing entry',
+        'Interloper entry',
+      ])
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+})
