@@ -71,15 +71,17 @@ export interface PortMapCounts {
 
 /** The level noun and count the filter row leads with, per entry mode. */
 function levelCountText(view: PortMapViewState, counts: PortMapCounts): string {
+  const counted = (count: number, one: string, many: string): string =>
+    `${exactCount(count)} ${count === 1 ? one : many}`
   if (isCapabilityEntry(view)) {
     if (view.rootMode === 'all-files') {
       return view.folder === null
-        ? `${exactCount(counts.folders.length)} folders`
-        : `${exactCount(counts.total)} files`
+        ? counted(counts.folders.length, 'folder', 'folders')
+        : counted(counts.total, 'file', 'files')
     }
-    return `${exactCount(counts.total)} capabilities`
+    return counted(counts.total, 'capability', 'capabilities')
   }
-  return `${exactCount(counts.total)} nodes`
+  return counted(counts.total, 'node', 'nodes')
 }
 
 /** The Port map filter row: search, repository, kind, tier, the level count and the graph line. */

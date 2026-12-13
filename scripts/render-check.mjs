@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
+import { GraphStore } from '../src/core/graph/store.ts'
 import { JobStore } from '../src/core/jobs/store.ts'
 import { savePortItem } from '../src/core/registry/items.ts'
 import { writeProposalFixture } from '../src/core/review/fixture.test-utils.ts'
@@ -169,6 +170,88 @@ function seedReviewQueue(workspace) {
   })
 }
 
+/**
+ * Seed one capability chain (ticket 122) so the capability entry and one
+ * drill-down hop render in the captures: capability to screen to file.
+ */
+function seedPortMapCapability(workspace) {
+  const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const build = store.currentBuild()
+    if (build === null) throw new Error('the fixture build did not become current')
+    const node = (partial) => ({
+      props: {},
+      provenance: 'parsed',
+      extractor: 'fixture',
+      ...partial,
+    })
+    store.writeGraph(
+      build.id,
+      [
+        node({
+          id: 'agent-desk:Capability/inbox',
+          repo: 'agent-desk',
+          kind: 'Capability',
+          label: 'inbox',
+          props: { tier: 'tier0', section: 'inbox', counterpart: 'unknown' },
+        }),
+        node({
+          id: 'agent-desk:Screen/inbox',
+          repo: 'agent-desk',
+          kind: 'Screen',
+          label: 'Inbox',
+          props: { href: '/inbox', label: 'Inbox' },
+        }),
+        node({
+          id: 'agent-desk:File/src/render-inbox.ts',
+          repo: 'agent-desk',
+          kind: 'File',
+          label: 'render-inbox.ts',
+          file: 'src/render-inbox.ts',
+        }),
+        node({
+          id: 'agent-desk:Action/_render_inbox_fetch',
+          repo: 'agent-desk',
+          kind: 'Action',
+          label: '_render_inbox_fetch',
+          file: 'src/render-inbox.ts',
+        }),
+      ],
+      [
+        {
+          id: 'agent-desk:Capability/inbox|contains|agent-desk:Screen/inbox',
+          source: 'agent-desk:Capability/inbox',
+          target: 'agent-desk:Screen/inbox',
+          relation: 'contains',
+          props: { tier: 'tier0' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/render-inbox.ts:1'],
+        },
+        {
+          id: 'agent-desk:Screen/inbox|contains|agent-desk:File/src/render-inbox.ts',
+          source: 'agent-desk:Screen/inbox',
+          target: 'agent-desk:File/src/render-inbox.ts',
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/render-inbox.ts:1'],
+        },
+        {
+          id: 'agent-desk:Screen/inbox|triggers|agent-desk:Action/_render_inbox_fetch',
+          source: 'agent-desk:Screen/inbox',
+          target: 'agent-desk:Action/_render_inbox_fetch',
+          relation: 'triggers',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/render-inbox.ts:1'],
+        },
+      ],
+    )
+  } finally {
+    store.close()
+  }
+}
+
 /** A fixture workspace with a graph, a stale commit, and a breakable stub. */
 async function prepareFixture() {
   const seam = createSeam()
@@ -184,6 +267,7 @@ async function prepareFixture() {
   git(seam.source, 'commit', '--allow-empty', '-q', '-m', 'move the source')
   seedProofItem(workspace)
   seedReviewQueue(workspace)
+  seedPortMapCapability(workspace)
   return { seam, workspace, env: seam.env }
 }
 
@@ -220,6 +304,19 @@ async function captureDestinations(page, rail, shot) {
 /** The Port map, once: the same list at each density and with a filter set. */
 async function capturePortMapStates(page, rail, shot) {
   await rail.getByRole('button', { name: /^Port map/ }).click()
+  await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
+  // The capability entry and one drill-down hop (ticket 122), every size.
+  await page.getByText(/capabilities/).first().waitFor({ timeout: 10000 })
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(60)
+  await shot('map-capabilities')
+  await page.locator('[role="option"] button').first().click()
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).waitFor({ timeout: 10000 })
+  await page.getByRole('heading', { name: 'Inside this node' }).waitFor({ timeout: 10000 })
+  await page.mouse.move(0, 0)
+  await page.waitForTimeout(60)
+  await shot('map-drilldown')
+  await page.getByRole('button', { name: /Back to list/ }).click()
   await page.getByRole('listbox', { name: 'Port map nodes' }).waitFor({ timeout: 10000 })
   const density = page.getByLabel('Density')
   for (const tier of ['compact', 'comfortable']) {
