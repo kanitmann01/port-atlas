@@ -14,9 +14,10 @@ export interface TextareaProps
 /**
  * A labelled multi-line field (ticket #96, built for the criteria and
  * advisor-note fields of the proof detail, its consuming surface): the
- * TextInput frame drawn taller. The frame owns the border and the field
- * inside stays bare, so the frame border is the visible focus ring for
- * the field's outline-none. Enter inserts a newline; nothing here
+ * TextInput frame drawn taller. The field itself carries the visible
+ * focus ring: the focus token outline with offset on focus-visible (the
+ * same ring the global focus-visible rule draws), never outline-none
+ * with only a border shift. Enter inserts a newline; nothing here
  * submits a form, so Tab order stays the reading order of the fields.
  */
 export function Textarea({
@@ -34,7 +35,7 @@ export function Textarea({
   return (
     <span className="inline-flex w-full min-w-6 flex-col gap-1">
       <label
-        className={`flex min-h-8 min-w-6 flex-col rounded-control border bg-surface-2 px-2.5 py-1.5 text-muted focus-within:border-muted hover:border-muted ${
+        className={`flex min-h-8 min-w-6 flex-col rounded-control border bg-surface-2 px-2.5 py-1.5 text-muted hover:border-muted ${
           bad ? 'border-bad' : 'border-rule-strong'
         } ${className ?? ''}`}
       >
@@ -45,7 +46,7 @@ export function Textarea({
           aria-describedby={error === undefined ? undefined : errorId}
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          className="w-full min-w-0 resize-y border-0 bg-transparent text-body-sm text-text outline-none placeholder:text-muted"
+          className="w-full min-w-0 resize-y border-0 bg-transparent text-body-sm text-text placeholder:text-muted focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2"
           {...props}
         />
       </label>

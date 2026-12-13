@@ -354,6 +354,7 @@ describe('the overview dashboard (real in-process handler)', () => {
 
     // As-of labelling from the counts read itself.
     expect(text).toMatch(/Counts read at \d{4}-\d{2}-\d{2}T/)
+    expect(text).toContain('derived without ticket facts')
   }, 60000)
 
   it('lists what needs the owner, from work-view derivations, each opening its proof detail', async () => {

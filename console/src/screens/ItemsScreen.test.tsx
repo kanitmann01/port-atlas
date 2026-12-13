@@ -362,11 +362,13 @@ describe('the items screen (real in-process handler)', () => {
     expect(gate.textContent).toContain('ATLAS_CRITERIA_GATE_BLOCKED')
     expect((screen.getByLabelText('Agent id') as HTMLInputElement).value).toBe('agent-c')
 
-    // F-005 is waiting after its release: remove returns it to not-queued.
+    // F-005 is waiting after its release: the Items forms offer enqueue,
+    // preview, assign and release only, never remove-from-queue.
     fireEvent.click(rowFor('F-005'))
     await screen.findByRole('region', { name: /criteria summary for F-005/i })
-    fireEvent.click(screen.getByRole('button', { name: 'Remove F-005 from queue' }))
-    await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Not queued'))
+    expect(screen.queryByRole('button', { name: 'Remove F-005 from queue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove from queue' })).toBeNull()
+    expect(rowFor('F-005').textContent).toContain('Queue state: Waiting')
   }, 60000)
 
   it('marks a preview stale after a criteria change and requires a fresh preview before assign (client-side only)', async () => {

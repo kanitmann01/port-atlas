@@ -764,20 +764,6 @@ function ItemSidePanel({
               Release {itemId}
             </Button>
           ) : null}
-          {row.queueState === 'waiting' ? (
-            <Button
-              aria-label={`Remove ${itemId} from queue`}
-              onClick={() =>
-                void run('remove', async () => {
-                  await api.removeQueuedItem(itemId)
-                  await afterWrite(`Removed ${itemId} from the queue.`)
-                })
-              }
-              pending={pending === 'remove'}
-            >
-              Remove from queue
-            </Button>
-          ) : null}
         </div>
         {notice === null ? null : (
           <p aria-live="polite" className="text-body-sm text-text-2">

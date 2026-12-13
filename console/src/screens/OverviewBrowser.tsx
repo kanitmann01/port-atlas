@@ -194,8 +194,8 @@ export function OverviewBrowser(props: ScreenProps) {
       count,
       note:
         statusId === 'verified'
-          ? `Done means verified. Excepted-but-done: ${overview.lifecycle.exceptedDone} stays visible beside the done count.`
-          : 'Engine-derived lifecycle status, counted over every registry item.',
+          ? `Lifecycle status, derived without ticket facts. Proof-verified done: ${overview.lifecycle.done}. Excepted-but-done: ${overview.lifecycle.exceptedDone} stays visible beside the done count.`
+          : 'Engine-derived lifecycle status, derived without ticket facts, counted over every registry item.',
       to: 'items',
     }
   })
@@ -364,7 +364,7 @@ export function OverviewBrowser(props: ScreenProps) {
       <CountSection
         icon="items"
         title="Lifecycle status"
-        note="Lifecycle status (engine-derived), derived without synced ticket facts and counted over every registry item. A lifecycle count never shares a slot with a board column."
+        note="Lifecycle status (engine-derived), derived without ticket facts and counted over every registry item. A lifecycle count never shares a slot with a board column."
         tiles={lifecycleTiles}
         onNavigate={onNavigate}
       />

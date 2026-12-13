@@ -41,15 +41,19 @@ describe('Textarea', () => {
     }
   })
 
-  it('focus-visible: focus reaches the field; the frame border is its ring replacement', () => {
+  it('focus-visible: the frame shows the focus-token outline ring with offset', () => {
     const { container } = render(
       <Textarea label="Expected behaviour" value="" onChange={() => {}} />,
     )
     const field = screen.getByRole('textbox', { name: 'Expected behaviour' })
     field.focus()
     expect(document.activeElement).toBe(field)
-    expect(field.className).toContain('outline-none')
-    expect(container.querySelector('label')?.className).toContain('focus-within:border-muted')
+    const frame = container.querySelector('label')?.className ?? ''
+    expect(frame).not.toContain('focus-within:border-muted')
+    expect(field.className).not.toContain('outline-none')
+    expect(field.className).toContain('focus-visible:outline-2')
+    expect(field.className).toContain('focus-visible:outline-focus')
+    expect(field.className).toContain('focus-visible:outline-offset-2')
   })
 
   it('keyboard: plain typing reaches the field and Enter inserts a newline instead of submitting', () => {
