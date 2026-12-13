@@ -1,0 +1,133 @@
+import type {
+  Leanness,
+  OwnerConfirmation,
+  Parity,
+  PortItem,
+  ProofException,
+  QueueRecord,
+  TicketRef,
+} from '../../shared/contracts.ts'
+import type { Status } from '../../shared/vocab.ts'
+import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
+import { loadQueueRecord } from '../queue/store.ts'
+import { loadPortItems } from '../registry/items.ts'
+import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
+
+/**
+ * The one work view behind the board and the items list (ticket #72). Both
+ * surfaces read this builder, so they share one ordering (the queue order of
+ * ticket #71 over every registry item) and one derived status (the status
+ * engine, with the board column derived beside it). Skipped items stay
+ * visible as items rows with no board column: the board is the work
+ * pipeline, and skipped work has left it without becoming done.
+ */
+
+export interface WorkRow {
+  itemId: string
+  title: string
+  area: string
+  parity: Parity
+  status: Status
+  statusReason: string
+  /** The derived board column, or null for a skipped item (no card). */
+  column: BoardColumn | null
+  columnReason: string
+  blockers: string[]
+  proofBlockers: string[]
+  gateBlockers: string[]
+  queueBlockers: QueueBlocker[]
+  queueState: 'waiting' | 'assigned' | 'not-queued'
+  /** Zero-based position in the shared queue order. */
+  position: number
+  assignee: string | null
+  assignedAt: string | null
+  hasProof: boolean
+  exceptions: ProofException[]
+  exceptionCount: number
+  unapprovedExceptionCount: number
+  leanness: Leanness | null
+  ownerConfirmation: OwnerConfirmation | null
+  tickets: TicketRef[]
+}
+
+export interface BoardColumnView {
+  id: BoardColumn
+  label: string
+  cards: WorkRow[]
+}
+
+export interface WorkView {
+  /** Every registry item in shared queue order. */
+  rows: WorkRow[]
+  /** The board cards: rows with a column, in the same shared order. */
+  cards: WorkRow[]
+  columns: BoardColumnView[]
+  /** Distinct Tier 0 areas among the cards, in first-seen order. */
+  areas: string[]
+}
+
+/** Build the shared view from already-loaded items and queue record. */
+export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): WorkView {
+  const order = orderQueuedItems(items)
+  const positions = new Map(order.map((itemId, index) => [itemId, index]))
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const entriesById = new Map(queue.entries.map((entry) => [entry.itemId, entry]))
+
+  const rows: WorkRow[] = [...items]
+    .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
+    .map((item) => {
+      const entry = entriesById.get(item.id)
+      const ready = entry === undefined ? [] : queueBlockers(item, byId)
+      const derived = deriveBoardState(
+        item,
+        entry,
+        ready.map((blocker) => blocker.message),
+      )
+      const exceptions = item.proof?.exceptions ?? []
+      const skipped = derived.status === 'skipped'
+      return {
+        itemId: item.id,
+        title: item.title,
+        area: item.area,
+        parity: item.parity,
+        status: derived.status,
+        statusReason: derived.statusReason,
+        column: skipped ? null : derived.column,
+        columnReason: skipped ? 'Skipped items do not appear on the board.' : derived.reason,
+        blockers: derived.blockers,
+        proofBlockers: derived.proofBlockers,
+        gateBlockers: derived.gateBlockers,
+        queueBlockers: ready,
+        queueState: entry?.state ?? 'not-queued',
+        position: positions.get(item.id) ?? Number.MAX_SAFE_INTEGER,
+        assignee: entry?.assignment?.agentId ?? null,
+        assignedAt: entry?.assignment?.assignedAt ?? null,
+        hasProof: item.proof !== undefined,
+        exceptions: exceptions.map((exception) => ({ ...exception })),
+        exceptionCount: exceptions.length,
+        unapprovedExceptionCount: exceptions.filter((exception) => exception.approver === undefined)
+          .length,
+        leanness: item.proof?.leanness === undefined ? null : { ...item.proof.leanness },
+        ownerConfirmation:
+          item.proof?.ownerConfirmation === undefined ? null : { ...item.proof.ownerConfirmation },
+        tickets: item.tickets.map((ticket) => ({ ...ticket })),
+      }
+    })
+
+  const cards = rows.filter((row) => row.column !== null)
+  const columns: BoardColumnView[] = BOARD_COLUMNS.map((id) => ({
+    id,
+    label: BOARD_COLUMN_LABELS[id],
+    cards: cards.filter((card) => card.column === id),
+  }))
+  const areas: string[] = []
+  for (const card of cards) {
+    if (!areas.includes(card.area)) areas.push(card.area)
+  }
+  return { rows, cards, columns, areas }
+}
+
+/** Load the shared view from a registry folder (items plus queue record). */
+export function loadWorkView(registryDir: string): WorkView {
+  return buildWorkView(loadPortItems(registryDir), loadQueueRecord(registryDir))
+}

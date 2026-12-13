@@ -74,6 +74,10 @@ export const KNOWN_EVENT_KINDS = [
   'queue.assigned',
   'queue.released',
   'queue.removed',
+  'board.returned',
+  'board.exceptionApproved',
+  'board.leannessApproved',
+  'board.doneConfirmed',
 ] as const
 
 /**

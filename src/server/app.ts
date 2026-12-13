@@ -7,6 +7,7 @@ import type { Workspace } from '../core/workspace/config.ts'
 import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { defaultConsoleDir } from './paths.ts'
+import { boardResource } from './resources/board.ts'
 import { countsResource } from './resources/counts.ts'
 import { criteriaResource } from './resources/criteria.ts'
 import { healthResource } from './resources/health.ts'
@@ -62,6 +63,8 @@ export interface ServerApp {
  *             (the pre-porting criteria gate; see resources/criteria.ts)
  * - queue:    GET /api/queue, enqueue/delete/job-sheet/preview/assign/release
  *             (job sheets, dependency order and assignment; see resources/queue.ts)
+ * - board:    GET /api/board, GET /api/items, return and owner gate posts
+ *             (derived columns and checking gates; see resources/board.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -111,6 +114,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     countsResource,
     criteriaResource,
     queueResource,
+    boardResource,
   ]
   for (const register of resources) register(app, context)
 

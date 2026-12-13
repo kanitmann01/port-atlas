@@ -1,0 +1,307 @@
+import { join } from 'node:path'
+import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { asJson } from '../../shared/json.ts'
+import { criteriaGate } from '../criteria/gate.ts'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { EventLog } from '../events/log.ts'
+import { loadQueueRecord } from '../queue/store.ts'
+import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { proofBlockers } from '../status/engine.ts'
+
+/**
+ * Board writes (ticket #72): the agent return and the three owner gate
+ * actions. These are the only paths that can move proof toward done.
+ *
+ * A return records the agent's proof on the item, but every owner approval
+ * field the agent may have filled in (exception approvers, the leanness
+ * breach approver, the owner confirmation) is stripped before saving: an
+ * agent cannot approve its own work. The return must name the criteria
+ * revision it was written against, and must come from the agent holding
+ * the job sheet; a stale revision or a non-holder writes nothing.
+ *
+ * The owner actions each record who approved and when, on the item and in
+ * the event log: approve one exception (named by its target difference),
+ * approve a leanness breach, and the final done confirmation. Final
+ * confirmation refuses while any substantive proof blocker or criteria
+ * gate blocker remains, naming them all.
+ */
+
+export interface BoardWriteOptions {
+  registryDir: string
+  now?: (() => Date) | undefined
+  eventLog?: EventLog | undefined
+}
+
+function clock(options: BoardWriteOptions): string {
+  return (options.now ?? (() => new Date()))().toISOString()
+}
+
+function eventLogFor(options: BoardWriteOptions): EventLog {
+  return options.eventLog ?? new EventLog(join(options.registryDir, 'events.jsonl'))
+}
+
+function record(
+  options: BoardWriteOptions,
+  kind: string,
+  itemId: string,
+  actor: string,
+  after: Record<string, unknown>,
+): void {
+  eventLogFor(options).append({
+    kind,
+    subjectId: itemId,
+    actor,
+    time: clock(options),
+    after: asJson(after),
+  })
+}
+
+function write(
+  options: BoardWriteOptions,
+  item: PortItem,
+  proof: ProofRecord,
+  kind: string,
+  actor: string,
+  after: Record<string, unknown>,
+): PortItem {
+  const saved = savePortItem(options.registryDir, { ...item, proof })
+  record(options, kind, item.id, actor, after)
+  return saved
+}
+
+function proofMissing(itemId: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.boardProofMissing,
+    message: `Item ${itemId} has no proof record`,
+    why: 'the owner gate actions approve parts of a returned proof record, and none is recorded yet',
+    fix: 'Read the item back once the assigned agent has returned proof, then retry',
+    preserved: 'the item is unchanged',
+  })
+}
+
+function requireProof(item: PortItem): ProofRecord {
+  if (item.proof === undefined) throw proofMissing(item.id)
+  return item.proof
+}
+
+function gateBlocked(itemId: string, blockers: readonly string[], fix: string): AtlasError {
+  const why = blockers.join('; ')
+  return new AtlasError({
+    code: ATLAS_CODES.boardGateBlocked,
+    message: `The board gate refuses item ${itemId}: ${why}`,
+    why,
+    fix,
+    preserved: 'the proof record is unchanged',
+  })
+}
+
+/** The proof an agent may return: its own checks and tiers, no owner approvals. */
+function agentProof(proof: ProofRecord): ProofRecord {
+  return {
+    behaviourChecks: proof.behaviourChecks,
+    tiers: proof.tiers,
+    exceptions: proof.exceptions.map((exception) => ({
+      sourceBehaviour: exception.sourceBehaviour,
+      targetDifference: exception.targetDifference,
+      reason: exception.reason,
+    })),
+    ...(proof.leanness === undefined
+      ? {}
+      : {
+          leanness: {
+            singleUseHelpers: [...proof.leanness.singleUseHelpers],
+            productionLoc: proof.leanness.productionLoc,
+            testLoc: proof.leanness.testLoc,
+          },
+        }),
+  }
+}
+
+export interface RecordAgentReturnInput extends BoardWriteOptions {
+  itemId: string
+  /** The returning agent identity, recorded as the event actor. */
+  by: string
+  proof: ProofRecord
+  /** The criteria revision this proof was written against. */
+  expectedCriteriaRevision: number
+}
+
+/**
+ * Record an assigned agent's return: its proof record, with every owner
+ * approval stripped. The item lands in being checked when the proof passes
+ * apart from owner confirmation, and in blocked with the gaps named when it
+ * does not (see derive.ts). Refused for a non-holder and for a stale
+ * criteria revision, writing nothing either way.
+ */
+export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const entry = loadQueueRecord(input.registryDir).entries.find(
+    (candidate) => candidate.itemId === input.itemId,
+  )
+  if (entry?.state !== 'assigned') {
+    throw new AtlasError({
+      code: ATLAS_CODES.queueNotAssigned,
+      message: `Item ${input.itemId} is not assigned`,
+      why: 'only the agent holding the job sheet can return its proof',
+      fix: 'Assign the item first, then record the return from the holding agent',
+      preserved: 'the item is unchanged, with no proof recorded',
+    })
+  }
+  const currentRevision = item.criteria?.revision ?? 0
+  if (input.expectedCriteriaRevision !== currentRevision) {
+    throw new AtlasError({
+      code: ATLAS_CODES.boardStaleRevision,
+      message: `Criteria for ${item.id} are at revision ${currentRevision}, not revision ${input.expectedCriteriaRevision}`,
+      why: 'the returned proof was written against a criteria revision that is no longer current',
+      fix: `Read criteria revision ${currentRevision} and its job sheet, then return proof against it`,
+      preserved: 'the item is unchanged, with no proof recorded',
+    })
+  }
+  const proof = agentProof(input.proof)
+  const at = clock(input)
+  return write(input, item, proof, 'board.returned', input.by, {
+    by: input.by,
+    at,
+    behaviourChecks: proof.behaviourChecks.length,
+    failedChecks: proof.behaviourChecks
+      .filter((check) => check.result === 'failed')
+      .map((check) => check.name),
+    exceptions: proof.exceptions.length,
+  })
+}
+
+export interface ApproveProofExceptionInput extends BoardWriteOptions {
+  itemId: string
+  /** Who approves, recorded on the exception and in the event log. */
+  by: string
+  /** The exception to approve, named by its target difference. */
+  targetDifference: string
+}
+
+/**
+ * Approve one unapproved exception on the returned proof, recording the
+ * approver and the time. An exception already approved, or no exception
+ * with that target difference, refuses without overwriting anything.
+ */
+export function approveProofException(input: ApproveProofExceptionInput): PortItem {
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = requireProof(item)
+  const index = proof.exceptions.findIndex(
+    (exception) => exception.targetDifference === input.targetDifference,
+  )
+  if (index < 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.boardExceptionUnknown,
+      message: `Item ${item.id} has no exception "${input.targetDifference}"`,
+      why: `the proof record names these differences: ${proof.exceptions.map((exception) => exception.targetDifference).join(', ') || '(none)'}`,
+      fix: 'Approve an exception by the target difference the proof record carries',
+      preserved: 'the proof record is unchanged',
+    })
+  }
+  const existing = proof.exceptions[index] as ProofRecord['exceptions'][number]
+  if (existing.approver !== undefined) {
+    throw gateBlocked(
+      item.id,
+      [`exception "${existing.targetDifference}" is already approved by ${existing.approver}`],
+      'The recorded approval stands; no second approval is written',
+    )
+  }
+  const at = clock(input)
+  const exceptions = proof.exceptions.map((exception, candidateIndex) =>
+    candidateIndex === index ? { ...exception, approver: input.by } : exception,
+  )
+  return write(input, item, { ...proof, exceptions }, 'board.exceptionApproved', input.by, {
+    by: input.by,
+    at,
+    targetDifference: input.targetDifference,
+  })
+}
+
+export interface ApproveLeannessBreachInput extends BoardWriteOptions {
+  itemId: string
+  by: string
+}
+
+/**
+ * Approve the leanness breach on the returned proof (its single-use
+ * helpers), recording the approver and the time. Refused when leanness is
+ * unrecorded, when there is no breach, or when already approved.
+ */
+export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortItem {
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = requireProof(item)
+  if (proof.leanness === undefined) {
+    throw gateBlocked(
+      item.id,
+      ['leanness is not recorded'],
+      'Record leanness on the proof, then retry',
+    )
+  }
+  if (proof.leanness.singleUseHelpers.length === 0) {
+    throw gateBlocked(
+      item.id,
+      ['no leanness breach: the proof records no single-use helpers'],
+      'Nothing needs approving; approve the remaining gates instead',
+    )
+  }
+  if (proof.leanness.breachApprover !== undefined) {
+    throw gateBlocked(
+      item.id,
+      [`leanness breach is already approved by ${proof.leanness.breachApprover}`],
+      'The recorded approval stands; no second approval is written',
+    )
+  }
+  const at = clock(input)
+  const leanness = { ...proof.leanness, breachApprover: input.by }
+  return write(input, item, { ...proof, leanness }, 'board.leannessApproved', input.by, {
+    by: input.by,
+    at,
+    singleUseHelpers: [...leanness.singleUseHelpers],
+  })
+}
+
+export interface ConfirmItemDoneInput extends BoardWriteOptions {
+  itemId: string
+  by: string
+}
+
+/**
+ * The final owner confirmation: the only path that completes a proof
+ * record. Refused while any substantive proof blocker (failing check,
+ * missing tier, unapproved exception or leanness breach, unrecorded
+ * leanness) or criteria gate blocker remains, naming them all; refused
+ * again once confirmed, so who confirmed and when is never overwritten.
+ */
+export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = requireProof(item)
+  if (proof.ownerConfirmation !== undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.boardAlreadyConfirmed,
+      message: `Item ${item.id} is already confirmed done by ${proof.ownerConfirmation.by}`,
+      why: `the owner confirmation at ${proof.ownerConfirmation.at} stands, and a second confirmation would overwrite it`,
+      fix: 'Leave the recorded confirmation as it is',
+      preserved: 'the proof record is unchanged',
+    })
+  }
+  const blockers = [
+    ...proofBlockers(proof).filter((blocker) => blocker !== 'owner confirmation is missing'),
+    ...criteriaGate(item.criteria).blockers,
+  ]
+  if (blockers.length > 0) {
+    throw gateBlocked(
+      item.id,
+      blockers,
+      'Pass every named blocker (checks, tiers, exception and leanness approvals, criteria gate), then confirm done',
+    )
+  }
+  const at = clock(input)
+  return write(
+    input,
+    item,
+    { ...proof, ownerConfirmation: { by: input.by, at } },
+    'board.doneConfirmed',
+    input.by,
+    { by: input.by, at },
+  )
+}
