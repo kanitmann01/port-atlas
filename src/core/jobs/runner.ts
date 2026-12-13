@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { AtlasError } from '../errors.ts'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { DB_FILE, type Workspace } from '../workspace/config.ts'
 import type { JobError, JobRecord } from './store.ts'
 import { JobStore } from './store.ts'
@@ -21,7 +21,22 @@ export interface JobOutcome {
  * The work a build job runs. The CLI wires it (wrapping buildGraph), so core
  * never imports the extract module.
  */
-export type JobBuildHandler = (onProgress: (progress: JobProgress) => void) => Promise<JobOutcome>
+export type JobBuildHandler = (
+  onProgress: (progress: JobProgress) => void,
+  signal: AbortSignal,
+) => Promise<JobOutcome>
+
+/** The preserved line a cancelled build carries until its handler settles. */
+export const CANCELLED_PRESERVED = 'no cancelled build becomes current'
+
+/** The error a cancelled job carries; a settling handler may refine it. */
+export const CANCELLED_ERROR: JobError = {
+  code: ATLAS_CODES.buildCancelled,
+  message: 'The build was cancelled',
+  why: 'The build was stopped before it finished',
+  fix: 'Start the build again when you are ready',
+  preserved: CANCELLED_PRESERVED,
+}
 
 export interface JobRunnerOptions {
   workspace: Workspace
@@ -57,6 +72,7 @@ export class JobRunner {
   private readonly store: JobStore
   private readonly runBuildHandler: JobBuildHandler | undefined
   private readonly running = new Map<string, Promise<JobRecord>>()
+  private readonly controllers = new Map<string, AbortController>()
   private closed = false
 
   constructor(options: JobRunnerOptions) {
@@ -70,7 +86,15 @@ export class JobRunner {
   }
 
   active(): JobRecord | null {
-    return this.store.active()
+    const active = this.store.active()
+    if (active !== null) return active
+    // A cancelled job whose handler has not settled yet is still the one
+    // build in flight, so it stays reported until the handler lands.
+    for (const id of this.running.keys()) {
+      const job = this.store.get(id)
+      if (job !== null && job.state === 'cancelled') return job
+    }
+    return null
   }
 
   /** Every stored job, newest first (the history the Runs list route pages). */
@@ -82,10 +106,45 @@ export class JobRunner {
   startBuild(startedBy = 'console'): JobRecord {
     const active = this.store.active()
     if (active !== null) return active
+    // A cancelled job whose handler is still settling is still in flight:
+    // starting another build beside it would run two builds at once.
+    for (const id of this.running.keys()) {
+      const job = this.store.get(id)
+      if (job !== null && job.state === 'cancelled') return job
+    }
     const job = this.store.create({ name: 'Build graph', type: 'build', startedBy })
-    const run = this.runBuild(job)
+    const controller = new AbortController()
+    this.controllers.set(job.id, controller)
+    const run = this.runBuild(job, controller.signal)
     this.running.set(job.id, run)
+    // The handler-less build settles before it is even registered here, so
+    // its runBuild finally cannot clean up: this registration always can.
+    void run.then(() => {
+      if (this.running.get(job.id) === run) this.running.delete(job.id)
+      this.controllers.delete(job.id)
+    })
     return job
+  }
+
+  /**
+   * Stop a queued or running job: abort its signal and land it cancelled at
+   * once, with endedAt set. The handler's later landing never overwrites the
+   * cancelled record, so a handler that ignores the signal and succeeds
+   * still ends cancelled, never succeeded. A terminal job comes back
+   * unchanged. An unknown id comes back null.
+   */
+  cancel(id: string): JobRecord | null {
+    const job = this.store.get(id)
+    if (job === null) return null
+    if (job.state !== 'queued' && job.state !== 'running') return job
+    this.controllers.get(id)?.abort()
+    return this.store.update(id, {
+      state: 'cancelled',
+      phase: 'Cancelled',
+      error: CANCELLED_ERROR,
+      preserved: CANCELLED_PRESERVED,
+      endedAt: new Date().toISOString(),
+    })
   }
 
   /** Resolve when the job is terminal; a finished job resolves from the store. */
@@ -109,7 +168,18 @@ export class JobRunner {
     void Promise.allSettled(pending).then(() => this.store.close())
   }
 
-  private async runBuild(job: JobRecord): Promise<JobRecord> {
+  /** Land a job cancelled whose cancel landed no record of its own. */
+  private landCancelled(id: string, error: JobError): JobRecord {
+    return this.store.update(id, {
+      state: 'cancelled',
+      phase: 'Cancelled',
+      error,
+      preserved: error.preserved ?? CANCELLED_PRESERVED,
+      endedAt: new Date().toISOString(),
+    })
+  }
+
+  private async runBuild(job: JobRecord, signal: AbortSignal): Promise<JobRecord> {
     this.store.update(job.id, {
       state: 'running',
       startedAt: new Date().toISOString(),
@@ -117,6 +187,7 @@ export class JobRunner {
     })
     const handler = this.runBuildHandler
     if (handler === undefined) {
+      this.controllers.delete(job.id)
       return this.store.update(job.id, {
         state: 'failed',
         error: {
@@ -130,14 +201,18 @@ export class JobRunner {
     }
     try {
       const outcome = await handler((progress) => {
-        if (this.closed) return
+        if (this.closed || signal.aborted) return
         this.store.update(job.id, {
           phase: progress.phase,
           done: progress.done,
           total: progress.total,
         })
-      })
+      }, signal)
       if (this.closed) return this.store.get(job.id) as JobRecord
+      const current = this.store.get(job.id) as JobRecord
+      if (signal.aborted || current.state === 'cancelled') {
+        return current.state === 'cancelled' ? current : this.landCancelled(job.id, CANCELLED_ERROR)
+      }
       return this.store.update(job.id, {
         state: 'succeeded',
         phase: `Built ${outcome.nodes} nodes and ${outcome.edges} edges`,
@@ -146,6 +221,18 @@ export class JobRunner {
     } catch (error) {
       const details = jobError(error)
       if (this.closed) return this.store.get(job.id) as JobRecord
+      const current = this.store.get(job.id) as JobRecord
+      if (signal.aborted || details.code === ATLAS_CODES.buildCancelled) {
+        // Cancel already landed the record; the handler's own error only
+        // refines it, above all with the build's precise preserved line.
+        if (current.state === 'cancelled') {
+          return this.store.update(job.id, {
+            error: details,
+            preserved: details.preserved ?? current.preserved,
+          })
+        }
+        return this.landCancelled(job.id, details)
+      }
       return this.store.update(job.id, {
         state: 'failed',
         error: details,
@@ -154,6 +241,7 @@ export class JobRunner {
       })
     } finally {
       this.running.delete(job.id)
+      this.controllers.delete(job.id)
     }
   }
 }
