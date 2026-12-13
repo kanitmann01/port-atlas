@@ -218,7 +218,57 @@ const validItem = {
   tickets: [{ number: 260, kind: 'pr' }],
   decisionRefs: ['shared:Decision/adr-012'],
   statusOverride: { status: 'planned', reason: 'waiting on the provider', by: 'Dana', at: ISO },
-  verification: { evidence: ['manual click through'], by: 'Dana', at: ISO },
+  proof: {
+    behaviourChecks: [
+      { kind: 'unit', name: 'ask returns an answer', result: 'passed', evidence: 'pr-260 output' },
+      {
+        kind: 'manual-scenario',
+        name: 'owner tried ask',
+        result: 'passed',
+        evidence: 'manual record 2026-12-10',
+      },
+    ],
+    tiers: [
+      {
+        tier: 'tier0',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Capability/ask',
+        targetPointer: 'nexuus-bot:Capability/ask',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'excepted',
+        sourcePointer: 'agent-desk:Route/api/ask',
+        targetPointer: 'nexuus-bot:Route/ask',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'missing',
+        sourcePointer: 'agent-desk:Symbol/ask_handler',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Statement/ask_prompt',
+        targetPointer: 'nexuus-bot:Statement/ask_prompt',
+      },
+    ],
+    exceptions: [
+      {
+        sourceBehaviour: 'the old flow waits for the provider',
+        targetDifference: 'the new flow reads a local cache first',
+        reason: 'offline use',
+        approver: 'Dana',
+      },
+    ],
+    leanness: {
+      singleUseHelpers: ['ask-cache-helper'],
+      productionLoc: 120,
+      testLoc: 80,
+      breachApprover: 'Dana',
+    },
+    ownerConfirmation: { by: 'Dana', at: ISO },
+  },
   checklistItemIds: ['check-001'],
 }
 
@@ -228,6 +278,17 @@ describe('portItemSchema', () => {
       id: 'F-012',
       tickets: [{ number: 260 }],
     })
+  })
+
+  it('does not carry free-text verification into an item', () => {
+    const item = {
+      ...validItem,
+      proof: undefined,
+      verification: { evidence: ['a note'], by: 'Dana', at: ISO },
+    }
+    const parsed = portItemSchema.parse(item) as Record<string, unknown>
+    expect(parsed.proof).toBeUndefined()
+    expect(parsed).not.toHaveProperty('verification')
   })
 
   it('accepts a minimal item', () => {
@@ -253,8 +314,91 @@ describe('portItemSchema', () => {
       { ...validItem, links: [{ ...validItem.links[0], targetId: 'nope' }] },
     ],
     [
-      'empty verification evidence',
-      { ...validItem, verification: { evidence: [], by: 'Dana', at: ISO } },
+      'a behaviour check without evidence',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          behaviourChecks: [{ kind: 'unit', name: 'x', result: 'passed', evidence: '' }],
+        },
+      },
+    ],
+    [
+      'an unknown behaviour check kind',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          behaviourChecks: [{ kind: 'eyeball', name: 'x', result: 'passed', evidence: 'y' }],
+        },
+      },
+    ],
+    [
+      'an unknown behaviour check result',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          behaviourChecks: [{ kind: 'unit', name: 'x', result: 'green', evidence: 'y' }],
+        },
+      },
+    ],
+    [
+      'a matched tier without a target pointer',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          tiers: [{ tier: 'tier0', outcome: 'matched', sourcePointer: 'a' }],
+        },
+      },
+    ],
+    [
+      'a tier outside the four tiers',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          tiers: [{ tier: 'tier9', outcome: 'missing', sourcePointer: 'a' }],
+        },
+      },
+    ],
+    [
+      'a duplicated tier entry',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          tiers: [
+            { tier: 'tier0', outcome: 'missing', sourcePointer: 'a' },
+            { tier: 'tier0', outcome: 'missing', sourcePointer: 'b' },
+          ],
+        },
+      },
+    ],
+    [
+      'an exception without a target difference',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          exceptions: [{ sourceBehaviour: 'a', targetDifference: '', reason: 'r' }],
+        },
+      },
+    ],
+    [
+      'negative leanness lines',
+      {
+        ...validItem,
+        proof: {
+          ...validItem.proof,
+          leanness: { singleUseHelpers: [], productionLoc: -1, testLoc: 0 },
+        },
+      },
+    ],
+    [
+      'an owner confirmation without a name',
+      { ...validItem, proof: { ...validItem.proof, ownerConfirmation: { by: '', at: ISO } } },
     ],
     ['a zero ticket number', { ...validItem, tickets: [{ number: 0, kind: 'issue' }] }],
     [
@@ -318,6 +462,7 @@ describe('vocabularies', () => {
     expect(Object.keys(STATUS_CATEGORIES).sort()).toEqual([...STATUSES].sort())
     expect(STATUS_CATEGORIES.unassessed).toBe('Backlog')
     expect(STATUS_CATEGORIES.inreview).toBe('In progress')
+    expect(STATUS_CATEGORIES.ported).toBe('In progress')
     expect(STATUS_CATEGORIES.verified).toBe('Done')
     expect(STATUS_CATEGORIES.skipped).toBe('Skipped')
   })

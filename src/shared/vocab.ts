@@ -96,16 +96,46 @@ export const STATUSES = [
 export const statusSchema = z.enum(STATUSES)
 export type Status = z.infer<typeof statusSchema>
 
+/**
+ * `ported` sits in progress, not done: code landing through links and closed
+ * tickets is progress, while only a verified proof record (see contracts)
+ * counts as done.
+ */
 export const STATUS_CATEGORIES = {
   unassessed: 'Backlog',
   missing: 'Backlog',
   planned: 'Backlog',
   inport: 'In progress',
   inreview: 'In progress',
-  ported: 'Done',
+  ported: 'In progress',
   verified: 'Done',
   skipped: 'Skipped',
 } as const satisfies Record<Status, StatusCategory>
+
+/** The four graph tiers a proof record reports conformance for, in order. */
+export const PROOF_TIERS = ['tier0', 'tier1', 'tier2', 'tier3'] as const
+export const proofTierSchema = z.enum(PROOF_TIERS)
+export type ProofTier = z.infer<typeof proofTierSchema>
+
+export const PROOF_TIER_LABELS = {
+  tier0: 'Tier 0 capability',
+  tier1: 'Tier 1 component',
+  tier2: 'Tier 2 code connections',
+  tier3: 'Tier 3 data points',
+} as const satisfies Record<ProofTier, string>
+
+/** How a behaviour check was run against the new code. */
+export const BEHAVIOUR_CHECK_KINDS = ['unit', 'integration', 'manual-scenario'] as const
+export const behaviourCheckKindSchema = z.enum(BEHAVIOUR_CHECK_KINDS)
+export type BehaviourCheckKind = z.infer<typeof behaviourCheckKindSchema>
+
+export const BEHAVIOUR_CHECK_RESULTS = ['passed', 'failed'] as const
+export const behaviourCheckResultSchema = z.enum(BEHAVIOUR_CHECK_RESULTS)
+export type BehaviourCheckResult = z.infer<typeof behaviourCheckResultSchema>
+
+export const TIER_CONFORMANCE_OUTCOMES = ['matched', 'missing', 'excepted'] as const
+export const tierConformanceOutcomeSchema = z.enum(TIER_CONFORMANCE_OUTCOMES)
+export type TierConformanceOutcome = z.infer<typeof tierConformanceOutcomeSchema>
 
 export function statusCategory(status: Status): StatusCategory {
   return STATUS_CATEGORIES[status]

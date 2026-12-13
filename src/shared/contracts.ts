@@ -2,7 +2,16 @@ import { z } from 'zod'
 import { itemIdSchema, nodeIdSchema, parseNodeId } from './ids.ts'
 import { jsonObjectSchema } from './json.ts'
 import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from './repos.ts'
-import { nodeKindSchema, provenanceSchema, relationSchema, statusSchema } from './vocab.ts'
+import {
+  behaviourCheckKindSchema,
+  behaviourCheckResultSchema,
+  nodeKindSchema,
+  proofTierSchema,
+  provenanceSchema,
+  relationSchema,
+  statusSchema,
+  tierConformanceOutcomeSchema,
+} from './vocab.ts'
 
 /** Shared evidence nodes live under `shared`, so nodes allow that source too. */
 export const nodeRepoSchema = z.enum([SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared'])
@@ -129,13 +138,99 @@ export const statusOverrideSchema = z.object({
 })
 export type StatusOverride = z.infer<typeof statusOverrideSchema>
 
-/** A human check that the port works, with at least one piece of evidence. */
-export const verificationSchema = z.object({
-  evidence: z.array(z.string().min(1)).min(1),
+/**
+ * One behaviour check run against the new code. `evidence` points at the
+ * pull request, test output, or manual record that backs the result.
+ */
+export const behaviourCheckSchema = z.object({
+  kind: behaviourCheckKindSchema,
+  name: z.string().min(1),
+  result: behaviourCheckResultSchema,
+  evidence: z.string().min(1),
+})
+export type BehaviourCheck = z.infer<typeof behaviourCheckSchema>
+
+/**
+ * Graph conformance for one tier. A matched or excepted entry names where the
+ * new item sits (`targetPointer`); a missing entry records that no new item
+ * was found there, so it needs no target pointer.
+ */
+export const tierConformanceSchema = z
+  .object({
+    tier: proofTierSchema,
+    outcome: tierConformanceOutcomeSchema,
+    sourcePointer: z.string().min(1),
+    targetPointer: z.string().min(1).optional(),
+  })
+  .superRefine((entry, ctx) => {
+    if (entry.outcome !== 'missing' && entry.targetPointer === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A matched or excepted tier entry needs a target pointer',
+        path: ['targetPointer'],
+      })
+    }
+  })
+export type TierConformance = z.infer<typeof tierConformanceSchema>
+
+/**
+ * A deliberate difference from the source behaviour. `approver` is the owner
+ * approval; an exception without one is unapproved and blocks done.
+ */
+export const proofExceptionSchema = z.object({
+  sourceBehaviour: z.string().min(1),
+  targetDifference: z.string().min(1),
+  reason: z.string().min(1),
+  approver: z.string().min(1).optional(),
+})
+export type ProofException = z.infer<typeof proofExceptionSchema>
+
+/**
+ * Leanness figures for a finished item. Each single-use helper is a breach
+ * unless `breachApprover` records the owner approving it.
+ */
+export const leannessSchema = z.object({
+  singleUseHelpers: z.array(z.string().min(1)),
+  productionLoc: z.number().int().nonnegative(),
+  testLoc: z.number().int().nonnegative(),
+  breachApprover: z.string().min(1).optional(),
+})
+export type Leanness = z.infer<typeof leannessSchema>
+
+/** The owner's own confirmation, held apart from every check and approval. */
+export const ownerConfirmationSchema = z.object({
   by: z.string().min(1),
   at: z.iso.datetime({ offset: true }),
 })
-export type Verification = z.infer<typeof verificationSchema>
+export type OwnerConfirmation = z.infer<typeof ownerConfirmationSchema>
+
+/**
+ * The typed proof record for an item. It replaces free-text verification:
+ * behaviour checks, per-tier graph conformance, exceptions, leanness, and
+ * the owner's confirmation as a separate final gate. One entry per tier.
+ */
+export const proofRecordSchema = z
+  .object({
+    behaviourChecks: z.array(behaviourCheckSchema),
+    tiers: z.array(tierConformanceSchema),
+    exceptions: z.array(proofExceptionSchema),
+    leanness: leannessSchema.optional(),
+    ownerConfirmation: ownerConfirmationSchema.optional(),
+  })
+  .superRefine((proof, ctx) => {
+    const seen = new Set<string>()
+    proof.tiers.forEach((entry, index) => {
+      if (seen.has(entry.tier)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate ${entry.tier} tier entry`,
+          path: ['tiers', index, 'tier'],
+        })
+      }
+      seen.add(entry.tier)
+    })
+  })
+export type ProofRecord = z.infer<typeof proofRecordSchema>
 
 /** One source feature tracked through the port, stored as one JSON file. */
 export const portItemSchema = z.object({
@@ -151,7 +246,7 @@ export const portItemSchema = z.object({
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),
   statusOverride: statusOverrideSchema.optional(),
-  verification: verificationSchema.optional(),
+  proof: proofRecordSchema.optional(),
   checklistItemIds: z.array(z.string().min(1)).optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>
