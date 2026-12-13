@@ -209,12 +209,16 @@ function tierCondition(
     return `(n.kind = 'DataPoint' OR json_extract(n.props, '$.tier') = 'tier3')`
   }
   if (tier === 'tier2') {
-    return `(n.kind IN ('Symbol', 'Module') AND json_extract(n.props, '$.tier2Kind') IN ('function', 'class', 'unknown'))`
+    return `n.id IN (
+      SELECT id FROM nodes WHERE build_id = @buildId AND kind IN ('Symbol', 'Module')
+        AND json_extract(props, '$.tier2Kind') IN ('function', 'class', 'unknown'))`
   }
   if (tier.startsWith('tier2:')) {
     const subclass = tier.slice('tier2:'.length)
     if (!(TIER2_KINDS as readonly string[]).includes(subclass)) return '1 = 0'
-    return `(n.kind IN ('Symbol', 'Module') AND json_extract(n.props, '$.tier2Kind') = '${subclass}')`
+    return `n.id IN (
+      SELECT id FROM nodes WHERE build_id = @buildId AND kind IN ('Symbol', 'Module')
+        AND json_extract(props, '$.tier2Kind') = '${subclass}')`
   }
   if (tier === 'tier1') {
     // The cached endpoint ids (see facetsForBuild), chunked under the variable limit.
@@ -342,14 +346,14 @@ function listNeighborsSql(
   let join: string
   if (direction === 'in') {
     conditions.push('e.target = @parent')
-    join = 'JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source'
+    join = 'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = e.source'
   } else if (direction === 'both') {
     conditions.push('(e.source = @parent OR e.target = @parent)')
     join =
-      'JOIN nodes n ON n.build_id = e.build_id AND n.id = CASE WHEN e.source = @parent THEN e.target ELSE e.source END'
+      'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = CASE WHEN e.source = @parent THEN e.target ELSE e.source END'
   } else {
     conditions.push('e.source = @parent')
-    join = 'JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target'
+    join = 'CROSS JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target'
   }
   if (relation !== undefined && relation !== '') {
     conditions.push('e.relation = @relation')
@@ -495,6 +499,29 @@ function capabilityFactsFor(
     }
     return pairs
   }
+  // One hop filtered to a target kind in SQL: the unfiltered hop from a busy
+  // file returns tens of thousands of symbol edges whose kinds then need a
+  // lookup each (measured, ticket 122).
+  const edgesToKind = (
+    fromIds: readonly string[],
+    relation: string,
+    kind: string,
+  ): Array<[string, string]> => {
+    const pairs: Array<[string, string]> = []
+    for (let start = 0; start < fromIds.length; start += SQL_CHUNK) {
+      const chunk = fromIds.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT e.source, e.target FROM edges e INDEXED BY edges_by_source
+           JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target AND n.kind = ?
+           WHERE e.build_id = ? AND e.source IN (${placeholders}) AND e.relation = ?`,
+        )
+        .all(kind, buildId, ...chunk, relation) as Array<{ source: string; target: string }>
+      for (const row of rows) pairs.push([row.source, row.target])
+    }
+    return pairs
+  }
   const kindOf = (wanted: ReadonlySet<string>): Map<string, string> => {
     const kinds = new Map<string, string>()
     const list = [...wanted]
@@ -529,13 +556,9 @@ function capabilityFactsFor(
   }
   const onlyScreens = [...screensByCap.values()].flatMap((screens) => [...screens])
   // Files of those screens, and the reverse map for the action hop.
-  const fileTargets = new Set<string>()
-  for (const [, target] of edgesFrom(onlyScreens, 'contains')) fileTargets.add(target)
-  const fileKinds = kindOf(fileTargets)
   const capsOfFile = new Map<string, Set<string>>()
   const filesByCap = new Map<string, Set<string>>()
-  for (const [screenId, target] of edgesFrom(onlyScreens, 'contains')) {
-    if (fileKinds.get(target) !== 'File') continue
+  for (const [screenId, target] of edgesToKind(onlyScreens, 'contains', 'File')) {
     for (const capId of capsOfScreen.get(screenId) ?? []) {
       const list = filesByCap.get(capId) ?? new Set<string>()
       list.add(target)
@@ -550,16 +573,29 @@ function capabilityFactsFor(
     if (facts !== undefined) facts.files = files.size
   }
   // Actions: the distinct union of triggered-by-a-screen and contained-in-a-file.
-  const actionTargets = new Set<string>()
-  const triggered = edgesFrom(onlyScreens, 'triggers')
-  for (const [, target] of triggered) actionTargets.add(target)
-  const onlyFiles = [...filesByCap.values()].flatMap((files) => [...files])
-  const contained = edgesFrom(onlyFiles, 'contains')
-  for (const [, target] of contained) actionTargets.add(target)
-  const actionKinds = kindOf(actionTargets)
+  const triggered = edgesToKind(onlyScreens, 'triggers', 'Action')
+  // Contained actions are probed from the action side: there are hundreds of
+  // actions but the capability files contain tens of thousands of edges, and
+  // the planner otherwise scans the contains set to find them (ticket 122).
+  const actionIds = (
+    db
+      .prepare(`SELECT id FROM nodes WHERE build_id = ? AND kind = 'Action'`)
+      .all(buildId) as Array<{ id: string }>
+  ).map((row) => row.id)
+  const contained: Array<[string, string]> = []
+  for (let start = 0; start < actionIds.length; start += SQL_CHUNK) {
+    const chunk = actionIds.slice(start, start + SQL_CHUNK)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .prepare(
+        `SELECT source, target FROM edges INDEXED BY edges_by_target
+         WHERE build_id = ? AND target IN (${placeholders}) AND relation = 'contains'`,
+      )
+      .all(buildId, ...chunk) as Array<{ source: string; target: string }>
+    for (const row of rows) contained.push([row.source, row.target])
+  }
   const actionsByCap = new Map<string, Set<string>>()
   const addAction = (capId: string, target: string): void => {
-    if (actionKinds.get(target) !== 'Action') return
     const list = actionsByCap.get(capId) ?? new Set<string>()
     list.add(target)
     actionsByCap.set(capId, list)
@@ -648,15 +684,21 @@ function ancestorCapabilityFor(
     }
     return found
   }
+  // A generous bound on the nodes one row's climb may visit: legitimate
+  // paths (symbol to file to screen to capability) visit a few dozen, while
+  // orphan module webs fan out to thousands. Rows past the bound simply
+  // report no capability ancestor rather than stalling the page.
+  const VISITED_BOUND = 300
   for (let start = 0; start < ids.length; start += SQL_CHUNK) {
     const chunk = ids.slice(start, start + SQL_CHUNK)
     const visited = new Map(chunk.map((id) => [id, new Set<string>([id])]))
     let frontier = new Map(chunk.map((id) => [id, new Set<string>([id])]))
     const found = new Map<string, { id: string; label: string }>()
+    const exhausted = new Set<string>()
     for (let depth = 1; depth <= ANCESTOR_MAX_DEPTH; depth += 1) {
       const frontierIds = new Set<string>()
       for (const [owner, members] of frontier) {
-        if (found.has(owner)) continue
+        if (found.has(owner) || exhausted.has(owner)) continue
         for (const member of members) frontierIds.add(member)
       }
       if (frontierIds.size === 0) break
@@ -664,7 +706,7 @@ function ancestorCapabilityFor(
       const nextByOwner = new Map<string, Set<string>>()
       const nextAll = new Set<string>()
       for (const [owner, members] of frontier) {
-        if (found.has(owner)) continue
+        if (found.has(owner) || exhausted.has(owner)) continue
         const seen = visited.get(owner) ?? new Set<string>()
         const next = new Set<string>()
         for (const member of members) {
@@ -674,7 +716,8 @@ function ancestorCapabilityFor(
             nextAll.add(parent)
           }
         }
-        nextByOwner.set(owner, next)
+        if (seen.size + next.size > VISITED_BOUND) exhausted.add(owner)
+        else nextByOwner.set(owner, next)
       }
       if (nextAll.size === 0) break
       const nextKinds = kindsOf([...nextAll])
