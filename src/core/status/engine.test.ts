@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { PortItem, TicketFacts } from '../../shared/contracts.ts'
+import type { PortItem, ProofRecord, TicketFacts } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
-import { deriveStatus, rollUpStatus } from './engine.ts'
+import { countStatuses, deriveStatus, proofBlockers, rollUpStatus } from './engine.ts'
 
 const ISO = '2026-12-10T09:30:00.000Z'
 
@@ -34,6 +34,69 @@ function issue(number: number, overrides: Partial<TicketFacts> = {}): TicketFact
 
 function pr(number: number, overrides: Partial<TicketFacts> = {}): TicketFacts {
   return { number, kind: 'pr', state: 'open', labels: [], ...overrides }
+}
+
+/** A proof record that satisfies every done rule, ready to be broken one way at a time. */
+function validProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
+  return {
+    behaviourChecks: [
+      {
+        kind: 'unit',
+        name: 'ask returns an answer',
+        result: 'passed',
+        evidence: 'pr-260 test output',
+      },
+      {
+        kind: 'integration',
+        name: 'ask route responds',
+        result: 'passed',
+        evidence: 'pr-260 integration run',
+      },
+      {
+        kind: 'manual-scenario',
+        name: 'owner tried the ask flow',
+        result: 'passed',
+        evidence: 'manual record 2026-12-10',
+      },
+    ],
+    tiers: [
+      {
+        tier: 'tier0',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Capability/ask',
+        targetPointer: 'nexuus-bot:Capability/ask',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Route/api/ask',
+        targetPointer: 'nexuus-bot:Route/ask',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Symbol/ask_handler',
+        targetPointer: 'nexuus-bot:Symbol/ask_handler',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Statement/ask_prompt',
+        targetPointer: 'nexuus-bot:Statement/ask_prompt',
+      },
+    ],
+    exceptions: [],
+    leanness: { singleUseHelpers: [], productionLoc: 120, testLoc: 80 },
+    ownerConfirmation: { by: 'Dana', at: ISO },
+    ...overrides,
+  }
+}
+
+const approvedException = {
+  sourceBehaviour: 'the old ask flow waits for the provider',
+  targetDifference: 'the new ask flow answers from a local cache first',
+  reason: 'the provider is unavailable offline',
+  approver: 'Dana',
 }
 
 interface StatusRow {
@@ -89,14 +152,141 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /full/,
   },
   {
-    name: 'rule 3: verification wins over an open pull request',
-    item: item({
-      verification: { evidence: ['manual click through'], by: 'Dana', at: ISO },
-      tickets: [{ number: 260, kind: 'pr' }],
-    }),
+    name: 'rule 3: a complete proof record wins over an open pull request',
+    item: item({ proof: validProof(), tickets: [{ number: 260, kind: 'pr' }] }),
     tickets: [pr(260)],
     status: 'verified',
-    reason: /Dana/,
+    reason: /Verified by Dana/,
+  },
+  {
+    name: 'rule 3: an approved exception with an excepted tier still derives done',
+    item: item({
+      proof: validProof({
+        tiers: validProof().tiers.map((tier) =>
+          tier.tier === 'tier3' ? { ...tier, outcome: 'excepted' as const } : tier,
+        ),
+        exceptions: [approvedException],
+      }),
+    }),
+    tickets: [],
+    status: 'verified',
+    reason: /except/i,
+  },
+  {
+    name: 'rule 3: a failing behaviour check stays not done',
+    item: item({
+      proof: validProof({
+        behaviourChecks: validProof().behaviourChecks.map((check) =>
+          check.name === 'ask returns an answer' ? { ...check, result: 'failed' as const } : check,
+        ),
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /Not done:.*ask returns an answer.*failed/,
+  },
+  {
+    name: 'rule 3: no behaviour checks stays not done',
+    item: item({ proof: validProof({ behaviourChecks: [] }) }),
+    tickets: [],
+    status: 'inreview',
+    reason: /no behaviour checks/,
+  },
+  {
+    name: 'rule 3: a missing tier entry stays not done',
+    item: item({ proof: validProof({ tiers: validProof().tiers.slice(0, 3) }) }),
+    tickets: [],
+    status: 'inreview',
+    reason: /Not done:.*Tier 3 data points/,
+  },
+  {
+    name: 'rule 3: a tier recorded as missing stays not done',
+    item: item({
+      proof: validProof({
+        tiers: validProof().tiers.map((tier) =>
+          tier.tier === 'tier1' ? { ...tier, outcome: 'missing' as const } : tier,
+        ),
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /Tier 1 component.*missing/,
+  },
+  {
+    name: 'rule 3: an unapproved exception stays not done',
+    item: item({
+      proof: validProof({
+        exceptions: [
+          {
+            sourceBehaviour: approvedException.sourceBehaviour,
+            targetDifference: approvedException.targetDifference,
+            reason: approvedException.reason,
+          },
+        ],
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /exception.*not approved/i,
+  },
+  {
+    name: 'rule 3: an unapproved leanness breach stays not done',
+    item: item({
+      proof: validProof({
+        leanness: { singleUseHelpers: ['ask-cache-helper'], productionLoc: 120, testLoc: 80 },
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /leanness.*ask-cache-helper/i,
+  },
+  {
+    name: 'rule 3: an approved leanness breach still derives done',
+    item: item({
+      proof: validProof({
+        leanness: {
+          singleUseHelpers: ['ask-cache-helper'],
+          productionLoc: 120,
+          testLoc: 80,
+          breachApprover: 'Dana',
+        },
+      }),
+    }),
+    tickets: [],
+    status: 'verified',
+    reason: /Verified by Dana/,
+  },
+  {
+    name: 'rule 3: missing owner confirmation stays not done',
+    item: item({ proof: validProof({ ownerConfirmation: undefined }) }),
+    tickets: [],
+    status: 'inreview',
+    reason: /owner confirmation/i,
+  },
+  {
+    name: 'rule 3: North Star evidence does not satisfy proof',
+    item: item({
+      proof: validProof({
+        behaviourChecks: [
+          {
+            kind: 'manual-scenario',
+            name: 'north star arrival',
+            result: 'passed',
+            evidence: 'docs/north-star-evidence.md',
+          },
+        ],
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /North Star/,
+  },
+  {
+    name: 'rule 3: unrecorded leanness stays not done',
+    item: item({ proof: validProof({ leanness: undefined }) }),
+    tickets: [],
+    status: 'inreview',
+    reason: /leanness/i,
   },
   {
     name: 'rule 4: an open pull request is in review',
@@ -208,5 +398,42 @@ describe('rollUpStatus', () => {
   ]
   it.each(rows)('rolls $children up to $expected', ({ children, expected }) => {
     expect(rollUpStatus(children)).toBe(expected)
+  })
+})
+
+describe('proofBlockers', () => {
+  it('finds no blockers in a complete proof record', () => {
+    expect(proofBlockers(validProof())).toEqual([])
+  })
+
+  it('names every blocker at once', () => {
+    const blockers = proofBlockers(
+      validProof({ behaviourChecks: [], tiers: [], ownerConfirmation: undefined }),
+    )
+    expect(blockers.length).toBeGreaterThanOrEqual(3)
+    expect(blockers.join(' ')).toMatch(/behaviour checks/)
+    expect(blockers.join(' ')).toMatch(/Tier 0/)
+    expect(blockers.join(' ')).toMatch(/owner confirmation/i)
+  })
+})
+
+describe('countStatuses', () => {
+  it('keeps excepted-but-done work visible beside the done count', () => {
+    const counts = countStatuses([
+      { status: 'verified', excepted: true },
+      { status: 'verified', excepted: false },
+      { status: 'inreview', excepted: true },
+      { status: 'skipped', excepted: false },
+    ])
+    expect(counts).toEqual({ total: 4, done: 2, excepted: 1, notDone: 1 })
+  })
+
+  it('rolls a parent up through the same counts', () => {
+    const counts = countStatuses([
+      { status: 'verified', excepted: true },
+      { status: 'verified', excepted: false },
+    ])
+    expect(counts).toEqual({ total: 2, done: 2, excepted: 1, notDone: 0 })
+    expect(rollUpStatus(['verified', 'verified'])).toBe('verified')
   })
 })

@@ -1,6 +1,6 @@
-import type { PortItem, TicketFacts, TicketKind } from '../../shared/contracts.ts'
-import type { Status } from '../../shared/vocab.ts'
-import { STATUSES } from '../../shared/vocab.ts'
+import type { PortItem, ProofRecord, TicketFacts, TicketKind } from '../../shared/contracts.ts'
+import type { ProofTier, Status } from '../../shared/vocab.ts'
+import { PROOF_TIER_LABELS, PROOF_TIERS, STATUSES } from '../../shared/vocab.ts'
 
 /*
  * Status rules, first match wins. Later agents should cite these numbers.
@@ -9,13 +9,15 @@ import { STATUSES } from '../../shared/vocab.ts'
  *  2. Skipped: item parity is `replaced` (always), or decisionRefs is non-empty,
  *     or a linked issue was closed as `not_planned`. The last two apply only
  *     when no link has parity `full`.
- *  3. verification present: verified. Only a human with evidence produces it;
- *     a closed ticket or a green test run never does.
+ *  3. Typed proof record present (see proofBlockers): with no blockers the
+ *     item is verified, the only proof-driven Done state; with blockers it
+ *     stays in review and the reason names them. Free-text verification no
+ *     longer exists, and North Star evidence never satisfies proof.
  *  4. Any linked pull request open: inreview.
  *  5. Any linked issue open: inport when at least one open linked issue carries
  *     a start signal (`ready-for-agent` or `ready-for-human`), else planned.
  *  6. At least one linked ticket and none open: ported when some link has parity
- *     `full`, otherwise missing.
+ *     `full`, otherwise missing. Ported is progress, not done.
  *  7. No linked ticket: ported when some link has parity `full`; otherwise
  *     unassessed when reviewedAt is absent and links is empty; otherwise missing.
  */
@@ -42,6 +44,83 @@ function ticketName(ticket: LinkedTicket): string {
 
 function startSignal(ticket: LinkedTicket): string | undefined {
   return ticket.labels.find((label) => (START_SIGNAL_LABELS as readonly string[]).includes(label))
+}
+
+/**
+ * Evidence pointers into the target's North Star documents measure the
+ * target's future goals, not fidelity to the source, so they never count
+ * as proof (decision D12).
+ */
+function isNorthStarEvidence(evidence: string): boolean {
+  return evidence
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .includes('north-star')
+}
+
+/**
+ * Every reason a proof record is not yet done, in the order a reader meets
+ * them: behaviour checks, tier conformance, exceptions, leanness, then the
+ * owner's separate confirmation. An empty list means the record proves done.
+ */
+export function proofBlockers(proof: ProofRecord): string[] {
+  const blockers: string[] = []
+  if (proof.behaviourChecks.length === 0) {
+    blockers.push('no behaviour checks recorded')
+  }
+  for (const check of proof.behaviourChecks) {
+    if (isNorthStarEvidence(check.evidence)) {
+      blockers.push(`behaviour check "${check.name}" cites North Star evidence, which is not proof`)
+    } else if (check.result === 'failed') {
+      blockers.push(`behaviour check "${check.name}" failed`)
+    }
+  }
+  const byTier = new Map<ProofTier, ProofRecord['tiers'][number]>()
+  for (const entry of proof.tiers) byTier.set(entry.tier, entry)
+  for (const tier of PROOF_TIERS) {
+    const entry = byTier.get(tier)
+    const label = PROOF_TIER_LABELS[tier]
+    if (entry === undefined) {
+      blockers.push(`${label} has no conformance entry`)
+    } else if (entry.outcome === 'missing') {
+      blockers.push(`${label} is missing`)
+    }
+  }
+  for (const exception of proof.exceptions) {
+    if (exception.approver === undefined) {
+      blockers.push(`exception "${exception.targetDifference}" is not approved by the owner`)
+    }
+  }
+  if (proof.leanness === undefined) {
+    blockers.push('leanness is not recorded')
+  } else if (
+    proof.leanness.singleUseHelpers.length > 0 &&
+    proof.leanness.breachApprover === undefined
+  ) {
+    blockers.push(
+      `unapproved leanness breach: single-use helper(s) ${proof.leanness.singleUseHelpers.join(', ')}`,
+    )
+  }
+  if (proof.ownerConfirmation === undefined) {
+    blockers.push('owner confirmation is missing')
+  }
+  return blockers
+}
+
+/**
+ * Whether a proof record carries a visible exception: an excepted tier, a
+ * recorded exception, or an owner-approved leanness breach. Done keeps these
+ * visible instead of hiding them.
+ */
+export function isExceptedProof(proof: ProofRecord | undefined): boolean {
+  if (proof === undefined) return false
+  if (proof.tiers.some((entry) => entry.outcome === 'excepted')) return true
+  if (proof.exceptions.length > 0) return true
+  return (
+    proof.leanness !== undefined &&
+    proof.leanness.singleUseHelpers.length > 0 &&
+    proof.leanness.breachApprover !== undefined
+  )
 }
 
 /**
@@ -95,9 +174,20 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     }
   }
 
-  // 3. A human verified the port.
-  if (item.verification !== undefined) {
-    return { status: 'verified', reason: `Verified by ${item.verification.by}.` }
+  // 3. The typed proof record: done only when nothing blocks it.
+  if (item.proof !== undefined) {
+    const blockers = proofBlockers(item.proof)
+    if (blockers.length > 0) {
+      return { status: 'inreview', reason: `Not done: ${blockers.join('; ')}.` }
+    }
+    const confirmation = item.proof.ownerConfirmation
+    const exceptedNote = isExceptedProof(item.proof)
+      ? ', with approved exceptions kept visible'
+      : ''
+    return {
+      status: 'verified',
+      reason: `Verified by ${confirmation?.by}: behaviour checks passed, every tier matched or excepted${exceptedNote}, owner confirmed.`,
+    }
   }
 
   // 4. Work is under review.
@@ -142,15 +232,16 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
 }
 
 function isDone(status: Status): boolean {
-  return status === 'ported' || status === 'verified'
+  return status === 'verified'
 }
 
 /**
  * Roll child statuses up to a parent. Any child outside Done and Skipped gives
  * the least advanced of them; otherwise all Skipped gives skipped, and any Done
- * child gives verified only when every Done child is verified, else ported.
- * A mix of Done and Skipped follows the Done children, since skipped work does
- * not hold the parent back. No children gives undefined.
+ * child gives verified. A mix of Done and Skipped follows the Done children,
+ * since skipped work does not hold the parent back. No children gives undefined.
+ * `ported` children are pending progress, not done, so a parent of ported and
+ * verified children rolls up to ported.
  */
 export function rollUpStatus(childStatuses: readonly Status[]): Status | undefined {
   if (childStatuses.length === 0) return undefined
@@ -162,5 +253,39 @@ export function rollUpStatus(childStatuses: readonly Status[]): Status | undefin
   }
   const done = childStatuses.filter(isDone)
   if (done.length === 0) return 'skipped'
-  return done.every((status) => status === 'verified') ? 'verified' : 'ported'
+  return 'verified'
+}
+
+/** One child's status plus whether its done proof carries an approved exception. */
+export interface StatusCountInput {
+  status: Status
+  excepted?: boolean
+}
+
+export interface StatusCounts {
+  total: number
+  done: number
+  excepted: number
+  notDone: number
+}
+
+/**
+ * Count done work while keeping excepted-but-done work visible: `excepted`
+ * counts done children whose proof carries an approved exception, so a done
+ * total never hides a deviation. `notDone` counts children that are neither
+ * done nor skipped.
+ */
+export function countStatuses(inputs: readonly StatusCountInput[]): StatusCounts {
+  let done = 0
+  let excepted = 0
+  let notDone = 0
+  for (const input of inputs) {
+    if (isDone(input.status)) {
+      done += 1
+      if (input.excepted === true) excepted += 1
+    } else if (input.status !== 'skipped') {
+      notDone += 1
+    }
+  }
+  return { total: inputs.length, done, excepted, notDone }
 }
