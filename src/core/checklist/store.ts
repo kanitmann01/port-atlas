@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
@@ -32,6 +33,10 @@ import { checklistDepthMap, checklistTreeOrder } from './tree.ts'
  * with no linked item cannot tick at all: link it to an item first. Tree
  * edits (add, rename, nest, remove, link) check the
  * expected entry revision and keep the newer value on a stale write.
+ * Pasting a list (ticket #22) previews one entry per non-empty line
+ * with its stable id, then confirms through the same add writer under
+ * a whole-checklist digest guard, so a confirm against a checklist
+ * that changed since the preview writes nothing.
  */
 
 /** The tracked checklist file inside the registry folder. */
@@ -284,6 +289,151 @@ export function addChecklistEntry(input: AddChecklistEntryInput): ChecklistEntry
     parentId: entry.parentId ?? null,
   })
   return entry
+}
+
+/**
+ * Parse pasted text into entry titles (ticket #22): one title per
+ * non-empty line, in paste order. Leading and trailing whitespace is
+ * trimmed, so indentation never nests: every pasted line becomes a root
+ * entry. A leading bullet (`-`, `*` or `•`), a leading number (`1.` or
+ * `1)`) and a leading task checkbox (`[ ]`, `[x]` or `[X]`, after a
+ * bullet or on its own) are stripped when followed by text; the screen
+ * copy states exactly this. A checked box never ticks the new entry:
+ * pasted entries always start open with no proof reference. Duplicate
+ * lines are kept as separate entries; their ids are suffixed until
+ * unique when the preview allocates them.
+ */
+export function parseChecklistPaste(text: string): string[] {
+  const titles: string[] = []
+  for (const rawLine of text.split(/\r\n|\r|\n/)) {
+    const line = rawLine
+      .trim()
+      .replace(/^(?:[-*•]\s+|\d+[.)]\s+|\[(?:\s|x|X)\]\s+)/, '')
+      .replace(/^\[(?:\s|x|X)\]\s+/, '')
+      .trim()
+    if (line !== '') titles.push(line)
+  }
+  return titles
+}
+
+/**
+ * A whole-checklist revision guard for paste confirm (ticket #22): a
+ * digest over each entry's id, revision, title, parent, item link and
+ * status, in record order. Any edit to the checklist between preview
+ * and confirm changes the digest, so a stale confirm is refused and
+ * writes nothing rather than landing on a checklist the owner did not
+ * preview.
+ */
+function checklistDigest(value: ChecklistRecord): string {
+  const canonical = value.entries.map((entry) => [
+    entry.id,
+    entry.rev,
+    entry.title,
+    entry.parentId ?? null,
+    entry.itemId ?? null,
+    entry.status,
+  ])
+  return createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex')
+}
+
+/** One previewed pasted entry: the title and the stable id it will carry. */
+export interface ChecklistPastePreviewEntry {
+  id: string
+  title: string
+}
+
+/** The paste preview: one entry per non-empty pasted line, plus the guard. */
+export interface ChecklistPastePreview {
+  entries: ChecklistPastePreviewEntry[]
+  /** The checklist digest at preview time; confirm must present it back. */
+  checklistRevision: string
+}
+
+function pasteIdsFor(titles: readonly string[], taken: Set<string>): ChecklistPastePreviewEntry[] {
+  return titles.map((title) => {
+    const id = newEntryId(title, taken)
+    taken.add(id)
+    return { id, title }
+  })
+}
+
+/**
+ * Preview a paste (ticket #22): parse the text and allocate the stable
+ * id each line will carry, against the current checklist plus the lines
+ * ahead of it (so duplicate titles receive suffixed ids). Reads only:
+ * the preview writes neither the record nor the event log, and an
+ * empty paste previews as no entries.
+ */
+export function previewChecklistPaste(input: {
+  registryDir: string
+  text: string
+}): ChecklistPastePreview {
+  const value = loadChecklistRecord(input.registryDir)
+  const taken = new Set(value.entries.map((entry) => entry.id))
+  return {
+    entries: pasteIdsFor(parseChecklistPaste(input.text), taken),
+    checklistRevision: checklistDigest(value),
+  }
+}
+
+export interface ConfirmChecklistPasteInput extends ChecklistWriteOptions {
+  /** The previewed entries, in order, as previewChecklistPaste returned them. */
+  entries: readonly ChecklistPastePreviewEntry[]
+  /** The checklist digest the preview carried. */
+  expectedChecklistRevision: string
+}
+
+/**
+ * Confirm a paste preview (ticket #22): refuse a stale checklist
+ * digest, refuse entries that are not the preview of the current
+ * checklist (an id or title changed since preview), and only then
+ * create every entry through addChecklistEntry in preview order. The
+ * check and the creates run in one synchronous pass, so no other write
+ * can land between the guard and the entries; a refusal writes
+ * nothing. Confirming an empty preview is a no-op that writes nothing.
+ * Pasted entries start open, unticked and without proof, like any
+ * newly added entry.
+ */
+export function confirmChecklistPaste(input: ConfirmChecklistPasteInput): ChecklistEntry[] {
+  if (input.entries.length === 0) return []
+  const value = loadChecklistRecord(input.registryDir)
+  const currentDigest = checklistDigest(value)
+  if (input.expectedChecklistRevision !== currentDigest) {
+    throw new AtlasError({
+      code: ATLAS_CODES.checklistStaleRevision,
+      message: 'The checklist changed since this paste was previewed',
+      why: `the preview was taken at checklist revision ${input.expectedChecklistRevision}, and the checklist is now at revision ${currentDigest}`,
+      fix: 'Preview the pasted lines again against the current checklist, then confirm',
+      preserved: 'nothing was written: no pasted entry was added',
+    })
+  }
+  const titles = input.entries.map((entry) => requireTitle(entry.title))
+  const taken = new Set(value.entries.map((entry) => entry.id))
+  const expected = pasteIdsFor(titles, taken)
+  const mismatch =
+    expected.length !== input.entries.length ||
+    expected.some(
+      (entry, index) => entry.id !== input.entries[index]?.id || entry.title !== titles[index],
+    )
+  if (mismatch) {
+    throw new AtlasError({
+      code: ATLAS_CODES.checklistInvalid,
+      message: 'The confirmed entries do not match the paste preview',
+      why: 'an id or title in the confirmation differs from the preview of the pasted lines',
+      fix: 'Preview the pasted lines again, then confirm the preview unchanged',
+      preserved: 'nothing was written: no pasted entry was added',
+    })
+  }
+  return expected.map((entry) =>
+    addChecklistEntry({
+      registryDir: input.registryDir,
+      now: input.now,
+      eventLog: input.eventLog,
+      by: input.by,
+      title: entry.title,
+      id: entry.id,
+    }),
+  )
 }
 
 export interface RenameChecklistEntryInput extends ChecklistWriteOptions {

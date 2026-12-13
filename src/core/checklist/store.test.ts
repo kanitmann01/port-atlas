@@ -9,10 +9,13 @@ import { findPortItem, savePortItem } from '../registry/items.ts'
 import {
   addChecklistEntry,
   CHECKLIST_FILE,
+  confirmChecklistPaste,
   linkChecklistEntry,
   loadChecklistRecord,
   loadChecklistView,
   moveChecklistEntry,
+  parseChecklistPaste,
+  previewChecklistPaste,
   removeChecklistEntry,
   renameChecklistEntry,
   tickChecklistEntry,
@@ -458,6 +461,126 @@ describe('ticking on proof', () => {
       }),
     ).toThrow(/link|Link/)
     expect(loadChecklistRecord(registry).entries[0]?.status).toBe('open')
+  })
+})
+
+describe('pasting a list of lines (preview, then confirm)', () => {
+  const pasteText = [
+    '- Alpha requirement',
+    '',
+    '  2. Beta requirement',
+    '* Gamma requirement',
+    '- [x] Delta checked box',
+    'Alpha requirement',
+    '   ',
+  ].join('\n')
+
+  it('parses one title per non-empty line, stripping bullets, numbers and checkboxes', () => {
+    expect(parseChecklistPaste(pasteText)).toEqual([
+      'Alpha requirement',
+      'Beta requirement',
+      'Gamma requirement',
+      'Delta checked box',
+      'Alpha requirement',
+    ])
+    expect(parseChecklistPaste(' \n\n\t\n')).toEqual([])
+    expect(parseChecklistPaste('1) Numbered with paren')).toEqual(['Numbered with paren'])
+    expect(parseChecklistPaste('[ ] Checked list style')).toEqual(['Checked list style'])
+  })
+
+  it('previews stable ids without writing the record or the event log', () => {
+    const registry = tempRegistry()
+    addChecklistEntry({ registryDir: registry, title: 'Alpha requirement' })
+    const before = checklistFile(registry)
+    const beforeEvents = events(registry)
+    const preview = previewChecklistPaste({ registryDir: registry, text: pasteText })
+    expect(preview.entries.map((entry) => entry.title)).toEqual([
+      'Alpha requirement',
+      'Beta requirement',
+      'Gamma requirement',
+      'Delta checked box',
+      'Alpha requirement',
+    ])
+    // The existing entry owns alpha-requirement; duplicates suffix in order.
+    expect(preview.entries.map((entry) => entry.id)).toEqual([
+      'alpha-requirement-2',
+      'beta-requirement',
+      'gamma-requirement',
+      'delta-checked-box',
+      'alpha-requirement-3',
+    ])
+    expect(preview.checklistRevision).toBeTruthy()
+    expect(checklistFile(registry)).toBe(before)
+    expect(events(registry)).toBe(beforeEvents)
+    expect(loadChecklistRecord(registry).entries).toHaveLength(1)
+  })
+
+  it('confirms the preview under its ids, starting every entry open with no proof', () => {
+    const registry = tempRegistry()
+    const preview = previewChecklistPaste({ registryDir: registry, text: pasteText })
+    const created = confirmChecklistPaste({
+      registryDir: registry,
+      entries: preview.entries,
+      expectedChecklistRevision: preview.checklistRevision,
+    })
+    expect(created.map((entry) => entry.id)).toEqual(preview.entries.map((entry) => entry.id))
+    expect(created.every((entry) => entry.status === 'open')).toBe(true)
+    expect(created.every((entry) => entry.proofRef === undefined)).toBe(true)
+    expect(created.every((entry) => entry.parentId === undefined)).toBe(true)
+    expect(loadChecklistRecord(registry).entries.map((entry) => entry.id)).toEqual(
+      preview.entries.map((entry) => entry.id),
+    )
+    expect(events(registry).match(/checklist\.added/g)).toHaveLength(5)
+  })
+
+  it('refuses a stale confirm, writing nothing', () => {
+    const registry = tempRegistry()
+    const preview = previewChecklistPaste({ registryDir: registry, text: 'One line\nTwo line' })
+    addChecklistEntry({ registryDir: registry, title: 'Someone else added this' })
+    const before = checklistFile(registry)
+    let caught: unknown
+    try {
+      confirmChecklistPaste({
+        registryDir: registry,
+        entries: preview.entries,
+        expectedChecklistRevision: preview.checklistRevision,
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(AtlasError)
+    expect((caught as AtlasError).code).toBe('ATLAS_CHECKLIST_STALE_REVISION')
+    expect(checklistFile(registry)).toBe(before)
+    expect(loadChecklistRecord(registry).entries.map((entry) => entry.title)).toEqual([
+      'Someone else added this',
+    ])
+  })
+
+  it('refuses a confirm whose entries no longer match the preview, writing nothing', () => {
+    const registry = tempRegistry()
+    const preview = previewChecklistPaste({ registryDir: registry, text: 'One line' })
+    expect(() =>
+      confirmChecklistPaste({
+        registryDir: registry,
+        entries: [{ id: 'one-line-2', title: 'One line' }],
+        expectedChecklistRevision: preview.checklistRevision,
+      }),
+    ).toThrow(/do not match the paste preview/)
+    expect(loadChecklistRecord(registry).entries).toEqual([])
+  })
+
+  it('treats confirming an empty preview as a no-op', () => {
+    const registry = tempRegistry()
+    const preview = previewChecklistPaste({ registryDir: registry, text: ' \n\n' })
+    expect(preview.entries).toEqual([])
+    expect(
+      confirmChecklistPaste({
+        registryDir: registry,
+        entries: preview.entries,
+        expectedChecklistRevision: preview.checklistRevision,
+      }),
+    ).toEqual([])
+    expect(existsSync(join(registry, CHECKLIST_FILE))).toBe(false)
   })
 })
 
