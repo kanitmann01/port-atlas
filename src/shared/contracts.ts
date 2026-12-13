@@ -340,6 +340,18 @@ export const acceptanceCriteriaSchema = z
   })
 export type AcceptanceCriteria = z.infer<typeof acceptanceCriteriaSchema>
 
+/**
+ * Where a mined item sits in one graph tier: the tier, the evidence pointer
+ * (a file and line, or a document section) that placed it there, and the
+ * source node it traces to when the entry named one.
+ */
+export const tierPointerSchema = z.object({
+  tier: proofTierSchema,
+  pointer: z.string().min(1),
+  sourceNodeId: nodeIdSchema.optional(),
+})
+export type TierPointer = z.infer<typeof tierPointerSchema>
+
 /** One source feature tracked through the port, stored as one JSON file. */
 export const portItemSchema = z.object({
   schemaVersion: z.literal(1),
@@ -350,6 +362,10 @@ export const portItemSchema = z.object({
   parity: paritySchema,
   reviewedAt: z.iso.datetime({ offset: true }).optional(),
   sourceNodeIds: z.array(nodeIdSchema),
+  /** Tier positions from mining (ticket #14); absent on seeded items. */
+  tierPointers: z.array(tierPointerSchema).optional(),
+  /** Evidence pointers (file and line, or a document section) from mining. */
+  evidence: z.array(z.string().min(1)).optional(),
   links: z.array(portLinkSchema),
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),

@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { paritySchema } from './contracts.ts'
+import { nodeIdSchema } from './ids.ts'
+import { proofTierSchema } from './vocab.ts'
 
 /**
  * The kinds of proposal a run can produce, in the order Review counts them.
@@ -163,6 +165,42 @@ export const advisorProposalSchema = z.strictObject({
   notes: z.array(advisorProposalNoteSchema),
 })
 export type AdvisorProposal = z.infer<typeof advisorProposalSchema>
+
+/**
+ * One mined entry (ticket #14): a Tier 0 capability, Tier 1 component,
+ * Tier 2 code-connection, or Tier 3 data-point read from one pinned source
+ * slice. `evidence` pointers are a file and line or a document section.
+ * `confidence` is triage colour only: it confers no acceptance and no Done.
+ * `sourceNodeIds` trace the entry one-to-one to its source graph nodes.
+ */
+export const minedEntrySchema = z.strictObject({
+  tier: proofTierSchema,
+  title: z.string().min(1),
+  /** The business area or module area the entry belongs to. */
+  area: z.string().min(1),
+  sourceNodeIds: z.array(nodeIdSchema).min(1),
+  evidence: z.array(z.string().min(1)).min(1),
+  confidence: z.number().min(0).max(1),
+  rationale: z.string().optional(),
+})
+export type MinedEntry = z.infer<typeof minedEntrySchema>
+
+/** The `content` of a mined feature proposal: its entries plus a rationale. */
+export const minedContentSchema = z.strictObject({
+  entries: z.array(minedEntrySchema).min(1),
+  rationale: z.string().optional(),
+})
+export type MinedContent = z.infer<typeof minedContentSchema>
+
+/**
+ * A mined entry's stable signature across runs: its tier, its title and its
+ * sorted source nodes. A later mining run never re-proposes an entry whose
+ * signature a rejected proposal already carries.
+ */
+export function minedEntrySignature(entry: MinedEntry): string {
+  const nodes = [...entry.sourceNodeIds].sort().join(',')
+  return `${entry.tier}|${entry.title.trim().toLowerCase()}|${nodes}`
+}
 
 /** The other proposal kinds: their content is opaque to the review queue. */
 export const OTHER_PROPOSAL_KINDS = ['feature', 'ports_to', 'tracked_by', 'flow'] as const
