@@ -141,6 +141,7 @@ interface Card {
   unapprovedExceptionCount: number
   ownerConfirmation: { by: string; at: string } | null
   tickets: Array<{ number: number; kind: string }>
+  legacyOverride: { status: string; reason: string; by: string; at: string } | null
 }
 
 interface BoardBody {
@@ -206,9 +207,10 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     const byId = new Map(board.cards.map((card) => [card.itemId, card]))
     expect(byId.get('F-001')).toMatchObject({ column: 'in-progress', assignee: 'agent-a' })
     expect(byId.get('F-002')).toMatchObject({ column: 'waiting', queueState: 'not-queued' })
-    // The override bypass attempt is blocked, never in the done column.
-    expect(byId.get('F-003')?.column).toBe('blocked')
-    expect(byId.get('F-003')?.blockers.join(' ')).toMatch(/status override sets verified/)
+    // A stored legacy override derives nothing (ticket #16): never done,
+    // carried as display data on the row instead.
+    expect(byId.get('F-003')?.column).toBe('waiting')
+    expect(byId.get('F-003')?.legacyOverride?.status).toBe('verified')
     expect(board.columns.find((column) => column.id === 'done')?.cards).toEqual([])
 
     // A stale-revision return is refused and writes no proof.

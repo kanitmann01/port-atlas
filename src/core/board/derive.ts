@@ -15,23 +15,20 @@ import {
  * done. Rules, first match wins:
  *
  *  1. Done: the proof record has no blockers AND the status engine verifies
- *     the item. The conjunction matters: a `verified` status override with
- *     incomplete proof derives verified in the engine (rule 1 there), so
- *     proof completeness is checked here too, not trusted from the status.
- *  2. Blocked (gate bypass): a `verified` status override while the proof is
- *     incomplete or absent. The attempt stays visible, with the proof gaps.
- *  3. Blocked (returned proof fails): a proof record is present with any
+ *     the item. A stored legacy status override derives nothing here
+ *     (ticket #16): it moves no item to Done or Blocked.
+ *  2. Blocked (returned proof fails): a proof record is present with any
  *     blocker other than the missing owner confirmation: a failing check, no
  *     checks, a missing tier, an unapproved exception, an unapproved
  *     leanness breach, or unrecorded leanness. Criteria gate blockers ride
  *     along when the gate also fails. An agent return with failing or
  *     missing proof lands here, never back in progress.
- *  4. Blocked (gate): the criteria gate fails while an agent holds the job
+ *  3. Blocked (gate): the criteria gate fails while an agent holds the job
  *     sheet, or while returned proof otherwise awaits owner confirmation.
- *  5. Being checked: returned proof passes apart from the owner's separate
+ *  4. Being checked: returned proof passes apart from the owner's separate
  *     confirmation, which is the only remaining blocker.
- *  6. In progress: an agent holds the job sheet and no proof has returned.
- *  7. Waiting: everything else (queued, not yet queued, or held by a
+ *  5. In progress: an agent holds the job sheet and no proof has returned.
+ *  6. Waiting: everything else (queued, not yet queued, or held by a
  *     dependency). The ready blockers, or the gate blockers when the item is
  *     not queued, name why it waits.
  */
@@ -47,8 +44,8 @@ export function isProofVerifiedDone(item: PortItem): boolean {
 /**
  * The count-bucket input for one item: proof-verified Done items count as
  * verified (excepted ones stay visible); a lifecycle `verified` that the
- * board does not call Done (for example a bare override) counts as
- * in-progress work, never as done.
+ * board does not call Done counts as in-progress work, never as done. A
+ * stored legacy status override (ticket #16) changes neither count.
  */
 export function proofDoneCountInput(item: PortItem): StatusCountInput {
   const derived = deriveBoardState(item, undefined)
@@ -115,21 +112,10 @@ export function deriveBoardState(
     return { ...base, column: 'done', reason: derived.reason, blockers: [] }
   }
 
-  // 2. Blocked: a hand-set verified override cannot bypass the proof gates.
-  if (item.statusOverride?.status === 'verified') {
-    const blockers = [
-      'status override sets verified without a complete proof record, so the item cannot be done',
-      ...allProofBlockers,
-    ]
-    return {
-      ...base,
-      column: 'blocked',
-      reason: 'Blocked: a status override cannot mark work done without complete proof.',
-      blockers,
-    }
-  }
+  // A stored legacy status override moves nothing (ticket #16): the
+  // derivation below falls through to the proof and queue facts alone.
 
-  // 3. Blocked: returned proof with failing or missing parts.
+  // 2. Blocked: returned proof with failing or missing parts.
   if (item.proof !== undefined && substantive.length > 0) {
     return {
       ...base,
@@ -139,7 +125,7 @@ export function deriveBoardState(
     }
   }
 
-  // 4. Blocked: the criteria gate fails under a holder or a returned proof.
+  // 3. Blocked: the criteria gate fails under a holder or a returned proof.
   if (!gate.passes && (assigned || awaitingOwner)) {
     return {
       ...base,
@@ -149,7 +135,7 @@ export function deriveBoardState(
     }
   }
 
-  // 5. Being checked: only the owner's confirmation is outstanding.
+  // 4. Being checked: only the owner's confirmation is outstanding.
   if (awaitingOwner) {
     return {
       ...base,
@@ -159,7 +145,7 @@ export function deriveBoardState(
     }
   }
 
-  // 6. In progress: assigned, no proof returned yet.
+  // 5. In progress: assigned, no proof returned yet.
   if (assigned) {
     return {
       ...base,
@@ -169,7 +155,7 @@ export function deriveBoardState(
     }
   }
 
-  // 7. Waiting.
+  // 6. Waiting.
   return {
     ...base,
     column: 'waiting',

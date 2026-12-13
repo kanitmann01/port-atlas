@@ -4,21 +4,22 @@ import { PROOF_TIER_LABELS, PROOF_TIERS, STATUSES } from '../../shared/vocab.ts'
 
 /*
  * Status rules, first match wins. Later agents should cite these numbers.
+ * A stored legacy status override (ticket #16) derives nothing: it is shown
+ * labelled only and never creates Done or moves a board column.
  *
- *  1. statusOverride present: that status. A human decision wins over all.
- *  2. Skipped: item parity is `replaced` (always), or decisionRefs is non-empty,
+ *  1. Skipped: item parity is `replaced` (always), or decisionRefs is non-empty,
  *     or a linked issue was closed as `not_planned`. The last two apply only
  *     when no link has parity `full`.
- *  3. Typed proof record present (see proofBlockers): with no blockers the
+ *  2. Typed proof record present (see proofBlockers): with no blockers the
  *     item is verified, the only proof-driven Done state; with blockers it
  *     stays in review and the reason names them. Free-text verification no
  *     longer exists, and North Star evidence never satisfies proof.
- *  4. Any linked pull request open: inreview.
- *  5. Any linked issue open: inport when at least one open linked issue carries
+ *  3. Any linked pull request open: inreview.
+ *  4. Any linked issue open: inport when at least one open linked issue carries
  *     a start signal (`ready-for-agent` or `ready-for-human`), else planned.
- *  6. At least one linked ticket and none open: ported when some link has parity
+ *  5. At least one linked ticket and none open: ported when some link has parity
  *     `full`, otherwise missing. Ported is progress, not done.
- *  7. No linked ticket: ported when some link has parity `full`; otherwise
+ *  6. No linked ticket: ported when some link has parity `full`; otherwise
  *     unassessed when reviewedAt is absent and links is empty; otherwise missing.
  */
 
@@ -131,11 +132,11 @@ export function isExceptedProof(proof: ProofRecord | undefined): boolean {
 }
 
 /**
- * Whether the engine skipped rules (rule 2) claim this item, ignoring any
- * status override: replaced parity always skips, and decision references or
- * a linked issue closed as not planned skip unless a link has parity `full`.
- * Queue readiness uses this so skipped work never holds a queue back, while
- * a bare verified override (rule 1) never manufactures done there.
+ * Whether the engine skipped rules (rule 1) claim this item: replaced parity
+ * always skips, and decision references or a linked issue closed as not
+ * planned skip unless a link has parity `full`. A stored legacy status
+ * override is ignored here too (ticket #16). Queue readiness uses this so
+ * skipped work never holds a queue back.
  */
 export function isSkippedByEngineRules(
   item: PortItem,
@@ -180,16 +181,10 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
   })
   const hasFullLink = item.links.some((link) => link.parity === 'full')
 
-  // 1. Human override.
-  if (item.statusOverride !== undefined) {
-    const override = item.statusOverride
-    return {
-      status: override.status,
-      reason: `Status set to ${override.status} by ${override.by}: ${override.reason}`,
-    }
-  }
+  // A stored legacy status override derives nothing (ticket #16): it is
+  // display data only, shown labelled by the surfaces that carry it.
 
-  // 2. Skipped, unless a full port link makes the skip moot.
+  // 1. Skipped, unless a full port link makes the skip moot.
   if (item.parity === 'replaced') {
     return { status: 'skipped', reason: 'Parity is replaced.' }
   }
@@ -207,7 +202,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     }
   }
 
-  // 3. The typed proof record: done only when nothing blocks it.
+  // 2. The typed proof record: done only when nothing blocks it.
   if (item.proof !== undefined) {
     const blockers = proofBlockers(item.proof)
     if (blockers.length > 0) {
@@ -223,13 +218,13 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     }
   }
 
-  // 4. Work is under review.
+  // 3. Work is under review.
   const openPr = linked.find((ticket) => ticket.kind === 'pr' && ticket.state === 'open')
   if (openPr !== undefined) {
     return { status: 'inreview', reason: `${ticketName(openPr)} is open.` }
   }
 
-  // 5. Work is in the port or still planned.
+  // 4. Work is in the port or still planned.
   const openIssue = linked.find((ticket) => ticket.kind === 'issue' && ticket.state === 'open')
   if (openIssue !== undefined) {
     const ready = linked.find(
@@ -243,7 +238,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     return { status: 'planned', reason: `${ticketName(openIssue)} is open.` }
   }
 
-  // 6. Tickets exist but none is open.
+  // 5. Tickets exist but none is open.
   if (linked.length > 0) {
     if (hasFullLink) {
       return { status: 'ported', reason: 'All linked tickets are closed and the port is full.' }
@@ -254,7 +249,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     }
   }
 
-  // 7. No tickets at all.
+  // 6. No tickets at all.
   if (hasFullLink) {
     return { status: 'ported', reason: 'A port link is full.' }
   }
@@ -269,7 +264,10 @@ function isDone(status: Status): boolean {
 }
 
 /**
- * Roll child statuses up to a parent. Any child outside Done and Skipped gives
+ * Roll child statuses up to a parent, for navigation display only (ticket
+ * #16): a parent's own status always derives from its own proof record, and
+ * this roll-up never derives Done for any item or moves a board column.
+ * Any child outside Done and Skipped gives
  * the least advanced of them; otherwise all Skipped gives skipped, and any Done
  * child gives verified. A mix of Done and Skipped follows the Done children,
  * since skipped work does not hold the parent back. No children gives undefined.

@@ -110,7 +110,7 @@ interface StatusRow {
 
 const STATUS_ROWS: StatusRow[] = [
   {
-    name: 'rule 1: a human override wins over everything',
+    name: 'a stored legacy override derives nothing (ticket #16)',
     item: item({
       parity: 'replaced',
       statusOverride: {
@@ -121,46 +121,46 @@ const STATUS_ROWS: StatusRow[] = [
       },
     }),
     tickets: [],
-    status: 'planned',
-    reason: /Dana.*waiting on the provider/,
+    status: 'skipped',
+    reason: /replaced/i,
   },
   {
-    name: 'rule 2: replaced parity is skipped even with a full link',
+    name: 'rule 1: replaced parity is skipped even with a full link',
     item: item({ parity: 'replaced', links: [fullLink] }),
     tickets: [],
     status: 'skipped',
     reason: /replaced/i,
   },
   {
-    name: 'rule 2: a decision reference skips when no link is full',
+    name: 'rule 1: a decision reference skips when no link is full',
     item: item({ decisionRefs: ['shared:Decision/adr-012'], links: [partialLink] }),
     tickets: [],
     status: 'skipped',
     reason: /adr-012/,
   },
   {
-    name: 'rule 2: an issue closed as not planned skips',
+    name: 'rule 1: an issue closed as not planned skips',
     item: item({ tickets: [{ number: 12, kind: 'issue' }] }),
     tickets: [issue(12, { state: 'closed', stateReason: 'not_planned' })],
     status: 'skipped',
     reason: /#12.*not planned/,
   },
   {
-    name: 'rule 2: a decision does not skip when a link is full',
+    name: 'rule 1: a decision does not skip when a link is full',
     item: item({ decisionRefs: ['shared:Decision/adr-012'], links: [fullLink] }),
     tickets: [],
     status: 'ported',
     reason: /full/,
   },
   {
-    name: 'rule 3: a complete proof record wins over an open pull request',
+    name: 'rule 2: a complete proof record wins over an open pull request',
     item: item({ proof: validProof(), tickets: [{ number: 260, kind: 'pr' }] }),
     tickets: [pr(260)],
     status: 'verified',
     reason: /Verified by Dana/,
   },
   {
-    name: 'rule 3: an approved exception with an excepted tier still derives done',
+    name: 'rule 2: an approved exception with an excepted tier still derives done',
     item: item({
       proof: validProof({
         tiers: validProof().tiers.map((tier) =>
@@ -174,7 +174,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /except/i,
   },
   {
-    name: 'rule 3: a failing behaviour check stays not done',
+    name: 'rule 2: a failing behaviour check stays not done',
     item: item({
       proof: validProof({
         behaviourChecks: validProof().behaviourChecks.map((check) =>
@@ -187,21 +187,21 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /Not done:.*ask returns an answer.*failed/,
   },
   {
-    name: 'rule 3: no behaviour checks stays not done',
+    name: 'rule 2: no behaviour checks stays not done',
     item: item({ proof: validProof({ behaviourChecks: [] }) }),
     tickets: [],
     status: 'inreview',
     reason: /no behaviour checks/,
   },
   {
-    name: 'rule 3: a missing tier entry stays not done',
+    name: 'rule 2: a missing tier entry stays not done',
     item: item({ proof: validProof({ tiers: validProof().tiers.slice(0, 3) }) }),
     tickets: [],
     status: 'inreview',
     reason: /Not done:.*Tier 3 data points/,
   },
   {
-    name: 'rule 3: a tier recorded as missing stays not done',
+    name: 'rule 2: a tier recorded as missing stays not done',
     item: item({
       proof: validProof({
         tiers: validProof().tiers.map((tier) =>
@@ -214,7 +214,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /Tier 1 component.*missing/,
   },
   {
-    name: 'rule 3: an unapproved exception stays not done',
+    name: 'rule 2: an unapproved exception stays not done',
     item: item({
       proof: validProof({
         exceptions: [
@@ -232,7 +232,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /exception.*not approved/i,
   },
   {
-    name: 'rule 3: an unapproved leanness breach stays not done',
+    name: 'rule 2: an unapproved leanness breach stays not done',
     item: item({
       proof: validProof({
         leanness: { singleUseHelpers: ['ask-cache-helper'], productionLoc: 120, testLoc: 80 },
@@ -243,7 +243,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /leanness.*ask-cache-helper/i,
   },
   {
-    name: 'rule 3: an approved leanness breach still derives done',
+    name: 'rule 2: an approved leanness breach still derives done',
     item: item({
       proof: validProof({
         leanness: {
@@ -259,14 +259,14 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /Verified by Dana/,
   },
   {
-    name: 'rule 3: missing owner confirmation stays not done',
+    name: 'rule 2: missing owner confirmation stays not done',
     item: item({ proof: validProof({ ownerConfirmation: undefined }) }),
     tickets: [],
     status: 'inreview',
     reason: /owner confirmation/i,
   },
   {
-    name: 'rule 3: North Star evidence does not satisfy proof',
+    name: 'rule 2: North Star evidence does not satisfy proof',
     item: item({
       proof: validProof({
         behaviourChecks: [
@@ -284,7 +284,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /North Star/,
   },
   {
-    name: 'rule 3: unrecorded leanness stays not done',
+    name: 'rule 2: unrecorded leanness stays not done',
     item: item({ proof: validProof({ leanness: undefined }) }),
     tickets: [],
     status: 'inreview',

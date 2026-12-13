@@ -121,36 +121,35 @@ describe('derived board columns (rule table)', () => {
     expect(deriveStatus(done, []).status).toBe('verified')
   })
 
-  it('gate bypass: a status override claiming verified without proof is blocked, never done', () => {
+  it('a stored legacy override claiming verified without proof derives nothing (ticket #16)', () => {
     const bypass = item({
       id: 'F-002',
       statusOverride: { status: 'verified', reason: 'looks done to me', by: 'owner', at: ISO },
     })
-    // The engine honours the override, which is exactly why the board must not.
-    expect(deriveStatus(bypass, []).status).toBe('verified')
+    // The legacy override is display data only: no verified status, no column move.
+    expect(deriveStatus(bypass, []).status).not.toBe('verified')
     const derived = deriveBoardState(bypass, assignedEntry('F-002'))
-    expect(derived.column).toBe('blocked')
-    expect(derived.blockers.join(' ')).toMatch(/override.*verified.*proof/i)
+    expect(derived.column).toBe('in-progress')
   })
 
-  it('gate bypass: verified override with incomplete proof is blocked, naming the proof gaps', () => {
+  it('a stored legacy override with incomplete proof still derives from the proof gaps only', () => {
     const bypass = item({
       id: 'F-003',
       statusOverride: { status: 'verified', reason: 'trust me', by: 'owner', at: ISO },
       proof: completeProof({ ownerConfirmation: undefined }),
     })
     const derived = deriveBoardState(bypass, undefined)
-    expect(derived.column).toBe('blocked')
+    expect(derived.column).toBe('being-checked')
     expect(derived.blockers.join(' ')).toMatch(/owner confirmation is missing/)
   })
 
-  it('a non-verified override holds complete proof out of done', () => {
+  it('a stored legacy override does not hold complete proof out of done', () => {
     const held = item({
       id: 'F-004',
       statusOverride: { status: 'planned', reason: 'wait for the provider', by: 'owner', at: ISO },
       proof: completeProof(),
     })
-    expect(deriveBoardState(held, assignedEntry('F-004')).column).toBe('in-progress')
+    expect(deriveBoardState(held, assignedEntry('F-004')).column).toBe('done')
   })
 
   it('being checked: returned proof passes apart from owner confirmation', () => {
