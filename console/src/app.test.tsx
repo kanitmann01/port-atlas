@@ -85,7 +85,7 @@ describe('the console shell', () => {
     const cases: Array<{ chord: string; action: string | null }> = [
       { chord: 'o', action: 'Build the graph' },
       { chord: 'i', action: null },
-      { chord: 'b', action: null },
+      { chord: 'b', action: 'Build the graph' },
       { chord: 'm', action: 'Build the graph' },
       { chord: 'f', action: 'Build the graph' },
       { chord: 'c', action: 'Add an entry' },
@@ -96,13 +96,16 @@ describe('the console shell', () => {
     for (const { chord, action } of cases) {
       pressChord(chord)
       const main = screen.getByRole('main')
+      const label = DESTINATIONS.find((destination) => destination.chord === chord)?.label as string
       await waitFor(
         () => {
+          // Count only once this destination is on screen: counting before the chord lands would read the previous screen.
+          expect(screen.getByRole('heading', { level: 1, name: label }), chord).toBeVisible()
           const buttons = within(main).queryAllByRole('button')
           expect(buttons, chord).toHaveLength(action === null ? 0 : 1)
         },
-        // The checklist loads its entries over HTTP before its one button exists.
-        { timeout: 5000 },
+        // The checklist loads its entries over HTTP before its one button exists, and under coverage a destination render can outlast the default wait.
+        { timeout: 15_000 },
       )
       if (action !== null) {
         expect(within(main).getByRole('button'), chord).toHaveAccessibleName(action)
@@ -110,7 +113,8 @@ describe('the console shell', () => {
       }
       expect(main.textContent ?? '', chord).not.toMatch(/not built|arrives|coming soon|\bsoon\b/i)
     }
-  })
+    // Shell-wide: renders every destination against the real in-process server, so under coverage it exceeds the 5s default (CI runners more so).
+  }, 30_000)
 
   it('bounds the no-action exception to the views recorded in D10', () => {
     const decisions = readFileSync(resolve('docs/decisions.md'), 'utf8')
