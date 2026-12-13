@@ -350,6 +350,8 @@ interface ConnectionCount {
   direction: 'in' | 'out'
   relation: string
   otherKind: string
+  /** The other node's tier2Kind classification, when it carries one. */
+  otherTier2Kind: string | null
   count: number
 }
 
@@ -375,20 +377,28 @@ function connectionCountsFor(
       const placeholders = chunk.map(() => '?').join(', ')
       const rows = db
         .prepare(
-          `SELECT ${ownSide} AS nodeId, e.relation AS relation, n.kind AS otherKind, COUNT(*) AS count
+          `SELECT ${ownSide} AS nodeId, e.relation AS relation, n.kind AS otherKind,
+                  json_extract(n.props, '$.tier2Kind') AS otherTier2Kind, COUNT(*) AS count
            FROM edges e JOIN nodes n ON n.build_id = e.build_id AND n.id = ${otherSide}
            WHERE e.build_id = ? AND ${ownSide} IN (${placeholders})
-           GROUP BY ${ownSide}, e.relation, n.kind`,
+           GROUP BY ${ownSide}, e.relation, n.kind, otherTier2Kind`,
         )
         .all(buildId, ...chunk) as Array<{
         nodeId: string
         relation: string
         otherKind: string
+        otherTier2Kind: string | null
         count: number
       }>
       for (const row of rows) {
         const list = result.get(row.nodeId) ?? []
-        list.push({ direction, relation: row.relation, otherKind: row.otherKind, count: row.count })
+        list.push({
+          direction,
+          relation: row.relation,
+          otherKind: row.otherKind,
+          otherTier2Kind: row.otherTier2Kind,
+          count: row.count,
+        })
         result.set(row.nodeId, list)
       }
     }

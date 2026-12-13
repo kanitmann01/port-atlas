@@ -41,7 +41,7 @@ interface KeyActionContext {
   setHelpOpen: Dispatch<SetStateAction<boolean>>
   setChordPending: Dispatch<SetStateAction<boolean>>
   setPeek: Dispatch<SetStateAction<PeekState | null>>
-  setFocused: Dispatch<SetStateAction<PeekState | null>>
+  back(): void
 }
 
 /** Applies one resolved key action to the shell's layers. */
@@ -60,7 +60,7 @@ function handleKeyAction(action: KeyAction, context: KeyActionContext): void {
       if (context.paletteOpen) context.setPaletteOpen(false)
       else if (context.helpOpen) context.setHelpOpen(false)
       else if (context.peek !== null) context.setPeek(null)
-      else if (context.focused !== null) context.setFocused(null)
+      else if (context.focused !== null) context.back()
       else context.setChordPending(false)
       return
     case 'help':
@@ -99,7 +99,7 @@ function handleKeyAction(action: KeyAction, context: KeyActionContext): void {
  */
 export function useShellKeys(props: ShellKeysProps): ShellKeys {
   const { goTo, keyHandler } = props
-  const { peek, focused, setPeek, setFocused } = props.peek
+  const { peek, focused, setPeek, back } = props.peek
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [chordPending, setChordPending] = useState(false)
@@ -128,12 +128,12 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
         setHelpOpen,
         setChordPending,
         setPeek,
-        setFocused,
+        back,
       })
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [chordPending, paletteOpen, helpOpen, peek, focused, goTo, keyHandler, setPeek, setFocused])
+  }, [chordPending, paletteOpen, helpOpen, peek, focused, goTo, keyHandler, setPeek, back])
   return {
     paletteOpen,
     helpOpen,

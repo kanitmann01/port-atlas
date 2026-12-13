@@ -30,6 +30,41 @@ export interface GraphNode {
    * guessed single tier. Empty when the node belongs to no tier.
    */
   tiers: MapTier[]
+  /**
+   * This row's connection counts grouped by direction, relation and the kind
+   * at the other end, from one grouped query per page (ticket 122). Absent
+   * on older answers; a missing list reads as no recorded connections.
+   */
+  connectionCounts?: ConnectionCount[]
+  /** Port items tracing to this node, with lifecycle status (ticket 122). */
+  linkedItems?: LinkedItemRef[]
+  /** The nearest capability ancestor over contains and triggers hops. */
+  ancestorCapability?: { id: string; label: string } | null
+  /** Screen, action and file counts plus the ports-to counterpart, on capability rows only. */
+  capability?: CapabilityFacts
+}
+
+/** One grouped connection count of a list row (ticket 122). */
+export interface ConnectionCount {
+  direction: 'in' | 'out'
+  relation: string
+  otherKind: string
+  otherTier2Kind?: string | null
+  count: number
+}
+
+/** A port item linked to a node, with its lifecycle status word. */
+export interface LinkedItemRef {
+  id: string
+  status: string
+}
+
+/** The entry facts of one capability row (ticket 122). */
+export interface CapabilityFacts {
+  screens: number
+  actions: number
+  files: number
+  counterpart: { id: string; label: string } | null
 }
 
 export interface CountOption {
@@ -49,6 +84,10 @@ export interface MapPage {
    * tier2:<tier2Kind> breakdown, each counting the distinct nodes in that tier.
    */
   tiers: CountOption[]
+  /** Every node in the current build, whatever the filters (ticket 122). */
+  graphTotal?: number
+  /** File counts by first path segment, for the All files root (ticket 122). */
+  folders?: CountOption[]
 }
 
 export interface NodeEdge {
@@ -66,6 +105,26 @@ export interface NodeDetail {
    * id order from the registry read. Empty when no item traces to the node.
    */
   linkedItemIds?: string[]
+  /** The linked items with lifecycle status (ticket 122). */
+  linkedItems?: LinkedItemRef[]
+  /** The nearest capability ancestor, or null when this node sits under none. */
+  ancestorCapability?: { id: string; label: string } | null
+  /** This node's linked item, else its capability ancestor's (ticket 122). */
+  contextItem?: LinkedItemRef | null
+  /** Every edge touching the node, counted exactly even when groups sample few. */
+  edgeCount?: number
+  /** Edges grouped by direction, relation, other kind and tier (ticket 122). */
+  edgeGroups?: NodeEdgeGroup[]
+  edges: NodeEdge[]
+}
+
+/** One detail edge group: exact count, sampled edges (ticket 122). */
+export interface NodeEdgeGroup {
+  direction: 'in' | 'out'
+  relation: string
+  otherKind: string
+  tier: string
+  count: number
   edges: NodeEdge[]
 }
 

@@ -1,27 +1,53 @@
 import { useId } from 'react'
-import type { NodeDetail } from '../api/types.ts'
+import type { Status } from '../../../src/shared/vocab.ts'
+import type { LinkedItemRef, NodeDetail, NodeEdgeGroup } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Chip } from '../kit/Chip.tsx'
+import { STATUS_LABELS, StatusTag } from '../kit/StatusTag.tsx'
 import { shortCommit } from './JobProgress.tsx'
 import { NodeEdges } from './NodeEdges.tsx'
 
+/** Whether a server status word is one the StatusTag knows. */
+function asStatus(value: string): Status | null {
+  return (Object.keys(STATUS_LABELS) as string[]).includes(value) ? (value as Status) : null
+}
+
+/** The status word of one linked item, labelled, for the Part-of line. */
+function statusWord(item: LinkedItemRef): string {
+  const status = asStatus(item.status)
+  return status === null ? item.status : STATUS_LABELS[status]
+}
+
 /**
  * The provenance and edges of one graph node, rendered from whatever the
- * server returned: an unknown kind needs no console change.
+ * server returned: an unknown kind needs no console change. Capability nodes
+ * carry the port item selection (ticket 122); every other node shows its
+ * Part-of context line instead, with no select action.
  */
 export function NodeFacts({
   detail,
   onOpen,
   onOpenProof,
+  onShowAll,
 }: {
   detail: NodeDetail
   onOpen(nodeId: string): void
   /** Open the proof detail route for a linked port item (ticket 120). */
   onOpenProof?: ((itemId: string) => void) | undefined
+  /** Open the paged list for one connection group (the full node page only). */
+  onShowAll?: ((group: NodeEdgeGroup) => void) | undefined
 }) {
   const factsId = useId()
   const { node, commit, edges } = detail
-  const linkedItemIds = detail.linkedItemIds ?? []
+  const linkedItems =
+    detail.linkedItems ?? (detail.linkedItemIds ?? []).map((id) => ({ id, status: '' }))
+  const firstItem = linkedItems[0] ?? detail.contextItem ?? null
+  const firstStatus = firstItem === null ? null : asStatus(firstItem.status)
+  const ancestor = detail.ancestorCapability ?? null
+  const contextText =
+    ancestor === null
+      ? 'Not under any capability'
+      : `Part of ${ancestor.label}${detail.contextItem == null ? ' / No port item yet' : ''}`
   return (
     <>
       <section aria-labelledby={factsId} className="border-b border-rule p-4">
@@ -42,30 +68,46 @@ export function NodeFacts({
           </dd>
           <dt className="text-muted">Provenance</dt>
           <dd className="text-text-2">{node.provenance}</dd>
-          {linkedItemIds.length === 0 ? null : (
+          {node.kind === 'Capability' ? (
             <>
               <dt className="text-muted">Port item</dt>
               <dd className="flex flex-col gap-1">
-                {linkedItemIds.map((itemId) => (
-                  <span key={itemId} className="flex flex-wrap items-center gap-2 text-text-2">
-                    <span>Port item {itemId}</span>
+                {firstItem === null || firstItem.id === '' ? (
+                  <span className="text-text-2">No port item yet</span>
+                ) : (
+                  <span className="flex flex-wrap items-center gap-2 text-text-2">
+                    <span>Port item {firstItem.id}</span>
+                    {firstStatus === null ? null : <StatusTag status={firstStatus} />}
                     {onOpenProof === undefined ? null : (
                       <Button
                         variant="link"
-                        aria-label={`Open proof detail for ${itemId}`}
-                        onClick={() => onOpenProof(itemId)}
+                        aria-label={`Open proof detail for ${firstItem.id}`}
+                        onClick={() => onOpenProof(firstItem.id)}
                       >
-                        Proof detail
+                        Open item
                       </Button>
                     )}
                   </span>
-                ))}
+                )}
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt className="text-muted">Context</dt>
+              <dd className="text-text-2">
+                {contextText}
+                {detail.contextItem != null
+                  ? ` / Port item ${statusWord(detail.contextItem)}`
+                  : null}
+                {detail.contextItem != null && ancestor === null
+                  ? ` (${detail.contextItem.id})`
+                  : null}
               </dd>
             </>
           )}
         </dl>
       </section>
-      <NodeEdges edges={edges} onOpen={onOpen} />
+      <NodeEdges groups={detail.edgeGroups} edges={edges} onOpen={onOpen} onShowAll={onShowAll} />
     </>
   )
 }

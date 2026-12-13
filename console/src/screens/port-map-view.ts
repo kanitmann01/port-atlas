@@ -1,27 +1,60 @@
-import type { GraphNode, MapTier } from '../api/types.ts'
+import type { CapabilityFacts, CountOption, GraphNode, MapTier } from '../api/types.ts'
+
+/** The Tier select value for the capability-first entry (ticket 122). */
+export const CAPABILITIES_TIER = 'capabilities'
+
+/** The two entry roots at the top of the Port map (ticket 122). */
+export type PortMapRootMode = 'capabilities' | 'all-files'
 
 /** The Port map screen's whole view state as one plain object (URL-ready). */
 export interface PortMapViewState {
   repo: string
   kind: string
+  /**
+   * The Tier select value: `capabilities` opens the capability entry,
+   * '' is All tiers (the flat list), anything else is one tier facet.
+   */
   tier: string
   q: string
   /** Index of the focused row in the loaded list. */
   selected: number
   tab: 'list'
+  /** Which entry root the capability tier shows: capabilities or All files. */
+  rootMode: PortMapRootMode
+  /** The chosen All files folder (first path segment), or null at its root. */
+  folder: string | null
+  /** Whole-graph search opt-in at the root (ticket 122). */
+  wholeGraph: boolean
+  /** Whether whole-graph search may include data points. */
+  includeDataPoints: boolean
 }
 
 export const initialPortMapView: PortMapViewState = {
   repo: '',
   kind: '',
-  tier: '',
+  tier: CAPABILITIES_TIER,
   q: '',
   selected: 0,
   tab: 'list',
+  rootMode: 'capabilities',
+  folder: null,
+  wholeGraph: false,
+  includeDataPoints: false,
+}
+
+/** Whether the view sits on the capability-first entry (either root). */
+export function isCapabilityEntry(view: PortMapViewState): boolean {
+  return view.tier === CAPABILITIES_TIER
 }
 
 export function hasFilters(view: PortMapViewState): boolean {
-  return view.repo !== '' || view.kind !== '' || view.tier !== '' || view.q !== ''
+  return (
+    view.repo !== '' ||
+    view.kind !== '' ||
+    view.folder !== null ||
+    (view.tier !== '' && view.tier !== CAPABILITIES_TIER) ||
+    view.q !== ''
+  )
 }
 
 /** What the filters are, in words, for the no-results state. */
@@ -29,13 +62,27 @@ export function filterDescription(view: PortMapViewState): string {
   const parts: string[] = []
   if (view.repo !== '') parts.push(`repository ${view.repo}`)
   if (view.kind !== '') parts.push(`kind ${view.kind}`)
-  if (view.tier !== '') parts.push(`tier ${tierLabelOf(view.tier)}`)
+  if (view.tier !== '' && view.tier !== CAPABILITIES_TIER) {
+    parts.push(`tier ${tierLabelOf(view.tier)}`)
+  }
+  if (view.folder !== null) parts.push(`folder ${view.folder}`)
   if (view.q !== '') parts.push(`search "${view.q}"`)
   return parts.join(', ')
 }
 
 export function clearedView(view: PortMapViewState): PortMapViewState {
-  return { ...view, repo: '', kind: '', tier: '', q: '', selected: 0 }
+  return {
+    ...view,
+    repo: '',
+    kind: '',
+    tier: CAPABILITIES_TIER,
+    q: '',
+    selected: 0,
+    rootMode: 'capabilities',
+    folder: null,
+    wholeGraph: false,
+    includeDataPoints: false,
+  }
 }
 
 /** The tier values in tier order, beside the tier2Kind subclasses the facet carries. */
@@ -57,8 +104,9 @@ export function tierLabelOf(value: string): string {
 }
 
 /**
- * The words for one node's tiers, from the tiers array the list route carries:
- * a Tier 2 node is named by its tier2Kind classification when it has one.
+ * The words for one node's tiers, from the tiers array the list response
+ * carries: a Tier 2 node is named by its tier2Kind classification when it
+ * has one.
  */
 export function nodeTierLabels(node: GraphNode): string[] {
   return (node.tiers ?? []).map((tier) => {
@@ -121,4 +169,142 @@ export function groupPortMapRows(rows: readonly GraphNode[], tierFilter: string)
     }
   }
   return { items, nodes, displayIndexOfNode }
+}
+
+/** Whether a capability node is the Unknown section bucket. */
+export function isUnknownCapability(node: GraphNode): boolean {
+  return node.props.unknown === true || node.label === 'Unknown section'
+}
+
+/** Capability rows with the Unknown section pinned last, glossed by the caller. */
+export function capabilitiesInOrder(rows: readonly GraphNode[]): GraphNode[] {
+  const known = rows.filter((node) => !isUnknownCapability(node))
+  const unknown = rows.filter((node) => isUnknownCapability(node))
+  return [...known, ...unknown]
+}
+
+/** A capability label capitalised for display, labels otherwise as recorded. */
+export function capabilityLabel(node: GraphNode): string {
+  const label = node.label
+  return label === '' ? label : `${label.charAt(0).toUpperCase()}${label.slice(1)}`
+}
+
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/** The exact entry counts of one capability: screens, actions, files. */
+export function capabilityCountsText(facts: CapabilityFacts): string {
+  const actions =
+    facts.actions === 0 ? 'no actions recorded' : counted(facts.actions, 'action', 'actions')
+  return `${counted(facts.screens, 'screen', 'screens')}, ${actions}, ${counted(facts.files, 'file', 'files')}`
+}
+
+/** The secondary graph line: the demoted build total with its tier breakdown. */
+export function graphBreakdownText(graphTotal: number, tiers: readonly CountOption[]): string {
+  const byValue = new Map(tiers.map((entry) => [entry.value, entry.count]))
+  const parts: string[] = []
+  for (const tier of MAP_TIER_ORDER) {
+    const count = byValue.get(tier)
+    if (count !== undefined) parts.push(`${count} ${tierLabelOf(tier)}`)
+  }
+  const breakdown = parts.length === 0 ? '' : `: ${parts.join(', ')}`
+  return `${graphTotal.toLocaleString()} nodes in the graph${breakdown}. A node can sit in more than one tier.`
+}
+
+/** The sum of one row's grouped connection counts. */
+export function totalConnections(node: GraphNode): number {
+  return (node.connectionCounts ?? []).reduce((total, entry) => total + entry.count, 0)
+}
+
+/** One grouped count slice of a row: direction, relation, other kind, optional tier2Kind. */
+export function connectionCount(
+  node: GraphNode,
+  direction: 'in' | 'out',
+  relation: string,
+  otherKind: string,
+  otherTier2Kind?: string,
+): number {
+  let total = 0
+  for (const entry of node.connectionCounts ?? []) {
+    if (entry.direction !== direction || entry.relation !== relation) continue
+    if (entry.otherKind !== otherKind) continue
+    if (otherTier2Kind !== undefined && entry.otherTier2Kind !== otherTier2Kind) continue
+    total += entry.count
+  }
+  return total
+}
+
+/** Plain-language kind plurals for connection headings. */
+const KIND_PLURALS: Record<string, string> = {
+  Action: 'actions',
+  Capability: 'capabilities',
+  DataPoint: 'data points',
+  File: 'files',
+  Module: 'modules',
+  Screen: 'screens',
+  Symbol: 'symbols',
+}
+
+export function kindPlural(kind: string): string {
+  return KIND_PLURALS[kind] ?? `${kind.toLowerCase()}s`
+}
+
+/** Relation verbs in words, out and in, for plain-language group headings. */
+const RELATION_VERBS: Record<string, { out: string; in: string }> = {
+  contains: { out: 'Contains', in: 'Contained in' },
+  calls: { out: 'Calls', in: 'Called by' },
+  triggers: { out: 'Triggers', in: 'Triggered by' },
+  ports_to: { out: 'Ports to', in: 'Ported from' },
+  imports: { out: 'Imports', in: 'Imported by' },
+  imports_from: { out: 'Imports from', in: 'Imported from by' },
+  references: { out: 'References', in: 'Referenced by' },
+  renders: { out: 'Renders', in: 'Rendered by' },
+  navigates_to: { out: 'Navigates to', in: 'Navigated to from' },
+  handles: { out: 'Handles', in: 'Handled by' },
+  invokes: { out: 'Invokes', in: 'Invoked by' },
+  method: { out: 'Methods of', in: 'Has methods in' },
+  inherits: { out: 'Inherits from', in: 'Inherited by' },
+  uses: { out: 'Uses', in: 'Used by' },
+  indirect_call: { out: 'May call', in: 'May be called by' },
+  depends_on: { out: 'Depends on', in: 'Depended on by' },
+}
+
+/** The plain-language heading of one connection group, tier named when it is not none. */
+export function connectionGroupHeading(group: {
+  direction: 'in' | 'out'
+  relation: string
+  otherKind: string
+  tier: string
+}): string {
+  const verbs = RELATION_VERBS[group.relation]
+  const head =
+    verbs === undefined
+      ? `${group.relation.replaceAll('_', ' ')} ${kindPlural(group.otherKind)}`
+      : `${verbs[group.direction]} ${kindPlural(group.otherKind)}`
+  if (group.tier === 'none' || group.tier === '') return head
+  return `${head} (${tierLabelOf(group.tier)})`
+}
+
+/** The folder label for one All files folder value. */
+export function folderLabel(folder: string): string {
+  return folder === '(root)' ? 'Files at the root' : folder
+}
+
+/** The settled whole-graph search groups: by kind, capped, data points only when asked. */
+export function wholeGraphGroups(
+  rows: readonly GraphNode[],
+  includeDataPoints: boolean,
+  cap: number,
+): Array<{ kind: string; rows: GraphNode[]; total: number }> {
+  const byKind = new Map<string, GraphNode[]>()
+  for (const row of rows) {
+    if (row.kind === 'DataPoint' && !includeDataPoints) continue
+    const list = byKind.get(row.kind) ?? []
+    list.push(row)
+    byKind.set(row.kind, list)
+  }
+  return [...byKind.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([kind, kindRows]) => ({ kind, rows: kindRows.slice(0, cap), total: kindRows.length }))
 }

@@ -6,6 +6,12 @@ export interface MapQuery {
   q: string
   limit: number
   offset: number
+  /** One-hop drill-down: neighbours of this node (ticket 122). */
+  parent?: string | undefined
+  relation?: string | undefined
+  direction?: string | undefined
+  /** First path segment of a file, for the All files root (ticket 122). */
+  folder?: string | undefined
 }
 
 /** The query string for the map resource: set filters only, fixed order. */
@@ -15,6 +21,14 @@ export function mapQueryString(query: MapQuery): string {
   if (query.kind !== '') params.set('kind', query.kind)
   if (query.tier !== '') params.set('tier', query.tier)
   if (query.q !== '') params.set('q', query.q)
+  if (query.parent !== undefined && query.parent !== '') params.set('parent', query.parent)
+  if (query.relation !== undefined && query.relation !== '') {
+    params.set('relation', query.relation)
+  }
+  if (query.direction !== undefined && query.direction !== '') {
+    params.set('direction', query.direction)
+  }
+  if (query.folder !== undefined && query.folder !== '') params.set('folder', query.folder)
   params.set('limit', String(query.limit))
   params.set('offset', String(query.offset))
   return params.toString()

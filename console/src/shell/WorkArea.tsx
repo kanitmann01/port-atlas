@@ -29,7 +29,12 @@ export interface WorkAreaProps {
  */
 export function WorkArea(props: WorkAreaProps) {
   const { screen: ActiveScreen, screenProps, status, job, startBuild, density } = props
-  const { peek, focused, setPeek, setFocused, fetchNode, openFocused } = props.peek
+  const { peek, focused, focusedStack, setPeek, fetchNode, openFocused, retryFocused } = props.peek
+  const { back, crumbTo } = props.peek
+  const trail = focusedStack.map((entry) => ({
+    id: entry.id,
+    label: entry.detail?.node.label ?? entry.id,
+  }))
   return (
     <div className="relative flex min-h-0 min-w-0">
       <main
@@ -46,11 +51,15 @@ export function WorkArea(props: WorkAreaProps) {
             />
           ) : focused !== null ? (
             <NodePage
+              api={screenProps.api}
               detail={focused.detail}
               error={focused.error}
-              onBack={() => setFocused(null)}
+              trail={trail}
+              backLabel={focusedStack.length <= 1 ? 'Back to list' : 'Back'}
+              onBack={back}
+              onCrumb={crumbTo}
               onOpen={openFocused}
-              onRetry={() => void fetchNode(focused.id, setFocused)}
+              onRetry={() => void retryFocused()}
               onOpenProof={screenProps.onOpenProof}
             />
           ) : (

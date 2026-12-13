@@ -14,6 +14,7 @@ import {
   nodeTierLabels,
   type PortMapViewState,
   tierLabelOf,
+  totalConnections,
 } from './port-map-view.ts'
 import { usePortMapKeys } from './use-port-map-keys.ts'
 import type { PortMapPage } from './use-port-map-page.ts'
@@ -24,6 +25,7 @@ const COLUMNS = [
   { key: 'kind', label: 'Kind' },
   { key: 'tier', label: 'Tier', width: 'w-40 flex-none' },
   { key: 'repo', label: 'Repository' },
+  { key: 'connections', label: 'Connections', width: 'w-36 flex-none' },
 ]
 
 export interface PortMapListProps {
@@ -265,6 +267,9 @@ function PortMapRow({
       </span>
       <span className="w-24 flex-none truncate text-muted" title={node.repo}>
         {node.repo}
+      </span>
+      <span className="flex w-36 flex-none truncate text-text-2">
+        {totalConnections(node) === 0 ? 'None recorded' : `${totalConnections(node)} connections`}
       </span>
     </div>
   )
