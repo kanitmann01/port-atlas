@@ -45,7 +45,9 @@ async function boot(): Promise<Fixture> {
   const job = server.jobs.startBuild('command')
   await server.jobs.waitFor(job.id)
 
-  // A node kind no console code knows about, written through the real store.
+  // A node kind no console code knows about, and one node per tier fact, written
+  // through the real store. The seam build itself adds Symbol nodes the tier
+  // pass classes as tier2Kind unknown, and nothing at Tier 0, 1 or 3.
   const store = new GraphStore(join(workspace.cacheDir, DB_FILE))
   const build = store.currentBuild()
   if (build === null) throw new Error('the fixture build did not become current')
@@ -61,8 +63,84 @@ async function boot(): Promise<Fixture> {
         provenance: 'parsed',
         extractor: 'fixture',
       },
+      {
+        id: 'agent-desk:Capability/inbox',
+        repo: 'agent-desk',
+        kind: 'Capability',
+        label: 'Inbox',
+        props: { tier: 'tier0', section: 'inbox', counterpart: 'unknown' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Symbol/fetchInbox()',
+        repo: 'agent-desk',
+        kind: 'Symbol',
+        label: 'fetchInbox()',
+        file: 'src/app.py',
+        line: 1,
+        props: { tier2Kind: 'function' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Module/Widget',
+        repo: 'agent-desk',
+        kind: 'Module',
+        label: 'Widget',
+        props: { tier2Kind: 'class' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:Symbol/mystery',
+        repo: 'agent-desk',
+        kind: 'Symbol',
+        label: 'mystery',
+        props: { tier2Kind: 'unknown' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:DataPoint/fetchInbox__userId',
+        repo: 'agent-desk',
+        kind: 'DataPoint',
+        label: 'userId',
+        props: { tier: 'tier3', name: 'userId', counterpart: 'unknown' },
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
+      {
+        id: 'agent-desk:File/src/multi.ts',
+        repo: 'agent-desk',
+        kind: 'File',
+        label: 'multi.ts',
+        file: 'src/multi.ts',
+        props: {},
+        provenance: 'parsed',
+        extractor: 'fixture',
+      },
     ],
-    [],
+    [
+      {
+        id: 'agent-desk:File/src/multi.ts|triggers|agent-desk:Symbol/fetchInbox()',
+        source: 'agent-desk:File/src/multi.ts',
+        target: 'agent-desk:Symbol/fetchInbox()',
+        relation: 'triggers',
+        props: { tier: 'tier1' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/multi.ts:1'],
+      },
+      {
+        id: 'agent-desk:Capability/inbox|contains|agent-desk:Symbol/mystery',
+        source: 'agent-desk:Capability/inbox',
+        target: 'agent-desk:Symbol/mystery',
+        relation: 'contains',
+        props: { tier: 'tier0' },
+        provenance: 'parsed',
+        evidence: ['agent-desk:src/app.py:1'],
+      },
+    ],
   )
   store.close()
   return { seam, workspace, server, cookie }
@@ -76,12 +154,20 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
 }
 
 interface MapPage {
-  nodes: Array<{ id: string; repo: string; kind: string; label: string; file?: string }>
+  nodes: Array<{
+    id: string
+    repo: string
+    kind: string
+    label: string
+    file?: string
+    tiers: string[]
+  }>
   total: number
   offset: number
   limit: number
   kinds: Array<{ value: string; count: number }>
   repositories: Array<{ value: string; count: number }>
+  tiers: Array<{ value: string; count: number }>
 }
 
 beforeAll(async () => {
@@ -152,6 +238,95 @@ describe('the map resource', () => {
     expect(page.nodes.map((node) => node.id)).toEqual(['nexuus-bot:Zodiac/orion-1'])
     const kinds = page.kinds.find((entry) => entry.value === 'Zodiac')
     expect(kinds?.count).toBe(1)
+  })
+
+  it('returns tier counts for the whole build beside kinds and repositories', async () => {
+    const page = (await (await call('/api/map?limit=1')).json()) as MapPage
+    const counts = new Map(page.tiers.map((entry) => [entry.value, entry.count]))
+    // Whole build, never the page: one capability and one data point were seeded.
+    expect(counts.get('tier0')).toBe(1)
+    expect(counts.get('tier3')).toBe(1)
+    // Tier 1 counts the distinct endpoints of tier1 edges: the seeded file and
+    // the symbol its edge triggers, nothing else in this build carries one.
+    expect(counts.get('tier1')).toBe(2)
+    // Tier 2 breakdown by tier2Kind: the seeded function and class, plus the
+    // unknown symbols the real build pass classed, seeded and seam alike.
+    expect(counts.get('tier2:function')).toBe(1)
+    expect(counts.get('tier2:class')).toBe(1)
+    expect(counts.get('tier2:unknown')).toBeGreaterThanOrEqual(1)
+    const parent = counts.get('tier2') ?? 0
+    const breakdown =
+      (counts.get('tier2:function') ?? 0) +
+      (counts.get('tier2:class') ?? 0) +
+      (counts.get('tier2:unknown') ?? 0)
+    expect(parent).toBe(breakdown)
+    expect(page.tiers.map((entry) => entry.value)).toContain('tier1')
+  })
+
+  it('carries the tiers of each node on the list row itself', async () => {
+    const page = (await (await call('/api/map?limit=500')).json()) as MapPage
+    const byId = new Map(page.nodes.map((node) => [node.id, node.tiers]))
+    expect(byId.get('agent-desk:Capability/inbox')).toEqual(['tier0'])
+    expect(byId.get('agent-desk:DataPoint/fetchInbox__userId')).toEqual(['tier3'])
+    // One node can sit in two tiers: the seeded symbol is a Tier 2 function and
+    // an endpoint of a Tier 1 edge, so both tiers ride on its row.
+    expect(byId.get('agent-desk:Symbol/fetchInbox()')).toEqual(['tier1', 'tier2'])
+    expect(byId.get('agent-desk:File/src/multi.ts')).toEqual(['tier1'])
+    expect(byId.get('agent-desk:Module/Widget')).toEqual(['tier2'])
+    expect(byId.get('nexuus-bot:Zodiac/orion-1')).toEqual([])
+    expect(page.nodes.every((node) => Array.isArray(node.tiers))).toBe(true)
+  })
+
+  it('filters by tier on the server, including the edge-only Tier 1', async () => {
+    const tier1 = (await (await call('/api/map?tier=tier1&limit=500')).json()) as MapPage
+    expect(tier1.nodes.map((node) => node.id)).toEqual([
+      'agent-desk:File/src/multi.ts',
+      'agent-desk:Symbol/fetchInbox()',
+    ])
+    expect(tier1.total).toBe(2)
+    // Facets still describe the whole build while a tier filter is active.
+    expect(tier1.tiers.find((entry) => entry.value === 'tier0')?.count).toBe(1)
+
+    const tier0 = (await (await call('/api/map?tier=tier0')).json()) as MapPage
+    expect(tier0.nodes.map((node) => node.id)).toEqual(['agent-desk:Capability/inbox'])
+
+    const tier3 = (await (await call('/api/map?tier=tier3')).json()) as MapPage
+    expect(tier3.nodes.map((node) => node.id)).toEqual(['agent-desk:DataPoint/fetchInbox__userId'])
+
+    const functions = (await (await call('/api/map?tier=tier2:function')).json()) as MapPage
+    expect(functions.nodes.map((node) => node.id)).toEqual(['agent-desk:Symbol/fetchInbox()'])
+
+    const tier2 = (await (await call('/api/map?tier=tier2&limit=500')).json()) as MapPage
+    expect(tier2.nodes.every((node) => node.tiers.includes('tier2'))).toBe(true)
+    expect(tier2.total).toBe(tier2.nodes.length)
+    expect(tier2.total).toBeGreaterThanOrEqual(3)
+  })
+
+  it('combines the tier filter with repository, kind and search', async () => {
+    const wrongRepo = (await (
+      await call('/api/map?tier=tier1&repo=nexuus-bot&limit=500')
+    ).json()) as MapPage
+    expect(wrongRepo.total).toBe(0)
+    const kindOnly = (await (
+      await call('/api/map?tier=tier1&kind=Symbol&limit=500')
+    ).json()) as MapPage
+    expect(kindOnly.nodes.map((node) => node.id)).toEqual(['agent-desk:Symbol/fetchInbox()'])
+    const searched = (await (await call('/api/map?tier=tier1&q=multi&limit=500')).json()) as MapPage
+    expect(searched.nodes.map((node) => node.id)).toEqual(['agent-desk:File/src/multi.ts'])
+  })
+
+  it('answers an unknown tier as an empty page with the facets intact', async () => {
+    const page = (await (await call('/api/map?tier=tier9&limit=500')).json()) as MapPage
+    expect(page.nodes).toEqual([])
+    expect(page.total).toBe(0)
+    expect(page.tiers.length).toBeGreaterThan(0)
+  })
+
+  it('carries the node tiers on the detail answer too', async () => {
+    const detail = (await (await call('/api/map/agent-desk:Symbol/fetchInbox()')).json()) as {
+      node: { id: string; tiers: string[] }
+    }
+    expect(detail.node.tiers).toEqual(['tier1', 'tier2'])
   })
 
   it('answers one node with its commit and its edges', async () => {
