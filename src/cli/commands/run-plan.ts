@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { rejectedMiningSignatures } from '../../core/registry/mining.ts'
 import { DB_FILE, type loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
 import { SliceCache } from '../../swarm/cache.ts'
@@ -12,6 +14,7 @@ import {
   runnerEntry,
   unknownRunnerError,
 } from '../../swarm/detect.ts'
+import { miningTaskDefinition } from '../../swarm/mining.ts'
 import { ontologyTaskDefinition } from '../../swarm/ontology.ts'
 import { planOntologySlices, selectOnly, sliceChars, sliceContent } from '../../swarm/planning.ts'
 import { type Preflight, preflight, sliceInputDigest } from '../../swarm/rules.ts'
@@ -19,12 +22,22 @@ import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from '../../swarm/run.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import type { CliIo } from '../render.ts'
 
-/** The tasks `atlas run` knows; only the ontology is implemented in this build. */
+/**
+ * The tasks `atlas run` knows. Mining (ticket #14) reuses the ontology
+ * slices over the pinned source export; mapping and all are not built yet.
+ */
 const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
+
+export type RunTask = 'ontology' | 'mining'
 
 export interface PreparedRun {
   workspace: ReturnType<typeof loadWorkspace>
-  task: 'ontology'
+  task: RunTask
+  /**
+   * Signatures of mined entries a rejected proposal carries; a mining run
+   * never re-proposes them. Empty on an ontology run.
+   */
+  excludedMinedEntries: ReadonlySet<string>
   runner: RunnerChoice
   runnerLabel: string
   concurrency: number
@@ -46,24 +59,24 @@ function parseConcurrency(parsed: ParsedArgs): number {
   return value
 }
 
-function runTask(parsed: ParsedArgs): 'ontology' {
+function runTask(parsed: ParsedArgs): RunTask {
   const task = parsed.positionals[0]
-  if (task === undefined) throw new UsageError('atlas run needs a task: ontology')
+  if (task === undefined) throw new UsageError('atlas run needs a task: ontology or mining')
   if (parsed.positionals.length > 1)
     throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
   if (!(RUN_TASKS as readonly string[]).includes(task)) {
     throw new UsageError(`Unknown run task: ${task} (expected ${RUN_TASKS.join(', ')})`)
   }
-  if (task !== 'ontology') {
+  if (task !== 'ontology' && task !== 'mining') {
     throw new AtlasError({
       code: ATLAS_CODES.taskUnsupported,
       message: `The ${task} task is not implemented yet`,
-      why: 'This build runs the ontology task only',
-      fix: 'Run atlas run ontology',
+      why: 'This build runs the ontology and mining tasks only',
+      fix: 'Run atlas run ontology, or atlas run mining',
       preserved: 'nothing was changed: the run did not start',
     })
   }
-  return 'ontology'
+  return task
 }
 
 /** Read the build, plan the slices and compute the preflight, touching nothing. */
@@ -96,9 +109,17 @@ export function prepareRun(
     targetName: repositoryByRole(workspace.config, 'target').name,
   })
   const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
+  const excludedMinedEntries =
+    task === 'mining'
+      ? rejectedMiningSignatures({
+          cacheDir: workspace.cacheDir,
+          eventLog: new EventLog(join(workspace.registryDir, 'events.jsonl')),
+        })
+      : new Set<string>()
   return {
     workspace,
     task,
+    excludedMinedEntries,
     runner,
     runnerLabel: describeRunner(runner),
     concurrency,
@@ -162,10 +183,11 @@ function readBuild(workspace: ReturnType<typeof loadWorkspace>, store: GraphStor
 
 /** Each slice's input digest: its excerpts plus the whole task definition. */
 function digestSlices(
-  task: 'ontology',
+  task: RunTask,
   slices: ReturnType<typeof planOntologySlices>,
   pair: { sourceName: string; targetName: string },
 ): Map<string, string> {
+  const definition = task === 'mining' ? miningTaskDefinition(pair) : ontologyTaskDefinition(pair)
   return new Map(
     slices.map((slice) => [
       slice.key,
@@ -173,7 +195,7 @@ function digestSlices(
         task,
         key: slice.key,
         content: sliceContent(slice),
-        definition: ontologyTaskDefinition(pair),
+        definition,
       }),
     ]),
   )
@@ -182,7 +204,7 @@ function digestSlices(
 /** The keys of slices a rerun skips: those whose input digest already succeeded. */
 function cachedSliceKeys(
   workspace: ReturnType<typeof loadWorkspace>,
-  task: 'ontology',
+  task: RunTask,
   slices: ReturnType<typeof planOntologySlices>,
   digests: Map<string, string>,
   dryRun: boolean,

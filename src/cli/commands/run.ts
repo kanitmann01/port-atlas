@@ -88,6 +88,7 @@ async function executeSwarm(
         sourceName: repositoryByRole(prepared.workspace.config, 'source').name,
         targetName: repositoryByRole(prepared.workspace.config, 'target').name,
       },
+      excludedMinedEntries: prepared.excludedMinedEntries,
       onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })
     const onSigint = (): void => handle.cancel()
@@ -161,6 +162,11 @@ function runText(prepared: PreparedRun, result: RunResult, runId: string): strin
   ]
   if (result.failed.length > 0) lines.push(`failed      ${result.failed.join(', ')}`)
   if (result.outcome === 'cancelled') lines.push('kept        completed slices and their proposals')
+  if (prepared.task === 'mining') {
+    lines.push(
+      'next        review the mined proposals in Review: accepting an entry creates its port item, and starts no porting (criteria drafting and the advisor gate follow mining)',
+    )
+  }
   if (result.error !== undefined)
     lines.push(`error       ${result.error.code}: ${result.error.message}`)
   if (proposals.length > 0) lines.push(`proposals   ${proposals.join(', ')}`)
@@ -190,6 +196,11 @@ function runJson(prepared: PreparedRun, result: RunResult, runId: string): strin
       ),
       sliceResults: result.slices,
       ...(result.error === undefined ? {} : { error: result.error }),
+      ...(prepared.task === 'mining'
+        ? {
+            note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+          }
+        : {}),
     },
     null,
     2,

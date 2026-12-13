@@ -297,9 +297,22 @@ describe('atlas run in process', { timeout: 60_000 }, () => {
     const unknownTask = await runInProcess(s, ['run', 'bogus'], env)
     expect(unknownTask.code).toBe(2)
 
-    const unimplemented = await runInProcess(s, ['run', 'mining'], env)
+    const unimplemented = await runInProcess(s, ['run', 'mapping'], env)
     expect(unimplemented.code).toBe(1)
     expect(unimplemented.stderr).toContain('ATLAS_TASK_UNSUPPORTED')
+
+    // Mining (ticket #14) is implemented: a dry run prints its preflight,
+    // with the rejection exclusions and the no-porting note.
+    const mining = await runInProcess(s, ['run', 'mining', '--dry-run', '--json'], env)
+    expect(mining.code, mining.stderr).toBe(0)
+    const miningPlan = JSON.parse(mining.stdout) as {
+      task: string
+      excludedRejected: number
+      note: string
+    }
+    expect(miningPlan.task).toBe('mining')
+    expect(miningPlan.excludedRejected).toBe(0)
+    expect(miningPlan.note).toContain('starts no porting')
 
     const badConcurrency = await runInProcess(
       s,
@@ -310,6 +323,48 @@ describe('atlas run in process', { timeout: 60_000 }, () => {
 
     const badFlag = await runInProcess(s, ['run', 'ontology', '--dry-run', '--nope'], env)
     expect(badFlag.code).toBe(2)
+  })
+
+  it('runs mining with --yes, writes a feature proposal and says acceptance starts no porting', async () => {
+    const s = seam()
+    prepare(s)
+    const miningAnswer = {
+      entries: [
+        {
+          tier: 'tier0',
+          title: 'Ask questions',
+          area: 'ask',
+          sourceNodeIds: ['agent-desk:Capability/ask'],
+          evidence: ['docs/ask.md:3'],
+          confidence: 0.9,
+        },
+      ],
+    }
+    const behaviour = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(miningAnswer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const result = await runInProcess(
+      s,
+      ['run', 'mining', '--yes'],
+      withRunner(s, createRunnerStub({ behaviour })),
+    )
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('outcome     succeeded')
+    expect(result.stdout).toContain('starts no porting')
+
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'feature')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    expect(readdirSync(join(proposalsRoot, runDirs[0] ?? ''))).toEqual(['P-001.json'])
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as { kind: string; decision: string; content: { entries: Array<{ title: string }> } }
+    expect(proposal.kind).toBe('feature')
+    expect(proposal.decision).toBe('pending')
+    expect(proposal.content.entries[0]?.title).toBe('Ask questions')
+    // Mining writes proposals only: no registry item exists until Review accepts.
+    expect(existsSync(join(s.workspace, 'registry', 'items'))).toBe(false)
   })
 
   it('runs in process with --yes and prints each settled slice', async () => {

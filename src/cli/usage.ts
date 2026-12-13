@@ -11,7 +11,7 @@ Commands:
   status  Show pins, live heads, counts, staleness and the last sync
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology
+  run     Run a swarm task over the graph: atlas run ontology | mining (mining proposals land in Review; accepting one creates its port item and starts no porting)
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target

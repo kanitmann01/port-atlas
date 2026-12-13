@@ -35,7 +35,7 @@ function sliceLines(prepared: PreparedRun): string[] {
 }
 
 export function preflightText(prepared: PreparedRun): string {
-  return [
+  const lines = [
     `run         ${prepared.task}`,
     `build       ${prepared.buildId.slice(0, 8)}  ${prepared.sourceLine}`,
     `runner      ${prepared.runnerLabel}`,
@@ -43,8 +43,14 @@ export function preflightText(prepared: PreparedRun): string {
     `cached      ${prepared.plan.cached} (skipped on this run)`,
     `estimate    ${prepared.plan.estimatedTokens.toLocaleString('en-US')} tokens (${prepared.plan.basis})`,
     `concurrency ${prepared.concurrency}`,
-    ...sliceLines(prepared),
-  ].join('\n')
+  ]
+  if (prepared.task === 'mining') {
+    lines.push(
+      `rejected    ${prepared.excludedMinedEntries.size} mined entr${prepared.excludedMinedEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
+      'next        proposals land in Review; accepting a mined entry creates its port item and starts no porting (criteria drafting and the advisor gate follow mining)',
+    )
+  }
+  return [...lines, ...sliceLines(prepared)].join('\n')
 }
 
 export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
@@ -60,6 +66,12 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
     estimatedTokens: prepared.plan.estimatedTokens,
     basis: prepared.plan.basis,
     concurrency: prepared.concurrency,
+    ...(prepared.task === 'mining'
+      ? {
+          excludedRejected: prepared.excludedMinedEntries.size,
+          note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+        }
+      : {}),
     sliceReports: prepared.slices.map((slice) => ({
       key: slice.key,
       aliases: slice.aliases,
