@@ -25,7 +25,10 @@ export interface WorkAreaProps {
  * The work area: the stale banner, the active screen or one of the two
  * full-screen routes (the focused node page, the proof record), and the
  * peek. The proof record is a route of its own in this container, in
- * place of the destination screen: never a panel, drawer or modal.
+ * place of the destination screen: never a panel, drawer or modal. The
+ * destination screen stays mounted under the focused node page (ticket
+ * 122), hidden, so Back returns to the exact list level it was opened
+ * from instead of a fresh entry.
  */
 export function WorkArea(props: WorkAreaProps) {
   const { screen: ActiveScreen, screenProps, status, job, startBuild, density } = props
@@ -49,21 +52,26 @@ export function WorkArea(props: WorkAreaProps) {
               itemId={props.proofItemId}
               onBack={props.onCloseProof}
             />
-          ) : focused !== null ? (
-            <NodePage
-              api={screenProps.api}
-              detail={focused.detail}
-              error={focused.error}
-              trail={trail}
-              backLabel={focusedStack.length <= 1 ? 'Back to list' : 'Back'}
-              onBack={back}
-              onCrumb={crumbTo}
-              onOpen={openFocused}
-              onRetry={() => void retryFocused()}
-              onOpenProof={screenProps.onOpenProof}
-            />
           ) : (
-            <ActiveScreen {...screenProps} />
+            <>
+              <div hidden={focused !== null} className="h-full">
+                <ActiveScreen {...screenProps} />
+              </div>
+              {focused === null ? null : (
+                <NodePage
+                  api={screenProps.api}
+                  detail={focused.detail}
+                  error={focused.error}
+                  trail={trail}
+                  backLabel={focusedStack.length <= 1 ? 'Back to list' : 'Back'}
+                  onBack={back}
+                  onCrumb={crumbTo}
+                  onOpen={openFocused}
+                  onRetry={() => void retryFocused()}
+                  onOpenProof={screenProps.onOpenProof}
+                />
+              )}
+            </>
           )}
         </div>
       </main>

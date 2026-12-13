@@ -80,14 +80,18 @@ function handleKeyAction(action: KeyAction, context: KeyActionContext): void {
       context.goTo(action.destination)
       return
     case 'move':
+      // The list under a focused node page is hidden (ticket 122): its keys sleep.
+      if (context.focused !== null) return
       event.preventDefault()
       context.keyHandler.current?.move(action.delta)
       return
     case 'peek':
+      if (context.focused !== null) return
       event.preventDefault()
       context.keyHandler.current?.peek()
       return
     case 'open':
+      if (context.focused !== null) return
       event.preventDefault()
       context.keyHandler.current?.open()
   }

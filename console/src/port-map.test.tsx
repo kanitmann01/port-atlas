@@ -99,6 +99,105 @@ function seedTierGraph(workspace: Workspace): void {
           provenance: 'parsed',
           extractor: 'fixture',
         },
+        {
+          id: 'agent-desk:Capability/unknown',
+          repo: 'agent-desk',
+          kind: 'Capability',
+          label: 'Unknown section',
+          props: { tier: 'tier0', section: 'unknown', unknown: true, counterpart: 'unknown' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'nexuus-bot:Capability/inbox',
+          repo: 'nexuus-bot',
+          kind: 'Capability',
+          label: 'Inbox',
+          props: { tier: 'tier0', section: 'inbox', counterpart: 'agent-desk:Capability/inbox' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:Screen/inbox',
+          repo: 'agent-desk',
+          kind: 'Screen',
+          label: 'Inbox screen',
+          props: { href: '/inbox', label: 'Inbox screen' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:Screen/root',
+          repo: 'agent-desk',
+          kind: 'Screen',
+          label: 'Dashboard',
+          props: { href: '/', label: 'Dashboard' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:Action/_inbox_fetch',
+          repo: 'agent-desk',
+          kind: 'Action',
+          label: '_inbox_fetch',
+          file: 'src/multi.ts',
+          props: {},
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:Symbol/mystery',
+          repo: 'agent-desk',
+          kind: 'Symbol',
+          label: 'mystery',
+          file: 'src/multi.ts',
+          props: { tier2Kind: 'unknown' },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        {
+          id: 'agent-desk:DataPoint/fetchInbox__userId',
+          repo: 'agent-desk',
+          kind: 'DataPoint',
+          label: 'userId',
+          file: 'src/multi.ts',
+          props: {
+            tier: 'tier3',
+            name: 'userId',
+            origin: 'unknown',
+            counterpart: 'unknown',
+            matchStatus: 'unmatched',
+          },
+          provenance: 'parsed',
+          extractor: 'fixture',
+        },
+        ...Array.from({ length: 30 }, (_, index) => ({
+          id: `agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+          repo: 'agent-desk' as const,
+          kind: 'DataPoint',
+          label: `hub point ${index}`,
+          file: 'src/multi.ts',
+          props: {
+            tier: 'tier3',
+            name: `hub${index}`,
+            origin: 'unknown',
+            counterpart: 'unknown',
+            matchStatus: 'unmatched',
+          },
+          provenance: 'parsed' as const,
+          extractor: 'fixture',
+        })),
+        ...Array.from({ length: 30 }, (_, index) => ({
+          id: `agent-desk:Symbol/bulkSymbol${index}()`,
+          repo: 'agent-desk' as const,
+          kind: 'Symbol',
+          label: `bulkSymbol${index}()`,
+          file: 'src/multi.ts',
+          line: 10 + index,
+          props: {},
+          provenance: 'parsed' as const,
+          extractor: 'fixture',
+        })),
         ...Array.from({ length: 550 }, (_, index) => ({
           id: `nexuus-bot:DataPoint/bulk-${String(index).padStart(3, '0')}`,
           repo: 'nexuus-bot' as const,
@@ -119,6 +218,105 @@ function seedTierGraph(workspace: Workspace): void {
           provenance: 'parsed',
           evidence: ['agent-desk:src/multi.ts:1'],
         },
+        {
+          id: 'agent-desk:Capability/inbox|contains|agent-desk:Screen/inbox',
+          source: 'agent-desk:Capability/inbox',
+          target: 'agent-desk:Screen/inbox',
+          relation: 'contains',
+          props: { tier: 'tier0' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:Capability/unknown|contains|agent-desk:Screen/root',
+          source: 'agent-desk:Capability/unknown',
+          target: 'agent-desk:Screen/root',
+          relation: 'contains',
+          props: { tier: 'tier0' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:Screen/inbox|contains|agent-desk:File/src/multi.ts',
+          source: 'agent-desk:Screen/inbox',
+          target: 'agent-desk:File/src/multi.ts',
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:Screen/inbox|triggers|agent-desk:Action/_inbox_fetch',
+          source: 'agent-desk:Screen/inbox',
+          target: 'agent-desk:Action/_inbox_fetch',
+          relation: 'triggers',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:File/src/multi.ts|contains|agent-desk:Action/_inbox_fetch',
+          source: 'agent-desk:File/src/multi.ts',
+          target: 'agent-desk:Action/_inbox_fetch',
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:File/src/multi.ts|contains|agent-desk:Symbol/fetchInbox()',
+          source: 'agent-desk:File/src/multi.ts',
+          target: 'agent-desk:Symbol/fetchInbox()',
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:File/src/multi.ts|contains|agent-desk:Symbol/mystery',
+          source: 'agent-desk:File/src/multi.ts',
+          target: 'agent-desk:Symbol/mystery',
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:Symbol/fetchInbox()|contains|agent-desk:DataPoint/fetchInbox__userId',
+          source: 'agent-desk:Symbol/fetchInbox()',
+          target: 'agent-desk:DataPoint/fetchInbox__userId',
+          relation: 'contains',
+          props: { tier: 'tier3' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        {
+          id: 'agent-desk:Capability/inbox|ports_to|nexuus-bot:Capability/inbox',
+          source: 'agent-desk:Capability/inbox',
+          target: 'nexuus-bot:Capability/inbox',
+          relation: 'ports_to',
+          props: { tier: 'tier0' },
+          provenance: 'parsed',
+          evidence: ['agent-desk:src/multi.ts:1'],
+        },
+        ...Array.from({ length: 30 }, (_, index) => ({
+          id: `agent-desk:Symbol/fetchInbox()|contains|agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+          source: 'agent-desk:Symbol/fetchInbox()',
+          target: `agent-desk:DataPoint/hub-${String(index).padStart(2, '0')}`,
+          relation: 'contains',
+          props: { tier: 'tier3' },
+          provenance: 'parsed' as const,
+          evidence: ['agent-desk:src/multi.ts:1'],
+        })),
+        ...Array.from({ length: 30 }, (_, index) => ({
+          id: `agent-desk:File/src/multi.ts|contains|agent-desk:Symbol/bulkSymbol${index}()`,
+          source: 'agent-desk:File/src/multi.ts',
+          target: `agent-desk:Symbol/bulkSymbol${index}()`,
+          relation: 'contains',
+          props: {},
+          provenance: 'parsed' as const,
+          evidence: ['agent-desk:src/multi.ts:1'],
+        })),
       ],
     )
   } finally {
@@ -144,11 +342,16 @@ describe('the Port map list', () => {
     widthSpy.mockRestore()
   })
 
+  // The flat-list tests opt into All tiers: the entry now opens on capabilities.
   async function openMap(): Promise<HTMLElement> {
     renderConsole(fixture)
     fireEvent.keyDown(window, { key: 'g' })
     fireEvent.keyDown(window, { key: 'm' })
-    return screen.findByRole('listbox', { name: 'Port map nodes' })
+    await screen.findByLabelText('Tier')
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: '' } })
+    const list = await screen.findByRole('listbox', { name: 'Port map nodes' })
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    return list
   }
 
   function rowsOf(list: HTMLElement): HTMLElement[] {
@@ -258,7 +461,7 @@ describe('the Port map list', () => {
     expect(await within(peek).findByText('agent-desk')).toBeVisible()
     expect(within(peek).getByText('src/app.py')).toBeVisible()
     expect(within(peek).getAllByText('File').length).toBeGreaterThan(0)
-    expect(within(peek).getByText('contains')).toBeVisible()
+    expect(within(peek).getAllByText('contains').length).toBeGreaterThan(0)
     expect(within(peek).getByText('app.py symbol')).toBeVisible()
     expect(within(peek).getByText(/^[0-9a-f]{7}$/)).toBeVisible()
 
@@ -410,6 +613,8 @@ describe('the Port map list', () => {
       fireEvent.keyDown(window, { key: 'g' })
       fireEvent.keyDown(window, { key: 'm' })
       expect(await screen.findByText('Loading the Port map list')).toBeVisible()
+      // The seam fixture has no capabilities, so opt into the flat list to see rows.
+      fireEvent.change(await screen.findByLabelText('Tier'), { target: { value: '' } })
       await screen.findAllByRole('option')
     } finally {
       cleanup()
@@ -423,6 +628,7 @@ describe('the Port map list', () => {
       renderConsole(flaky)
       fireEvent.keyDown(window, { key: 'g' })
       fireEvent.keyDown(window, { key: 'm' })
+      fireEvent.change(await screen.findByLabelText('Tier'), { target: { value: '' } })
       await screen.findByRole('listbox', { name: 'Port map nodes' })
       flaky.setOffline(true)
       const search = screen.getByLabelText('Search nodes')
@@ -470,15 +676,37 @@ describe('the Port map tiers', () => {
     return screen.findByRole('listbox', { name: 'Port map nodes' })
   }
 
+  /** The capability entry, opted into the flat All tiers list. */
+  async function openFlatMap(): Promise<HTMLElement> {
+    await openMap()
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: '' } })
+    const list = await screen.findByRole('listbox', { name: 'Port map nodes' })
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    return list
+  }
+
   function rowsOf(list: HTMLElement): HTMLElement[] {
     return within(list).getAllByRole('option')
   }
 
+  /** The Inside-this-node section, where child rows duplicate connection chips by design. */
+  async function insideSection(): Promise<HTMLElement> {
+    const heading = await screen.findByRole('heading', { name: 'Inside this node' })
+    const section = heading.closest('section')
+    if (section === null) throw new Error('the inside-this-node section is missing')
+    return section
+  }
+
   it('shows the tier facet in words with counts and groups the list by tier', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     const tierSelect = screen.getByLabelText('Tier') as HTMLSelectElement
     const options = Array.from(tierSelect.options)
+    // Capabilities is the default first option, All tiers second (ticket 122).
+    expect(options[0]?.value).toBe('capabilities')
+    expect(options[0]?.textContent).toBe('Capabilities')
+    expect(options[1]?.value).toBe('')
+    expect(options[1]?.textContent).toBe('All tiers')
     expect(options.map((option) => option.value)).toEqual(
       expect.arrayContaining(['tier0', 'tier1', 'tier2', 'tier2:function', 'tier3']),
     )
@@ -497,7 +725,7 @@ describe('the Port map tiers', () => {
   })
 
   it('filters by Tier 1 through the list route and removes the tier chip', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier1' } })
     await waitFor(() => expect(rowsOf(list)).toHaveLength(2))
@@ -511,9 +739,10 @@ describe('the Port map tiers', () => {
     fireEvent.click(
       within(filters).getByRole('button', { name: 'Remove filter Tier: Tier 1 component' }),
     )
+    // Removing the tier chip returns to the capability entry (ticket 122).
     await waitFor(() => {
-      expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('')
-      expect(rowsOf(list).length).toBeGreaterThan(2)
+      expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('capabilities')
+      expect(rowsOf(list)).toHaveLength(2)
     })
   })
 
@@ -534,7 +763,7 @@ describe('the Port map tiers', () => {
   }, 60000)
 
   it('filters Tier 2 by its tier2Kind subclass', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier2:function' } })
     await waitFor(() => expect(rowsOf(list)).toHaveLength(1))
@@ -543,7 +772,7 @@ describe('the Port map tiers', () => {
   })
 
   it('adds its own filtered empty state for the tier filter, with a clear action', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await screen.findByLabelText('Tier')
     fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier0' } })
     fireEvent.change(screen.getByLabelText('Search nodes'), { target: { value: 'zzz-no-node' } })
@@ -553,11 +782,11 @@ describe('the Port map tiers', () => {
     expect(screen.getByText(/tier Tier 0 capability/)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
-    expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('')
+    expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('capabilities')
   })
 
   it('reaches the tier filter by keyboard and keeps list keys working', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     const tierSelect = screen.getByLabelText('Tier')
     tierSelect.focus()
@@ -568,18 +797,19 @@ describe('the Port map tiers', () => {
   })
 
   it('states the shown count against the tier filter past a full 500 page', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier3' } })
-    expect(await screen.findByText(/200 of 550 in Tier 3 data points loaded/)).toBeVisible()
+    // 550 bulk points plus the seeded userId and 30 hub points.
+    expect(await screen.findByText(/200 of 581 in Tier 3 data points loaded/)).toBeVisible()
     fireEvent.scroll(list)
-    expect(await screen.findByText(/400 of 550 in Tier 3 data points loaded/)).toBeVisible()
+    expect(await screen.findByText(/400 of 581 in Tier 3 data points loaded/)).toBeVisible()
     fireEvent.scroll(list)
-    expect(await screen.findByText('550 of 550 in Tier 3 data points loaded')).toBeVisible()
+    expect(await screen.findByText('581 of 581 in Tier 3 data points loaded')).toBeVisible()
   }, 30000)
 
   it('shows the error panel when the tier filter request fails, then recovers', async () => {
-    const list = await openMap()
+    const list = await openFlatMap()
     await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
     fixture.setOffline(true)
     try {
@@ -619,5 +849,188 @@ describe('the Port map tiers', () => {
       cleanup()
       fresh.cleanup()
     }
+  }, 60000)
+
+  it('opens on source capabilities with counts, counterpart chip and item state', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list)).toHaveLength(2))
+    const tierSelect = screen.getByLabelText('Tier') as HTMLSelectElement
+    expect(tierSelect.value).toBe('capabilities')
+    expect(screen.getByText('2 capabilities')).toBeVisible()
+    expect(screen.getByText(/nodes in the graph/)).toBeVisible()
+    expect(screen.getByText(/A node can sit in more than one tier/)).toBeVisible()
+
+    // Capitalised label, exact counts, ports-to chip, seeded status and Open item.
+    expect(within(list).getByRole('button', { name: 'Inbox' })).toBeVisible()
+    expect(within(list).getByText('1 screen, 1 action, 1 file')).toBeVisible()
+    expect(within(list).getByText('Ports to Inbox')).toBeVisible()
+    expect(within(list).getByText('Unassessed')).toBeVisible()
+    expect(within(list).getByRole('button', { name: 'Open item F-001' })).toBeVisible()
+
+    // Unknown section pinned last, glossed, with no dead primary action.
+    const labels = rowsOf(list).map((row) => row.getAttribute('aria-label'))
+    expect(labels[0]).toContain('Inbox')
+    expect(labels[1]).toContain('Unknown section')
+    expect(within(list).getByText('Screens whose address has no section')).toBeVisible()
+    expect(within(list).getByText('No counterpart recorded')).toBeVisible()
+    expect(within(list).getByText('No port item yet')).toBeVisible()
+    expect(within(list).getAllByRole('button', { name: /^Open item/ })).toHaveLength(1)
+  }, 60000)
+
+  it('opens a seeded capability item from its row', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(within(list).getByRole('button', { name: 'Open item F-001' }))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'Proof record for F-001' })).toBeVisible(),
+    )
+  }, 60000)
+
+  it('drills down one hop per page with breadcrumb, Back and crumb returns', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(within(list).getByRole('button', { name: 'Inbox' }))
+
+    // Level 1: the capability page lists its screens, one hop in.
+    const breadcrumb = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+    expect(within(breadcrumb).getByText('Port map')).toBeVisible()
+    expect(breadcrumb.querySelector('[aria-current="page"]')?.textContent).toBe('Inbox')
+    expect(await screen.findByRole('button', { name: /Back to list/ })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: /Screens \(1\)/ })).toBeVisible()
+    expect(await within(await insideSection()).findByText('1 action, 1 file')).toBeVisible()
+    fireEvent.click(
+      await within(await insideSection()).findByRole('button', { name: 'Inbox screen' }),
+    )
+
+    // Level 2: the screen page lists triggered actions and module files.
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('navigation', { name: 'Breadcrumb' })
+          .querySelector('[aria-current="page"]')?.textContent,
+      ).toBe('Inbox screen'),
+    )
+    expect(screen.getByRole('button', { name: 'Back' })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: /Actions triggered \(1\)/ })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: /Files \(1\)/ })).toBeVisible()
+    expect(screen.getByText('src/multi.ts')).toBeVisible()
+
+    // Level 3: the action page is honest about the missing action-to-function edge.
+    fireEvent.click(
+      await within(await insideSection()).findByRole('button', { name: '_inbox_fetch' }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: /Files this action was read from \(1\)/ }),
+    ).toBeVisible()
+    expect(screen.getByText(/no direct link from an action to a function/)).toBeVisible()
+    expect(screen.getByText('1 function in this file')).toBeVisible()
+
+    // Back goes one level up; a crumb returns to its level; Back at level 1 leaves.
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('heading', { name: /Actions triggered \(1\)/ })).toBeVisible()
+    fireEvent.click(
+      within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('button', {
+        name: 'Inbox',
+      }),
+    )
+    expect(
+      await within(await insideSection()).findByRole('button', { name: 'Inbox screen' }),
+    ).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /Back to list/ }))
+    expect(await screen.findByRole('listbox', { name: 'Port map nodes' })).toBeVisible()
+  }, 60000)
+
+  it('lists file contents functions first and unclassified last, with the Part-of line', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(within(list).getByRole('button', { name: 'Inbox' }))
+    fireEvent.click(
+      await within(await insideSection()).findByRole('button', { name: 'Inbox screen' }),
+    )
+    fireEvent.click(await within(await insideSection()).findByRole('button', { name: 'multi.ts' }))
+
+    expect(await screen.findByText(/Part of Inbox \/ Port item Unassessed/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Open item/ })).toBeNull()
+    expect(await screen.findByRole('heading', { name: 'Functions' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Unclassified' })).toBeVisible()
+    const text = screen.getByRole('main').textContent ?? ''
+    expect(text.indexOf('fetchInbox()')).toBeLessThan(text.indexOf('mystery'))
+    expect(screen.getByText(/Line 1 . 0 calls . 0 called by . 31 data points/)).toBeVisible()
+
+    // The connections of the file cap their chips at 25 with a Show all pager.
+    const connectionsHeading = screen.getByRole('heading', { name: /^Connections/ })
+    const connections = connectionsHeading.closest('section')
+    if (connections === null) throw new Error('the connections section is missing')
+    expect(within(connections).getAllByRole('button', { name: /bulkSymbol/ })).toHaveLength(25)
+    expect(within(connections).getByRole('button', { name: 'Show all 30' })).toBeVisible()
+    expect(within(connections).getByText(/drawn map is not built yet/)).toBeVisible()
+
+    // Opening the function lists its data points with origin and match state.
+    fireEvent.click(
+      await within(await insideSection()).findByRole('button', { name: 'fetchInbox()' }),
+    )
+    expect(await screen.findByRole('heading', { name: /Contents \(31\)/ })).toBeVisible()
+    expect(screen.getByText(/userId · origin unknown · unmatched/)).toBeVisible()
+    const symbolConnections = screen
+      .getByRole('heading', { name: /^Connections/ })
+      .closest('section')
+    if (symbolConnections === null) throw new Error('the connections section is missing')
+    expect(within(symbolConnections).getByText(/Contains data points/)).toBeVisible()
+    expect(within(symbolConnections).getByText(/count-only here/)).toBeVisible()
+    expect(within(symbolConnections).queryByRole('button', { name: 'userId' })).toBeNull()
+    fireEvent.click(within(symbolConnections).getByRole('button', { name: 'Show all 31' }))
+    expect(await screen.findByRole('button', { name: 'userId' })).toBeVisible()
+  }, 60000)
+
+  it('says so in a sentence when a level holds nothing, and filters the level by search', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(within(list).getByRole('button', { name: 'Inbox' }))
+    fireEvent.click(
+      await within(await insideSection()).findByRole('button', { name: 'Inbox screen' }),
+    )
+    fireEvent.click(await within(await insideSection()).findByRole('button', { name: 'multi.ts' }))
+    fireEvent.click(await within(await insideSection()).findByRole('button', { name: 'mystery' }))
+    expect(await screen.findByText('No data points are recorded in this function.')).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Search this level'), {
+      target: { value: 'zzz-nope' },
+    })
+    expect(await screen.findByText('Nothing matches "zzz-nope" at this level.')).toBeVisible()
+  }, 60000)
+
+  it('shows the noisy-tier notice with a way back to capabilities', async () => {
+    await openFlatMap()
+    fireEvent.change(screen.getByLabelText('Tier'), { target: { value: 'tier3' } })
+    const note = await screen.findByRole('note')
+    expect(note).toHaveTextContent(/leaves of the graph/)
+    fireEvent.click(within(note).getByRole('button', { name: 'Start from capabilities' }))
+    await waitFor(() =>
+      expect((screen.getByLabelText('Tier') as HTMLSelectElement).value).toBe('capabilities'),
+    )
+    expect(await screen.findByRole('button', { name: 'Inbox' })).toBeVisible()
+  }, 60000)
+
+  it('searches the whole graph only when asked, capped and without data points', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByLabelText('Search the whole graph'))
+    fireEvent.change(screen.getByLabelText('Search nodes'), { target: { value: 'fetchInbox' } })
+    expect(await screen.findByRole('heading', { name: 'Symbol (1)' })).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Search nodes'), { target: { value: 'userId' } })
+    expect(await screen.findByText(/data points excluded/)).toBeVisible()
+  }, 60000)
+
+  it('opens the All files root by folder when drill-down cannot reach a file', async () => {
+    const list = await openMap()
+    await waitFor(() => expect(rowsOf(list).length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('button', { name: 'All files' }))
+    const folders = await screen.findByRole('list', { name: 'Folders' })
+    fireEvent.click(within(folders).getByRole('button', { name: /^src/ }))
+    expect(await screen.findByRole('button', { name: 'All folders' })).toBeVisible()
+    expect(await screen.findByRole('button', { name: /multi\.ts/ })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'All folders' }))
+    expect(await screen.findByRole('list', { name: 'Folders' })).toBeVisible()
   }, 60000)
 })
