@@ -144,14 +144,15 @@ Exit codes: 0 when stopped cleanly. 1 when the built console is missing or the p
 
 ## atlas run ontology
 
-Runs one swarm task over the current graph build. The task is the single positional argument. The `ontology` and `mining` tasks are implemented in this build; the names `mapping` and `all` are recognised but refuse with the coded error `ATLAS_TASK_UNSUPPORTED`, because mapping is not built yet. Documenting them as recognised-but-refusing is the current truth; do not plan a run around them.
+Runs one swarm task over the current graph build. The task is the single positional argument. The `ontology`, `mining`, `mapping` and `advisor` tasks are implemented in this build; the name `all` is recognised but refuses with the coded error `ATLAS_TASK_UNSUPPORTED`, because it is not built yet. Documenting it as recognised-but-refusing is the current truth; do not plan a run around it. The `advisor` task plans exactly one pre-port slice scoped to one port item: it requires `--item <id>`, reads only the files of that item's one source module from the pinned source export, and writes its proposal under the advisor proposal folder for Review. The item's files must resolve to a single module area and at least one readable file, or the run is refused as a usage error naming the item. The preflight names the item, its module and its criteria revision (0 when the item carries no criteria yet, since the pre-port pass works on a draft criteria revision and on none); accepting the proposal in Review attaches no notes and approves nothing: the notes are attached to the item criteria for disposition from the proof detail.
 
 Arguments:
 
 - `--runner <name>`: runner to use, wins over the workspace preference and detection. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order when no preference or override applies. An unknown runner name is a coded error even before a real run starts, and when no runner is installed the error names every executable that was looked for.
 - `--model <name>`: model passed to the runner, when one is named. The runner name, the model (or the runner default, unnamed), and the outcome land on the run's job record, which the Runs screen shows.
 - `--concurrency <n>`: how many runner CLIs run at once (default 2, at most 8).
-- `--only <slice>`: plan and run one slice, matched by its key, its tail form (for example `Screen/main`), or an alias. No match is a usage error naming the three forms.
+- `--only <slice>`: plan and run one slice, matched by its key, its tail form (for example `Screen/main`), or an alias. No match is a usage error naming the three forms. Refused for the `advisor` task, where `--item` already selects its one slice.
+- `--item <id>`: the port item an `advisor` run is scoped to. Required for `advisor` (a missing or unknown id is a usage error) and refused on every other task.
 - `--yes`: start without asking for confirmation.
 - `--dry-run`: print the preflight and stop. A dry run only reads: no migration, no run folder, no event log.
 
@@ -163,7 +164,7 @@ Slice bounds at this build (D11): at most 40 files per slice, a 4,000-character 
 
 Output (text): the preflight, one line per slice as it settles in a real run, then the run id and task, runner, slice count with cached count, tokens used beside the estimate, the outcome, failed slice keys when any, kept-work note on cancellation, the error code line when the run failed, and proposal ids. Output (JSON): the preflight document, then the result document (runId, task, runner, outcome, build, source, slices, cached, failed, tokensUsed, estimatedTokens, basis, concurrency, startedAt, endedAt, proposals, sliceResults, and error when present).
 
-Exit codes: 0 when the outcome is succeeded, on a dry run, and on an interactive refusal to start. 1 when the outcome is failed or cancelled, when there is no build or the pinned source export is missing, or when the chosen runner has no adapter or is not installed. 2 on usage errors (missing or unknown task name, bad concurrency, unknown flag, unconfirmed non-interactive run).
+Exit codes: 0 when the outcome is succeeded, on a dry run, and on an interactive refusal to start. 1 when the outcome is failed or cancelled, when there is no build or the pinned source export is missing, or when the chosen runner has no adapter or is not installed. 2 on usage errors (missing or unknown task name, bad concurrency, unknown flag, unconfirmed non-interactive run, and for `advisor`: a missing or unknown `--item` id, an item citing no readable source file or files in more than one module, `--item` on a non-advisor task, or `--only` on an advisor run).
 
 ## atlas mcp
 

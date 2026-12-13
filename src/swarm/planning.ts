@@ -248,6 +248,53 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
     })
 }
 
+export interface AdvisorItemScopeInput {
+  store: GraphStore
+  /** The pinned export of the source repository for the current build. */
+  sourceExportDir: string
+  /** The port item whose one source module the advisor may read. */
+  item: PortItem
+}
+
+/**
+ * What an item's source scope resolved to: the distinct module areas of the
+ * files its source nodes cite, the bounded excerpts of those files, and the
+ * report the preflight reads. An advisor pass reads one module only, so the
+ * caller refuses a scope whose areas are not exactly one.
+ */
+export interface AdvisorItemScope {
+  /** Distinct module areas of the item's cited files, sorted. */
+  modules: string[]
+  /** The one module area, or empty when no area resolved. */
+  module: string
+  nodeIds: string[]
+  files: SliceFile[]
+  report: SliceReport
+}
+
+/**
+ * Resolve one item's source scope the way mapping slices resolve theirs: the
+ * files its source nodes cite, read as bounded excerpts from the pinned
+ * source export. Node ids the graph or the export does not have are reported
+ * as missing, never dropped silently.
+ */
+export function advisorScopeForItem(input: AdvisorItemScopeInput): AdvisorItemScope {
+  const gathered = pathsOfNodes(input.store, input.item.sourceNodeIds)
+  const read = readExcerpts(input.sourceExportDir, gathered.paths)
+  const modules = [...new Set(gathered.paths.map((entry) => moduleArea(entry.path)))].sort()
+  const report: SliceReport = {
+    ...read.report,
+    missingPaths: [...new Set([...read.report.missingPaths, ...gathered.missing])],
+  }
+  return {
+    modules,
+    module: modules.length === 1 ? (modules[0] ?? '') : '',
+    nodeIds: [...input.item.sourceNodeIds].sort(),
+    files: read.files,
+    report,
+  }
+}
+
 /** How many lines a text has; a trailing newline does not start another line. */
 function lineCountOf(text: string): number {
   if (text === '') return 0

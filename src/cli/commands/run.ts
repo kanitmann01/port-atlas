@@ -26,6 +26,7 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
     'json',
     'help',
     'only',
+    'item',
   ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
@@ -103,6 +104,7 @@ async function executeSwarm(
       },
       excludedMinedEntries: prepared.excludedMinedEntries,
       excludedMappingEntries: prepared.excludedMappingEntries,
+      advisor: prepared.advisorScope,
       onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })
     const onSigint = (): void => handle.cancel()
@@ -233,6 +235,11 @@ function runText(
       'next        review the mapping proposals in Review: accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
     )
   }
+  if (prepared.task === 'advisor') {
+    lines.push(
+      'next        review the advisor proposal in Review, then attach its notes to the item criteria for disposition: accepting it approves no criteria and starts no porting',
+    )
+  }
   if (result.error !== undefined)
     lines.push(`error       ${result.error.code}: ${result.error.message}`)
   if (proposals.length > 0) lines.push(`proposals   ${proposals.join(', ')}`)
@@ -276,6 +283,14 @@ function runJson(
       ...(prepared.task === 'mapping'
         ? {
             note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
+          }
+        : {}),
+      ...(prepared.task === 'advisor'
+        ? {
+            item: prepared.advisorScope?.itemId ?? null,
+            module: prepared.advisorScope?.module ?? null,
+            criteriaRevision: prepared.criteriaRevision ?? null,
+            note: 'Review the advisor proposal in Review, then attach its notes to the item criteria for disposition: accepting it approves no criteria and starts no porting',
           }
         : {}),
     },

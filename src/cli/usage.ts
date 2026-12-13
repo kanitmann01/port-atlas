@@ -13,7 +13,7 @@ Commands:
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping (mining proposals land in Review; accepting one creates its port item and starts no porting; mapping proposals record per-tier conformance on acceptance)
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one creates its port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach)
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -74,7 +74,8 @@ run options:
                           codex or claude; without it, detection tries them in that order)
   --model <name>        Model passed to the runner, when one is named
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
-  --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias
+  --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor, where --item selects its one slice)
+  --item <id>           Port item an advisor run is scoped to (required for advisor, refused on other tasks)
   --yes                 Start without asking
   --dry-run             Print the preflight (slices, cached, estimate) and stop
 

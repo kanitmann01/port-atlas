@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,7 +8,7 @@ import { savePortItem } from '../core/registry/items.ts'
 import { DB_FILE } from '../core/workspace/config.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
-import { createSeam, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
+import { createSeam, git, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const seams: Seam[] = []
 
@@ -44,6 +44,37 @@ function prepare(s: Seam, env: NodeJS.ProcessEnv = s.env, runner = 'opencode'): 
   ).toBe(0)
   const build = runAsProcess(s, ['build'], env)
   expect(build.code, build.stderr).toBe(0)
+}
+
+/** Seed the item an advisor run scopes to: one source file, criteria at revision 1 unless omitted. */
+function seedAdvisorItem(s: Seam, withCriteria = true): void {
+  savePortItem(join(s.workspace, 'registry'), {
+    schemaVersion: 1,
+    id: 'F-001',
+    title: 'Hello capability',
+    area: 'greeting',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:File/src/app.py'],
+    links: [],
+    tickets: [],
+    ...(withCriteria
+      ? {
+          criteria: {
+            revision: 1,
+            entries: [
+              {
+                id: 'hello-check',
+                tier: 'tier2' as const,
+                currentBehaviour: 'hello(name) returns hi plus the name',
+                expectedBehaviour: 'hello(name) returns hi plus the name',
+                evidence: ['src/app.py:1'],
+              },
+            ],
+            advisorNotes: [],
+          },
+        }
+      : {}),
+  })
 }
 
 describe('atlas run', { timeout: 60_000 }, () => {
@@ -488,6 +519,228 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(proposal.kind).toBe('ports_to')
     expect(proposal.decision).toBe('pending')
     expect(proposal.item).toBe('F-001')
+  })
+
+  it('prints the advisor preflight naming task, item, module and criteria revision, and writes nothing on a dry run (ticket #142)', async () => {
+    const s = seam()
+    prepare(s)
+    seedAdvisorItem(s)
+    const stub = createRunnerStub()
+    const env = withRunner(s, stub)
+
+    const text = await runInProcess(s, ['run', 'advisor', '--item', 'F-001', '--dry-run'], env)
+    expect(text.code, text.stderr).toBe(0)
+    expect(text.stdout).toContain('run         advisor')
+    expect(text.stdout).toContain('F-001')
+    expect(text.stdout).toContain('module      src')
+    expect(text.stdout).toContain('criteria    revision 1')
+    expect(text.stdout).toContain('runner      opencode')
+    expect(text.stdout).toMatch(/estimate\s+[\d,]+ tokens/)
+    expect(text.stdout).toContain('Module/src')
+
+    const json = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-001', '--dry-run', '--json'],
+      env,
+    )
+    expect(json.code, json.stderr).toBe(0)
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      task: 'advisor',
+      item: 'F-001',
+      module: 'src',
+      criteriaRevision: 1,
+      slices: 1,
+      dryRun: true,
+    })
+
+    // A dry run only reads: no runner call, no run folder, no event log, no proposal.
+    expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
+    expect(existsSync(join(s.workspace, '.atlas', 'runs'))).toBe(false)
+    expect(existsSync(join(s.workspace, 'registry', 'events.jsonl'))).toBe(false)
+    expect(existsSync(join(s.workspace, '.atlas', 'proposals', 'advisor'))).toBe(false)
+  })
+
+  it('works on an item with no criteria yet at revision 0, matching the pre-port advisor machinery', async () => {
+    const s = seam()
+    prepare(s)
+    seedAdvisorItem(s, false)
+    const json = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-001', '--dry-run', '--json'],
+      withRunner(s, createRunnerStub()),
+    )
+    expect(json.code, json.stderr).toBe(0)
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      task: 'advisor',
+      item: 'F-001',
+      criteriaRevision: 0,
+    })
+  })
+
+  it('runs advisor with --yes through a stub runner, writes the advisor proposal and logs the call', async () => {
+    const s = seam()
+    prepare(s)
+    seedAdvisorItem(s)
+    const advisorAnswer = {
+      notes: [
+        {
+          id: 'note-1',
+          text: 'Watch the greeting format: callers may match on it exactly',
+          evidence: ['src/app.py'],
+        },
+      ],
+    }
+    const behaviour = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(advisorAnswer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 40, output: 10 } } }))
+`
+    const stub = createRunnerStub({ behaviour })
+    const result = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-001', '--yes', '--json'],
+      withRunner(s, stub),
+    )
+    expect(result.code, result.stderr).toBe(0)
+    const payload = jsonDocuments(result.stdout).at(-1) as {
+      task: string
+      outcome: string
+      item: string
+      module: string
+      criteriaRevision: number
+      proposals: string[]
+    }
+    expect(payload.task).toBe('advisor')
+    expect(payload.outcome).toBe('succeeded')
+    expect(payload.item).toBe('F-001')
+    expect(payload.module).toBe('src')
+    expect(payload.criteriaRevision).toBe(1)
+    expect(payload.proposals).toEqual(['P-001'])
+    expect(result.stdout).toContain('attach its notes')
+
+    // The bundle arrived on stdin, scoped to the item module only.
+    const calls = stub.calls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.argv.join('\n')).not.toContain('advisor')
+    const bundle = JSON.parse(calls[0]?.stdin ?? '') as {
+      task: string
+      item: string
+      module: string
+      content: Array<{ path: string }>
+    }
+    expect(bundle.task).toBe('advisor')
+    expect(bundle.item).toBe('F-001')
+    expect(bundle.module).toBe('src')
+    expect(bundle.content.map((file) => file.path)).toEqual(['src/app.py'])
+
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'advisor')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    expect(readdirSync(join(proposalsRoot, runDirs[0] ?? ''))).toEqual(['P-001.json'])
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as {
+      kind: string
+      decision: string
+      item: string
+      module: string
+      notes: Array<{ id: string; text: string }>
+    }
+    expect(proposal.kind).toBe('advisor')
+    expect(proposal.decision).toBe('pending')
+    expect(proposal.item).toBe('F-001')
+    expect(proposal.module).toBe('src')
+    expect(proposal.notes[0]?.id).toBe('note-1')
+    expect(proposal.notes[0]?.text).toContain('greeting format')
+
+    const events = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { kind: string; subjectId: string })
+    expect(events.map((event) => event.kind)).toEqual(['run.started', 'swarm.call', 'run.finished'])
+    expect(events[1]?.subjectId).toBe('advisor:agent-desk:Module/src')
+  })
+
+  it('refuses a missing or unknown --item, --item on another task, and --only on advisor, all as usage errors', async () => {
+    const s = seam()
+    prepare(s)
+    seedAdvisorItem(s)
+    const env = withRunner(s, createRunnerStub())
+
+    const missing = await runInProcess(s, ['run', 'advisor', '--dry-run'], env)
+    expect(missing.code).toBe(2)
+    expect(missing.stderr).toContain('--item')
+    expect(missing.stderr).toContain('ATLAS_USAGE')
+
+    const unknown = await runInProcess(s, ['run', 'advisor', '--item', 'F-999', '--dry-run'], env)
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain('F-999')
+    expect(unknown.stderr).toContain('ATLAS_USAGE')
+
+    const onOntology = await runInProcess(
+      s,
+      ['run', 'ontology', '--item', 'F-001', '--dry-run'],
+      env,
+    )
+    expect(onOntology.code).toBe(2)
+    expect(onOntology.stderr).toContain('--item')
+
+    const onlyOnAdvisor = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-001', '--only', 'Module/src', '--dry-run'],
+      env,
+    )
+    expect(onlyOnAdvisor.code).toBe(2)
+    expect(onlyOnAdvisor.stderr).toContain('--only')
+    expect(onlyOnAdvisor.stderr).toContain('--item')
+  })
+
+  it('refuses an item citing no readable source file', async () => {
+    const s = seam()
+    prepare(s)
+    savePortItem(join(s.workspace, 'registry'), {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Empty capability',
+      area: 'greeting',
+      parity: 'none',
+      sourceNodeIds: [],
+      links: [],
+      tickets: [],
+    })
+    const result = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-002', '--dry-run'],
+      withRunner(s, createRunnerStub()),
+    )
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('F-002')
+    expect(result.stderr).toContain('no readable source file')
+  })
+
+  it('refuses an item whose files span more than one module', async () => {
+    const s = seam()
+    writeFileSync(join(s.source, 'top.py'), 'TOP = 1\n')
+    git(s.source, 'add', '-A')
+    git(s.source, 'commit', '-q', '-m', 'top level module')
+    prepare(s)
+    savePortItem(join(s.workspace, 'registry'), {
+      schemaVersion: 1,
+      id: 'F-003',
+      title: 'Two module capability',
+      area: 'greeting',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/app.py', 'agent-desk:File/top.py'],
+      links: [],
+      tickets: [],
+    })
+    const result = await runInProcess(
+      s,
+      ['run', 'advisor', '--item', 'F-003', '--dry-run'],
+      withRunner(s, createRunnerStub()),
+    )
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('F-003')
+    expect(result.stderr).toContain('more than one module')
   })
 
   it('runs in process with --yes and prints each settled slice', async () => {

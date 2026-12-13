@@ -56,6 +56,14 @@ export function preflightText(prepared: PreparedRun): string {
       'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
     )
   }
+  if (prepared.task === 'advisor') {
+    lines.push(
+      `item        ${prepared.advisorScope?.itemId ?? ''}`,
+      `module      ${prepared.advisorScope?.module ?? ''}`,
+      `criteria    revision ${prepared.criteriaRevision ?? 0}`,
+      'next        the advisor proposal lands in Review; attach its notes to the item criteria for disposition (acceptance approves no criteria and starts no porting)',
+    )
+  }
   return [...lines, ...sliceLines(prepared)].join('\n')
 }
 
@@ -82,6 +90,14 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       ? {
           excludedRejected: prepared.excludedMappingEntries.size,
           note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
+        }
+      : {}),
+    ...(prepared.task === 'advisor'
+      ? {
+          item: prepared.advisorScope?.itemId ?? null,
+          module: prepared.advisorScope?.module ?? null,
+          criteriaRevision: prepared.criteriaRevision ?? 0,
+          note: 'The advisor proposal lands in Review: attach its notes to the item criteria for disposition. Acceptance approves no criteria and starts no porting',
         }
       : {}),
     sliceReports: prepared.slices.map((slice) => ({

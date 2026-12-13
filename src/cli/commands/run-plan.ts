@@ -3,11 +3,12 @@ import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
-import { loadPortItems } from '../../core/registry/items.ts'
+import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
 import { rejectedMappingSignatures } from '../../core/registry/mapping.ts'
 import { rejectedMiningSignatures } from '../../core/registry/mining.ts'
 import { DB_FILE, type loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
+import { type AdvisorScope, advisorTaskDefinition, planAdvisorSlice } from '../../swarm/advisor.ts'
 import { SliceCache } from '../../swarm/cache.ts'
 import {
   chooseRunner,
@@ -20,6 +21,7 @@ import { mappingTaskDefinition } from '../../swarm/mapping.ts'
 import { miningTaskDefinition } from '../../swarm/mining.ts'
 import { ontologyTaskDefinition } from '../../swarm/ontology.ts'
 import {
+  advisorScopeForItem,
   planMappingSlices,
   planOntologySlices,
   selectOnly,
@@ -34,11 +36,12 @@ import type { CliIo } from '../render.ts'
 /**
  * The tasks `atlas run` knows. Mining (ticket #14) reuses the ontology
  * slices over the pinned source export; mapping (ticket #18) slices per
- * port item over both pinned exports; `all` is not built yet.
+ * port item over both pinned exports; advisor (ticket #142) plans the one
+ * slice scoped to a single item; `all` is not built yet.
  */
-const RUN_TASKS = ['ontology', 'mining', 'mapping', 'all'] as const
+const RUN_TASKS = ['ontology', 'mining', 'mapping', 'advisor', 'all'] as const
 
-export type RunTask = 'ontology' | 'mining' | 'mapping'
+export type RunTask = 'ontology' | 'mining' | 'mapping' | 'advisor'
 
 export interface PreparedRun {
   workspace: ReturnType<typeof loadWorkspace>
@@ -62,6 +65,14 @@ export interface PreparedRun {
   digests: Map<string, string>
   buildId: string
   sourceLine: string
+  /**
+   * The item and module an advisor run is scoped to, plus the criteria
+   * revision it was planned against (0 when the item carries no criteria
+   * yet: the pre-port pass works on a draft, and on none, matching the
+   * advisor machinery). Absent on other tasks.
+   */
+  advisorScope?: AdvisorScope | undefined
+  criteriaRevision?: number | undefined
 }
 
 function parseConcurrency(parsed: ParsedArgs): number {
@@ -77,22 +88,51 @@ function parseConcurrency(parsed: ParsedArgs): number {
 function runTask(parsed: ParsedArgs): RunTask {
   const task = parsed.positionals[0]
   if (task === undefined)
-    throw new UsageError('atlas run needs a task: ontology, mining or mapping')
+    throw new UsageError('atlas run needs a task: ontology, mining, mapping or advisor')
   if (parsed.positionals.length > 1)
     throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
   if (!(RUN_TASKS as readonly string[]).includes(task)) {
     throw new UsageError(`Unknown run task: ${task} (expected ${RUN_TASKS.join(', ')})`)
   }
-  if (task !== 'ontology' && task !== 'mining' && task !== 'mapping') {
+  if (task !== 'ontology' && task !== 'mining' && task !== 'mapping' && task !== 'advisor') {
     throw new AtlasError({
       code: ATLAS_CODES.taskUnsupported,
       message: `The ${task} task is not implemented yet`,
-      why: 'This build runs the ontology, mining and mapping tasks only',
-      fix: 'Run atlas run ontology, atlas run mining, or atlas run mapping',
+      why: 'This build runs the ontology, mining, mapping and advisor tasks only',
+      fix: 'Run atlas run ontology, atlas run mining, atlas run mapping, or atlas run advisor --item <id>',
       preserved: 'nothing was changed: the run did not start',
     })
   }
   return task
+}
+
+/**
+ * The item an advisor run is scoped to. An advisor pass reads one item's one
+ * module, so `--item` is required there and refused on every other task (a
+ * silent ignore would pretend a broader run was scoped). `--only` is refused
+ * for advisor for the same reason: `--item` already selects its one slice.
+ */
+function advisorItemId(parsed: ParsedArgs, task: RunTask): string | undefined {
+  const itemId = stringFlag(parsed, 'item')
+  if (task !== 'advisor') {
+    if (itemId !== undefined) {
+      throw new UsageError(
+        '--item applies only to atlas run advisor: it scopes that one slice to one item',
+      )
+    }
+    return undefined
+  }
+  if (parsed.flags.has('only')) {
+    throw new UsageError(
+      '--only does not apply to atlas run advisor: --item already selects its one slice',
+    )
+  }
+  if (itemId === undefined || itemId === '') {
+    throw new UsageError(
+      'atlas run advisor needs --item <id>: an advisor pass reads only the module of the item it is scoped to',
+    )
+  }
+  return itemId
 }
 
 /** Read the build, plan the slices and compute the preflight, touching nothing. */
@@ -104,10 +144,13 @@ export function prepareRun(
   dryRun: boolean,
 ): PreparedRun {
   const task = runTask(parsed)
+  const itemId = advisorItemId(parsed, task)
   const concurrency = parseConcurrency(parsed)
   const runner = chooseRunnerForRun(parsed, io, workspace)
   const build = readBuild(workspace, store)
   const only = stringFlag(parsed, 'only')
+  const advisorPlan =
+    task === 'advisor' ? planAdvisorRunSlice(store, workspace, build, itemId ?? '') : null
   const planned =
     task === 'mapping'
       ? planMappingSlices({
@@ -117,12 +160,16 @@ export function prepareRun(
           targetExportDir: build.targetExportDir,
           items: loadPortItems(workspace.registryDir),
         })
-      : planOntologySlices({
-          store,
-          task,
-          sourceRepository: build.sourceName,
-          sourceExportDir: build.exportDir,
-        })
+      : task === 'advisor'
+        ? advisorPlan?.slice === undefined
+          ? []
+          : [advisorPlan.slice]
+        : planOntologySlices({
+            store,
+            task,
+            sourceRepository: build.sourceName,
+            sourceExportDir: build.exportDir,
+          })
   if (task === 'mapping' && planned.length === 0) {
     throw new UsageError(
       'No port items to map yet: seed or mine items first, then run atlas run mapping',
@@ -134,10 +181,15 @@ export function prepareRun(
       `No slice matches --only "${only}": use a slice key, its tail (Screen/main) or an alias`,
     )
   }
-  const digests = digestSlices(task, slices, {
-    sourceName: repositoryByRole(workspace.config, 'source').name,
-    targetName: repositoryByRole(workspace.config, 'target').name,
-  })
+  const digests = digestSlices(
+    task,
+    slices,
+    {
+      sourceName: repositoryByRole(workspace.config, 'source').name,
+      targetName: repositoryByRole(workspace.config, 'target').name,
+    },
+    advisorPlan?.scope,
+  )
   const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
   const excludedMappingEntries =
     task === 'mapping'
@@ -170,6 +222,65 @@ export function prepareRun(
     digests,
     buildId: build.id,
     sourceLine: `${build.sourceName}@${build.commit.slice(0, 7)}`,
+    advisorScope: advisorPlan?.scope,
+    criteriaRevision: advisorPlan?.criteriaRevision,
+  }
+}
+
+interface AdvisorRunPlan {
+  scope: AdvisorScope
+  criteriaRevision: number
+  slice: ReturnType<typeof planAdvisorSlice>
+}
+
+/**
+ * Plan the one advisor slice for an item: the item's source scope resolved
+ * through the planning machinery, then the advisor slice builder, which
+ * refuses an empty module or file list. An item whose cited files span more
+ * than one module area, or cite no readable file at all, is refused as a
+ * usage error: an advisor pass reads one module only, and broadening or
+ * narrowing that scope silently would misstate what was read. The slice
+ * carries the planning report, so the preflight says what the bounds cut
+ * and what was missing, exactly as the other tasks do.
+ */
+function planAdvisorRunSlice(
+  store: GraphStore,
+  workspace: ReturnType<typeof loadWorkspace>,
+  build: BuildContext,
+  itemId: string,
+): AdvisorRunPlan {
+  const item = findPortItem(workspace.registryDir, itemId)
+  if (item === null) {
+    throw new UsageError(
+      `No port item ${itemId}: atlas run advisor needs the id of an item in the registry items folder`,
+    )
+  }
+  const resolved = advisorScopeForItem({
+    store,
+    sourceExportDir: build.exportDir,
+    item,
+  })
+  if (resolved.files.length === 0) {
+    throw new UsageError(
+      `Port item ${item.id} cites no readable source file: an advisor pass needs at least one file of its module`,
+    )
+  }
+  if (resolved.modules.length !== 1) {
+    throw new UsageError(
+      `Port item ${item.id} cites files in more than one module (${resolved.modules.join(', ')}): an advisor pass reads one module only, so split the item or scope its source nodes to one module`,
+    )
+  }
+  const scope: AdvisorScope = { itemId: item.id, module: resolved.module }
+  const slice = planAdvisorSlice({
+    sourceRepository: build.sourceName,
+    module: resolved.module,
+    nodeIds: resolved.nodeIds,
+    files: resolved.files,
+  })
+  return {
+    scope,
+    criteriaRevision: item.criteria?.revision ?? 0,
+    slice: { ...slice, report: resolved.report },
   }
 }
 
@@ -229,13 +340,16 @@ function digestSlices(
   task: RunTask,
   slices: ReturnType<typeof planOntologySlices>,
   pair: { sourceName: string; targetName: string },
+  advisorScope?: AdvisorScope | undefined,
 ): Map<string, string> {
   const definition =
-    task === 'mining'
-      ? miningTaskDefinition(pair)
-      : task === 'mapping'
-        ? mappingTaskDefinition(pair)
-        : ontologyTaskDefinition(pair)
+    task === 'advisor'
+      ? advisorTaskDefinition(advisorScope ?? { itemId: '', module: '' })
+      : task === 'mining'
+        ? miningTaskDefinition(pair)
+        : task === 'mapping'
+          ? mappingTaskDefinition(pair)
+          : ontologyTaskDefinition(pair)
   return new Map(
     slices.map((slice) => [
       slice.key,
