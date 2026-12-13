@@ -109,11 +109,12 @@ Exit codes: 0 when stopped cleanly. 1 when the built console is missing or the p
 
 ## atlas run ontology
 
-Runs one swarm task over the current graph build. The task is the single positional argument. Only `ontology` is implemented in this build: the names `mining`, `mapping`, and `all` are recognised but refuse with the coded error `ATLAS_TASK_UNSUPPORTED`, because mining and mapping are not built yet. Documenting them as recognised-but-refusing is the current truth; do not plan a run around them.
+Runs one swarm task over the current graph build. The task is the single positional argument. The `ontology` and `mining` tasks are implemented in this build; the names `mapping` and `all` are recognised but refuse with the coded error `ATLAS_TASK_UNSUPPORTED`, because mapping is not built yet. Documenting them as recognised-but-refusing is the current truth; do not plan a run around them.
 
 Arguments:
 
-- `--runner <name>`: runner to use, wins over the workspace preference and detection. Only `opencode` has an adapter in this build; a known runner without an adapter, or a name that is not a known runner at all, is a coded error even before a real run starts.
+- `--runner <name>`: runner to use, wins over the workspace preference and detection. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order when no preference or override applies. An unknown runner name is a coded error even before a real run starts, and when no runner is installed the error names every executable that was looked for.
+- `--model <name>`: model passed to the runner, when one is named. The runner name, the model (or the runner default, unnamed), and the outcome land on the run's job record, which the Runs screen shows.
 - `--concurrency <n>`: how many runner CLIs run at once (default 2, at most 8).
 - `--only <slice>`: plan and run one slice, matched by its key, its tail form (for example `Screen/main`), or an alias. No match is a usage error naming the three forms.
 - `--yes`: start without asking for confirmation.
