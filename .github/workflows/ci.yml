@@ -29,3 +29,29 @@ jobs:
       - run: pnpm check
       - run: pnpm check:licenses
       - run: pnpm build
+
+  # Real-browser journeys (ticket #28) run in their own job: installing the
+  # Chromium binary is the only extra cost, and the check job above stays
+  # browser-free. The suite itself builds the console and runs at 900x600,
+  # 1280x800 and 1600x1000 against throwaway fixture workspaces.
+  journeys:
+    name: journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # Reads the pnpm version from package.json "packageManager".
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: journey-artifacts
+          path: .cache/playwright/test-results
+          if-no-files-found: ignore
