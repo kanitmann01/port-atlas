@@ -329,16 +329,17 @@ describe('the Port map list', () => {
     }
   })
 
-  it('Runs, once built, offers the one real action: rebuilding the graph', async () => {
+  it('Runs, once built, lists the build job history and starts nothing', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     fireEvent.keyDown(window, { key: 'g' })
     fireEvent.keyDown(window, { key: 'n' })
     const main = screen.getByRole('main')
-    await waitFor(() => expect(main).toHaveTextContent('Runs list each job the console starts'))
+    await screen.findByRole('grid', { name: 'Job history' })
+    await waitFor(() => expect(main).toHaveTextContent('Showing 1 to 1 of 1 jobs'))
+    expect(main).toHaveTextContent('Succeeded')
     const buttons = within(main).getAllByRole('button')
-    expect(buttons).toHaveLength(1)
-    expect(buttons[0]).toHaveAccessibleName('Rebuild the graph')
+    expect(buttons.some((button) => button.textContent?.includes('graph'))).toBe(false)
   })
 
   it('shows an unknown kind in the filters and the peek without console changes', async () => {

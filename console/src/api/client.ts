@@ -20,6 +20,8 @@ import type {
   Health,
   ItemReadView,
   Job,
+  JobListPage,
+  JobsQuery,
   MapPage,
   NodeDetail,
   QueueAssignResult,
@@ -141,6 +143,8 @@ export interface ApiClient {
   decideProposal(key: string, input: DecideProposalInput): Promise<ReviewDecisionResult>
   editProposal(key: string, input: EditProposalInput): Promise<ReviewProposalView>
   completeProposal(key: string): Promise<ReviewCompletionResult>
+  // Job history (ticket #99): additive method in its own section.
+  jobs(query?: JobsQuery): Promise<JobListPage>
 }
 
 interface ErrorBody {
@@ -360,6 +364,14 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
         `/api/review/${encodeURIComponent(runId)}/${encodeURIComponent(proposalId)}/complete`,
         { method: 'POST', body: JSON.stringify({}) },
       )
+    },
+    jobs: (query = {}) => {
+      const params = new URLSearchParams()
+      if (query.limit !== undefined) params.set('limit', String(query.limit))
+      if (query.offset !== undefined) params.set('offset', String(query.offset))
+      if (query.state !== undefined) params.set('state', query.state)
+      const suffix = params.toString()
+      return request<JobListPage>(suffix === '' ? '/api/jobs' : `/api/jobs?${suffix}`)
     },
   }
 }

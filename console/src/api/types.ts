@@ -679,6 +679,30 @@ export interface ReviewCompletionResult {
   ontology: unknown
 }
 
+/**
+ * Job history (ticket #99): the shapes GET /api/jobs answers with. The list
+ * is newest first and paged exactly like the map list route (limit defaults
+ * to 100 and refuses past 500, offset defaults to 0), optionally narrowed to
+ * one job state before paging. `total` counts the filtered history, `hasMore`
+ * says another page exists, and `states` counts every stored job by state
+ * over the whole history, so the screen never hides older jobs silently.
+ */
+export interface JobsQuery {
+  limit?: number
+  offset?: number
+  state?: JobState
+}
+
+/** One paged answer from the jobs list route. */
+export interface JobListPage {
+  jobs: Job[]
+  total: number
+  offset: number
+  limit: number
+  hasMore: boolean
+  states: CountOption[]
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

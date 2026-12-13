@@ -1,0 +1,384 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest'
+import { join } from 'node:path'
+import {
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { JobStore } from '../../../src/core/jobs/store.ts'
+import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
+import type { StatusReport } from '../api/types.ts'
+import type { ScreenProps } from '../shell/screen-props.ts'
+import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
+import { RunsBrowser } from './RunsBrowser.tsx'
+
+// The console boots a real in-process server; under parallel load a fetch and
+// its render can take longer than the one second Testing Library waits by default.
+configure({ asyncUtilTimeout: 5000 })
+
+const FAILED_BUILD_ERROR = {
+  code: 'ATLAS_REPO_MISSING',
+  message: 'agent-desk is missing',
+  why: 'the source repository is gone',
+  fix: 'restore the source repository, then retry the build',
+  preserved: 'the previous build is still current',
+}
+
+afterEach(cleanup)
+
+interface SeedJob {
+  name: string
+  type: string
+  startedBy: string
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'partial' | 'cancelled'
+  startedAt?: string
+  endedAt?: string
+  done?: number
+  total?: number | null
+  phase?: string
+  error?: typeof FAILED_BUILD_ERROR
+  preserved?: string
+}
+
+/** Seed history in creation order; the last created job is the newest row. */
+function seedJobs(workspace: Workspace, jobs: SeedJob[]): void {
+  const store = new JobStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    for (const seed of jobs) {
+      const job = store.create({ name: seed.name, type: seed.type, startedBy: seed.startedBy })
+      store.update(job.id, {
+        state: seed.state,
+        ...(seed.startedAt === undefined ? {} : { startedAt: seed.startedAt }),
+        ...(seed.endedAt === undefined ? {} : { endedAt: seed.endedAt }),
+        ...(seed.done === undefined ? {} : { done: seed.done }),
+        ...(seed.total === undefined ? {} : { total: seed.total }),
+        ...(seed.phase === undefined ? {} : { phase: seed.phase }),
+        ...(seed.error === undefined ? {} : { error: seed.error }),
+        ...(seed.preserved === undefined ? {} : { preserved: seed.preserved }),
+      })
+    }
+  } finally {
+    store.close()
+  }
+}
+
+function historyFixture(): SeedJob[] {
+  return [
+    {
+      name: 'Build graph',
+      type: 'build',
+      startedBy: 'command',
+      state: 'succeeded',
+      startedAt: '2026-12-13T00:00:00.000Z',
+      endedAt: '2026-12-13T00:02:00.000Z',
+      done: 6,
+      total: 6,
+      phase: 'Built 10 nodes and 3 edges',
+    },
+    {
+      name: 'Build graph',
+      type: 'build',
+      startedBy: 'console',
+      state: 'failed',
+      startedAt: '2026-12-13T01:00:00.000Z',
+      endedAt: '2026-12-13T01:01:30.000Z',
+      done: 2,
+      total: 6,
+      phase: 'Extracting agent-desk',
+      error: FAILED_BUILD_ERROR,
+      preserved: 'the previous build is still current',
+    },
+    {
+      name: 'Swarm port run',
+      type: 'swarm',
+      startedBy: 'agent-a',
+      state: 'failed',
+      startedAt: '2026-12-13T02:00:00.000Z',
+      endedAt: '2026-12-13T02:00:45.000Z',
+      error: { ...FAILED_BUILD_ERROR, code: 'swarm-failed', message: 'the swarm run failed' },
+    },
+    {
+      name: 'Partial build',
+      type: 'build',
+      startedBy: 'console',
+      state: 'partial',
+      startedAt: '2026-12-13T03:00:00.000Z',
+      endedAt: '2026-12-13T03:01:00.000Z',
+      done: 4,
+      total: 6,
+      preserved: '4 of 6 slices are in the current build',
+    },
+    {
+      name: 'Cancelled sync',
+      type: 'sync',
+      startedBy: 'console',
+      state: 'cancelled',
+      startedAt: '2026-12-13T04:00:00.000Z',
+      endedAt: '2026-12-13T04:00:10.000Z',
+    },
+    {
+      name: 'Queued sync',
+      type: 'sync',
+      startedBy: 'command',
+      state: 'queued',
+    },
+    {
+      name: 'Running build',
+      type: 'build',
+      startedBy: 'console',
+      state: 'running',
+      startedAt: '2026-12-13T05:00:00.000Z',
+      done: 3,
+      total: 6,
+      phase: 'Extracting nexuus-bot',
+    },
+  ]
+}
+
+function statusReport(overrides: Partial<StatusReport> = {}): StatusReport {
+  return {
+    workspace: '/unused',
+    build: { id: 'build-1', builtAt: '2026-12-13T00:00:00.000Z', substrate: 'graphify' },
+    stale: false,
+    nodes: 0,
+    repositories: [],
+    shared: { nodes: 0, edges: 0, byExtractor: {} },
+    totals: { nodes: 0, edges: 0 },
+    job: null,
+    ...overrides,
+  }
+}
+
+function screenProps(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = {}): ScreenProps {
+  return {
+    api: fixture.api,
+    status: statusReport(),
+    statusError: null,
+    onRetryStatus: vi.fn(),
+    job: null,
+    startBuild: vi.fn(),
+    keyHandler: { current: null },
+    onPeek: vi.fn(),
+    onOpen: vi.fn(),
+    onOpenProof: vi.fn(),
+    graphVersion: 0,
+    destination: 'runs',
+    onNavigate: vi.fn(),
+    density: 'default',
+    onSummary: vi.fn(),
+    onChips: vi.fn(),
+    ...overrides,
+  }
+}
+
+async function renderRuns(fixture: ConsoleFixture, overrides: Partial<ScreenProps> = {}) {
+  const props = screenProps(fixture, overrides)
+  render(<RunsBrowser {...props} />)
+  await screen.findByRole('grid', { name: 'Job history' })
+  const rowFor = (name: RegExp): HTMLElement => screen.getByRole('row', { name })
+  return { props, rowFor }
+}
+
+describe('the runs screen (real in-process handler)', () => {
+  let fixture: ConsoleFixture
+
+  afterAll(() => {
+    fixture?.cleanup()
+  })
+
+  it('lists history newest first in plain state words, with duration and starter', async () => {
+    fixture = await bootConsole({
+      afterBuild: (workspace) => seedJobs(workspace, historyFixture()),
+    })
+    const { rowFor } = await renderRuns(fixture)
+
+    const names = screen
+      .getAllByRole('row')
+      .map((row) => within(row).getAllByRole('gridcell')[0]?.textContent)
+    expect(names?.[0]).toContain('Running build')
+    expect(names?.[6]).toContain('Build graph')
+
+    const running = rowFor(/Running build/)
+    expect(running.textContent).toContain('Running')
+    expect(running.textContent).toContain('Extracting nexuus-bot: 3 of 6 (50%)')
+    expect(rowFor(/Queued sync/).textContent).toContain('Waiting')
+    expect(rowFor(/Cancelled sync/).textContent).toContain('Cancelled')
+    expect(rowFor(/Partial build/).textContent).toContain('Partial')
+    expect(rowFor(/Swarm port run/).textContent).toContain('swarm-failed')
+
+    const failedBuild = rowFor(/Build graph, Failed/)
+    expect(failedBuild.textContent).toContain('ATLAS_REPO_MISSING')
+    expect(failedBuild.textContent).toContain('Duration 1m 30s')
+    expect(failedBuild.textContent).toContain('console')
+  }, 60000)
+
+  it('opens a failed BUILD detail with error anatomy and the shell retry build action', async () => {
+    const startBuild = vi.fn()
+    const { rowFor } = await renderRuns(fixture, { startBuild })
+    fireEvent.click(rowFor(/Build graph, Failed/))
+
+    const detail = await screen.findByRole('region', { name: /job detail for Build graph/i })
+    expect(detail.textContent).toContain('ATLAS_REPO_MISSING')
+    expect(detail.textContent).toContain('the source repository is gone')
+    expect(detail.textContent).toContain('restore the source repository, then retry the build')
+    expect(detail.textContent).toContain('the previous build is still current')
+    expect(detail.textContent).toContain('Started by: console')
+    expect(detail.textContent).toContain('2026-12-13T01:00:00.000Z')
+    expect(detail.textContent).toContain('2026-12-13T01:01:30.000Z')
+    expect(detail.textContent).toContain('Duration: 1m 30s')
+    expect(detail.textContent).toContain('2 of 6')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry build' }))
+    expect(startBuild).toHaveBeenCalledTimes(1)
+  }, 60000)
+
+  it('states the retry boundary for a failed non-build job and offers no retry build', async () => {
+    const startBuild = vi.fn()
+    const { rowFor } = await renderRuns(fixture, { startBuild })
+    fireEvent.click(rowFor(/Swarm port run/))
+
+    const detail = await screen.findByRole('region', { name: /job detail for Swarm port run/i })
+    expect(detail.textContent).toContain('swarm-failed')
+    expect(detail.textContent).toMatch(/job runner ticket that owns swarm execution/i)
+    expect(screen.queryByRole('button', { name: 'Retry build' })).toBeNull()
+    expect(startBuild).not.toHaveBeenCalled()
+  }, 60000)
+
+  it('labels the active job from the last poll with a refresh action', async () => {
+    await renderRuns(fixture)
+    const banner = screen.getByText(/Active job: Running build is running/)
+    expect(banner.textContent).toContain('labelled from the last poll')
+    expect(screen.getByText(/Updated .* from the last poll/)).toBeVisible()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Refresh runs' })[0] as HTMLElement)
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(7))
+  }, 60000)
+
+  it('filters by state and clears back to every job', async () => {
+    const { rowFor } = await renderRuns(fixture)
+    void rowFor
+    fireEvent.change(screen.getByLabelText('Job state filter'), { target: { value: 'failed' } })
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2))
+    expect(screen.getByText(/Showing 1 to 2 of 2 jobs/)).toBeVisible()
+
+    fireEvent.change(screen.getByLabelText('Job state filter'), { target: { value: 'all' } })
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(7))
+  }, 60000)
+
+  it('moves selection and detail by keyboard from the grid', async () => {
+    const { rowFor } = await renderRuns(fixture)
+    const first = rowFor(/Running build/)
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(rowFor(/Queued sync/))
+    expect(await screen.findByRole('region', { name: /job detail for Queued sync/i })).toBeVisible()
+  }, 60000)
+
+  it('shows the filtered empty state with a clear-filter action', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Only build',
+            type: 'build',
+            startedBy: 'console',
+            state: 'succeeded',
+          },
+        ]),
+    })
+    try {
+      render(<RunsBrowser {...screenProps(own)} />)
+      await screen.findByRole('grid', { name: 'Job history' })
+      fireEvent.change(screen.getByLabelText('Job state filter'), { target: { value: 'failed' } })
+      const empty = await screen.findByRole('region', { name: /no jobs match/i })
+      expect(empty.textContent).toContain('failed')
+      fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
+      await screen.findByRole('grid', { name: 'Job history' })
+      await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(1))
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('pages a long history honestly: shown count against total, older jobs by next page', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(
+          workspace,
+          Array.from({ length: 30 }, (_, i) => ({
+            name: `Job ${String(i).padStart(2, '0')}`,
+            type: 'build',
+            startedBy: 'console',
+            state: 'succeeded' as const,
+          })),
+        ),
+    })
+    try {
+      render(<RunsBrowser {...screenProps(own)} />)
+      await screen.findByRole('grid', { name: 'Job history' })
+      await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(25))
+      expect(screen.getByText(/Showing 1 to 25 of 30 jobs/)).toBeVisible()
+      expect(screen.getByText(/Older jobs are on the next page/)).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+      await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(5))
+      expect(screen.getByText(/Showing 26 to 30 of 30 jobs/)).toBeVisible()
+      expect(screen.getByRole('row', { name: /Job 00/ })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+      await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(25))
+      expect(screen.getByRole('row', { name: /Job 29/ })).toBeVisible()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('shows the first-run state naming what starts a job when history is empty', async () => {
+    const own = await bootConsole()
+    try {
+      render(<RunsBrowser {...screenProps(own, { status: statusReport({ build: null }) })} />)
+      expect(await screen.findByRole('heading', { name: 'No runs yet' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Build the graph' })).toBeEnabled()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('shows skeleton rows while the first read is in flight', async () => {
+    const slow = await bootConsole({
+      latencyMs: 400,
+      afterBuild: (workspace) => seedJobs(workspace, historyFixture()),
+    })
+    try {
+      render(<RunsBrowser {...screenProps(slow)} />)
+      expect(screen.getByRole('status', { name: /loading jobs/i })).toBeVisible()
+      await screen.findByRole('grid', { name: 'Job history' })
+    } finally {
+      slow.cleanup()
+    }
+  }, 60000)
+
+  it('shows the error panel with retry when the read fails offline, then recovers', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) => seedJobs(workspace, historyFixture()),
+    })
+    try {
+      own.setOffline(true)
+      render(<RunsBrowser {...screenProps(own)} />)
+      const panel = await screen.findByRole('region', { name: /runs did not load/i })
+      expect(panel.textContent).toContain('Retry loading')
+      own.setOffline(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Retry loading' }))
+      await screen.findByRole('grid', { name: 'Job history' })
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+})

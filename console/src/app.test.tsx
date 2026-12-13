@@ -303,7 +303,8 @@ describe('the console shell', () => {
       const tray = await screen.findByRole('button', { name: /Build graph: Extracting agent-desk/ })
       fireEvent.click(tray)
       expect(await screen.findByRole('heading', { level: 1, name: 'Runs' })).toBeVisible()
-      expect(screen.getByRole('main')).toHaveTextContent('No runs yet')
+      expect(screen.getByRole('main')).toHaveTextContent('Active job: Build graph is running')
+      expect(screen.getByRole('main')).toHaveTextContent('Showing 1 to 1 of 1 jobs')
     } finally {
       own.cleanup()
     }

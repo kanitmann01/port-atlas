@@ -1,0 +1,511 @@
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { ApiError as ApiErrorClass } from '../api/client.ts'
+import type { Job, JobListPage, JobState } from '../api/types.ts'
+import { Button } from '../kit/Button.tsx'
+import { ErrorPanel } from '../kit/ErrorPanel.tsx'
+import { GridBody } from '../kit/GridBody.tsx'
+import { Icon } from '../kit/Icon.tsx'
+import { Select } from '../kit/Select.tsx'
+import { Skeleton } from '../kit/Skeleton.tsx'
+import { TableHeader } from '../kit/TableHeader.tsx'
+import type { ScreenProps } from '../shell/screen-props.ts'
+import { FirstRunScreen } from './FirstRunScreen.tsx'
+
+/** Rows per page on this screen; the route pages the rest, older jobs included. */
+export const RUNS_PAGE_SIZE = 25
+
+/**
+ * The six job states in the plain async language of the design master's Jobs
+ * section: `queued` reads as waiting, the rest keep their contract names.
+ * Each label is a word plus its own shape in JobStateTag, never colour alone.
+ */
+export const JOB_STATE_LABELS: Record<JobState, string> = {
+  queued: 'Waiting',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  partial: 'Partial',
+  cancelled: 'Cancelled',
+}
+
+const JOB_STATES: JobState[] = ['queued', 'running', 'succeeded', 'failed', 'partial', 'cancelled']
+
+const STATE_SHAPES: Record<JobState, ReactNode> = {
+  queued: <circle cx="6" cy="6" r="4" strokeDasharray="1.5 1.5" />,
+  running: (
+    <>
+      <circle cx="6" cy="6" r="4" />
+      <path d="M6 2a4 4 0 0 1 0 8z" fill="currentColor" stroke="none" />
+    </>
+  ),
+  succeeded: (
+    <>
+      <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" />
+      <path d="M4 6l1.5 1.5L8.2 4.7" />
+    </>
+  ),
+  failed: <path d="M3.5 3.5l5 5M8.5 3.5l-5 5" />,
+  partial: (
+    <>
+      <circle cx="6" cy="6" r="4" />
+      <path d="M6 2v8" />
+    </>
+  ),
+  cancelled: <path d="M2.5 6h7" />,
+}
+
+/** One job state: its word plus its own shape, in the quiet tag tone. */
+export function JobStateTag({ state }: { state: JobState }) {
+  return (
+    <span
+      data-job-state={state}
+      className="inline-flex min-h-5 items-center gap-1 rounded-pill border border-rule px-1.5 text-caption whitespace-nowrap text-text-2"
+    >
+      <svg
+        viewBox="0 0 12 12"
+        aria-hidden="true"
+        focusable="false"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3 w-3 flex-none"
+      >
+        {STATE_SHAPES[state]}
+      </svg>
+      {JOB_STATE_LABELS[state]}
+    </span>
+  )
+}
+
+/** Elapsed time between two ISO stamps, or null when either is missing. */
+export function formatDuration(startedAt: string | null, endedAt: string | null): string | null {
+  if (startedAt === null || endedAt === null) return null
+  const elapsed = Date.parse(endedAt) - Date.parse(startedAt)
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null
+  const seconds = Math.floor(elapsed / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  if (minutes < 60) return `${minutes}m ${String(rest).padStart(2, '0')}s`
+  const hours = Math.floor(minutes / 60)
+  return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`
+}
+
+/**
+ * Real progress only: a done count against a real total, with the percent
+ * capped at 95 until the job is terminal (the design master's Jobs rule).
+ * Without a total the phase label carries the progress, never a guess.
+ */
+function progressText(job: Job): string {
+  const phase = job.phase ?? 'No phase recorded'
+  if (job.total === null) return phase
+  const raw = job.total === 0 ? 100 : Math.round((job.done / job.total) * 100)
+  const percent = job.state === 'succeeded' ? raw : Math.min(95, raw)
+  return `${phase}: ${job.done} of ${job.total} (${percent}%)`
+}
+
+/**
+ * The runs destination (ticket #99): job history over GET /api/jobs, newest
+ * first, paged by limit and offset (25 rows a page here) so older jobs stay
+ * reachable instead of hidden by a truncation cap. The screen reads history
+ * and starts nothing, with one exception: a failed BUILD job's detail offers
+ * the shell's user-started build action as its retry, beside its error and
+ * preserved content. Other job types state that their retry arrives with the
+ * job runner ticket that owns their execution. The job record carries no
+ * model field, so the runner shown is `startedBy` (who or what started it)
+ * beside the job type, and no model is claimed.
+ */
+export function RunsBrowser(props: ScreenProps) {
+  const { api, status, job, startBuild, onNavigate, onSummary, onChips, keyHandler } = props
+  const { graphVersion } = props
+  const [page, setPage] = useState<JobListPage | null>(null)
+  const [error, setError] = useState<ApiErrorClass | null>(null)
+  const [retrying, setRetrying] = useState(false)
+  const [stateFilter, setStateFilter] = useState<'all' | JobState>('all')
+  const [offset, setOffset] = useState(0)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null)
+  const [refreshTick, setRefreshTick] = useState(0)
+
+  const load = useCallback(async (): Promise<void> => {
+    try {
+      const loaded = await api.jobs({
+        limit: RUNS_PAGE_SIZE,
+        offset,
+        ...(stateFilter === 'all' ? {} : { state: stateFilter }),
+      })
+      setPage(loaded)
+      setError(null)
+      setLoadedAt(new Date())
+    } catch (cause) {
+      setError(cause instanceof ApiErrorClass ? cause : (cause as ApiErrorClass))
+    }
+  }, [api, offset, stateFilter])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a finished job bumps graphVersion to refetch.
+  useEffect(() => {
+    void load()
+  }, [load, graphVersion, refreshTick])
+
+  const retry = useCallback(async (): Promise<void> => {
+    setRetrying(true)
+    try {
+      await load()
+    } finally {
+      setRetrying(false)
+    }
+  }, [load])
+
+  const refresh = useCallback((): void => {
+    setRefreshTick((tick) => tick + 1)
+  }, [])
+
+  const rows = page?.jobs ?? []
+  const selected = rows.find((row) => row.id === selectedId) ?? rows[0] ?? null
+  const selectedRowId = selected?.id ?? null
+  const activeJob =
+    job !== null && (job.state === 'queued' || job.state === 'running')
+      ? job
+      : (rows.find((row) => row.state === 'queued' || row.state === 'running') ?? null)
+
+  useEffect(() => {
+    if (page !== null) onSummary(`${offset + rows.length} of ${page.total} jobs`)
+  }, [offset, onSummary, page, rows.length])
+
+  useEffect(() => {
+    if (stateFilter === 'all') {
+      onChips([])
+      return
+    }
+    onChips([
+      {
+        key: 'state',
+        label: `State: ${JOB_STATE_LABELS[stateFilter]}`,
+        onRemove: () => {
+          setStateFilter('all')
+          setOffset(0)
+          setSelectedId(null)
+        },
+      },
+    ])
+  }, [onChips, stateFilter])
+
+  const focusRowByIndex = useCallback(
+    (index: number): void => {
+      const row = rows[index]
+      if (row === undefined) return
+      setSelectedId(row.id)
+      document.querySelector<HTMLElement>(`[data-grid-row="${row.id}"]`)?.focus()
+    },
+    [rows],
+  )
+
+  useEffect(() => {
+    keyHandler.current = {
+      move: (delta) => {
+        const current =
+          selectedRowId === null ? -1 : rows.findIndex((row) => row.id === selectedRowId)
+        focusRowByIndex(current < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, current + delta)))
+      },
+      peek: () =>
+        focusRowByIndex(
+          selectedRowId === null ? 0 : rows.findIndex((row) => row.id === selectedRowId),
+        ),
+      open: () => {
+        if (selectedRowId !== null) setSelectedId(selectedRowId)
+      },
+    }
+    return () => {
+      keyHandler.current = null
+    }
+  }, [focusRowByIndex, keyHandler, rows, selectedRowId])
+
+  const clearFilter = (): void => {
+    setStateFilter('all')
+    setOffset(0)
+    setSelectedId(null)
+  }
+
+  const changeFilter = (value: string): void => {
+    setStateFilter(value === 'all' ? 'all' : (value as JobState))
+    setOffset(0)
+    setSelectedId(null)
+  }
+
+  const turnPage = (nextOffset: number): void => {
+    setOffset(nextOffset)
+    setSelectedId(null)
+  }
+
+  if (error !== null && page === null) {
+    return (
+      <div className="px-6 py-5 max-[1000px]:px-4">
+        <ErrorPanel
+          error={error}
+          onRetry={() => void retry()}
+          retrying={retrying}
+          title="Runs did not load"
+        />
+      </div>
+    )
+  }
+
+  if (page === null) {
+    return (
+      <div className="px-6 py-5 max-[1000px]:px-4">
+        <Skeleton rows={8} label="Loading jobs" />
+      </div>
+    )
+  }
+
+  if (page.total === 0 && stateFilter === 'all') {
+    return (
+      <div className="px-6 py-5 max-[1000px]:px-4">
+        <FirstRunScreen
+          screen="runs"
+          status={status}
+          job={job}
+          startBuild={startBuild}
+          onNavigate={onNavigate}
+        />
+      </div>
+    )
+  }
+
+  const shownFrom = page.total === 0 ? 0 : offset + 1
+  const shownTo = offset + rows.length
+
+  return (
+    <div className="flex min-h-0 flex-col gap-3 px-6 py-5 max-[1000px]:px-4">
+      {activeJob !== null ? (
+        <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
+          <Icon name="clock" className="text-text" />
+          Active job: {activeJob.name} is {JOB_STATE_LABELS[activeJob.state].toLowerCase()}
+          {activeJob.phase === null ? '' : ` (${activeJob.phase})`}, labelled from the last poll
+          {loadedAt === null ? '' : ` at ${loadedAt.toLocaleTimeString()}`}. Refresh to re-read it.
+          <Button onClick={refresh}>Refresh runs</Button>
+        </p>
+      ) : null}
+      {error !== null ? (
+        <section
+          aria-label="Runs refresh failed"
+          className="flex flex-col gap-1 rounded-card border border-bad px-3 py-2"
+        >
+          <p className="text-body-sm font-semibold text-text">
+            The history could not be refreshed: {error.message}
+          </p>
+          {error.why === undefined ? null : (
+            <p className="text-body-sm break-words text-muted">Why: {error.why}</p>
+          )}
+          <p className="font-mono text-caption text-text">{error.code}</p>
+          <p className="text-body-sm text-muted">
+            The rows below are from the last successful read and are preserved.
+          </p>
+          <div>
+            <Button onClick={() => void retry()} pending={retrying}>
+              Retry loading
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3">
+        <Select
+          label="Job state filter"
+          value={stateFilter}
+          options={[
+            { value: 'all', label: 'All states' },
+            ...JOB_STATES.map((state) => ({
+              value: state,
+              label: `${JOB_STATE_LABELS[state]} (${page.states.find((option) => option.value === state)?.count ?? 0})`,
+            })),
+          ]}
+          onChange={changeFilter}
+        />
+        <Button onClick={refresh}>Refresh runs</Button>
+        <p className="max-w-[52ch] text-body-sm text-muted">
+          Newest first, {RUNS_PAGE_SIZE} rows a page. Cells truncate, with the full text on the cell
+          and in the detail beside the table.
+        </p>
+        <p className="text-caption text-muted" aria-live="polite">
+          {loadedAt === null
+            ? 'Not read yet.'
+            : `Updated ${loadedAt.toLocaleTimeString()} from the last poll.`}
+        </p>
+      </div>
+      {page.total === 0 ? (
+        <section aria-label="No jobs match the current filter">
+          <div className="grid min-h-[min(40vh,320px)] content-center justify-items-center gap-2 rounded-card border border-dashed border-rule-strong p-8 text-center">
+            <h2 className="text-title font-semibold text-text">No jobs match this filter</h2>
+            <p className="max-w-[52ch] text-body-sm text-muted">
+              No job is in the{' '}
+              {stateFilter === 'all' ? 'any' : JOB_STATE_LABELS[stateFilter].toLowerCase()} state.
+              Jobs exist without this filter; clear it to see every job again.
+            </p>
+            <div className="mt-1 flex flex-wrap justify-center gap-2">
+              <Button onClick={clearFilter}>Clear filter</Button>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
+          <div className="flex flex-col gap-4 min-[1400px]:flex-row">
+            <div className="min-w-0 flex-1 overflow-x-auto">
+              <div className="min-w-[1080px]">
+                <TableHeader columns={COLUMNS} />
+                <GridBody
+                  label="Job history"
+                  columns={COLUMNS}
+                  rows={rows.map(toGridRow)}
+                  selectedId={selectedRowId ?? undefined}
+                  onSelect={setSelectedId}
+                  onOpen={setSelectedId}
+                />
+              </div>
+            </div>
+            {selected === null ? null : <JobDetail job={selected} onRetryBuild={startBuild} />}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-body-sm text-text-2" aria-live="polite">
+              Showing {shownFrom} to {shownTo} of {page.total} jobs ({RUNS_PAGE_SIZE} per page,
+              newest first).
+              {page.hasMore ? ' Older jobs are on the next page: use Next page to reach them.' : ''}
+            </p>
+            <Button disabled={offset === 0} onClick={() => turnPage(offset - RUNS_PAGE_SIZE)}>
+              Previous page
+            </Button>
+            <Button disabled={!page.hasMore} onClick={() => turnPage(offset + RUNS_PAGE_SIZE)}>
+              Next page
+            </Button>
+          </div>
+        </>
+      )}
+      <p className="text-caption text-muted">
+        Arrow keys, j and k, Home, End and PageUp and PageDown move between rows. Enter on a row
+        opens its detail beside the table.
+      </p>
+    </div>
+  )
+}
+
+const COLUMNS = [
+  { key: 'job', label: 'Job', grow: true },
+  { key: 'state', label: 'State', width: 'w-44 flex-none' },
+  { key: 'started', label: 'Started', width: 'w-52 flex-none' },
+  { key: 'finished', label: 'Finished and duration', width: 'w-48 flex-none' },
+  { key: 'progress', label: 'Phase and progress', width: 'w-64 flex-none' },
+  { key: 'startedBy', label: 'Started by', width: 'w-36 flex-none' },
+]
+
+function toGridRow(job: Job) {
+  const started = job.startedAt ?? job.createdAt
+  const duration = formatDuration(job.startedAt ?? job.createdAt, job.endedAt)
+  return {
+    id: job.id,
+    ariaLabel: `${job.name}, ${JOB_STATE_LABELS[job.state]}, started by ${job.startedBy} at ${started}`,
+    cells: [
+      <span key="job" className="flex min-w-0 items-baseline gap-2">
+        <span className="truncate text-text" title={job.name}>
+          {job.name}
+        </span>
+        <span className="flex-none font-mono text-caption text-muted" title={job.id}>
+          {job.type}
+        </span>
+      </span>,
+      <span key="state" className="flex min-w-0 items-center gap-1.5">
+        <JobStateTag state={job.state} />
+        {job.state === 'failed' && job.error !== null ? (
+          <span className="truncate font-mono text-caption text-muted" title={job.error.code}>
+            {job.error.code}
+          </span>
+        ) : null}
+      </span>,
+      <span key="started" className="block truncate" title={started}>
+        {started}
+      </span>,
+      <span key="finished" className="flex min-w-0 flex-col" title={job.endedAt ?? 'Not finished'}>
+        <span className="truncate">{job.endedAt ?? 'Not finished yet'}</span>
+        {duration === null ? null : (
+          <span className="truncate text-caption text-muted">Duration {duration}</span>
+        )}
+      </span>,
+      <span key="progress" className="block truncate" title={progressText(job)}>
+        {progressText(job)}
+      </span>,
+      <span key="startedBy" className="block truncate" title={job.startedBy}>
+        {job.startedBy}
+      </span>,
+    ],
+  }
+}
+
+function JobDetail({ job, onRetryBuild }: { job: Job; onRetryBuild(): void }) {
+  const started = job.startedAt ?? job.createdAt
+  const duration = formatDuration(started, job.endedAt)
+  const preserved = job.preserved ?? job.error?.preserved ?? null
+  const isFailedBuild = job.state === 'failed' && job.type === 'build'
+  return (
+    <section
+      className="flex w-full flex-none flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3 min-[1400px]:w-80"
+      aria-label={`Job detail for ${job.name}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-body font-semibold text-text">{job.name}</h2>
+        <JobStateTag state={job.state} />
+      </div>
+      <p className="text-body-sm break-words text-text-2">
+        Type: {job.type}. Started by: {job.startedBy}.
+      </p>
+      <p className="text-body-sm break-words text-text-2">
+        Started: {started}. Finished: {job.endedAt ?? 'Not finished yet'}.
+      </p>
+      <p className="text-body-sm break-words text-text-2">
+        Duration: {duration ?? 'Not finished yet'}.
+      </p>
+      <p className="text-body-sm break-words text-text-2">Progress: {progressText(job)}.</p>
+      <p className="font-mono text-caption break-words text-muted">{job.id}</p>
+      {job.error !== null ? (
+        <section aria-label="Job error" className="flex flex-col gap-1">
+          <h3 className="text-body-sm font-semibold text-text">Error</h3>
+          <p className="text-body-sm break-words text-text-2">{job.error.message}</p>
+          {job.error.why === undefined ? null : (
+            <p className="text-body-sm break-words text-muted">Why: {job.error.why}</p>
+          )}
+          {job.error.fix === undefined ? null : (
+            <p className="text-body-sm break-words text-muted">What to do: {job.error.fix}</p>
+          )}
+          <p className="font-mono text-caption text-text">{job.error.code}</p>
+        </section>
+      ) : null}
+      {preserved === null ? null : (
+        <p className="text-body-sm break-words text-muted">Preserved: {preserved}</p>
+      )}
+      {isFailedBuild ? (
+        <div className="flex flex-col gap-1">
+          <div>
+            <Button variant="primary" onClick={onRetryBuild}>
+              Retry build
+            </Button>
+          </div>
+          <p className="text-caption text-muted">
+            Retry starts the same user-started build the shell uses, beside the error and preserved
+            content above.
+          </p>
+        </div>
+      ) : null}
+      {job.state === 'failed' && job.type !== 'build' ? (
+        <p className="text-body-sm break-words text-muted">
+          Retry is not offered for {job.type} jobs here. Retry arrives with the job runner ticket
+          that owns {job.type} execution; Runs starts nothing for this job type.
+        </p>
+      ) : null}
+      {job.state === 'partial' ? (
+        <p className="text-body-sm break-words text-muted">
+          Partial means part of this job succeeded and part did not. What was preserved is named
+          above; no retry is offered here.
+        </p>
+      ) : null}
+    </section>
+  )
+}
