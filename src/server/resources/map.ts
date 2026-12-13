@@ -459,7 +459,10 @@ interface CapabilityFacts {
  * queries over the contains and triggers hops: screens are the capability's
  * direct contains children, files those screens contain, actions those
  * screens trigger plus actions contained in those files, and the counterpart
- * is the target of its ports_to edge.
+ * is the target of its ports_to edge. Each hop below is a single-table
+ * indexed query joined in this function, never a multi-edge JOIN: on the
+ * live build the planner drives those from the huge contains edge set and
+ * a capability page takes a minute (measured, ticket 122).
  */
 function capabilityFactsFor(
   db: Db,
@@ -469,68 +472,126 @@ function capabilityFactsFor(
   const result = new Map<string, CapabilityFacts>()
   const caps = nodes.filter((node) => node.kind === 'Capability')
   if (caps.length === 0) return result
-  const placeholders = caps.map(() => '?').join(', ')
   const capIds = caps.map((cap) => cap.id)
   for (const cap of caps) {
     result.set(cap.id, { screens: 0, actions: 0, files: 0, counterpart: null })
   }
-  const addCount = (sql: string, field: 'screens' | 'actions' | 'files'): void => {
-    const rows = db.prepare(sql).all(buildId, ...capIds) as Array<{ capId: string; n: number }>
-    for (const row of rows) {
-      const facts = result.get(row.capId)
-      if (facts !== undefined) facts[field] += row.n
+  // Each hop is one single-table indexed query joined in the caller, never a
+  // multi-edge JOIN: on the live build the planner drives those from the
+  // 500k-row contains edge set and a capability page takes a minute
+  // (measured, ticket 122), while source-index hops take milliseconds.
+  const edgesFrom = (fromIds: readonly string[], relation: string): Array<[string, string]> => {
+    const pairs: Array<[string, string]> = []
+    for (let start = 0; start < fromIds.length; start += SQL_CHUNK) {
+      const chunk = fromIds.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(
+          `SELECT source, target FROM edges
+           WHERE build_id = ? AND source IN (${placeholders}) AND relation = ?`,
+        )
+        .all(buildId, ...chunk, relation) as Array<{ source: string; target: string }>
+      for (const row of rows) pairs.push([row.source, row.target])
+    }
+    return pairs
+  }
+  const kindOf = (wanted: ReadonlySet<string>): Map<string, string> => {
+    const kinds = new Map<string, string>()
+    const list = [...wanted]
+    for (let start = 0; start < list.length; start += SQL_CHUNK) {
+      const chunk = list.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT id, kind FROM nodes WHERE build_id = ? AND id IN (${placeholders})`)
+        .all(buildId, ...chunk) as Array<{ id: string; kind: string }>
+      for (const row of rows) kinds.set(row.id, row.kind)
+    }
+    return kinds
+  }
+  // Screens per capability, and the reverse map the later hops attribute by.
+  const capEdges = edgesFrom(capIds, 'contains')
+  const screenIds = new Set(capEdges.map(([, target]) => target))
+  const capsOfScreen = new Map<string, Set<string>>()
+  const screenKinds = kindOf(screenIds)
+  const screensByCap = new Map<string, Set<string>>()
+  for (const [capId, target] of capEdges) {
+    if (screenKinds.get(target) !== 'Screen') continue
+    const list = screensByCap.get(capId) ?? new Set<string>()
+    list.add(target)
+    screensByCap.set(capId, list)
+    const owners = capsOfScreen.get(target) ?? new Set<string>()
+    owners.add(capId)
+    capsOfScreen.set(target, owners)
+  }
+  for (const [capId, screens] of screensByCap) {
+    const facts = result.get(capId)
+    if (facts !== undefined) facts.screens = screens.size
+  }
+  const onlyScreens = [...screensByCap.values()].flatMap((screens) => [...screens])
+  // Files of those screens, and the reverse map for the action hop.
+  const fileTargets = new Set<string>()
+  for (const [, target] of edgesFrom(onlyScreens, 'contains')) fileTargets.add(target)
+  const fileKinds = kindOf(fileTargets)
+  const capsOfFile = new Map<string, Set<string>>()
+  const filesByCap = new Map<string, Set<string>>()
+  for (const [screenId, target] of edgesFrom(onlyScreens, 'contains')) {
+    if (fileKinds.get(target) !== 'File') continue
+    for (const capId of capsOfScreen.get(screenId) ?? []) {
+      const list = filesByCap.get(capId) ?? new Set<string>()
+      list.add(target)
+      filesByCap.set(capId, list)
+      const owners = capsOfFile.get(target) ?? new Set<string>()
+      owners.add(capId)
+      capsOfFile.set(target, owners)
     }
   }
-  addCount(
-    `SELECT e.source AS capId, COUNT(DISTINCT e.target) AS n FROM edges e
-     JOIN nodes scr ON scr.build_id = e.build_id AND scr.id = e.target AND scr.kind = 'Screen'
-     WHERE e.build_id = ? AND e.relation = 'contains' AND e.source IN (${placeholders})
-     GROUP BY e.source`,
-    'screens',
-  )
-  addCount(
-    `SELECT es.source AS capId, COUNT(DISTINCT ef.target) AS n FROM edges es
-     JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
-     JOIN nodes f ON f.build_id = ef.build_id AND f.id = ef.target AND f.kind = 'File'
-     WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
-     GROUP BY es.source`,
-    'files',
-  )
-  // Actions are the distinct union of both paths: triggered by a screen, or
-  // contained in one of the capability's files. One action on both paths
-  // counts once.
-  const actionRows = db
-    .prepare(
-      `SELECT capId, COUNT(DISTINCT targetId) AS n FROM (
-         SELECT es.source AS capId, ea.target AS targetId FROM edges es
-         JOIN edges ea ON ea.build_id = es.build_id AND ea.source = es.target AND ea.relation = 'triggers'
-         JOIN nodes a ON a.build_id = ea.build_id AND a.id = ea.target AND a.kind = 'Action'
-         WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
-         UNION
-         SELECT es.source AS capId, efa.target AS targetId FROM edges es
-         JOIN edges ef ON ef.build_id = es.build_id AND ef.source = es.target AND ef.relation = 'contains'
-         JOIN edges efa ON efa.build_id = ef.build_id AND efa.source = ef.target AND efa.relation = 'contains'
-         JOIN nodes a ON a.build_id = efa.build_id AND a.id = efa.target AND a.kind = 'Action'
-         WHERE es.build_id = ? AND es.relation = 'contains' AND es.source IN (${placeholders})
-       ) GROUP BY capId`,
-    )
-    .all(buildId, ...capIds, buildId, ...capIds) as Array<{ capId: string; n: number }>
-  for (const row of actionRows) {
-    const facts = result.get(row.capId)
-    if (facts !== undefined) facts.actions += row.n
+  for (const [capId, files] of filesByCap) {
+    const facts = result.get(capId)
+    if (facts !== undefined) facts.files = files.size
   }
-  const counterpartRows = db
-    .prepare(
-      `SELECT e.source AS capId, e.target AS targetId, n.label AS label FROM edges e
-       JOIN nodes n ON n.build_id = e.build_id AND n.id = e.target
-       WHERE e.build_id = ? AND e.relation = 'ports_to' AND e.source IN (${placeholders})
-       ORDER BY e.target ASC`,
-    )
-    .all(buildId, ...capIds) as Array<{ capId: string; targetId: string; label: string }>
-  for (const row of counterpartRows) {
-    const facts = result.get(row.capId)
+  // Actions: the distinct union of triggered-by-a-screen and contained-in-a-file.
+  const actionTargets = new Set<string>()
+  const triggered = edgesFrom(onlyScreens, 'triggers')
+  for (const [, target] of triggered) actionTargets.add(target)
+  const onlyFiles = [...filesByCap.values()].flatMap((files) => [...files])
+  const contained = edgesFrom(onlyFiles, 'contains')
+  for (const [, target] of contained) actionTargets.add(target)
+  const actionKinds = kindOf(actionTargets)
+  const actionsByCap = new Map<string, Set<string>>()
+  const addAction = (capId: string, target: string): void => {
+    if (actionKinds.get(target) !== 'Action') return
+    const list = actionsByCap.get(capId) ?? new Set<string>()
+    list.add(target)
+    actionsByCap.set(capId, list)
+  }
+  for (const [screenId, target] of triggered) {
+    for (const capId of capsOfScreen.get(screenId) ?? []) addAction(capId, target)
+  }
+  for (const [fileId, target] of contained) {
+    for (const capId of capsOfFile.get(fileId) ?? []) addAction(capId, target)
+  }
+  for (const [capId, actions] of actionsByCap) {
+    const facts = result.get(capId)
+    if (facts !== undefined) facts.actions = actions.size
+  }
+  // The counterpart is the first ports_to target by id, labelled.
+  const counterpartPairs = edgesFrom(capIds, 'ports_to').sort((a, b) => a[1].localeCompare(b[1]))
+  const labels = new Map<string, string>()
+  if (counterpartPairs.length > 0) {
+    const wanted = [...new Set(counterpartPairs.map(([, target]) => target))]
+    for (let start = 0; start < wanted.length; start += SQL_CHUNK) {
+      const chunk = wanted.slice(start, start + SQL_CHUNK)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = db
+        .prepare(`SELECT id, label FROM nodes WHERE build_id = ? AND id IN (${placeholders})`)
+        .all(buildId, ...chunk) as Array<{ id: string; label: string }>
+      for (const row of rows) labels.set(row.id, row.label)
+    }
+  }
+  for (const [capId, target] of counterpartPairs) {
+    const facts = result.get(capId)
     if (facts !== undefined && facts.counterpart === null) {
-      facts.counterpart = { id: row.targetId, label: row.label }
+      facts.counterpart = { id: target, label: labels.get(target) ?? target }
     }
   }
   return result
@@ -563,7 +624,7 @@ function ancestorCapabilityFor(
       const placeholders = chunk.map(() => '?').join(', ')
       const rows = db
         .prepare(
-          `SELECT target, source FROM edges
+          `SELECT target, source FROM edges INDEXED BY edges_by_target
            WHERE build_id = ? AND target IN (${placeholders}) AND relation IN (${relations})`,
         )
         .all(buildId, ...chunk, ...DRILL_RELATIONS) as Array<{ target: string; source: string }>
