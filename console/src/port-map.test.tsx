@@ -225,8 +225,8 @@ describe('the Port map list', () => {
       o: { text: 'The overview shows how far the port has come and what needs you.', buttons: 1 },
       i: { text: 'The item registry is empty.', buttons: 0 },
       b: {
-        text: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
-        buttons: 0,
+        text: 'Cards appear when port items exist. Build the graph to mine them.',
+        buttons: 1,
       },
       f: {
         text: 'Flows show how a feature is used, step by step across both repositories.',

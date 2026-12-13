@@ -108,6 +108,62 @@ export interface Counts {
   counts: Record<string, number | null>
 }
 
+export type BoardColumnId = 'waiting' | 'in-progress' | 'being-checked' | 'blocked' | 'done'
+
+export interface BoardException {
+  sourceBehaviour: string
+  targetDifference: string
+  reason: string
+  approver?: string
+}
+
+export interface BoardLeanness {
+  singleUseHelpers: string[]
+  productionLoc: number
+  testLoc: number
+  breachApprover?: string
+}
+
+/** One board card (and items row): the shared work view row from /api/board. */
+export interface BoardCard {
+  itemId: string
+  title: string
+  area: string
+  parity: string
+  status: string
+  statusReason: string
+  column: BoardColumnId | null
+  columnReason: string
+  blockers: string[]
+  proofBlockers: string[]
+  gateBlockers: string[]
+  queueBlockers: Array<{ kind: string; message: string; dependencyId?: string }>
+  queueState: 'waiting' | 'assigned' | 'not-queued'
+  position: number
+  assignee: string | null
+  assignedAt: string | null
+  hasProof: boolean
+  exceptions: BoardException[]
+  exceptionCount: number
+  unapprovedExceptionCount: number
+  leanness: BoardLeanness | null
+  ownerConfirmation: { by: string; at: string } | null
+  tickets: Array<{ number: number; kind: string }>
+}
+
+export interface BoardColumnView {
+  id: BoardColumnId
+  label: string
+  cards: BoardCard[]
+}
+
+export interface BoardView {
+  rows: BoardCard[]
+  cards: BoardCard[]
+  columns: BoardColumnView[]
+  areas: string[]
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

@@ -20,12 +20,7 @@ export interface EmptyConfig {
  * soon as it has a real action, and app.test.tsx fails if a listed view gains
  * one or an unlisted view has none.
  */
-export const NO_ACTION_EXCEPTION: readonly DestinationId[] = [
-  'items',
-  'board',
-  'checklist',
-  'tickets',
-]
+export const NO_ACTION_EXCEPTION: readonly DestinationId[] = ['items', 'checklist', 'tickets']
 
 /**
  * First-run states, shown only when no graph build exists: what goes there,
@@ -45,7 +40,8 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
   },
   board: {
     title: 'No cards yet',
-    body: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
+    body: 'Cards appear when port items exist. Build the graph to mine them, then see what is moving and what is stuck.',
+    action: { label: 'Build the graph', kind: 'build' },
   },
   map: {
     title: 'No graph yet',
@@ -94,7 +90,8 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
   },
   board: {
     title: 'No cards yet',
-    body: "Cards group the port's items by status, so you can see what is moving and what is stuck.",
+    body: 'Cards appear when port items exist. Build the graph to mine them, then see what is moving and what is stuck.',
+    action: { label: 'Build the graph', kind: 'build' },
   },
   map: {
     title: 'The graph is empty',

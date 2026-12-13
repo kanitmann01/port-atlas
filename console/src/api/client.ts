@@ -1,5 +1,14 @@
 import { type MapQuery, mapQueryString } from './query.ts'
-import type { Counts, Health, Job, MapPage, NodeDetail, StatusReport } from './types.ts'
+import type {
+  BoardCard,
+  BoardView,
+  Counts,
+  Health,
+  Job,
+  MapPage,
+  NodeDetail,
+  StatusReport,
+} from './types.ts'
 
 /** A failed request, carrying the server's error anatomy. */
 export class ApiError extends Error {
@@ -37,6 +46,11 @@ export interface ApiClient {
   job(id: string): Promise<Job>
   activeJob(): Promise<Job | null>
   exchangeToken(token: string): Promise<void>
+  board(): Promise<BoardView>
+  items(): Promise<BoardCard[]>
+  approveException(itemId: string, by: string, targetDifference: string): Promise<BoardCard | null>
+  approveLeanness(itemId: string, by: string): Promise<BoardCard | null>
+  confirmDone(itemId: string, by: string): Promise<BoardCard | null>
 }
 
 interface ErrorBody {
@@ -98,5 +112,28 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     exchangeToken: async (token) => {
       await request('/api/session', { method: 'POST', body: JSON.stringify({ token }) })
     },
+    board: () => request<BoardView>('/api/board'),
+    items: async () => (await request<{ items: BoardCard[] }>('/api/items')).items,
+    approveException: async (itemId, by, targetDifference) =>
+      (
+        await request<{ card: BoardCard | null }>(
+          `/api/board/${encodeURIComponent(itemId)}/approve-exception`,
+          { method: 'POST', body: JSON.stringify({ by, targetDifference }) },
+        )
+      ).card,
+    approveLeanness: async (itemId, by) =>
+      (
+        await request<{ card: BoardCard | null }>(
+          `/api/board/${encodeURIComponent(itemId)}/approve-leanness`,
+          { method: 'POST', body: JSON.stringify({ by }) },
+        )
+      ).card,
+    confirmDone: async (itemId, by) =>
+      (
+        await request<{ card: BoardCard | null }>(
+          `/api/board/${encodeURIComponent(itemId)}/confirm-done`,
+          { method: 'POST', body: JSON.stringify({ by }) },
+        )
+      ).card,
   }
 }
