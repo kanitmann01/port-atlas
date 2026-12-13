@@ -6,9 +6,9 @@ import { nodeRepoSchema } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { sliceKey } from './rules.ts'
 
-/** At most this many files per slice; the rest are left out of its excerpts. */
+/** At most this many distinct files per slice; the rest are left out of its excerpts. */
 export const MAX_FILES_PER_SLICE = 40
-/** At most this many characters of one file. */
+/** At most this many characters in one window of a file; a big file is sent as several windows. */
 export const MAX_CHARS_PER_FILE = 4000
 /** At most this many characters of excerpts in one slice. */
 export const MAX_SLICE_CHARS = 30_000
@@ -16,25 +16,28 @@ export const MAX_SLICE_CHARS = 30_000
 export interface SliceFile {
   /** Relative to the export root: no repository or workspace path ever appears. */
   path: string
+  /** One window of the file: a big file appears once per window, in window order. */
   text: string
 }
 
 /**
  * What a slice's excerpts kept and left out, for the dry run and the run report.
  * The cut counters keep the two bounds apart: `charsIncluded + charsCut` is the
- * slice's attainable capacity (the bounded excerpts of every candidate, which an
- * unlimited slice bound could send), while `charsWindowCut` is outside it because
- * MAX_CHARS_PER_FILE caps one file's excerpt no matter the slice bound.
+ * slice's attainable capacity (the windowed characters of every candidate,
+ * which an unlimited slice bound could send), while `charsWindowCut` is outside
+ * it because those characters are in no window. Sequential windows tile a whole
+ * file, so window cut is 0 today; the counter stays so the report shape and the
+ * collapse merge keep measuring it exactly.
  */
 export interface SliceReport {
-  /** Files whose whole bounded excerpt fit in the slice. */
+  /** Files whose whole windowed excerpt fit in the slice. */
   filesIncluded: number
   /** Files the slice bound cut into or left out entirely. */
   filesCut: number
   charsIncluded: number
-  /** Characters the slice bound left out: excerpt characters of candidates not sent. */
+  /** Characters the slice bound left out: windowed characters of candidates not sent. */
   charsCut: number
-  /** Characters beyond the per-file excerpt window: no slice bound could include them. */
+  /** Characters in no window of their file: no slice bound could include them. */
   charsWindowCut: number
   /** Paths or node ids a slice wanted but the graph or the export does not have. */
   missingPaths: string[]
@@ -49,7 +52,11 @@ export interface PlannedSlice {
   title: string
   /** The graph nodes this slice covers. */
   nodeIds: string[]
-  /** Bounded export excerpts in budget order: the cited file first, then contains targets. */
+  /**
+   * Bounded export excerpts in budget order: the cited file first, then contains
+   * targets. A file larger than one window appears as several entries with the
+   * same path, one per window sent.
+   */
   files: SliceFile[]
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
@@ -166,20 +173,42 @@ function lineCountOf(text: string): number {
   return parts.length - (parts[parts.length - 1] === '' ? 1 : 0)
 }
 
+/** A character range of a file: one window sent for it. */
+interface TextWindow {
+  start: number
+  end: number
+}
+
+/** Append sequential windows of at most `maxChars` covering `[start, end)`. */
+function tileRange(windows: TextWindow[], start: number, end: number, maxChars: number): void {
+  for (let at = start; at < end; at += maxChars) {
+    windows.push({ start: at, end: Math.min(at + maxChars, end) })
+  }
+}
+
 /**
- * One file's bounded excerpt. With a cited line, the window is centred on it
- * (about half before, half after) instead of starting at the file's first
- * character; a citation past the last line is clamped to the end and reported.
+ * The windows a file is sent in, in sending order. A file that fits one window
+ * is a single window. A bigger file with a cited line sends its citation window
+ * first (centred on the line, about half before and half after, clamped to the
+ * file end when the citation is past the last line), then sequential windows
+ * over the ranges before and after it, in file order. Without a citation the
+ * windows are sequential from the file start. Windows never overlap, so no
+ * character is sent twice and the windowed total is the file length.
  */
-function excerptOf(
+function windowsOf(
   text: string,
   line: number | undefined,
   maxChars: number,
-): { text: string; pastEnd: boolean } {
-  if (line === undefined) return { text: text.slice(0, maxChars), pastEnd: false }
+): { windows: TextWindow[]; pastEnd: boolean } {
   const lineCount = lineCountOf(text)
-  const pastEnd = line > lineCount
-  if (text.length <= maxChars) return { text, pastEnd }
+  const pastEnd = line !== undefined && line > lineCount
+  if (text.length === 0) return { windows: [{ start: 0, end: 0 }], pastEnd }
+  if (text.length <= maxChars) return { windows: [{ start: 0, end: text.length }], pastEnd }
+  if (line === undefined) {
+    const windows: TextWindow[] = []
+    tileRange(windows, 0, text.length, maxChars)
+    return { windows, pastEnd }
+  }
   const clamped = Math.max(1, Math.min(line, Math.max(1, lineCount)))
   const parts = text.split('\n')
   let lineStart = 0
@@ -187,14 +216,17 @@ function excerptOf(
     lineStart += (parts[index]?.length ?? 0) + 1
   }
   const start = Math.max(0, Math.min(lineStart - Math.floor(maxChars / 2), text.length - maxChars))
-  return { text: text.slice(start, start + maxChars), pastEnd }
+  const windows: TextWindow[] = [{ start, end: start + maxChars }]
+  tileRange(windows, 0, start, maxChars)
+  tileRange(windows, start + maxChars, text.length, maxChars)
+  return { windows, pastEnd }
 }
 
 /** One candidate file's characters left out, by path: over both bounds. */
 interface CutChars {
-  /** Excerpt characters the slice bound left out. */
+  /** Windowed characters the slice bound left out. */
   slice: number
-  /** Characters past the per-file excerpt window, which no slice bound could include. */
+  /** Characters in no window of the file, which no slice bound could include. */
   window: number
 }
 
@@ -222,9 +254,13 @@ function applyCutChars(report: SliceReport, cutChars: ReadonlyMap<string, CutCha
 
 /**
  * Read excerpts from the export in the given order, bounded, never escaping
- * it. Every candidate file is measured even when the budget is spent, so the
- * report can say what was cut and why, and the per-file cut entries come back
- * for collapseIdentical to merge exactly.
+ * it. Windows are sent in candidate order (citation window first within a
+ * file), so the slice character bound can cut a file partway through its
+ * windows: the crossing window is sent partially and every unsent windowed
+ * character is counted slice cut. The file bound counts distinct files, not
+ * windows. Every candidate file is measured even when the budget is spent, so
+ * the report can say what was cut and why, and the per-file cut entries come
+ * back for collapseIdentical to merge exactly.
  */
 function readExcerpts(
   exportDir: string,
@@ -235,6 +271,7 @@ function readExcerpts(
   const report = emptyReport()
   const cutChars = new Map<string, CutChars>()
   let budget = MAX_SLICE_CHARS
+  let filesStarted = 0
   for (const entry of paths) {
     const full = resolve(join(root, entry.path))
     const inside = relative(root, full)
@@ -249,19 +286,31 @@ function readExcerpts(
       report.missingPaths.push(entry.path)
       continue
     }
-    const excerpt = excerptOf(text, entry.line, MAX_CHARS_PER_FILE)
-    if (excerpt.pastEnd) report.pastEndCitations.push(entry.path)
-    const window = text.length - excerpt.text.length
-    if (files.length >= MAX_FILES_PER_SLICE || budget <= 0) {
-      cutChars.set(entry.path, { slice: excerpt.text.length, window })
-      continue
+    const { windows, pastEnd } = windowsOf(text, entry.line, MAX_CHARS_PER_FILE)
+    if (pastEnd) report.pastEndCitations.push(entry.path)
+    const planned = windows.reduce((sum, window) => sum + (window.end - window.start), 0)
+    const windowCut = text.length - planned
+    let sentChars = 0
+    const available = filesStarted < MAX_FILES_PER_SLICE && budget > 0
+    if (available) {
+      const path = entry.path.split(sep).join('/')
+      let started = false
+      for (const window of windows) {
+        if (budget <= 0) break
+        const length = window.end - window.start
+        const sent = text.slice(window.start, window.start + Math.min(length, budget))
+        if (!started) {
+          started = true
+          filesStarted += 1
+        }
+        budget -= sent.length
+        sentChars += sent.length
+        report.charsIncluded += sent.length
+        files.push({ path, text: sent })
+      }
+      if (sentChars === planned) report.filesIncluded += 1
     }
-    const sent = excerpt.text.slice(0, Math.min(excerpt.text.length, budget))
-    if (sent.length === excerpt.text.length) report.filesIncluded += 1
-    budget -= sent.length
-    report.charsIncluded += sent.length
-    cutChars.set(entry.path, { slice: excerpt.text.length - sent.length, window })
-    files.push({ path: entry.path.split(sep).join('/'), text: sent })
+    cutChars.set(entry.path, { slice: planned - sentChars, window: windowCut })
   }
   applyCutChars(report, cutChars)
   return { files, report, cutChars }
