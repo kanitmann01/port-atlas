@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Edge, Node } from '../shared/contracts.ts'
+import { nodeIdSchema } from '../shared/ids.ts'
 import { applyTier3Maps } from './tier3.ts'
 
 function node(
@@ -105,7 +106,10 @@ describe('applyTier3Maps data points', () => {
     expect(userId?.props).toMatchObject({ origin: 'parameter', matchStatus: 'matched' })
     expect(userId?.props.transformations).toEqual(['user_id.strip()'])
 
-    const field = byId.get(`${SRC}:DataPoint/fetch_inbox__profile.name`)
+    const field = [...byId.values()].find((entry) => entry.props.name === 'profile.name')
+    expect(field?.id).toMatch(
+      new RegExp(`^${SRC}:DataPoint/fetch_inbox__profile_name_[0-9a-f]{8}$`),
+    )
     expect(field?.props).toMatchObject({ origin: 'assignment', name: 'profile.name' })
     expect(field?.props.destinations).toEqual(['field-write'])
     expect(field?.props.evidence).toEqual([`${SRC}:src/feed.py:4`])
@@ -236,6 +240,33 @@ describe('applyTier3Maps data points', () => {
     expect(new Set(ids).size).toBe(ids.length)
     const nodeIds = twice.nodes.map((entry) => entry.id)
     expect(new Set(nodeIds).size).toBe(nodeIds.length)
+  })
+
+  it('skips code fragments from minified loops instead of emitting invalid ids', () => {
+    const nodes: Node[] = [
+      node(`${SRC}:Symbol/renderTiles`, 'Symbol', 'renderTiles()', {
+        file: 'assets/tiles.js',
+        line: 1,
+      }),
+    ]
+    const source = [
+      'export function renderTiles(samples, x0, x1) {',
+      '  for (let j = 0; j <= 24; j++) { const v = x0 + ((x1 - x0) * j) / 24; for (const rr of samples) { seen += rr; } }',
+      '  return seen;',
+      '}',
+      '',
+    ].join('\n')
+    const out = apply(nodes, [], new Map([[`${SRC}:assets/tiles.js`, source]]))
+
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint')
+    expect(points.length).toBeGreaterThan(0)
+    for (const point of points) {
+      expect(nodeIdSchema.safeParse(point.id).success).toBe(true)
+      expect(point.label).not.toContain('j = 0')
+      expect(point.id).not.toContain('j_=_0')
+    }
+    expect(points.map((entry) => entry.label)).toContain('samples')
+    expect(out.summary.tier3SkippedDataPoints).toBeGreaterThanOrEqual(1)
   })
 
   it('adds nothing when no sources are supplied', () => {

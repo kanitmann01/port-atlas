@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import type { Edge, Node } from '../shared/contracts.ts'
+import { isNodeId } from '../shared/ids.ts'
 import type { Json, JsonObject } from '../shared/json.ts'
 
 /** The extractor identity the Tier 3 pass records on every DataPoint node it adds. */
@@ -117,6 +119,57 @@ const TYPESCRIPT_KEYWORDS = new Set([
 
 const PYTHON_EXTENSION = /\.py$/i
 const SCRIPT_EXTENSION = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i
+
+/**
+ * A plausible data point name: one identifier, or a dotted member chain of
+ * identifiers. Anything else captured from source text (a fragment spanning
+ * statements or operators, as minified code produces) is not a data point.
+ */
+const DATA_POINT_NAME_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/
+
+function isPlausibleDataPointName(name: string): boolean {
+  return DATA_POINT_NAME_PATTERN.test(name)
+}
+
+/** Mutable count of captured names the scanner skipped as implausible. */
+interface SkippedCounter {
+  count: number
+}
+
+/** What one function scan found, plus how many captured names it skipped. */
+interface FunctionScan {
+  accs: Map<string, Accumulator>
+  skippedDataPoints: number
+}
+
+/** Longest sanitized name segment kept whole in a data point id. */
+const MAX_NAME_SEGMENT_LENGTH = 128
+
+/**
+ * The id-safe segment for one data point name: runs of characters outside
+ * `[A-Za-z0-9_-]` become `_`, repeats collapse, and a trailing run is
+ * stripped. When sanitizing or truncating changed the name, a short hash of
+ * the original name and its function key is appended so two different names
+ * that sanitize alike cannot collide on one id.
+ */
+function safeNameSegment(name: string, functionKey: string): string {
+  const sanitized = name
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/_+$/, '')
+  const truncated = sanitized.length > MAX_NAME_SEGMENT_LENGTH
+  const segment = truncated
+    ? sanitized.slice(0, MAX_NAME_SEGMENT_LENGTH).replace(/_+$/, '')
+    : sanitized
+  const base = segment === '' ? 'unnamed' : segment
+  if (!truncated && base === name) return base
+  const suffix = createHash('sha256').update(`${functionKey}\0${name}`).digest('hex').slice(0, 8)
+  return `${base}_${suffix}`
+}
+
+function dataPointId(repo: string, functionKey: string, name: string): string {
+  return `${repo}:DataPoint/${functionKey}__${safeNameSegment(name, functionKey)}`
+}
 
 function isFunctionNode(node: Node): boolean {
   return (node.kind === 'Symbol' || node.kind === 'Module') && node.label.endsWith('()')
@@ -398,6 +451,7 @@ function processAssignmentLine(
   file: string,
   line: number,
   accs: Map<string, Accumulator>,
+  skipped: SkippedCounter,
 ): boolean {
   const match = ASSIGNMENT_PATTERN.exec(stripped)
   if (match?.[1] === undefined) return false
@@ -413,6 +467,10 @@ function processAssignmentLine(
     targets.push(...assignmentTargets(part.trim()))
   }
   for (const target of targets) {
+    if (!isPlausibleDataPointName(target)) {
+      skipped.count += 1
+      continue
+    }
     const acc = assignedAcc(accs, target, repo, file, line)
     addTransformation(acc, transformation)
     if (target.includes('.')) addDestination(acc, 'field-write')
@@ -430,6 +488,7 @@ function processBodyLine(
   file: string,
   line: number,
   accs: Map<string, Accumulator>,
+  skipped: SkippedCounter,
 ): void {
   const trimmed = stripped.trim()
   if (trimmed === '') return
@@ -445,6 +504,13 @@ function processBodyLine(
     const targetText = forMatch[1].replace(/^\(\s*(?:const|let|var)\s+/, '').replace(/\)$/, '')
     for (const part of splitTopLevel(targetText)) {
       for (const target of assignmentTargets(part.trim())) {
+        // A loop target is free text until checked: on a minified line the
+        // `in` or `of` the pattern found can belong to a later statement, so
+        // the captured target spans code that is not a data point at all.
+        if (!isPlausibleDataPointName(target)) {
+          skipped.count += 1
+          continue
+        }
         assignedAcc(accs, target, repo, file, line)
       }
     }
@@ -455,7 +521,7 @@ function processBodyLine(
 
   // An assignment is judged on the stripped line; without one, every read is
   // a plain read, kept as a call argument when it sits inside a call.
-  if (processAssignmentLine(original, stripped, keywords, repo, file, line, accs)) return
+  if (processAssignmentLine(original, stripped, keywords, repo, file, line, accs, skipped)) return
   recordReads(accs, stripped, 'read', keywords, repo, file, line)
 }
 
@@ -465,7 +531,7 @@ function pythonFunction(
   startLine: number,
   repo: string,
   file: string,
-): Map<string, Accumulator> | null {
+): FunctionScan | null {
   const lines = text.split(/\r?\n/)
   const defPattern = new RegExp(`^([ \\t]*)(?:async\\s+)?def\\s+${name}\\s*\\(`)
   let defIndex = -1
@@ -501,14 +567,24 @@ function pythonFunction(
     pythonParameters(signatureText.slice(open + 1, close), accs, defIndex + 1, repo, file)
   }
 
+  const skipped: SkippedCounter = { count: 0 }
   for (let index = defIndex + 1; index < lines.length; index += 1) {
     const raw = lines[index] ?? ''
     if (raw.trim() === '') continue
     const lineIndent = (raw.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length
     if (lineIndent <= indent) break
-    processBodyLine(raw, stripPythonLine(raw), PYTHON_KEYWORDS, repo, file, index + 1, accs)
+    processBodyLine(
+      raw,
+      stripPythonLine(raw),
+      PYTHON_KEYWORDS,
+      repo,
+      file,
+      index + 1,
+      accs,
+      skipped,
+    )
   }
-  return accs
+  return { accs, skippedDataPoints: skipped.count }
 }
 
 function matchingClose(text: string, openIndex: number): number {
@@ -530,7 +606,7 @@ function scriptFunction(
   startLine: number,
   repo: string,
   file: string,
-): Map<string, Accumulator> | null {
+): FunctionScan | null {
   const lines = text.split(/\r?\n/)
   const strippedLines = lines.map(stripScriptLine)
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -547,6 +623,7 @@ function scriptFunction(
   if (sigIndex === -1) return null
 
   const accs = new Map<string, Accumulator>()
+  const skipped: SkippedCounter = { count: 0 }
   const joined = strippedLines.slice(sigIndex).join('\n')
   const openIndex = joined.indexOf('(')
   const closeIndex = openIndex === -1 ? -1 : matchingClose(joined, openIndex)
@@ -566,7 +643,7 @@ function scriptFunction(
       const lineNumber = sigIndex + exprLineOffset + 1
       recordReads(accs, exprText, 'return', TYPESCRIPT_KEYWORDS, repo, file, lineNumber)
     }
-    return accs
+    return { accs, skippedDataPoints: skipped.count }
   }
 
   // Walk lines from the signature, counting braces on stripped lines, until
@@ -598,6 +675,7 @@ function scriptFunction(
         file,
         index + 1,
         accs,
+        skipped,
       )
       depth += countBraces(bodyStripped)
       if (depth <= 0) break
@@ -613,10 +691,11 @@ function scriptFunction(
       file,
       index + 1,
       accs,
+      skipped,
     )
     if (depth <= 0) break
   }
-  return accs
+  return { accs, skippedDataPoints: skipped.count }
 }
 
 function countBraces(line: string): number {
@@ -658,8 +737,11 @@ function originOf(acc: Accumulator): Origin {
  * nested functions are not separated from their enclosing body, multi-line
  * expressions contribute their reads but only a single-line right-hand side
  * becomes transformation text, and a name read but never assigned or
- * declared a parameter keeps origin `unknown`. Nothing read is dropped: an
- * unknown-origin data point is still emitted.
+ * declared a parameter keeps origin `unknown`. A plausible name read is
+ * never dropped (an unknown-origin data point is still emitted), but a
+ * captured fragment that is not an identifier or a dotted member chain, as
+ * minified code produces, is skipped and counted as
+ * `tier3SkippedDataPoints` instead of becoming a data point.
  *
  * A source data point matches a target one when the containing function
  * names and the data point names compare equal under case and underscore
@@ -687,6 +769,7 @@ export function applyTier3Maps(input: Tier3Input): Tier3Result {
   const drafts: DraftDataPoint[] = []
   let functions = 0
   let skippedFunctions = 0
+  let skippedDataPoints = 0
   const functionNodes = input.nodes
     .filter(isFunctionNode)
     .sort((left, right) => (left.id < right.id ? -1 : 1))
@@ -702,20 +785,33 @@ export function applyTier3Maps(input: Tier3Input): Tier3Result {
     }
     const name = functionNameOf(fn)
     const line = fn.line ?? 1
-    const accs = PYTHON_EXTENSION.test(fn.file)
+    const scan = PYTHON_EXTENSION.test(fn.file)
       ? pythonFunction(text, name, line, fn.repo, fn.file)
       : SCRIPT_EXTENSION.test(fn.file)
         ? scriptFunction(text, name, line, fn.repo, fn.file)
         : null
-    if (accs === null) {
+    if (scan === null) {
       skippedFunctions += 1
       continue
     }
     functions += 1
+    skippedDataPoints += scan.skippedDataPoints
     const key = localKeyOf(fn)
-    for (const acc of accs.values()) {
+    for (const acc of scan.accs.values()) {
+      // Defence in depth behind the scanner checks: a captured name that is
+      // not a plausible data point, or an id that still fails the node id
+      // grammar, is skipped and counted here rather than emitted.
+      if (!isPlausibleDataPointName(acc.name)) {
+        skippedDataPoints += 1
+        continue
+      }
+      const id = dataPointId(fn.repo, key, acc.name)
+      if (!isNodeId(id)) {
+        skippedDataPoints += 1
+        continue
+      }
       drafts.push({
-        id: `${fn.repo}:DataPoint/${key}__${acc.name}`,
+        id,
         repo: fn.repo,
         functionId: fn.id,
         functionName: name,
@@ -817,6 +913,7 @@ export function applyTier3Maps(input: Tier3Input): Tier3Result {
       tier3Unmatched: drafts.length - matched,
       tier3Edges: addedEdges.length,
       tier3SkippedFunctions: skippedFunctions,
+      tier3SkippedDataPoints: skippedDataPoints,
     },
   }
 }
