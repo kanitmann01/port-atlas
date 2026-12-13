@@ -13,6 +13,7 @@ import {
 } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { saveChecklistRecord } from '../../../src/core/checklist/store.ts'
+import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
@@ -25,6 +26,7 @@ import { TrackerStore } from '../../../src/tracker/tickets.ts'
 import type { StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, type ConsoleFixture, renderConsole } from '../test/harness.tsx'
+import { OverviewCharts } from './OverviewCharts.tsx'
 import { OverviewScreen } from './OverviewScreen.tsx'
 
 // The console boots a real in-process server; under parallel load a fetch and
@@ -443,6 +445,8 @@ describe('the overview dashboard (real in-process handler)', () => {
       'Proposal',
       'Graph nodes',
       'Flows',
+      'Scope chart',
+      'Burn chart',
     ]) {
       expect(text, slot).toContain(slot)
     }
@@ -488,5 +492,127 @@ describe('the overview dashboard (real in-process handler)', () => {
         screen.getByRole('button', { name: /Verified items, lifecycle status, count 1/ }),
       ).toBeVisible(),
     )
+  }, 60000)
+  it('shows scope history from recorded queue events, burn first-run, definitions on focus, and stale wording', async () => {
+    const { props } = await renderOverview(fixture, {
+      status: statusReport({ stale: true }),
+    })
+    const scope = await screen.findByRole('region', { name: 'Scope chart' })
+    expect(scope.textContent).toContain('leaf items only')
+    expect(scope.textContent).toContain('As of 2026-12-13T00:00:00.000Z')
+    expect(scope.textContent).toContain('graph is stale')
+    // The seeded queue events put F-001 in progress and F-002 waiting at one time.
+    expect(
+      within(scope).getByRole('img', {
+        name: /Last point: Waiting 1, In progress 1, Being checked 0, Blocked 0, Done 0/,
+      }),
+    ).toBeVisible()
+    expect(within(scope).getByText('In progress: 1')).toBeVisible()
+    const table = within(scope).getByRole('table', { name: /Scope chart data/ })
+    expect(table.textContent).toContain('2026-12-13T00:00:00.000Z')
+
+    // The definition takes keyboard focus and carries its title for hover or focus.
+    const definition = within(scope)
+      .getAllByText(/Done counts only items whose proof record/)
+      .find((element) => element.getAttribute('tabindex') === '0')
+    expect(definition).toBeDefined()
+    if (definition === undefined) throw new Error('scope definition line not found')
+    expect(definition).toHaveAttribute(
+      'title',
+      expect.stringContaining('linked, planned or checked items are not done'),
+    )
+    expect(definition).toHaveAttribute('tabindex', '0')
+    definition.focus()
+    expect(document.activeElement).toBe(definition)
+
+    // No swarm run is recorded, so burn shows first-run, never an empty axis.
+    const burn = screen.getByRole('region', { name: 'Burn chart' })
+    expect(within(burn).getByRole('heading', { name: 'No burn history yet' })).toBeVisible()
+    expect(within(burn).queryByRole('img')).toBeNull()
+    expect(within(burn).getByText(/cost observability only/)).toBeVisible()
+    fireEvent.click(within(burn).getByRole('button', { name: 'Open Runs' }))
+    expect(props.onNavigate).toHaveBeenCalledWith('runs')
+  }, 60000)
+
+  it('shows done and burn points from a seeded fixture event log through the real server', async () => {
+    const seeded = await bootConsole({
+      build: true,
+      afterBuild: (workspace) => {
+        const registryDir = workspace.registryDir
+        savePortItem(registryDir, item({ id: 'F-001', title: 'Chart leaf' }))
+        savePortItem(registryDir, item({ id: 'F-002', title: 'Chart parent' }))
+        savePortItem(registryDir, item({ id: 'F-003', title: 'Chart child', parentId: 'F-002' }))
+        const log = new EventLog(join(registryDir, 'events.jsonl'))
+        log.append({
+          kind: 'queue.enqueued',
+          subjectId: 'F-001',
+          actor: 'owner',
+          time: '2026-12-01T00:00:00.000Z',
+        })
+        log.append({
+          kind: 'board.returned',
+          subjectId: 'F-001',
+          actor: 'agent-a',
+          time: '2026-12-02T00:00:00.000Z',
+          after: { failedChecks: [], exceptions: 0 },
+        })
+        log.append({
+          kind: 'board.doneConfirmed',
+          subjectId: 'F-001',
+          actor: 'owner',
+          time: '2026-12-03T00:00:00.000Z',
+        })
+        log.append({
+          kind: 'board.doneConfirmed',
+          subjectId: 'F-003',
+          actor: 'owner',
+          time: '2026-12-04T00:00:00.000Z',
+        })
+        log.append({
+          kind: 'run.finished',
+          subjectId: 'run-chart',
+          actor: 'swarm',
+          time: '2026-12-05T00:00:00.000Z',
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 42 },
+        })
+      },
+    })
+    try {
+      render(<OverviewScreen {...screenProps(seeded)} />)
+      const scope = await screen.findByRole('region', { name: 'Scope chart' })
+      // F-001 and its leaf child F-003 are both confirmed; parent F-002 never counts.
+      expect(await within(scope).findByRole('img', { name: /Done 2/ })).toBeVisible()
+      const scopeTable = within(scope).getByRole('table', { name: /Scope chart data/ })
+      expect(scopeTable.textContent).toContain('2026-12-03T00:00:00.000Z')
+      const burn = screen.getByRole('region', { name: 'Burn chart' })
+      expect(
+        await within(burn).findByRole('img', { name: /run-chart used 42 tokens/ }),
+      ).toBeVisible()
+      const burnTable = within(burn).getByRole('table', { name: /Burn chart data/ })
+      expect(burnTable.textContent).toContain('run-chart')
+      expect(burnTable.textContent).toContain('42')
+      expect(burn.textContent).toContain('As of 2026-12-05T00:00:00.000Z')
+    } finally {
+      seeded.cleanup()
+    }
+  }, 120000)
+
+  it('shows a chart error with retry, then recovers, when the charts read fails', async () => {
+    fixture.setOffline(true)
+    try {
+      render(
+        <OverviewCharts api={fixture.api} stale={false} graphVersion={0} onNavigate={vi.fn()} />,
+      )
+      const panel = await screen.findByRole('region', {
+        name: /scope and burn charts did not load/i,
+      })
+      expect(panel.textContent).toContain('Retry loading')
+      expect(screen.queryByRole('region', { name: 'Scope chart' })).toBeNull()
+      fixture.setOffline(false)
+      fireEvent.click(within(panel).getByRole('button', { name: 'Retry loading' }))
+      expect(await screen.findByRole('region', { name: 'Scope chart' })).toBeVisible()
+    } finally {
+      fixture.setOffline(false)
+    }
   }, 60000)
 })

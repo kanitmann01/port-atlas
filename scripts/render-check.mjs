@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
+import { EventLog } from '../src/core/events/log.ts'
 import { GraphStore } from '../src/core/graph/store.ts'
 import { JobStore } from '../src/core/jobs/store.ts'
 import { savePortItem } from '../src/core/registry/items.ts'
@@ -171,6 +172,44 @@ function seedReviewQueue(workspace) {
 }
 
 /**
+ * Seed recorded event history (ticket #31) so the Overview scope and burn
+ * charts render with points: one leaf item moves waiting, in progress,
+ * being checked, then done, and one swarm run records token usage.
+ */
+function seedChartHistory(workspace) {
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id: 'F-903',
+    title: 'Zoom keyboard shortcut',
+    area: 'Canvas',
+    parity: 'partial',
+    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    links: [],
+    tickets: [],
+  })
+  const log = new EventLog(join(workspace.registryDir, 'events.jsonl'))
+  const day = (n) => `2026-12-${String(n).padStart(2, '0')}T00:00:00.000Z`
+  log.append({ kind: 'queue.enqueued', subjectId: 'F-903', actor: 'owner', time: day(1) })
+  log.append({ kind: 'queue.assigned', subjectId: 'F-903', actor: 'agent-a', time: day(2) })
+  log.append({
+    kind: 'board.returned',
+    subjectId: 'F-903',
+    actor: 'agent-a',
+    time: day(3),
+    after: { failedChecks: [], exceptions: 0 },
+  })
+  log.append({ kind: 'queue.enqueued', subjectId: 'F-901', actor: 'owner', time: day(4) })
+  log.append({ kind: 'board.doneConfirmed', subjectId: 'F-903', actor: 'owner', time: day(5) })
+  log.append({
+    kind: 'run.finished',
+    subjectId: 'run-render-chart',
+    actor: 'swarm',
+    time: day(6),
+    tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1234 },
+  })
+}
+
+/**
  * Seed one capability chain (ticket 122) so the capability entry and one
  * drill-down hop render in the captures: capability to screen to file.
  */
@@ -267,6 +306,7 @@ async function prepareFixture() {
   git(seam.source, 'commit', '--allow-empty', '-q', '-m', 'move the source')
   seedProofItem(workspace)
   seedReviewQueue(workspace)
+  seedChartHistory(workspace)
   seedPortMapCapability(workspace)
   return { seam, workspace, env: seam.env }
 }

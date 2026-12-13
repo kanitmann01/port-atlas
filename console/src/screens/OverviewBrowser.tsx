@@ -14,6 +14,7 @@ import { Skeleton } from '../kit/Skeleton.tsx'
 import { STATUS_LABELS } from '../kit/StatusTag.tsx'
 import type { DestinationId } from '../shell/destination-ids.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { OverviewCharts } from './OverviewCharts.tsx'
 import { JOB_STATE_LABELS } from './RunsBrowser.tsx'
 
 /**
@@ -360,6 +361,13 @@ export function OverviewBrowser(props: ScreenProps) {
       ) : null}
 
       {needsYouPanel}
+
+      <OverviewCharts
+        api={api}
+        stale={status?.stale === true}
+        graphVersion={graphVersion}
+        onNavigate={onNavigate}
+      />
 
       <CountSection
         icon="items"

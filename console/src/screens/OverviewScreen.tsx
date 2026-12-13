@@ -48,6 +48,16 @@ const SLOT_SOURCES: Array<{ slot: string; source: string }> = [
     source: 'fill with the first graph build, counted over the current build.',
   },
   {
+    slot: 'Scope chart',
+    source:
+      'fills from recorded queue, criteria and board events over leaf items once the event log has history.',
+  },
+  {
+    slot: 'Burn chart',
+    source:
+      'fills from recorded swarm run events once a run reports token usage; cost only, never proof of completion.',
+  },
+  {
     slot: 'Flows',
     source:
       'still has no count source in /api/counts, so its tile stays honestly absent even after a build.',

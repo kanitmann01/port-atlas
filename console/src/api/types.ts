@@ -297,6 +297,35 @@ export interface OverviewCounts {
 }
 
 /**
+ * The scope and burn chart series (ticket #31): replayed server-side from
+ * the recorded event log over leaf items. `asOf` is the latest recorded
+ * event time. Points are capped server-side; `total` counts points before
+ * capping and `truncated` says the cap cut the series.
+ */
+export interface ScopePointView {
+  at: string
+  waiting: number
+  'in-progress': number
+  'being-checked': number
+  blocked: number
+  done: number
+  total: number
+}
+
+export interface BurnPointView {
+  at: string
+  runId: string
+  tokens: number
+}
+
+export interface OverviewCharts {
+  asOf: string | null
+  scope: { points: ScopePointView[]; total: number; truncated: boolean }
+  burn: { points: BurnPointView[]; total: number; truncated: boolean }
+  leafTotal: number
+}
+
+/**
  * The lifecycle vocabulary: the eight engine-derived lifecycle statuses,
  * the source vocabulary for every status fact. Only a hand-set status
  * override is ever stored; every other lifecycle status is derived by the

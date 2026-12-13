@@ -26,6 +26,7 @@ import type {
   JobsQuery,
   MapPage,
   NodeDetail,
+  OverviewCharts,
   QueueAssignResult,
   QueueEntryView,
   QueueHandOff,
@@ -78,6 +79,8 @@ export interface ApiClient {
   health(): Promise<Health>
   status(): Promise<StatusReport>
   counts(): Promise<Counts>
+  /** Scope and burn series from the recorded event log (ticket #31). */
+  overviewCharts(): Promise<OverviewCharts>
   map(query: MapQuery): Promise<MapPage>
   node(id: string): Promise<NodeDetail>
   startBuild(): Promise<Job>
@@ -240,6 +243,7 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     health: () => request<Health>('/api/health'),
     status: () => request<StatusReport>('/api/status'),
     counts: () => request<Counts>('/api/counts'),
+    overviewCharts: () => request<OverviewCharts>('/api/overview/charts'),
     map: (query) => request<MapPage>(`/api/map?${mapQueryString(query)}`),
     node: (id) => request<NodeDetail>(`/api/map/${encodeURIComponent(id)}`),
     startBuild: async () =>
