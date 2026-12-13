@@ -136,8 +136,12 @@ export function exceptionCodeEdges(
   targetTree: ExportTree,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string = SOURCE_REPOSITORY,
+  targetName: string = TARGET_REPOSITORY,
 ): Edge[] {
-  return entries.flatMap((entry) => rowCodeEdges(entry, sourceTree, targetTree, issues, summary))
+  return entries.flatMap((entry) =>
+    rowCodeEdges(entry, sourceTree, targetTree, issues, summary, sourceName, targetName),
+  )
 }
 
 function rowCodeEdges(
@@ -146,6 +150,8 @@ function rowCodeEdges(
   targetTree: ExportTree,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   const edges: Edge[] = []
   const parts = splitLocations(String(entry.node.props.where ?? ''))
@@ -154,7 +160,19 @@ function rowCodeEdges(
     if (!isLocationCandidate(location.path)) continue
     const roots = rootsFor(parts[index - 1], sourceTree, targetTree)
     for (const candidate of expandBraces(location.path)) {
-      edges.push(...locationEdges(entry, candidate, location, roots, sourceTree, issues, summary))
+      edges.push(
+        ...locationEdges(
+          entry,
+          candidate,
+          location,
+          roots,
+          sourceTree,
+          issues,
+          summary,
+          sourceName,
+          targetName,
+        ),
+      )
     }
   }
   return edges
@@ -168,6 +186,8 @@ function locationEdges(
   sourceTree: ExportTree | null,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   const resolution = resolveInRoots(candidate, roots)
   if (resolution.kind !== 'resolved') {
@@ -188,7 +208,18 @@ function locationEdges(
     )
   }
   return narrowed.files.flatMap((file) =>
-    exceptionEdge(file, candidate, entry, location, roots, sourceTree, issues, summary),
+    exceptionEdge(
+      file,
+      candidate,
+      entry,
+      location,
+      roots,
+      sourceTree,
+      issues,
+      summary,
+      sourceName,
+      targetName,
+    ),
   )
 }
 
@@ -211,11 +242,11 @@ function exceptionEdge(
   sourceTree: ExportTree | null,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   const repo =
-    roots.find((root) => root.files.includes(file)) === sourceTree
-      ? SOURCE_REPOSITORY
-      : TARGET_REPOSITORY
+    roots.find((root) => root.files.includes(file)) === sourceTree ? sourceName : targetName
   const sourceId = fileNodeId(repo, file)
   if (sourceId === null) {
     issues.push({

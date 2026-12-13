@@ -6,11 +6,10 @@ import {
   runInProcess,
   type Seam,
 } from '../cli/seam.test-utils.ts'
-import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import type { Node } from '../shared/contracts.ts'
 import { SOURCE_REPOSITORY } from '../shared/repos.ts'
-import { buildGraph } from './build.ts'
+import { buildGraph, pinnedCommit } from './build.ts'
 import type { Extractor } from './extractor.ts'
 
 const seams: Seam[] = []
@@ -196,23 +195,13 @@ async function workspaceOf(s: Seam): Promise<Workspace> {
   return loadWorkspace(s.workspace)
 }
 
-async function catchAtlasError(promise: Promise<unknown>): Promise<AtlasError> {
-  try {
-    await promise
-  } catch (error) {
-    if (error instanceof AtlasError) return error
-    throw error
-  }
-  throw new Error('expected an AtlasError')
-}
-
 describe('buildGraph errors', () => {
-  it('points a refused build record at the workspace config, not at folder names', async () => {
+  it('records a build under a renamed source name from settings', async () => {
     const s = seam()
     const workspace = await workspaceOf(s)
-    // The config schema makes this impossible on disk; tampering in memory
-    // reaches the defensive branch that validates the build record.
-    const tampered = {
+    // Ticket #65: a settings-named pair is the normal case now, so a renamed
+    // source records its pin under the configured name, not the built-in one.
+    const renamed = {
       ...workspace,
       config: {
         ...workspace.config,
@@ -221,13 +210,8 @@ describe('buildGraph errors', () => {
         ),
       } as unknown as Workspace['config'],
     }
-    // An empty extractor list keeps the registered adapters out of the way so
-    // the build-record validation is what rejects the tampered config.
-    const error = await catchAtlasError(
-      buildGraph({ workspace: tampered, extractors: [], env: s.env }),
-    )
-    expect(error.code).toBe(ATLAS_CODES.configInvalid)
-    expect(error.fix).toContain('atlas.config.json')
-    expect(error.fix).not.toContain('folders')
+    const summary = await buildGraph({ workspace: renamed, extractors: [], env: s.env })
+    expect(summary.repositories.map((repository) => repository.name)).toContain('renamed')
+    expect(pinnedCommit(summary.metadata, 'renamed')).not.toBeNull()
   })
 })

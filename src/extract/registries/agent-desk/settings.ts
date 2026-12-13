@@ -18,14 +18,14 @@ const FAMILIES: readonly Family[] = [
   { entries: 'choices', kind: 'Preference', valueKey: 'options' },
 ]
 
-function registryNode(file: AstFile, family: Family, entry: AstEntry): Node {
+function registryNode(file: AstFile, family: Family, entry: AstEntry, repo: string): Node {
   const props: JsonObject = { key: entry.key }
   if (family.type !== undefined) props.type = family.type
   if (entry.value !== undefined) props[family.valueKey] = entry.value
   else if (entry.expr !== undefined) props.expression = entry.expr
   return {
-    id: `${REPO}:${family.kind}/${keyOf(entry.key, 'unnamed')}`,
-    repo: REPO,
+    id: `${repo}:${family.kind}/${keyOf(entry.key, 'unnamed')}`,
+    repo,
     kind: family.kind,
     label: labelOf(entry.key, 'unnamed'),
     file: file.path,
@@ -40,12 +40,12 @@ function registryNode(file: AstFile, family: Family, entry: AstEntry): Node {
  * The settings registries as graph nodes: a Setting per toggle and per text
  * key, a Preference per choice list. The first entry of an id wins.
  */
-export function registryNodes(astFiles: readonly AstFile[]): Node[] {
+export function registryNodes(astFiles: readonly AstFile[], repo: string = REPO): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const family of FAMILIES) {
       for (const entry of file[family.entries] ?? []) {
-        const node = registryNode(file, family, entry)
+        const node = registryNode(file, family, entry, repo)
         if (!nodes.has(node.id)) nodes.set(node.id, node)
       }
     }
@@ -62,7 +62,7 @@ export function registryFileEdges(nodes: readonly Node[]): Edge[] {
   for (const node of nodes) {
     if (node.kind !== 'Setting' && node.kind !== 'Preference') continue
     if (node.file === undefined) continue
-    const file = fileNodeId(REPO, node.file)
+    const file = fileNodeId(node.repo, node.file)
     edges.push({
       id: `${file}|contains|${node.id}`,
       source: file,

@@ -1,17 +1,34 @@
 import { z } from 'zod'
-import { REPOSITORY_NAMES, SOURCE_REPOSITORY, TARGET_REPOSITORY } from './repos.ts'
+import {
+  isRepositoryToken,
+  REPOSITORY_NAMES,
+  type RepositoryName,
+  SOURCE_REPOSITORY,
+  TARGET_REPOSITORY,
+} from './repos.ts'
 
-/** The two codebases the graph covers. */
+/** The two codebases the graph covers, by their built-in default names. */
 export const REPOS = REPOSITORY_NAMES
-export const repoSchema = z.enum(REPOS)
+export type { RepositoryName }
+
+/**
+ * A repository named by workspace settings. Any safe token is accepted (see
+ * repos.ts), because node ids key by the configured name, not the defaults.
+ */
+export const repoSchema = z
+  .string()
+  .refine(
+    (value) => isRepositoryToken(value) && value !== 'shared' && value !== 'item',
+    'Repository names are one safe token with no colon, slash or space',
+  )
 export type Repo = z.infer<typeof repoSchema>
 
 /**
- * What a node id points at: one of the repos, shared evidence, or a
+ * What a node id points at: a configured repository, shared evidence, or a
  * feature/port item. `item` ids identify port items and never graph nodes.
  */
 export const NODE_ID_SOURCES = [SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared', 'item'] as const
-export type NodeIdSource = (typeof NODE_ID_SOURCES)[number]
+export type NodeIdSource = string
 
 /** Feature and port item ids: `F-` plus at least three digits (`F-012`). */
 export const ITEM_ID_PATTERN = /^F-\d{3,}$/
@@ -30,12 +47,14 @@ export interface ParsedNodeId {
 }
 
 function isNodeIdSource(value: string): value is NodeIdSource {
-  return (NODE_ID_SOURCES as readonly string[]).includes(value)
+  return value === 'shared' || (isRepositoryToken(value) && value !== 'item')
 }
 
 /**
  * Parse `<repo>:<Kind>/<key>` (structural or evidence) or `F-012` (item).
- * Returns null for anything else; `nodeIdSchema` is the zod wrapper.
+ * Returns null for anything else; `nodeIdSchema` is the zod wrapper. The
+ * repository token is any configured name, so a renamed pair parses the same
+ * way the built-in pair does.
  */
 export function parseNodeId(id: string): ParsedNodeId | null {
   if (ITEM_ID_PATTERN.test(id)) return { repo: 'item', local: id }
@@ -54,7 +73,10 @@ export function isNodeId(id: string): boolean {
 
 export const nodeIdSchema = z
   .string()
-  .refine(isNodeId, 'Node ids look like nexuus-bot:IpcChannel/ask:start, shared:Doc/adr-1 or F-012')
+  .refine(
+    isNodeId,
+    'Node ids look like <repository>:IpcChannel/ask:start, shared:Doc/adr-1 or F-012',
+  )
 
 /**
  * A File node's id (D4): the repository, the File kind and the path relative
@@ -70,4 +92,4 @@ export function fileNodeId(repo: NodeIdSource, path: string): string {
 export const graphNodeIdSchema = z.string().refine((id) => {
   const parsed = parseNodeId(id)
   return parsed !== null && parsed.repo !== 'item'
-}, 'Graph node ids look like nexuus-bot:IpcChannel/ask:start or shared:Doc/adr-1')
+}, 'Graph node ids look like <repository>:IpcChannel/ask:start or shared:Doc/adr-1')

@@ -28,7 +28,7 @@ export function errorLine(error: unknown): number | undefined {
 export function citation(node: Node): string[] {
   if (node.file === undefined) return []
   const line = node.line === undefined ? '' : `:${node.line}`
-  return [`agent-desk:${node.file}${line}`]
+  return [`${node.repo}:${node.file}${line}`]
 }
 
 /** `/a/` and `/a` name the same place; `/` stays itself. */

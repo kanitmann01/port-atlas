@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { itemIdSchema, nodeIdSchema, parseNodeId } from './ids.ts'
 import { jsonObjectSchema } from './json.ts'
-import { SOURCE_REPOSITORY, TARGET_REPOSITORY } from './repos.ts'
+import { isRepositoryToken } from './repos.ts'
 import {
   behaviourCheckKindSchema,
   behaviourCheckResultSchema,
@@ -13,13 +13,22 @@ import {
   tierConformanceOutcomeSchema,
 } from './vocab.ts'
 
-/** Shared evidence nodes live under `shared`, so nodes allow that source too. */
-export const nodeRepoSchema = z.enum([SOURCE_REPOSITORY, TARGET_REPOSITORY, 'shared'])
+/**
+ * Shared evidence nodes live under `shared`, so nodes allow that source too.
+ * A repository value is any configured settings name (one safe token), never
+ * the reserved `item` token.
+ */
+export const nodeRepoSchema = z
+  .string()
+  .refine(
+    (value) => value === 'shared' || (isRepositoryToken(value) && value !== 'item'),
+    'Node repo values are shared or one safe repository token',
+  )
 export type NodeRepo = z.infer<typeof nodeRepoSchema>
 
 /**
  * One vertex of the knowledge graph. `repo` must agree with the id's source
- * (`agent-desk`, `nexuus-bot` or `shared`); item ids are not graph nodes.
+ * (a configured repository name or `shared`); item ids are not graph nodes.
  */
 export const nodeSchema = z
   .object({
@@ -97,10 +106,7 @@ export const buildMetadataSchema = z.object({
   substrate: substrateNameSchema,
   /** Version the substrate tool reported, when it reports one. */
   substrateVersion: z.string().min(1).optional(),
-  repos: z.strictObject({
-    [SOURCE_REPOSITORY]: repoBuildSchema.optional(),
-    [TARGET_REPOSITORY]: repoBuildSchema.optional(),
-  }),
+  repos: z.record(z.string(), repoBuildSchema.optional()),
   /** Graph files imported beside the pinned extraction, one per repository. */
   imports: z.array(buildImportSchema).optional(),
 })

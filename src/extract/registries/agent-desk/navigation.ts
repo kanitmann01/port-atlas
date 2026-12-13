@@ -44,6 +44,7 @@ export function screenNodes(
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
+  repo: string = REPO,
 ): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of files) {
@@ -75,7 +76,7 @@ export function screenNodes(
         })
         continue
       }
-      const id = `${REPO}:Screen/${screenKey(entry.href)}`
+      const id = `${repo}:Screen/${screenKey(entry.href)}`
       if (nodes.has(id)) continue
       const line = occurrences.get(entry.href)?.shift()
       if (line === undefined) {
@@ -86,7 +87,7 @@ export function screenNodes(
       }
       nodes.set(id, {
         id,
-        repo: REPO,
+        repo,
         kind: 'Screen',
         label: labelOf(entry.label, entry.href),
         file,

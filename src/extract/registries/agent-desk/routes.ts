@@ -16,11 +16,11 @@ function routeKey(row: AstRoute): string {
 }
 
 /** A Route node per table row, with the citation of the row it was read from. */
-export function routeNodes(astFiles: readonly AstFile[]): Node[] {
+export function routeNodes(astFiles: readonly AstFile[], repo: string = REPO): Node[] {
   const nodes = new Map<string, Node>()
   for (const file of astFiles) {
     for (const row of file.routes ?? []) {
-      const id = `${REPO}:Route/${idKey(routeKey(row))}`
+      const id = `${repo}:Route/${idKey(routeKey(row))}`
       if (nodes.has(id)) continue
       const props: JsonObject = { method: row.method, path: row.path, handler: row.handler }
       if (row.prefix === true) props.prefix = true
@@ -28,7 +28,7 @@ export function routeNodes(astFiles: readonly AstFile[]): Node[] {
       if (row.suffix !== undefined && row.suffix !== '') props.suffix = row.suffix
       nodes.set(id, {
         id,
-        repo: REPO,
+        repo,
         kind: 'Route',
         label: `${row.method} ${row.path}`,
         file: file.path,
@@ -43,7 +43,11 @@ export function routeNodes(astFiles: readonly AstFile[]): Node[] {
 }
 
 /** One Action per route handler, cited at its definition when the export defines it. */
-export function actionNodes(nodes: readonly Node[], handlers: readonly AstHandler[] = []): Node[] {
+export function actionNodes(
+  nodes: readonly Node[],
+  handlers: readonly AstHandler[] = [],
+  repo: string = REPO,
+): Node[] {
   const definitions = new Map(handlers.map((handler) => [handler.name, handler]))
   const actions = new Map<string, Node>()
   for (const route of nodes) {
@@ -54,8 +58,8 @@ export function actionNodes(nodes: readonly Node[], handlers: readonly AstHandle
     const file = definition?.path ?? route.file
     const line = definition?.line ?? route.line
     actions.set(handler, {
-      id: `${REPO}:Action/${keyOf(handler, 'unknown')}`,
-      repo: REPO,
+      id: `${repo}:Action/${keyOf(handler, 'unknown')}`,
+      repo,
       kind: 'Action',
       label: labelOf(handler, 'unknown'),
       ...(file === undefined ? {} : { file }),

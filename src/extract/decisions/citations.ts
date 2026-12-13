@@ -14,6 +14,8 @@ export function provenanceEdges(
   sourceTree: ExportTree | null,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string = SOURCE_REPOSITORY,
+  targetName: string = TARGET_REPOSITORY,
 ): Edge[] {
   const { citations, pathless } = provenanceCitations(exportDir, targetTree.files)
   for (const comment of pathless) {
@@ -35,7 +37,9 @@ export function provenanceEdges(
     }
     return []
   }
-  return citations.flatMap((citation) => citationEdges(citation, sourceTree, issues, summary))
+  return citations.flatMap((citation) =>
+    citationEdges(citation, sourceTree, issues, summary, sourceName, targetName),
+  )
 }
 
 /** Resolve one citation into edges; a problem becomes an issue, never an edge. */
@@ -44,19 +48,21 @@ function citationEdges(
   sourceTree: ExportTree,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
+  targetName: string,
 ): Edge[] {
   const resolution = resolveCitation(citation.token, sourceTree)
   if (resolution.kind !== 'resolved') {
     recordCitationProblem(citation, resolution, issues, summary)
     return []
   }
-  const sourceId = fileNodeId(TARGET_REPOSITORY, citation.file)
+  const sourceId = fileNodeId(targetName, citation.file)
   if (sourceId === null) {
     recordInvalidFileId(citation.file, citation.file, citation.line, issues, summary)
     return []
   }
   return resolution.files.flatMap((target) =>
-    referenceEdge(citation, sourceId, target, issues, summary),
+    referenceEdge(citation, sourceId, target, issues, summary, sourceName),
   )
 }
 
@@ -100,8 +106,9 @@ function referenceEdge(
   target: string,
   issues: ExtractorIssue[],
   summary: DecisionsSummary,
+  sourceName: string,
 ): Edge[] {
-  const targetId = fileNodeId(SOURCE_REPOSITORY, target)
+  const targetId = fileNodeId(sourceName, target)
   if (targetId === null) {
     recordInvalidFileId(citation.file, target, citation.line, issues, summary)
     return []

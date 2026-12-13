@@ -33,7 +33,10 @@ const ROUTE_ROW = /Route\(\s*"[A-Z]+"\s*,\s*"[^"]*"\s*,\s*"([^"]+)"/g
  * link to one of them can never dangle while that adapter runs. A file that
  * cannot be read is skipped; the registry adapter reports it.
  */
-export function readVocabulary(exportDir: string): FlowVocabulary {
+export function readVocabulary(
+  exportDir: string,
+  repository: string = SOURCE_REPOSITORY,
+): FlowVocabulary {
   const files = walkFiles(exportDir)
   const screens = new Map<string, NamedNode>()
   for (const file of files) {
@@ -42,7 +45,7 @@ export function readVocabulary(exportDir: string): FlowVocabulary {
       if (screens.has(entry.label)) continue
       screens.set(entry.label, {
         name: entry.label,
-        id: `${SOURCE_REPOSITORY}:Screen/${screenKey(entry.href)}`,
+        id: `${repository}:Screen/${screenKey(entry.href)}`,
       })
     }
   }
@@ -56,7 +59,7 @@ export function readVocabulary(exportDir: string): FlowVocabulary {
       if (handler === '' || actions.has(handler)) continue
       actions.set(handler, {
         name: handler,
-        id: `${SOURCE_REPOSITORY}:Action/${keyOf(handler, 'unknown')}`,
+        id: `${repository}:Action/${keyOf(handler, 'unknown')}`,
       })
     }
   }

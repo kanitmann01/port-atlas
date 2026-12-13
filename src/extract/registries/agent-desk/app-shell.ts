@@ -242,6 +242,7 @@ export function shellFacts(
   exportDir: string,
   files: readonly string[],
   issues: RegistryIssue[],
+  repo: string = REPO,
 ): { nodes: Node[]; edges: Edge[]; routes: ShellRoute[] } {
   const appFiles = files.filter((file) => file === 'App.tsx' || file.endsWith('/App.tsx'))
   const found: Array<{ file: string; branch: ShellBranch }> = []
@@ -288,8 +289,8 @@ export function shellFacts(
     let destination = byHref.get(href)
     if (destination === undefined) {
       destination = {
-        id: `${REPO}:Screen/${screenKey(path)}`,
-        repo: REPO,
+        id: `${repo}:Screen/${screenKey(path)}`,
+        repo,
         kind: 'Screen',
         label: branch.component.replace(/App$/, '') || path,
         file,
@@ -314,7 +315,7 @@ export function shellFacts(
       relation: 'navigates_to',
       props: {},
       provenance: 'parsed',
-      evidence: [`agent-desk:${file}${branch.line === undefined ? '' : `:${branch.line}`}`],
+      evidence: [`${repo}:${file}${branch.line === undefined ? '' : `:${branch.line}`}`],
     }
     if (!edges.has(edge.id)) edges.set(edge.id, edge)
   }

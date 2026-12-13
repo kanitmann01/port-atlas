@@ -23,22 +23,23 @@ export { KIND, NAME, REPO } from './types.ts'
  */
 export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterResult> {
   const { exportDir } = input
+  const repo = input.sourceName ?? REPO
   const files = walkFiles(exportDir)
   const issues: RegistryIssue[] = []
   const python = await readPythonFacts(exportDir, files)
   issues.push(...python.issues)
 
-  const screens = screenNodes(exportDir, files, issues)
-  const shell = shellFacts(screens, exportDir, files, issues)
-  const loop = loopFacts(python.astFiles)
+  const screens = screenNodes(exportDir, files, issues, repo)
+  const shell = shellFacts(screens, exportDir, files, issues, repo)
+  const loop = loopFacts(python.astFiles, repo)
   const baseNodes = [
     ...screens,
     ...shell.nodes,
-    ...routeNodes(python.astFiles),
-    ...registryNodes(python.astFiles),
+    ...routeNodes(python.astFiles, repo),
+    ...registryNodes(python.astFiles, repo),
     ...loop.nodes,
   ]
-  const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes, python.handlers)].sort(byId)
+  const nodes: Node[] = [...baseNodes, ...actionNodes(baseNodes, python.handlers, repo)].sort(byId)
   const edges: Edge[] = [
     ...rendersEdges(nodes),
     ...triggerEdges(nodes),
@@ -67,10 +68,19 @@ export async function run(input: RegistryAdapterInput): Promise<RegistryAdapterR
   return { nodes, edges, issues, summary }
 }
 
-/** The extractor the build registers: this adapter reads agent-desk's export. */
-export const agentDeskRegistry: Extractor = {
-  name: NAME,
-  repo: REPO,
-  kind: KIND,
-  run,
+/**
+ * The extractor for one settings-named source repository: its nodes key by
+ * that name. The build registers this so a renamed pair never depends on the
+ * built-in default.
+ */
+export function createSourceRegistryExtractor(repository: string): Extractor {
+  return {
+    name: NAME,
+    repo: repository,
+    kind: KIND,
+    run: (input) => run({ ...input, sourceName: repository }),
+  }
 }
+
+/** The extractor the build registers for the built-in pair. */
+export const agentDeskRegistry: Extractor = createSourceRegistryExtractor(REPO)

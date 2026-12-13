@@ -19,14 +19,16 @@ function commitSources(
   targetTree: ExportTree,
   sourceTree: ExportTree | null,
 ): CommitSource[] {
+  const sourceName = input.sourceName ?? SOURCE_REPOSITORY
+  const targetName = input.targetName ?? TARGET_REPOSITORY
   const sources: CommitSource[] = []
-  const targetGit = input.git?.[TARGET_REPOSITORY]
+  const targetGit = input.git?.[targetName]
   if (targetGit !== undefined) {
-    sources.push({ repo: TARGET_REPOSITORY, files: targetTree.files, git: targetGit })
+    sources.push({ repo: targetName, files: targetTree.files, git: targetGit })
   }
-  const sourceGit = input.git?.[SOURCE_REPOSITORY]
+  const sourceGit = input.git?.[sourceName]
   if (sourceGit !== undefined && sourceTree !== null) {
-    sources.push({ repo: SOURCE_REPOSITORY, files: sourceTree.files, git: sourceGit })
+    sources.push({ repo: sourceName, files: sourceTree.files, git: sourceGit })
   }
   return sources
 }

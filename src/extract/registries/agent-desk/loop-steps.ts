@@ -7,7 +7,10 @@ import { type AstFile, type AstStep, NAME, REPO } from './types.ts'
  * The registered loop steps as LoopStep nodes under one structural Module:
  * the Module contains each step, and each step is a step of it.
  */
-export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges: Edge[] } {
+export function loopFacts(
+  astFiles: readonly AstFile[],
+  repo: string = REPO,
+): { nodes: Node[]; edges: Edge[] } {
   const registered = new Map<string, { file: AstFile; step: AstStep }>()
   for (const file of astFiles) {
     for (const step of file.steps ?? []) {
@@ -19,10 +22,10 @@ export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges:
   const entries = [...registered.entries()]
   const anchor = entries[0]
   if (anchor === undefined) return { nodes: [], edges: [] }
-  const moduleId = `${REPO}:Module/agent-loop`
+  const moduleId = `${repo}:Module/agent-loop`
   const moduleNode: Node = {
     id: moduleId,
-    repo: REPO,
+    repo,
     kind: 'Module',
     label: 'Agent loop',
     file: anchor[1].file.path,
@@ -35,13 +38,13 @@ export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges:
   const nodes: Node[] = [moduleNode]
   const edges: Edge[] = []
   for (const [name, { file, step }] of entries) {
-    const id = `${REPO}:LoopStep/${keyOf(name, 'unnamed')}`
+    const id = `${repo}:LoopStep/${keyOf(name, 'unnamed')}`
     const props: JsonObject = { name }
     if (step.order !== undefined) props.order = step.order
     else if (step.orderExpr !== undefined) props.orderExpression = step.orderExpr
     nodes.push({
       id,
-      repo: REPO,
+      repo,
       kind: 'LoopStep',
       label: labelOf(name, 'unnamed'),
       file: file.path,
@@ -50,7 +53,7 @@ export function loopFacts(astFiles: readonly AstFile[]): { nodes: Node[]; edges:
       provenance: 'parsed',
       extractor: NAME,
     })
-    const evidence = [`agent-desk:${file.path}:${step.line}`]
+    const evidence = [`${repo}:${file.path}:${step.line}`]
     edges.push({
       id: `${id}|step_of|${moduleId}`,
       source: id,

@@ -8,12 +8,12 @@ const VALID: Array<[string, ParsedNodeId]> = [
   ['shared:Doc/specs/port-map.md', { repo: 'shared', local: 'Doc/specs/port-map.md' }],
   ['F-012', { repo: 'item', local: 'F-012' }],
   ['F-12345', { repo: 'item', local: 'F-12345' }],
+  ['legacy-app:Screen/main', { repo: 'legacy-app', local: 'Screen/main' }],
 ]
 
 const INVALID = [
   '',
   'F-12',
-  'other:Thing/x',
   'nexuus-bot:',
   'nexuus-bot:noKind',
   'shared:Doc',

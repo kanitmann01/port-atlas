@@ -22,15 +22,26 @@ import { listTree } from './tree.ts'
  * The decisions parser as the build registers it. It reads the target
  * repository's export; its Decision and Doc nodes live under shared.
  */
-export const decisionsExtractor: Extractor = {
-  name: DECISIONS_EXTRACTOR,
-  repo: TARGET_REPOSITORY,
-  kind: 'document',
-  run: (input: ExtractorInput) => extractDecisions(input),
+/** The decisions extractor for one settings-named pair. */
+export function createDecisionsExtractor(sourceName: string, targetName: string): Extractor {
+  return {
+    name: DECISIONS_EXTRACTOR,
+    repo: targetName,
+    kind: 'document',
+    run: (input: ExtractorInput) => extractDecisions({ ...input, sourceName, targetName }),
+  }
 }
+
+/** The decisions extractor for the built-in pair. */
+export const decisionsExtractor: Extractor = createDecisionsExtractor(
+  SOURCE_REPOSITORY,
+  TARGET_REPOSITORY,
+)
 
 interface Run {
   input: ExtractorInput
+  sourceName: string
+  targetName: string
   targetTree: ExportTree
   sourceTree: ExportTree | null
   issues: ExtractorIssue[]
@@ -48,9 +59,13 @@ interface Run {
  * becomes an issue; it never throws.
  */
 export async function extractDecisions(input: ExtractorInput): Promise<ExtractorResult> {
-  const sourceExportDir = input.exports?.[SOURCE_REPOSITORY]
+  const sourceName = input.sourceName ?? SOURCE_REPOSITORY
+  const targetName = input.targetName ?? TARGET_REPOSITORY
+  const sourceExportDir = input.exports?.[sourceName]
   const run: Run = {
     input,
+    sourceName,
+    targetName,
     targetTree: listTree(input.exportDir),
     sourceTree: sourceExportDir === undefined ? null : listTree(sourceExportDir),
     issues: [],
@@ -68,8 +83,11 @@ export async function extractDecisions(input: ExtractorInput): Promise<Extractor
 
 async function addDecisionsLog(text: string, run: Run): Promise<void> {
   const decisions = decisionLogNodes(text, run.input.commit, run.issues)
-  run.nodes.push(docNode(DECISIONS_DOC, 'Decisions log', 'decisions_log'), ...decisions)
-  run.edges.push(...documentedInEdges(decisions, DECISIONS_DOC))
+  run.nodes.push(
+    docNode(DECISIONS_DOC, 'Decisions log', 'decisions_log', run.targetName),
+    ...decisions,
+  )
+  run.edges.push(...documentedInEdges(decisions, DECISIONS_DOC, run.targetName))
   const commits = dedupeById(
     await commitEdges(
       decisions,
@@ -87,10 +105,21 @@ async function addDecisionsLog(text: string, run: Run): Promise<void> {
 function addExceptionTable(text: string, run: Run): void {
   const entries = exceptionTableEntries(text, run.input.commit, run.issues)
   const exceptions = entries.map((entry) => entry.node)
-  run.nodes.push(docNode(EXCEPTIONS_DOC, 'Face port exceptions', 'exception_table'), ...exceptions)
-  run.edges.push(...documentedInEdges(exceptions, EXCEPTIONS_DOC))
+  run.nodes.push(
+    docNode(EXCEPTIONS_DOC, 'Face port exceptions', 'exception_table', run.targetName),
+    ...exceptions,
+  )
+  run.edges.push(...documentedInEdges(exceptions, EXCEPTIONS_DOC, run.targetName))
   const exempted = dedupeById(
-    exceptionCodeEdges(entries, run.sourceTree, run.targetTree, run.issues, run.summary),
+    exceptionCodeEdges(
+      entries,
+      run.sourceTree,
+      run.targetTree,
+      run.issues,
+      run.summary,
+      run.sourceName,
+      run.targetName,
+    ),
   )
   run.edges.push(...exempted)
   run.summary.exceptionEdges = exempted.length
@@ -104,6 +133,8 @@ function addProvenance(run: Run): void {
       run.sourceTree,
       run.issues,
       run.summary,
+      run.sourceName,
+      run.targetName,
     ),
   )
 }

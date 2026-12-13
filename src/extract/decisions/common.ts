@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import type { Edge, Node } from '../../shared/contracts.ts'
+import { TARGET_REPOSITORY } from '../../shared/repos.ts'
 import type { ExtractorIssue } from '../extractor.ts'
 
 /** `extractor` recorded on every node this module emits. */
@@ -9,10 +10,15 @@ export const DECISIONS_DOC = 'docs/engagement/decisions.md'
 export const EXCEPTIONS_DOC = 'docs/engagement/face-port-exceptions.md'
 
 /** A Doc node for a document the parser read, cited at its first line. */
-export function docNode(path: string, label: string, role: string): Node {
+export function docNode(
+  path: string,
+  label: string,
+  role: string,
+  repository: string = TARGET_REPOSITORY,
+): Node {
   return {
-    id: `nexuus-bot:Doc/${path}`,
-    repo: 'nexuus-bot',
+    id: `${repository}:Doc/${path}`,
+    repo: repository,
     kind: 'Doc',
     label,
     file: path,
@@ -24,8 +30,12 @@ export function docNode(path: string, label: string, role: string): Node {
 }
 
 /** `documented_in` from each decision to the document that records it. */
-export function documentedInEdges(decisions: readonly Node[], docPath: string): Edge[] {
-  const docId = `nexuus-bot:Doc/${docPath}`
+export function documentedInEdges(
+  decisions: readonly Node[],
+  docPath: string,
+  repository: string = TARGET_REPOSITORY,
+): Edge[] {
+  const docId = `${repository}:Doc/${docPath}`
   return decisions.map((decision) => ({
     id: `documented_in|${decision.id}|${docId}`,
     source: decision.id,

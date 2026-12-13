@@ -16,7 +16,7 @@ import {
 import type { BuildMetadata, Edge, Node, SubstrateName } from '../shared/contracts.ts'
 import { buildMetadataSchema } from '../shared/contracts.ts'
 import type { Repo } from '../shared/ids.ts'
-import { decisionsExtractor } from './decisions/index.ts'
+import { createDecisionsExtractor, decisionsExtractor } from './decisions/index.ts'
 import type {
   Extractor,
   ExtractorIssue,
@@ -38,10 +38,10 @@ import {
   type ImportRunSummary,
   importDanglingError,
 } from './import.ts'
-import { agentDeskRegistry } from './registries/agent-desk/index.ts'
+import { agentDeskRegistry, createSourceRegistryExtractor } from './registries/agent-desk/index.ts'
 import { createSubstrateAdapter, SubstrateError } from './substrate/adapter.ts'
 import { mapRawGraph, parseRawGraph } from './substrate/map.ts'
-import { targetRegistry } from './target-registry/index.ts'
+import { createTargetRegistryExtractor, targetRegistry } from './target-registry/index.ts'
 
 /**
  * The single ordered registration point for registry and document extractors.
@@ -52,6 +52,21 @@ export const REGISTERED_EXTRACTORS: readonly Extractor[] = [
   targetRegistry,
   decisionsExtractor,
 ]
+
+/**
+ * The registered extractors bound to one workspace's settings names: node
+ * ids key by the configured pair, so a renamed workspace builds under its
+ * own names and never depends on the built-in defaults.
+ */
+export function registeredExtractorsFor(workspace: Workspace): readonly Extractor[] {
+  const source = repositoryByRole(workspace.config, 'source')
+  const target = repositoryByRole(workspace.config, 'target')
+  return [
+    createSourceRegistryExtractor(source.name),
+    createTargetRegistryExtractor(target.name),
+    createDecisionsExtractor(source.name, target.name),
+  ]
+}
 
 // The import step lives in its own module; these stay the build's public names.
 export type { ImportRequest, ImportRunSummary } from './import.ts'
@@ -412,7 +427,7 @@ export async function buildGraph(options: BuildOptions): Promise<BuildSummary> {
     const extractorRuns: ExtractorRunSummary[] = []
     const extractorNodes: Node[] = []
     const extractorEdges: ExtractorEdge[] = []
-    for (const extractor of options.extractors ?? REGISTERED_EXTRACTORS) {
+    for (const extractor of options.extractors ?? registeredExtractorsFor(workspace)) {
       const pin = pins.find((candidate) => candidate.repository.name === extractor.repo)
       if (pin === undefined) {
         throw new AtlasError({

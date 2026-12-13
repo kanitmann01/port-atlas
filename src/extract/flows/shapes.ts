@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { graphNodeIdSchema, itemIdSchema, parseNodeId } from '../../shared/ids.ts'
-import { REPOSITORY_NAMES, type RepositoryName } from '../../shared/repos.ts'
+import { isRepositoryToken, type RepositoryName } from '../../shared/repos.ts'
 
 /**
  * The document families a documented flow is read from. One parser per kind;
@@ -34,7 +34,12 @@ export type FlowProvenance = z.infer<typeof flowProvenanceSchema>
  */
 export const evidencePointerSchema = z
   .object({
-    repository: z.enum(REPOSITORY_NAMES),
+    repository: z
+      .string()
+      .refine(
+        (value) => isRepositoryToken(value) && value !== 'shared' && value !== 'item',
+        'Flow repositories are configured names (one safe token)',
+      ),
     path: z.string().min(1),
     startLine: z.number().int().positive(),
     endLine: z.number().int().positive(),
@@ -83,11 +88,10 @@ export type FlowStep = z.infer<typeof flowStepSchema>
  */
 export const flowNodeIdSchema = graphNodeIdSchema.refine((id) => {
   const parsed = parseNodeId(id)
-  if (parsed === null || parsed.repo === 'shared') return false
-  if (!(REPOSITORY_NAMES as readonly string[]).includes(parsed.repo)) return false
+  if (parsed === null || parsed.repo === 'shared' || parsed.repo === 'item') return false
   const key = parsed.local.slice('Flow/'.length)
   return parsed.local.startsWith('Flow/') && key !== ''
-}, 'Flow ids look like agent-desk:Flow/mvp-walk')
+}, 'Flow ids look like <repository>:Flow/mvp-walk')
 
 /**
  * One durable flow record, as `registry/flows/` stores it and as the graph

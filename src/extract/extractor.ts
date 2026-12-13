@@ -32,6 +32,10 @@ export interface ExtractorInput {
   exports?: Readonly<Record<string, string>> | undefined
   /** Read-only git plumbing, by repository name. It never writes. */
   git?: Readonly<Record<string, GitCapability>> | undefined
+  /** The settings name of the source repository; defaults to the built-in. */
+  sourceName?: string | undefined
+  /** The settings name of the target repository; defaults to the built-in. */
+  targetName?: string | undefined
 }
 
 export interface ExtractorResult {

@@ -4,7 +4,7 @@ import type { Edge, Node } from '../../../shared/contracts.ts'
 import { fileNodeId } from '../../../shared/ids.ts'
 import { parseTs, type ShellRoute } from './app-shell.ts'
 import { byId, errorLine, errorMessage, normalizePath } from './support.ts'
-import { REPO, type RegistryIssue } from './types.ts'
+import type { RegistryIssue } from './types.ts'
 
 /** Files the walk can parse for imports; anything else is a leaf. */
 const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs)$/
@@ -208,9 +208,11 @@ export function screenFileEdges(
     }
     const entry = entryFile(route, app, known, issues)
     if (entry === null) continue
-    const evidence = [`${REPO}:${route.file}${route.line === undefined ? '' : `:${route.line}`}`]
+    const evidence = [
+      `${screen.repo}:${route.file}${route.line === undefined ? '' : `:${route.line}`}`,
+    ]
     for (const file of moduleFiles(entry, exportDir, files, issues)) {
-      const target = fileNodeId(REPO, file)
+      const target = fileNodeId(screen.repo, file)
       const id = `${screen.id}|contains|${target}`
       if (edges.has(id)) continue
       edges.set(id, {

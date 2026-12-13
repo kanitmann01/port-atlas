@@ -180,10 +180,6 @@ describe('buildMetadataSchema', () => {
       },
     ],
     [
-      'an unknown repo key',
-      { builtAt: ISO, substrate: 'graphify', repos: { other: { commit: 'a', exportedAt: ISO } } },
-    ],
-    [
       'a failed outcome',
       {
         builtAt: ISO,

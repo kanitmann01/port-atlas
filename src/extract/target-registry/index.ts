@@ -21,7 +21,8 @@ interface Graph {
   edges: Map<string, Edge>
 }
 
-const nodeId = (nodeKind: string, key: string): string => `${repo}:${nodeKind}/${key}`
+const nodeId = (repository: string, nodeKind: string, key: string): string =>
+  `${repository}:${nodeKind}/${key}`
 
 /** JSON with object keys sorted, so two facts compare by content, not key order. */
 function stableStringify(value: unknown): string {
@@ -184,15 +185,16 @@ function emitChannelNodes(
   preloadByChannelKey: Map<string, PreloadFact>,
   apiName: string | null,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
   for (const channel of channelByKey.values()) {
-    const id = nodeId('IpcChannel', channel.channel)
+    const id = nodeId(repository, 'IpcChannel', channel.channel)
     const preload = preloadByChannelKey.get(channel.key)
     emitNode(
       graph,
       {
         id,
-        repo,
+        repo: repository,
         kind: 'IpcChannel',
         label: channel.channel,
         file: channel.file,
@@ -230,13 +232,19 @@ function emitChannels(
   channelByKey: Map<string, ChannelFact>,
   apiName: string | null,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): Map<string, string> {
   const maps = preloadMaps(facts, channelByKey, apiName, issues)
-  emitChannelNodes(graph, channelByKey, maps.preloadByChannelKey, apiName, issues)
+  emitChannelNodes(graph, channelByKey, maps.preloadByChannelKey, apiName, issues, repository)
   return maps.channelByMethod
 }
 
-function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
+function emitSettings(
+  graph: Graph,
+  facts: Facts,
+  issues: TargetRegistryIssue[],
+  repository: string,
+): void {
   const inEffectKeys = new Set(facts.settingsInEffect.map((entry) => entry.key))
   const definedSettings = new Set(facts.settings.map((setting) => setting.key))
   for (const entry of facts.settingsInEffect) {
@@ -248,12 +256,12 @@ function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[])
     })
   }
   for (const setting of facts.settings) {
-    const id = nodeId('Setting', setting.key)
+    const id = nodeId(repository, 'Setting', setting.key)
     emitNode(
       graph,
       {
         id,
-        repo,
+        repo: repository,
         kind: 'Setting',
         label: setting.key,
         file: setting.file,
@@ -273,7 +281,7 @@ function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[])
     addEdge(
       graph,
       issues,
-      fileNodeId(repo, setting.file),
+      fileNodeId(repository, setting.file),
       'contains',
       id,
       citation(setting.file, setting.line),
@@ -281,13 +289,18 @@ function emitSettings(graph: Graph, facts: Facts, issues: TargetRegistryIssue[])
   }
 }
 
-function emitScreens(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
+function emitScreens(
+  graph: Graph,
+  facts: Facts,
+  issues: TargetRegistryIssue[],
+  repository: string,
+): void {
   for (const screen of facts.screens) {
     emitNode(
       graph,
       {
-        id: nodeId('Screen', screen.key),
-        repo,
+        id: nodeId(repository, 'Screen', screen.key),
+        repo: repository,
         kind: 'Screen',
         label: screen.label,
         file: screen.file,
@@ -301,13 +314,18 @@ function emitScreens(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]):
   }
 }
 
-function emitTables(graph: Graph, facts: Facts, issues: TargetRegistryIssue[]): void {
+function emitTables(
+  graph: Graph,
+  facts: Facts,
+  issues: TargetRegistryIssue[],
+  repository: string,
+): void {
   for (const table of facts.tables) {
     emitNode(
       graph,
       {
-        id: nodeId('DbTable', table.name),
-        repo,
+        id: nodeId(repository, 'DbTable', table.name),
+        repo: repository,
         kind: 'DbTable',
         label: table.name,
         file: table.file,
@@ -326,6 +344,7 @@ function emitHandlers(
   facts: Facts,
   channelByKey: Map<string, ChannelFact>,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
   for (const handler of facts.handlers) {
     const channel = channelByKey.get(handler.channelKey)
@@ -337,12 +356,12 @@ function emitHandlers(
       })
       continue
     }
-    const id = nodeId('Action', `handler/${channel.channel}`)
+    const id = nodeId(repository, 'Action', `handler/${channel.channel}`)
     emitNode(
       graph,
       {
         id,
-        repo,
+        repo: repository,
         kind: 'Action',
         label: `${handler.method} ${channel.channel}`,
         file: handler.file,
@@ -356,7 +375,7 @@ function emitHandlers(
     addEdge(
       graph,
       issues,
-      nodeId('IpcChannel', channel.channel),
+      nodeId(repository, 'IpcChannel', channel.channel),
       'handles',
       id,
       citation(handler.file, handler.line),
@@ -413,13 +432,14 @@ function emitViewAction(
   entry: Facts['paths'][number],
   view: string,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
-  const id = nodeId('Action', `view/${view}`)
+  const id = nodeId(repository, 'Action', `view/${view}`)
   emitNode(
     graph,
     {
       id,
-      repo,
+      repo: repository,
       kind: 'Action',
       label: entry.predicate,
       file: entry.file,
@@ -430,7 +450,14 @@ function emitViewAction(
     },
     issues,
   )
-  addEdge(graph, issues, id, 'triggers', nodeId('Screen', view), citation(entry.file, entry.line))
+  addEdge(
+    graph,
+    issues,
+    id,
+    'triggers',
+    nodeId(repository, 'Screen', view),
+    citation(entry.file, entry.line),
+  )
 }
 
 function emitScreenChannelEdges(
@@ -442,6 +469,7 @@ function emitScreenChannelEdges(
   apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
   for (const element of entry.elements) {
     const file = componentFile.get(element)
@@ -464,9 +492,9 @@ function emitScreenChannelEdges(
       addEdge(
         graph,
         issues,
-        nodeId('Screen', view),
+        nodeId(repository, 'Screen', view),
         'invokes',
-        nodeId('IpcChannel', channel),
+        nodeId(repository, 'IpcChannel', channel),
         citation(call.file, call.line),
       )
     }
@@ -480,6 +508,7 @@ function emitViewPaths(
   apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
   const screenKeys = new Set(facts.screens.map((screen) => screen.key))
   const componentFile = componentFileMap(facts)
@@ -491,7 +520,7 @@ function emitViewPaths(
     }
     const derived = entry.view ?? fallbackView(entry.elements, elementView, screenKeys)
     const view = derived !== null && screenKeys.has(derived) ? derived : null
-    if (view !== null) emitViewAction(graph, entry, view, issues)
+    if (view !== null) emitViewAction(graph, entry, view, issues, repository)
     emitScreenChannelEdges(
       graph,
       entry,
@@ -501,6 +530,7 @@ function emitViewPaths(
       apiName,
       channelByMethod,
       issues,
+      repository,
     )
   }
 }
@@ -549,6 +579,7 @@ function emitCallSites(
   apiName: string | null,
   channelByMethod: Map<string, string>,
   issues: TargetRegistryIssue[],
+  repository: string,
 ): void {
   for (const call of calls) {
     if (apiName === null || call.api !== apiName) continue
@@ -561,12 +592,16 @@ function emitCallSites(
       })
       continue
     }
-    const id = nodeId('Action', `call/${call.api}.${call.method}@${call.file}:${call.line}`)
+    const id = nodeId(
+      repository,
+      'Action',
+      `call/${call.api}.${call.method}@${call.file}:${call.line}`,
+    )
     emitNode(
       graph,
       {
         id,
-        repo,
+        repo: repository,
         kind: 'Action',
         label: `${call.api}.${call.method}()`,
         file: call.file,
@@ -582,7 +617,7 @@ function emitCallSites(
       issues,
       id,
       'invokes',
-      nodeId('IpcChannel', channel),
+      nodeId(repository, 'IpcChannel', channel),
       citation(call.file, call.line),
     )
   }
@@ -594,19 +629,20 @@ function emitCallSites(
  * becomes an issue; it never aborts the rest of the export.
  */
 export async function run(input: TargetRegistryInput): Promise<TargetRegistryOutput> {
+  const repository = input.targetName ?? repo
   const issues: TargetRegistryIssue[] = []
   const { facts } = collect(input.exportDir, issues)
   const graph: Graph = { nodes: new Map(), edges: new Map() }
   const channelByKey = indexChannels(facts)
   const apiName = resolveApiName(facts, issues)
   const calls = resolvedCalls(facts, resolveAliases(facts, issues))
-  const channelByMethod = emitChannels(graph, facts, channelByKey, apiName, issues)
-  emitSettings(graph, facts, issues)
-  emitScreens(graph, facts, issues)
-  emitTables(graph, facts, issues)
-  emitHandlers(graph, facts, channelByKey, issues)
-  emitViewPaths(graph, facts, calls, apiName, channelByMethod, issues)
-  emitCallSites(graph, calls, apiName, channelByMethod, issues)
+  const channelByMethod = emitChannels(graph, facts, channelByKey, apiName, issues, repository)
+  emitSettings(graph, facts, issues, repository)
+  emitScreens(graph, facts, issues, repository)
+  emitTables(graph, facts, issues, repository)
+  emitHandlers(graph, facts, channelByKey, issues, repository)
+  emitViewPaths(graph, facts, calls, apiName, channelByMethod, issues, repository)
+  emitCallSites(graph, calls, apiName, channelByMethod, issues, repository)
 
   const nodeList = [...graph.nodes.values()].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
@@ -622,5 +658,15 @@ export async function run(input: TargetRegistryInput): Promise<TargetRegistryOut
   }
 }
 
-/** The registered extractor: nexuus-bot's registries, read from its export. */
-export const targetRegistry: Extractor = { name, repo, kind, run }
+/** The extractor for one settings-named target repository. */
+export function createTargetRegistryExtractor(repository: string): Extractor {
+  return {
+    name,
+    repo: repository,
+    kind,
+    run: (input) => run({ ...input, targetName: repository }),
+  }
+}
+
+/** The registered extractor for the built-in pair. */
+export const targetRegistry: Extractor = createTargetRegistryExtractor(repo)
