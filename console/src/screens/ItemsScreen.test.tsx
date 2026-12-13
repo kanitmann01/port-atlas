@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   cleanup,
@@ -10,7 +11,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GraphStore } from '../../../src/core/graph/store.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { loadPortItems, savePortItem } from '../../../src/core/registry/items.ts'
@@ -30,6 +31,19 @@ configure({ asyncUtilTimeout: 5000 })
 const ISO = '2026-12-13T00:00:00.000Z'
 
 afterEach(cleanup)
+
+// jsdom has no layout; the virtualised items list windows against these
+// sizes, exactly as the Port map list tests do.
+let heightSpy: ReturnType<typeof vi.spyOn>
+let widthSpy: ReturnType<typeof vi.spyOn>
+beforeAll(() => {
+  heightSpy = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(400)
+  widthSpy = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(800)
+})
+afterAll(() => {
+  heightSpy.mockRestore()
+  widthSpy.mockRestore()
+})
 
 function approvedCriteria(revision = 1) {
   return {
@@ -554,5 +568,220 @@ describe('the items screen (real in-process handler)', () => {
     expect(panel.textContent).toContain('missing')
     expect(panel.textContent).toContain('ask renders')
     expect(panel.textContent).toContain('passed')
+  }, 60000)
+
+  it('filters by who, ticket and provenance, sorts, holds selection by id, and toggles with x (ticket #16)', async () => {
+    const local = await bootConsole({
+      afterBuild: (workspace: Workspace) => {
+        savePortItem(
+          workspace.registryDir,
+          item({
+            id: 'F-101',
+            title: 'Parent billing',
+            tickets: [{ number: 260, kind: 'pr' }],
+            who: 'owner',
+            links: [
+              {
+                targetId: 'nexuus-bot:File/billing.py',
+                parity: 'partial',
+                provenance: 'confirmed',
+              },
+            ],
+          }),
+        )
+        savePortItem(
+          workspace.registryDir,
+          item({
+            id: 'F-102',
+            title: 'Child billing',
+            parentId: 'F-101',
+            tickets: [{ number: 261, kind: 'issue' }],
+            who: 'agent',
+            links: [
+              { targetId: 'nexuus-bot:File/child.py', parity: 'partial', provenance: 'proposed' },
+            ],
+          }),
+        )
+        savePortItem(
+          workspace.registryDir,
+          item({
+            id: 'F-103',
+            title: 'Legacy override item',
+            tickets: [],
+            links: [],
+            criteria: undefined,
+            statusOverride: { status: 'verified', reason: 'looks done', by: 'owner', at: ISO },
+          }),
+        )
+      },
+    })
+    try {
+      const { rowFor } = await renderItems(local)
+      expect(screen.getByText('3 of 3 items')).toBeVisible()
+      // No parity badge anywhere in the grid (ticket #16).
+      expect(document.querySelector('[data-parity]')).toBeNull()
+      // A stored legacy override is labelled display data, never Done.
+      const legacy = rowFor('F-103')
+      expect(legacy.textContent).toContain('Legacy override (display only): verified')
+      expect(legacy.textContent).not.toContain('Board column: Done')
+
+      // x toggles the focused row; the bulk bar reads selected of total.
+      const parent = rowFor('F-101')
+      fireEvent.keyDown(parent, { key: 'x' })
+      expect(await screen.findByText('1 selected of 3')).toBeVisible()
+      fireEvent.keyDown(parent, { key: 'x' })
+      await waitFor(() => expect(screen.queryByText('1 selected of 3')).toBeNull())
+      fireEvent.keyDown(parent, { key: 'x' })
+      fireEvent.keyDown(rowFor('F-103'), { key: 'x' })
+      expect(await screen.findByText('2 selected of 3')).toBeVisible()
+
+      // Selection is held by id across a filter that hides one selected row.
+      fireEvent.change(screen.getByLabelText('Who filter'), { target: { value: 'owner' } })
+      await waitFor(() =>
+        expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+          'F-101',
+        ]),
+      )
+      expect(screen.getByText('1 of 3 items')).toBeVisible()
+      expect(screen.getByText('2 selected of 3')).toBeVisible()
+      fireEvent.change(screen.getByLabelText('Who filter'), { target: { value: 'all' } })
+      await screen.findByText('3 of 3 items')
+
+      // Ticket and provenance filters.
+      fireEvent.change(screen.getByLabelText('Ticket filter'), { target: { value: '261' } })
+      await waitFor(() =>
+        expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+          'F-102',
+        ]),
+      )
+      fireEvent.change(screen.getByLabelText('Ticket filter'), { target: { value: '' } })
+      fireEvent.change(screen.getByLabelText('Link provenance filter'), {
+        target: { value: 'confirmed' },
+      })
+      await waitFor(() =>
+        expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+          'F-101',
+        ]),
+      )
+      fireEvent.change(screen.getByLabelText('Link provenance filter'), {
+        target: { value: 'all' },
+      })
+
+      // Sort by title reorders the one ordering.
+      fireEvent.change(screen.getByLabelText('Sort items'), { target: { value: 'title' } })
+      await waitFor(() =>
+        expect(screen.getAllByRole('row').map((row) => row.getAttribute('data-grid-row'))).toEqual([
+          'F-102',
+          'F-103',
+          'F-101',
+        ]),
+      )
+
+      // The tree is the same ordering with parent roll-up for navigation only.
+      fireEvent.click(screen.getByRole('button', { name: 'Tree view' }))
+      const tree = await screen.findByRole('grid', { name: 'Work queue items tree' })
+      expect(within(tree).getByRole('row', { name: /F-101/ }).textContent).toContain(
+        'Roll-up (navigation only)',
+      )
+      expect(within(tree).getByRole('row', { name: /F-101/ }).textContent).not.toContain(
+        'Board column: Done',
+      )
+    } finally {
+      local.cleanup()
+    }
+  }, 60000)
+
+  it('virtualises the list: only the visible window is in the DOM (ticket #16)', async () => {
+    const local = await bootConsole({
+      afterBuild: (workspace: Workspace) => {
+        for (let index = 1; index <= 80; index += 1) {
+          savePortItem(
+            workspace.registryDir,
+            item({ id: `F-${200 + index}`, title: `Bulk ${index}` }),
+          )
+        }
+      },
+    })
+    try {
+      await renderItems(local)
+      const domRows = screen.getAllByRole('row')
+      expect(domRows.length).toBeGreaterThan(0)
+      expect(domRows.length).toBeLessThan(80)
+      expect(screen.queryByRole('row', { name: /F-280/ })).toBeNull()
+    } finally {
+      local.cleanup()
+    }
+  }, 60000)
+
+  it('s records a skip with its reference, A sets who, E edits non-gate fields, and a failed write rolls back at the row (ticket #16)', async () => {
+    const local = await bootConsole({
+      afterBuild: (workspace: Workspace) => {
+        savePortItem(
+          workspace.registryDir,
+          item({ id: 'F-301', title: 'Widget flow', tickets: [], links: [] }),
+        )
+      },
+    })
+    try {
+      const { rowFor } = await renderItems(local)
+      fireEvent.click(rowFor('F-301'))
+      await screen.findByRole('region', { name: /work queue actions for F-301/i })
+
+      // A skip without a decision reference is rejected before any write.
+      fireEvent.click(screen.getByRole('button', { name: 'Record skip for F-301' }))
+      expect(await screen.findByText(/decision reference is required/i)).toBeVisible()
+      expect(loadPortItems(local.workspace.registryDir)[0]?.decisionRefs).toBeUndefined()
+
+      // The s key focuses the skip reference field on the focused row.
+      fireEvent.keyDown(rowFor('F-301'), { key: 's' })
+      expect(document.activeElement).toBe(screen.getByLabelText('Skip decision reference'))
+      fireEvent.change(screen.getByLabelText('Skip decision reference'), {
+        target: { value: 'shared:Decision/adr-17' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Record skip for F-301' }))
+      await waitFor(() =>
+        expect(rowFor('F-301').textContent).toContain('No board column (skipped item)'),
+      )
+      const afterSkip = loadPortItems(local.workspace.registryDir)[0]
+      expect(afterSkip?.decisionRefs).toEqual(['shared:Decision/adr-17'])
+      const events = readFileSync(join(local.workspace.registryDir, 'events.jsonl'), 'utf8')
+      expect(events).toContain('item.skipped')
+      expect(events).toContain('shared:Decision/adr-17')
+
+      // A sets who and offers the repository label honestly (not applied).
+      fireEvent.keyDown(rowFor('F-301'), { key: 'A' })
+      expect(document.activeElement).toBe(screen.getByLabelText('Who works this item'))
+      fireEvent.change(screen.getByLabelText('Who works this item'), {
+        target: { value: 'owner' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Set who for F-301' }))
+      await waitFor(() => expect(rowFor('F-301').textContent).toContain('Owner'))
+      expect(await screen.findByText(/Offer: apply repository label ready-for-human/)).toBeVisible()
+      expect(screen.getAllByText(/not available in this build/).length).toBeGreaterThan(0)
+      expect(loadPortItems(local.workspace.registryDir)[0]?.who).toBe('owner')
+
+      // E edits non-gate fields and persists them.
+      fireEvent.keyDown(rowFor('F-301'), { key: 'E' })
+      expect(document.activeElement).toBe(screen.getByLabelText('Edit title'))
+      fireEvent.change(screen.getByLabelText('Edit title'), {
+        target: { value: 'Widget flow renamed' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Save non-gate edits for F-301' }))
+      await waitFor(() => expect(rowFor('F-301').textContent).toContain('Widget flow renamed'))
+      expect(loadPortItems(local.workspace.registryDir)[0]?.title).toBe('Widget flow renamed')
+
+      // A failed write rolls the row back with an inline message at the row.
+      fireEvent.change(screen.getByLabelText('Edit title'), {
+        target: { value: 'Should not stick' },
+      })
+      local.setOffline(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Save non-gate edits for F-301' }))
+      await waitFor(() => expect(rowFor('F-301').textContent).toContain('Rolled back'))
+      expect(rowFor('F-301').textContent).toContain('Widget flow renamed')
+      expect(rowFor('F-301').textContent).not.toContain('Should not stick')
+      local.setOffline(false)
+    } finally {
+      local.cleanup()
+    }
   }, 60000)
 })

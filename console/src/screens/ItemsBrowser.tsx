@@ -1,35 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Parity } from '../../../src/shared/contracts.ts'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import { rollUpStatus } from '../../../src/core/status/engine.ts'
+import type { Status } from '../../../src/shared/vocab.ts'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
 import type { BoardCard, BoardColumnId, ItemReadView, QueueHandOff } from '../api/types.ts'
 import { BOARD_COLUMN_LABELS } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
-import { GridBody } from '../kit/GridBody.tsx'
 import { Icon } from '../kit/Icon.tsx'
-import { ParityBadge } from '../kit/ParityBadge.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { StatusTag } from '../kit/StatusTag.tsx'
-import { TableHeader } from '../kit/TableHeader.tsx'
+import { type TableColumn, TableHeader } from '../kit/TableHeader.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { FirstRunScreen } from './FirstRunScreen.tsx'
 import { noPortItemsSentence } from './no-items-empty.ts'
 
 /**
- * The items work queue (ticket #98): one dense table over the shared work
- * view (GET /api/items, the same builder and queue order the Board reads),
- * a read-only criteria summary beside it, and the queue forms over the
- * queue resource. The derived board column and its blockers are primary;
- * queue state is labelled as queue state and never as a lifecycle status;
- * the lifecycle status appears only as a labelled secondary for skipped
- * items, which carry no board column. Criteria here are read-only (D32):
- * the summary links to the proof detail criteria section, the sole writer.
- * There is no client re-sort: rows stay in the shared queue order
- * (dependencies first, then Tier 0 area, then item id), cells truncate
- * with the full text on the cell title and in the panel beside the table,
- * and nothing is virtualised, matching the board and checklist lists.
+ * The items work queue (tickets #98 and #16): the list and the tree are two
+ * views of one ordering. The list is virtualised with the same TanStack
+ * windowing the Port map list uses (already a project dependency, MIT), so
+ * only the visible window is in the DOM. Filters cover lifecycle status,
+ * board column, area, who, ticket, and link provenance, with a sort and a
+ * shown-of-total toolbar. Selection is held by item id in a set across
+ * sort and filter; `x` toggles the focused row and the bulk bar reads
+ * "N selected of M". Row keys: `s` records a skip (its decision reference
+ * is required), `A` sets who, `E` edits non-gate fields; every write is
+ * optimistic with a pending dot and an inline rollback message at the row.
+ * There is no status-override action and no parity badge: a stored legacy
+ * override is shown labelled only, and a parent's tree roll-up is labelled
+ * navigation-only display that never derives Done for any item. Criteria
+ * stay read-only here (D32): the summary links to the proof detail, the
+ * sole criteria writer. Gate writes keep their proof-digest guard on the
+ * board routes; the writes on this screen are non-gate.
  */
 export function ItemsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onOpenProof } = props
@@ -39,7 +50,20 @@ export function ItemsBrowser(props: ScreenProps) {
   const [retrying, setRetrying] = useState(false)
   const [search, setSearch] = useState('')
   const [area, setArea] = useState('all')
+  const [lifecycleFilter, setLifecycleFilter] = useState('all')
+  const [columnFilter, setColumnFilter] = useState('all')
+  const [whoFilter, setWhoFilter] = useState('all')
+  const [ticketFilter, setTicketFilter] = useState('')
+  const [provenanceFilter, setProvenanceFilter] = useState('all')
+  const [sortKey, setSortKey] = useState('queue')
+  const [viewMode, setViewMode] = useState<'list' | 'tree'>('list')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(new Set())
+  const [pendingById, setPendingById] = useState<Readonly<Record<string, string>>>({})
+  const [rollbackById, setRollbackById] = useState<Readonly<Record<string, string>>>({})
+  const [whoNotice, setWhoNotice] = useState<string | null>(null)
+  const gridMoveRef = useRef<((index: number) => void) | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
   const [itemRead, setItemRead] = useState<ItemReadView | null>(null)
   const [itemReadError, setItemReadError] = useState<string | null>(null)
   const [seeding, setSeeding] = useState(false)
@@ -107,8 +131,22 @@ export function ItemsBrowser(props: ScreenProps) {
   }, [api, load])
 
   const areas = [...new Set((rows ?? []).map((row) => row.area))].sort()
+  const provenances = [...new Set((rows ?? []).flatMap((row) => row.linkProvenances))].sort()
   const filtered = (rows ?? []).filter((row) => {
     if (area !== 'all' && row.area !== area) return false
+    if (lifecycleFilter !== 'all' && row.status !== lifecycleFilter) return false
+    if (columnFilter === 'none' && row.column !== null) return false
+    if (columnFilter !== 'all' && columnFilter !== 'none' && row.column !== columnFilter)
+      return false
+    if (whoFilter === 'unset' && row.who !== null) return false
+    if ((whoFilter === 'owner' || whoFilter === 'agent') && row.who !== whoFilter) return false
+    if (provenanceFilter !== 'all' && !row.linkProvenances.includes(provenanceFilter)) return false
+    const ticketNeedle = ticketFilter.trim().replace(/^#/, '')
+    if (
+      ticketNeedle !== '' &&
+      !row.tickets.some((ticket) => String(ticket.number).includes(ticketNeedle))
+    )
+      return false
     if (search.trim() === '') return true
     const needle = search.trim().toLowerCase()
     return (
@@ -117,8 +155,30 @@ export function ItemsBrowser(props: ScreenProps) {
       row.area.toLowerCase().includes(needle)
     )
   })
-  const selected = filtered.find((row) => row.itemId === selectedId) ?? filtered[0] ?? null
+  const ordered = [...filtered].sort((a, b) => {
+    if (sortKey === 'id') return a.itemId.localeCompare(b.itemId)
+    if (sortKey === 'title')
+      return a.title.localeCompare(b.title) || a.itemId.localeCompare(b.itemId)
+    if (sortKey === 'area') return a.area.localeCompare(b.area) || a.itemId.localeCompare(b.itemId)
+    if (sortKey === 'lifecycle')
+      return (
+        LIFECYCLE_ORDER.indexOf(a.status) - LIFECYCLE_ORDER.indexOf(b.status) ||
+        a.itemId.localeCompare(b.itemId)
+      )
+    return a.position - b.position
+  })
+  const displayRows = buildDisplayRows(ordered, viewMode)
+  const selected = ordered.find((row) => row.itemId === selectedId) ?? ordered[0] ?? null
   const selectedRowId = selected?.itemId ?? null
+
+  const toggleChecked = useCallback((itemId: string): void => {
+    setCheckedIds((current) => {
+      const next = new Set(current)
+      if (next.has(itemId)) next.delete(itemId)
+      else next.add(itemId)
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     if (rows !== null) onSummary(`${filtered.length} of ${rows.length} items`)
@@ -136,8 +196,48 @@ export function ItemsBrowser(props: ScreenProps) {
     if (area !== 'all') {
       chips.push({ key: 'area', label: `Area: ${area}`, onRemove: () => setArea('all') })
     }
+    if (lifecycleFilter !== 'all') {
+      chips.push({
+        key: 'lifecycle',
+        label: `Status: ${lifecycleFilter}`,
+        onRemove: () => setLifecycleFilter('all'),
+      })
+    }
+    if (columnFilter !== 'all') {
+      chips.push({
+        key: 'column',
+        label: `Board column: ${columnFilter}`,
+        onRemove: () => setColumnFilter('all'),
+      })
+    }
+    if (whoFilter !== 'all') {
+      chips.push({ key: 'who', label: `Who: ${whoFilter}`, onRemove: () => setWhoFilter('all') })
+    }
+    if (ticketFilter.trim() !== '') {
+      chips.push({
+        key: 'ticket',
+        label: `Ticket: ${ticketFilter.trim()}`,
+        onRemove: () => setTicketFilter(''),
+      })
+    }
+    if (provenanceFilter !== 'all') {
+      chips.push({
+        key: 'provenance',
+        label: `Link provenance: ${provenanceFilter}`,
+        onRemove: () => setProvenanceFilter('all'),
+      })
+    }
     onChips(chips)
-  }, [area, onChips, search])
+  }, [
+    area,
+    columnFilter,
+    lifecycleFilter,
+    onChips,
+    provenanceFilter,
+    search,
+    ticketFilter,
+    whoFilter,
+  ])
 
   const loadItemRead = useCallback(
     async (itemId: string): Promise<ItemReadView | null> => {
@@ -177,26 +277,131 @@ export function ItemsBrowser(props: ScreenProps) {
 
   const focusRowByIndex = useCallback(
     (index: number): void => {
-      const row = filtered[index]
+      const row = displayRows[index]
       if (row === undefined) return
-      setSelectedId(row.itemId)
-      document.querySelector<HTMLElement>(`[data-grid-row="${row.itemId}"]`)?.focus()
+      setSelectedId(row.row.itemId)
+      if (gridMoveRef.current !== null) gridMoveRef.current(index)
+      else document.querySelector<HTMLElement>(`[data-grid-row="${row.row.itemId}"]`)?.focus()
     },
-    [filtered],
+    [displayRows],
+  )
+
+  // Optimistic writes (ticket #16): mutate the row at once with a pending
+  // dot; on failure restore the snapshot and leave the rollback message at
+  // the row. The server answer then replaces the optimistic row.
+  const optimisticWrite = useCallback(
+    async (
+      itemId: string,
+      label: string,
+      mutate: (row: BoardCard) => BoardCard,
+      write: () => Promise<BoardCard | null>,
+    ): Promise<boolean> => {
+      const snapshot = rows
+      if (snapshot === null) return false
+      setRollbackById((current) => ({ ...current, [itemId]: '' }))
+      setPendingById((current) => ({ ...current, [itemId]: label }))
+      setRows(snapshot.map((row) => (row.itemId === itemId ? mutate(row) : row)))
+      try {
+        const saved = await write()
+        setPendingById((current) => ({ ...current, [itemId]: '' }))
+        if (saved !== null) {
+          setRows((current) =>
+            current === null
+              ? current
+              : current.map((row) => (row.itemId === itemId ? saved : row)),
+          )
+        } else {
+          await load()
+        }
+        return true
+      } catch (cause) {
+        setRows(snapshot)
+        setPendingById((current) => ({ ...current, [itemId]: '' }))
+        const detail =
+          cause instanceof ApiErrorClass ? `${cause.message} (${cause.code})` : 'the write failed'
+        setRollbackById((current) => ({
+          ...current,
+          [itemId]: `Rolled back: ${label} was not saved (${detail}). The row is unchanged.`,
+        }))
+        return false
+      }
+    },
+    [load, rows],
+  )
+
+  const recordSkip = useCallback(
+    async (itemId: string, decisionRef: string): Promise<boolean> =>
+      optimisticWrite(
+        itemId,
+        'Skip',
+        (row) => ({
+          ...row,
+          decisionRefs: row.decisionRefs.includes(decisionRef.trim())
+            ? row.decisionRefs
+            : [...row.decisionRefs, decisionRef.trim()],
+          status: 'skipped',
+          column: null,
+        }),
+        () => api.skipItem(itemId, { by: 'owner', decisionRef }),
+      ),
+    [api, optimisticWrite],
+  )
+
+  const setWho = useCallback(
+    async (itemId: string, who: 'owner' | 'agent'): Promise<boolean> => {
+      const ok = await optimisticWrite(
+        itemId,
+        'Who',
+        (row) => ({ ...row, who }),
+        async () => {
+          const result = await api.setItemWho(itemId, { by: 'owner', who })
+          setWhoNotice(
+            `Who set to ${who} for ${itemId}. Offer: apply repository label ${result.labelOffer.label} (${result.labelOffer.note})`,
+          )
+          return result.card
+        },
+      )
+      if (!ok) setWhoNotice(null)
+      return ok
+    },
+    [api, optimisticWrite],
+  )
+
+  const editItem = useCallback(
+    async (
+      itemId: string,
+      fields: { title?: string; area?: string; who?: 'owner' | 'agent' },
+    ): Promise<boolean> =>
+      optimisticWrite(
+        itemId,
+        'Edit',
+        (row) => ({
+          ...row,
+          ...(fields.title === undefined ? {} : { title: fields.title }),
+          ...(fields.area === undefined ? {} : { area: fields.area }),
+          ...(fields.who === undefined ? {} : { who: fields.who }),
+        }),
+        () => api.editItem(itemId, { by: 'owner', ...fields }),
+      ),
+    [api, optimisticWrite],
   )
 
   useEffect(() => {
     keyHandler.current = {
       move: (delta) => {
         const current =
-          selectedRowId === null ? -1 : filtered.findIndex((row) => row.itemId === selectedRowId)
+          selectedRowId === null
+            ? -1
+            : displayRows.findIndex((entry) => entry.row.itemId === selectedRowId)
         focusRowByIndex(
-          current < 0 ? 0 : Math.min(filtered.length - 1, Math.max(0, current + delta)),
+          current < 0 ? 0 : Math.min(displayRows.length - 1, Math.max(0, current + delta)),
         )
       },
       peek: () =>
         focusRowByIndex(
-          selectedRowId === null ? 0 : filtered.findIndex((row) => row.itemId === selectedRowId),
+          selectedRowId === null
+            ? 0
+            : displayRows.findIndex((entry) => entry.row.itemId === selectedRowId),
         ),
       open: () => {
         if (selectedRowId !== null) onOpenProof(selectedRowId)
@@ -205,7 +410,7 @@ export function ItemsBrowser(props: ScreenProps) {
     return () => {
       keyHandler.current = null
     }
-  }, [filtered, focusRowByIndex, keyHandler, onOpenProof, selectedRowId])
+  }, [displayRows, focusRowByIndex, keyHandler, onOpenProof, selectedRowId])
 
   if (error !== null && rows === null) {
     return (
@@ -271,6 +476,11 @@ export function ItemsBrowser(props: ScreenProps) {
   const clearFilters = (): void => {
     setSearch('')
     setArea('all')
+    setLifecycleFilter('all')
+    setColumnFilter('all')
+    setWhoFilter('all')
+    setTicketFilter('')
+    setProvenanceFilter('all')
   }
 
   const reread = async (): Promise<void> => {
@@ -298,7 +508,42 @@ export function ItemsBrowser(props: ScreenProps) {
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3">
+        <div className="inline-flex gap-1">
+          <Button
+            variant="tab"
+            aria-pressed={viewMode === 'list'}
+            onClick={() => setViewMode('list')}
+          >
+            List view
+          </Button>
+          <Button
+            variant="tab"
+            aria-pressed={viewMode === 'tree'}
+            onClick={() => setViewMode('tree')}
+          >
+            Tree view
+          </Button>
+        </div>
         <TextInput label="Search items" value={search} onChange={setSearch} icon="search" />
+        <Select
+          label="Status filter"
+          value={lifecycleFilter}
+          options={[
+            { value: 'all', label: 'All statuses' },
+            ...LIFECYCLE_ORDER.map((name) => ({ value: name, label: LIFECYCLE_LABELS[name] })),
+          ]}
+          onChange={setLifecycleFilter}
+        />
+        <Select
+          label="Board column filter"
+          value={columnFilter}
+          options={[
+            { value: 'all', label: 'All board columns' },
+            { value: 'none', label: 'No board column' },
+            ...Object.entries(BOARD_COLUMN_LABELS).map(([value, label]) => ({ value, label })),
+          ]}
+          onChange={setColumnFilter}
+        />
         <Select
           label="Area filter"
           value={area}
@@ -308,12 +553,59 @@ export function ItemsBrowser(props: ScreenProps) {
           ]}
           onChange={setArea}
         />
+        <Select
+          label="Who filter"
+          value={whoFilter}
+          options={[
+            { value: 'all', label: 'Anyone' },
+            { value: 'owner', label: 'Owner' },
+            { value: 'agent', label: 'Agent' },
+            { value: 'unset', label: 'Not set' },
+          ]}
+          onChange={setWhoFilter}
+        />
+        <TextInput label="Ticket filter" value={ticketFilter} onChange={setTicketFilter} />
+        <Select
+          label="Link provenance filter"
+          value={provenanceFilter}
+          options={[
+            { value: 'all', label: 'Any provenance' },
+            ...provenances.map((name) => ({ value: name, label: name })),
+          ]}
+          onChange={setProvenanceFilter}
+        />
+        <Select
+          label="Sort items"
+          value={sortKey}
+          options={[
+            { value: 'queue', label: 'Shared queue order' },
+            { value: 'id', label: 'Item id' },
+            { value: 'title', label: 'Title' },
+            { value: 'area', label: 'Area' },
+            { value: 'lifecycle', label: 'Lifecycle status' },
+          ]}
+          onChange={setSortKey}
+        />
         <Button onClick={() => void reread()}>Re-read items</Button>
+        <p className="text-body-sm text-text-2">
+          {filtered.length} of {rows.length} items
+        </p>
         <p className="max-w-[52ch] text-body-sm text-muted">
-          Rows stay in shared queue order (dependencies first, then Tier 0 area, then item id);
-          cells truncate, with the full text on the cell and in the panel beside the table.
+          The list and the tree are two views of one ordering (shared queue order by default:
+          dependencies first, then Tier 0 area, then item id); cells truncate, with the full text on
+          the cell and in the panel beside the table.
         </p>
       </div>
+      {checkedIds.size === 0 ? null : (
+        <p aria-live="polite" className="text-body-sm font-semibold text-text">
+          {checkedIds.size} selected of {rows.length}
+        </p>
+      )}
+      {whoNotice === null ? null : (
+        <p aria-live="polite" className="text-body-sm text-text-2">
+          {whoNotice}
+        </p>
+      )}
       {filtered.length === 0 ? (
         <section aria-label="No items match the current filters">
           <NoResultsText search={search} area={area} onClear={clearFilters} />
@@ -323,13 +615,20 @@ export function ItemsBrowser(props: ScreenProps) {
           <div className="min-w-0 flex-1 overflow-x-auto">
             <div className="min-w-[1180px]">
               <TableHeader columns={COLUMNS} />
-              <GridBody
-                label="Work queue items"
+              <ItemsVirtualGrid
+                label={viewMode === 'tree' ? 'Work queue items tree' : 'Work queue items'}
+                displayRows={displayRows}
                 columns={COLUMNS}
-                rows={filtered.map((row) => toGridRow(row, onOpenProof))}
+                density={props.density}
+                scrollRef={scrollRef}
+                moveRef={gridMoveRef}
                 selectedId={selectedRowId ?? undefined}
+                checkedIds={checkedIds}
+                pendingById={pendingById}
+                rollbackById={rollbackById}
                 onSelect={setSelectedId}
-                onOpen={setSelectedId}
+                onToggleChecked={toggleChecked}
+                onOpenProof={onOpenProof}
               />
             </div>
           </div>
@@ -343,14 +642,20 @@ export function ItemsBrowser(props: ScreenProps) {
               onReread={reread}
               totalRows={rows.length}
               selectedCriteriaRevision={itemRead?.criteriaRevision ?? null}
+              pendingLabel={pendingById[selected.itemId] ?? ''}
+              rollbackMessage={rollbackById[selected.itemId] ?? ''}
+              onRecordSkip={recordSkip}
+              onSetWho={setWho}
+              onEditItem={editItem}
             />
           )}
         </div>
       )}
       <p className="text-caption text-muted">
         Arrow keys, j and k, Home, End and PageUp and PageDown move between rows. Enter on a row
-        selects it. The derived board column is primary; queue state is queue state, never a
-        lifecycle status.
+        selects it. x toggles the focused row in the selection, s records a skip with its decision
+        reference, A sets who, and E edits non-gate fields. The derived board column is primary;
+        queue state is queue state, never a lifecycle status.
       </p>
     </div>
   )
@@ -360,9 +665,10 @@ const COLUMNS = [
   { key: 'item', label: 'Item', width: 'w-72 flex-none' },
   { key: 'column', label: 'Board column', width: 'w-56 flex-none' },
   { key: 'area', label: 'Tier 0 area' },
-  { key: 'proof', label: 'Parity and proof', width: 'w-44 flex-none' },
+  { key: 'proof', label: 'Conformance and proof', width: 'w-56 flex-none' },
   { key: 'queue', label: 'Queue state', width: 'w-40 flex-none' },
-  { key: 'assignee', label: 'Assignee' },
+  { key: 'who', label: 'Who' },
+  { key: 'criteria', label: 'Criteria' },
   { key: 'tickets', label: 'Tickets' },
 ]
 
@@ -372,20 +678,309 @@ const QUEUE_STATE_LABELS = {
   'not-queued': 'Not queued',
 } as const
 
+const LIFECYCLE_ORDER: readonly Status[] = [
+  'unassessed',
+  'missing',
+  'planned',
+  'inport',
+  'inreview',
+  'ported',
+  'verified',
+  'skipped',
+]
+
+const LIFECYCLE_LABELS: Record<Status, string> = {
+  unassessed: 'Unassessed',
+  missing: 'Missing',
+  planned: 'Planned',
+  inport: 'In port',
+  inreview: 'In review',
+  ported: 'Ported',
+  verified: 'Verified',
+  skipped: 'Skipped',
+}
+
+const VIRTUAL_ROW_HEIGHT = 56
+
 function columnLabel(column: BoardColumnId | null): string {
   return column === null ? 'No board column' : BOARD_COLUMN_LABELS[column]
 }
 
-function toGridRow(row: BoardCard, onOpenProof: (itemId: string) => void) {
+interface DisplayRow {
+  row: BoardCard
+  depth: number
+  /** Labelled navigation-only roll-up for a tree parent (ticket #16). */
+  rollup: string | null
+}
+
+/**
+ * The two views of one ordering (ticket #16): the list is the ordered rows
+ * flat; the tree walks parents before children in that same order. A
+ * parent's roll-up is computed from its children's derived statuses and is
+ * labelled navigation-only: it is never the parent item's own status, it
+ * never derives Done for any item, and it moves no board column.
+ */
+function buildDisplayRows(ordered: readonly BoardCard[], viewMode: 'list' | 'tree'): DisplayRow[] {
+  if (viewMode === 'list') return ordered.map((row) => ({ row, depth: 0, rollup: null }))
+  const byId = new Map(ordered.map((row) => [row.itemId, row]))
+  const childrenOf = new Map<string, BoardCard[]>()
+  const roots: BoardCard[] = []
+  for (const row of ordered) {
+    if (row.parentId !== null && byId.has(row.parentId)) {
+      const siblings = childrenOf.get(row.parentId) ?? []
+      siblings.push(row)
+      childrenOf.set(row.parentId, siblings)
+    } else {
+      roots.push(row)
+    }
+  }
+  const out: DisplayRow[] = []
+  const walk = (row: BoardCard, depth: number, seen: ReadonlySet<string>): void => {
+    if (seen.has(row.itemId)) return
+    const children = childrenOf.get(row.itemId) ?? []
+    let rollup: string | null = null
+    if (children.length > 0) {
+      const rolled = rollUpStatus(children.map((child) => child.status as Status))
+      rollup =
+        rolled === undefined
+          ? null
+          : `Roll-up (navigation only): ${LIFECYCLE_LABELS[rolled]} from ${children.length} children`
+    }
+    out.push({ row, depth, rollup })
+    const nextSeen = new Set(seen)
+    nextSeen.add(row.itemId)
+    for (const child of children) walk(child, depth + 1, nextSeen)
+  }
+  for (const root of roots) walk(root, 0, new Set())
+  return out
+}
+
+function tierSummary(row: BoardCard): string {
+  if (!row.hasProof) return row.tiers.length === 0 ? 'No proof recorded' : 'No proof recorded'
+  const parts = row.tiers.map((tier) => `${tier.tier} ${tier.outcome}`)
+  return parts.length === 0 ? 'Proof recorded' : parts.join(', ')
+}
+
+interface ItemsVirtualGridProps {
+  label: string
+  displayRows: readonly DisplayRow[]
+  columns: readonly TableColumn[]
+  density: ScreenProps['density']
+  scrollRef: RefObject<HTMLDivElement | null>
+  moveRef: RefObject<((index: number) => void) | null>
+  selectedId?: string | undefined
+  checkedIds: ReadonlySet<string>
+  pendingById: Readonly<Record<string, string>>
+  rollbackById: Readonly<Record<string, string>>
+  onSelect(id: string): void
+  onToggleChecked(id: string): void
+  onOpenProof(itemId: string): void
+}
+
+/**
+ * The virtualised work-queue grid (ticket #16): TanStack windowing over the
+ * one ordering, the same pattern as the Port map list. Only the visible
+ * window is in the DOM. Rows keep the dense-grid keyboard model (arrows,
+ * j/k, Home, End, PageUp/PageDown, Enter) and add `x` (toggle in the
+ * id-held selection) and the `s`/`A`/`E` focuses for skip, who, and edit.
+ */
+function ItemsVirtualGrid(props: ItemsVirtualGridProps) {
+  const { displayRows, scrollRef, moveRef, density } = props
+  const virtualizer = useVirtualizer({
+    count: displayRows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => VIRTUAL_ROW_HEIGHT,
+    overscan: 8,
+    initialRect: { width: 1200, height: 600 },
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the row height follows the fixed estimate; density kept for parity with the Port map list.
+  useEffect(() => {
+    virtualizer.measure()
+  }, [density, virtualizer])
+
+  const focusIndex = useCallback(
+    (index: number): void => {
+      const entry = displayRows[index]
+      if (entry === undefined) return
+      props.onSelect(entry.row.itemId)
+      virtualizer.scrollToIndex(index, { align: 'auto' })
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-grid-row="${entry.row.itemId}"]`)?.focus()
+      })
+    },
+    [displayRows, props, virtualizer],
+  )
+
+  useEffect(() => {
+    moveRef.current = focusIndex
+    return () => {
+      moveRef.current = null
+    }
+  }, [focusIndex, moveRef])
+
+  const onRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>, index: number): void => {
+    const entry = displayRows[index]
+    if (entry === undefined) return
+    const key = event.key
+    if (key === 'ArrowDown' || key === 'j') {
+      event.preventDefault()
+      focusIndex(Math.min(displayRows.length - 1, index + 1))
+    } else if (key === 'ArrowUp' || key === 'k') {
+      event.preventDefault()
+      focusIndex(Math.max(0, index - 1))
+    } else if (key === 'Home') {
+      event.preventDefault()
+      focusIndex(0)
+    } else if (key === 'End') {
+      event.preventDefault()
+      focusIndex(displayRows.length - 1)
+    } else if (key === 'PageDown') {
+      event.preventDefault()
+      focusIndex(Math.min(displayRows.length - 1, index + 10))
+    } else if (key === 'PageUp') {
+      event.preventDefault()
+      focusIndex(Math.max(0, index - 10))
+    } else if (key === 'Enter' || key === ' ') {
+      event.preventDefault()
+      props.onSelect(entry.row.itemId)
+    } else if (key === 'x') {
+      event.preventDefault()
+      props.onToggleChecked(entry.row.itemId)
+    } else if (key === 's') {
+      event.preventDefault()
+      document.querySelector<HTMLElement>('[aria-label="Skip decision reference"]')?.focus()
+    } else if (key === 'A') {
+      event.preventDefault()
+      document.querySelector<HTMLElement>('[aria-label="Who works this item"]')?.focus()
+    } else if (key === 'E') {
+      event.preventDefault()
+      document.querySelector<HTMLElement>('[aria-label="Edit title"]')?.focus()
+    }
+  }
+
+  const tabStopId =
+    props.selectedId !== undefined &&
+    displayRows.some((entry) => entry.row.itemId === props.selectedId)
+      ? props.selectedId
+      : (displayRows[0]?.row.itemId ?? '')
+
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a row-mode grid, not a document table; rows carry selection and focus the table element cannot express here.
+    <div
+      role="grid"
+      aria-label={props.label}
+      aria-rowcount={displayRows.length}
+      aria-colcount={props.columns.length}
+    >
+      <div ref={scrollRef} className="max-h-[560px] overflow-auto">
+        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+          {virtualizer.getVirtualItems().map((virtualItem) => {
+            const entry = displayRows[virtualItem.index]
+            if (entry === undefined) return null
+            const { row } = entry
+            const selected = row.itemId === props.selectedId
+            const checked = props.checkedIds.has(row.itemId)
+            const pending = pendingByIdText(props.pendingById, row.itemId)
+            const rollback = props.rollbackById[row.itemId] ?? ''
+            const cells = rowCells(row, entry, checked, pending !== '', rollback, props.onOpenProof)
+            return (
+              // biome-ignore lint/a11y/useSemanticElements: a row-mode grid row; the focusable, selectable row has no native table equivalent.
+              <div
+                key={row.itemId}
+                role="row"
+                data-grid-row={row.itemId}
+                aria-selected={selected}
+                aria-label={rowAriaLabel(row, entry)}
+                tabIndex={row.itemId === tabStopId ? 0 : -1}
+                onClick={() => props.onSelect(row.itemId)}
+                onKeyDown={(event) => onRowKeyDown(event, virtualItem.index)}
+                className={`absolute left-0 top-0 flex w-full items-center gap-3 border-b border-rule px-[var(--cell-x)] text-body-sm text-text-2 focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${
+                  selected ? 'bg-surface-3 text-text' : 'hover:bg-surface-2'
+                }`}
+                style={{
+                  height: virtualItem.size,
+                  transform: `translateY(${virtualItem.start}px)`,
+                }}
+              >
+                {cells.map((cell, cellIndex) => {
+                  const column = props.columns[cellIndex]
+                  return (
+                    // biome-ignore lint/a11y/useSemanticElements: a cell of the row-mode grid above; its row owns focus and selection.
+                    // biome-ignore lint/a11y/useFocusableInteractive: row-mode grid; focus rests on the row, never on a cell.
+                    <span
+                      key={column?.key ?? cellIndex}
+                      role="gridcell"
+                      aria-colindex={cellIndex + 1}
+                      className={`min-w-0 overflow-hidden ${
+                        column?.grow === true ? 'flex-1' : (column?.width ?? 'w-24')
+                      }`}
+                    >
+                      {cell}
+                    </span>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function pendingByIdText(pendingById: Readonly<Record<string, string>>, itemId: string): string {
+  return pendingById[itemId] ?? ''
+}
+
+function rowAriaLabel(row: BoardCard, entry: DisplayRow): string {
+  const parts = [
+    `${row.itemId}: ${row.title}`,
+    `board column ${columnLabel(row.column)}`,
+    `queue state ${QUEUE_STATE_LABELS[row.queueState]}`,
+    `who ${row.who ?? 'not set'}`,
+    tierSummary(row),
+  ]
+  if (entry.rollup !== null) parts.push(entry.rollup)
+  if (row.legacyOverride !== null)
+    parts.push(
+      `legacy stored override ${row.legacyOverride.status} by ${row.legacyOverride.by} (display only)`,
+    )
+  return parts.join(', ')
+}
+
+function rowCells(
+  row: BoardCard,
+  entry: DisplayRow,
+  checked: boolean,
+  pending: boolean,
+  rollback: string,
+  onOpenProof: (itemId: string) => void,
+) {
   const blockers = row.blockers.length === 0 ? '' : ` Blockers: ${row.blockers.join('; ')}.`
   const columnTitle = `${row.column === null ? 'Skipped items carry no board column.' : row.columnReason}${blockers}`
-  return {
-    id: row.itemId,
-    ariaLabel: `${row.itemId}: ${row.title}, board column ${columnLabel(row.column)}, queue state ${QUEUE_STATE_LABELS[row.queueState]}`,
-    cells: [
-      <span key="item" className="flex min-w-0 items-baseline gap-2">
+  return [
+    <span key="item" className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 items-baseline gap-2">
+        {checked ? (
+          <span role="img" aria-label="Selected" className="flex-none text-accent">
+            <Icon name="check" />
+          </span>
+        ) : null}
+        {pending ? (
+          <span
+            role="img"
+            aria-label="Save pending"
+            title="Save pending"
+            data-testid="pending-dot"
+            className="inline-block h-1.5 w-1.5 flex-none rounded-full bg-text-2 motion-safe:animate-pulse"
+          />
+        ) : null}
         <span className="font-mono text-caption text-muted">{row.itemId}</span>
-        <span className="truncate text-text" title={row.title}>
+        <span
+          className="truncate text-text"
+          title={row.title}
+          style={{ paddingLeft: entry.depth * 16 }}
+        >
           {row.title}
         </span>
         <Button
@@ -398,57 +993,76 @@ function toGridRow(row: BoardCard, onOpenProof: (itemId: string) => void) {
         >
           Proof detail
         </Button>
-      </span>,
-      <span key="column" className="flex min-w-0 flex-col" title={columnTitle}>
-        <span className="truncate text-text">
-          {row.column === null
-            ? 'No board column (skipped item)'
-            : `Board column: ${BOARD_COLUMN_LABELS[row.column]}`}
+      </span>
+      {rollback === '' ? null : (
+        <span className="truncate text-caption text-bad" title={rollback}>
+          {rollback}
         </span>
-        <span className="flex min-w-0 items-center gap-1 truncate text-caption text-muted">
-          <span className="truncate">
-            {row.column === null ? row.columnReason : row.columnReason}
+      )}
+    </span>,
+    <span key="column" className="flex min-w-0 flex-col" title={columnTitle}>
+      <span className="truncate text-text">
+        {row.column === null
+          ? 'No board column (skipped item)'
+          : `Board column: ${BOARD_COLUMN_LABELS[row.column]}`}
+      </span>
+      <span className="flex min-w-0 items-center gap-1 truncate text-caption text-muted">
+        <span className="truncate">{row.columnReason}</span>
+        {row.status === 'skipped' ? (
+          <span className="flex flex-none items-center gap-1">
+            {'Lifecycle status (secondary): '}
+            <StatusTag status="skipped" />
           </span>
-          {row.status === 'skipped' ? (
-            <span className="flex flex-none items-center gap-1">
-              {'Lifecycle status (secondary): '}
-              <StatusTag status="skipped" />
-            </span>
-          ) : null}
-        </span>
-      </span>,
-      <span key="area" className="truncate" title={row.area}>
-        {row.area}
-      </span>,
-      <span
-        key="proof"
-        className="flex min-w-0 items-center gap-1.5"
-        title="Parity and proof summary"
-      >
-        <ParityBadge parity={row.parity as Parity} />
-        <span className="truncate">
-          {row.hasProof
-            ? `Proof recorded, ${row.exceptionCount} exception${row.exceptionCount === 1 ? '' : 's'} (${row.unapprovedExceptionCount} unapproved)`
-            : 'No proof recorded'}
-        </span>
-      </span>,
-      <span key="queue" className="truncate">
-        Queue state: {QUEUE_STATE_LABELS[row.queueState]}
-      </span>,
-      <span key="assignee" className="truncate" title={row.assignee ?? 'Not assigned'}>
-        {row.assignee ?? 'Not assigned'}
-      </span>,
-      <span
-        key="tickets"
-        className="truncate"
-        title={row.tickets.map((ticket) => `#${ticket.number}`).join(', ')}
-      >
-        {row.tickets.length === 0
-          ? 'None'
-          : row.tickets.map((ticket) => `#${ticket.number}`).join(', ')}
-      </span>,
-    ],
-  }
+        ) : null}
+        {entry.rollup === null ? null : <span className="flex-none">{entry.rollup}</span>}
+        {row.legacyOverride === null ? null : (
+          <span className="flex-none" title={row.legacyOverride.reason}>
+            Legacy override (display only): {row.legacyOverride.status}
+          </span>
+        )}
+      </span>
+    </span>,
+    <span key="area" className="truncate" title={row.area}>
+      {row.area}
+    </span>,
+    <span key="proof" className="flex min-w-0 flex-col" title={tierSummary(row)}>
+      <span className="truncate text-text">
+        {row.hasProof
+          ? `Proof recorded, ${row.exceptionCount} exception${row.exceptionCount === 1 ? '' : 's'} (${row.unapprovedExceptionCount} unapproved)`
+          : 'No proof recorded'}
+      </span>
+      <span className="truncate text-caption text-muted">{tierSummary(row)}</span>
+    </span>,
+    <span key="queue" className="truncate" title={row.assignee ?? undefined}>
+      Queue state: {QUEUE_STATE_LABELS[row.queueState]}
+      {row.assignee === null ? '' : ` (holder ${row.assignee})`}
+    </span>,
+    <span key="who" className="truncate">
+      {row.who === null ? 'Not set' : row.who === 'owner' ? 'Owner' : 'Agent'}
+    </span>,
+    <span
+      key="criteria"
+      className="truncate"
+      title={
+        row.criteriaRevision === null
+          ? 'No criteria recorded'
+          : `Criteria revision ${row.criteriaRevision}`
+      }
+    >
+      {row.criteriaRevision === null
+        ? 'No criteria'
+        : `Revision ${row.criteriaRevision}, advisor ${row.advisorPendingCount} pending, ${row.advisorConvertedCount} converted, ${row.advisorWaivedCount} waived`}
+    </span>,
+    <span
+      key="tickets"
+      className="truncate"
+      title={row.tickets.map((ticket) => `#${ticket.number}`).join(', ')}
+    >
+      {row.tickets.length === 0
+        ? 'None'
+        : row.tickets.map((ticket) => `#${ticket.number}`).join(', ')}
+    </span>,
+  ]
 }
 
 function NoResultsText({
@@ -558,6 +1172,11 @@ function ItemSidePanel({
   onReread,
   totalRows,
   selectedCriteriaRevision,
+  pendingLabel,
+  rollbackMessage,
+  onRecordSkip,
+  onSetWho,
+  onEditItem,
 }: {
   api: ScreenProps['api']
   row: BoardCard
@@ -567,6 +1186,14 @@ function ItemSidePanel({
   onReread(): Promise<void>
   totalRows: number
   selectedCriteriaRevision: number | null
+  pendingLabel: string
+  rollbackMessage: string
+  onRecordSkip(itemId: string, decisionRef: string): Promise<boolean>
+  onSetWho(itemId: string, who: 'owner' | 'agent'): Promise<boolean>
+  onEditItem(
+    itemId: string,
+    fields: { title?: string; area?: string; who?: 'owner' | 'agent' },
+  ): Promise<boolean>
 }) {
   const [agentId, setAgentId] = useState('')
   const [targetPath, setTargetPath] = useState('')
@@ -830,6 +1457,16 @@ function ItemSidePanel({
         </div>
       </section>
 
+      <WorkQueueActions
+        key={itemId}
+        row={row}
+        pendingLabel={pendingLabel}
+        rollbackMessage={rollbackMessage}
+        onRecordSkip={onRecordSkip}
+        onSetWho={onSetWho}
+        onEditItem={onEditItem}
+      />
+
       <section
         aria-label={`Queue forms for ${itemId}`}
         className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
@@ -955,5 +1592,169 @@ function ItemSidePanel({
         {refusal === null ? null : <RefusalPanel refusal={refusal} itemRead={itemRead} />}
       </section>
     </aside>
+  )
+}
+
+/**
+ * The work-queue actions (ticket #16): `s` skip with a required decision
+ * reference, `A` who (with the honest repository-label offer), and `E` edit
+ * of non-gate fields only. Writes are optimistic through the parent: the
+ * row shows a pending dot while saving and the rollback message when the
+ * write fails. No action here sets a status override, and no field here
+ * touches proof or criteria (gate fields keep their sole writers).
+ */
+function WorkQueueActions({
+  row,
+  pendingLabel,
+  rollbackMessage,
+  onRecordSkip,
+  onSetWho,
+  onEditItem,
+}: {
+  row: BoardCard
+  pendingLabel: string
+  rollbackMessage: string
+  onRecordSkip(itemId: string, decisionRef: string): Promise<boolean>
+  onSetWho(itemId: string, who: 'owner' | 'agent'): Promise<boolean>
+  onEditItem(
+    itemId: string,
+    fields: { title?: string; area?: string; who?: 'owner' | 'agent' },
+  ): Promise<boolean>
+}) {
+  const itemId = row.itemId
+  const [decisionRef, setDecisionRef] = useState('')
+  const [decisionError, setDecisionError] = useState<string | undefined>(undefined)
+  const [whoValue, setWhoValue] = useState<'owner' | 'agent'>(row.who ?? 'agent')
+  const [editTitle, setEditTitle] = useState(row.title)
+  const [editArea, setEditArea] = useState(row.area)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setDecisionRef('')
+    setDecisionError(undefined)
+    setWhoValue(row.who ?? 'agent')
+    setEditTitle(row.title)
+    setEditArea(row.area)
+  }, [row.area, row.title, row.who])
+
+  const runSkip = async (): Promise<void> => {
+    if (decisionRef.trim() === '') {
+      setDecisionError(
+        'A decision reference is required: name the decision this skip rests on, then retry.',
+      )
+      return
+    }
+    setDecisionError(undefined)
+    setBusy(true)
+    try {
+      await onRecordSkip(itemId, decisionRef.trim())
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section
+      aria-label={`Work queue actions for ${itemId}`}
+      className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
+    >
+      <h2 className="text-body font-semibold text-text">Work queue actions</h2>
+      {pendingLabel === '' ? null : (
+        <p className="flex items-center gap-2 text-body-sm text-text-2">
+          <span
+            role="img"
+            aria-label="Save pending"
+            data-testid="pending-dot"
+            className="inline-block h-1.5 w-1.5 flex-none rounded-full bg-text-2 motion-safe:animate-pulse"
+          />
+          Saving {pendingLabel} for {itemId}...
+        </p>
+      )}
+      {rollbackMessage === '' ? null : (
+        <p className="text-body-sm break-words text-bad">{rollbackMessage}</p>
+      )}
+      {row.legacyOverride === null ? null : (
+        <p className="text-body-sm text-text-2">
+          Legacy stored override (display only): {row.legacyOverride.status} by{' '}
+          {row.legacyOverride.by}: {row.legacyOverride.reason}. It derives no status and moves no
+          board column.
+        </p>
+      )}
+      <p className="text-body-sm text-muted">
+        Who: {row.who === null ? 'not set' : row.who}. Parent:{' '}
+        {row.parentId === null ? 'none' : row.parentId}. Decisions:{' '}
+        {row.decisionRefs.length === 0 ? 'none' : row.decisionRefs.join(', ')}.
+      </p>
+      <span className="text-caption text-muted">Skip decision reference (required)</span>
+      <TextInput
+        label="Skip decision reference"
+        value={decisionRef}
+        onChange={(value) => {
+          setDecisionRef(value)
+          setDecisionError(undefined)
+        }}
+        invalid={decisionError !== undefined}
+        {...(decisionError === undefined ? {} : { error: decisionError })}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        <Button onClick={() => void runSkip()} pending={busy}>
+          Record skip for {itemId}
+        </Button>
+      </div>
+      <Select
+        label="Who works this item"
+        value={whoValue}
+        options={[
+          { value: 'owner', label: 'Owner' },
+          { value: 'agent', label: 'Agent' },
+        ]}
+        onChange={(value) => setWhoValue(value === 'owner' ? 'owner' : 'agent')}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          pending={busy}
+          onClick={() =>
+            void (async () => {
+              setBusy(true)
+              try {
+                await onSetWho(itemId, whoValue)
+              } finally {
+                setBusy(false)
+              }
+            })()
+          }
+        >
+          Set who for {itemId}
+        </Button>
+      </div>
+      <TextInput label="Edit title" value={editTitle} onChange={setEditTitle} />
+      <TextInput label="Edit area" value={editArea} onChange={setEditArea} />
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          variant="primary"
+          pending={busy}
+          onClick={() =>
+            void (async () => {
+              setBusy(true)
+              try {
+                await onEditItem(itemId, {
+                  title: editTitle.trim(),
+                  area: editArea.trim(),
+                })
+              } finally {
+                setBusy(false)
+              }
+            })()
+          }
+        >
+          Save non-gate edits for {itemId}
+        </Button>
+      </div>
+      <p className="text-caption text-muted">
+        Repository label apply is not available in this build: after setting who, apply{' '}
+        {whoValue === 'owner' ? 'ready-for-human' : 'ready-for-agent'} on the linked ticket in
+        GitHub.
+      </p>
+    </section>
   )
 }
