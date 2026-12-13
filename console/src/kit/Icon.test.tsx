@@ -6,24 +6,50 @@ import { Icon, type IconName } from './Icon.tsx'
 
 afterEach(cleanup)
 
-const NAMES: IconName[] = [
-  'overview',
-  'items',
-  'board',
-  'map',
-  'flows',
-  'checklist',
-  'tickets',
-  'review',
-  'runs',
-  'alert',
-  'search',
-  'close',
-  'chevron',
-  'arrowLeft',
-  'arrowRight',
-  'check',
-]
+/**
+ * Every name in the IconName union, keyed so a name added to the union without
+ * a test entry fails typecheck. The arrowRight glyph is deleted in this ticket.
+ * New glyphs and their consuming tickets: tier0, tier1, tier2, tier3 to issue
+ * 101 (also issues 96 and 100); shield, lock and badge to issue 96, badge also
+ * to issue 98 assign; pass, fail, waive and convert to issue 96; clock and
+ * refresh to issue 98; treeToggle and filter to issue 101, filter also to
+ * issue 98. The caret predates this set and is not the treeToggle glyph.
+ */
+const NAMES_BY_NAME: Record<IconName, true> = {
+  overview: true,
+  items: true,
+  board: true,
+  map: true,
+  flows: true,
+  checklist: true,
+  tickets: true,
+  review: true,
+  runs: true,
+  alert: true,
+  search: true,
+  close: true,
+  chevron: true,
+  caret: true,
+  arrowLeft: true,
+  check: true,
+  tier0: true,
+  tier1: true,
+  tier2: true,
+  tier3: true,
+  shield: true,
+  lock: true,
+  badge: true,
+  pass: true,
+  fail: true,
+  waive: true,
+  convert: true,
+  clock: true,
+  refresh: true,
+  treeToggle: true,
+  filter: true,
+}
+
+const NAMES = Object.keys(NAMES_BY_NAME) as IconName[]
 
 describe('Icon', () => {
   it('default: draws every named icon as a decorative inline SVG', () => {
