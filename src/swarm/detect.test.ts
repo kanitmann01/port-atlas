@@ -52,47 +52,46 @@ describe('runner detection', () => {
       ATLAS_CODES.runnerUnavailable,
       'codex',
     )
-    // The override wins over detection: Hermes is named even though OpenCode is first.
-    coded(
-      () => selectRunner({ override: 'hermes', env: both }),
-      ATLAS_CODES.runnerNoAdapter,
-      'hermes',
-    )
+    // The override wins over detection: Hermes is selected even though
+    // OpenCode is first in the order, because it has an adapter now.
+    expect(selectRunner({ override: 'hermes', env: both }).name).toBe('hermes')
   })
 
-  it('fails a detected CLI with no adapter yet, naming it and how to choose OpenCode', () => {
-    try {
-      selectRunner({ env: stubPath(['hermes']) })
-      throw new Error('expected a coded error')
-    } catch (error) {
-      expect(error).toBeInstanceOf(AtlasError)
-      const atlas = error as AtlasError
-      expect(atlas.code).toBe(ATLAS_CODES.runnerNoAdapter)
-      expect(atlas.message).toContain('hermes')
-      expect(`${atlas.why ?? ''} ${atlas.fix ?? ''}`).toContain('#13')
-      expect(atlas.fix).toContain('--runner opencode')
-    }
+  it('selects a detected Hermes, pi, Codex or Claude Code CLI, falling through in order', () => {
+    expect(selectRunner({ env: stubPath(['claude']) }).name).toBe('claude')
+    expect(selectRunner({ env: stubPath(['codex', 'claude']) }).name).toBe('codex')
+    expect(selectRunner({ env: stubPath(['pi', 'codex']) }).name).toBe('pi')
+    expect(selectRunner({ env: stubPath(['hermes']) }).name).toBe('hermes')
   })
 
-  it('fails when no runner CLI is installed', () => {
+  it('fails when no runner CLI is installed, naming what was looked for', () => {
     try {
       selectRunner({ env: stubPath([]) })
       throw new Error('expected a coded error')
     } catch (error) {
-      expect((error as AtlasError).code).toBe(ATLAS_CODES.runnerMissing)
+      expect(error).toBeInstanceOf(AtlasError)
+      const atlas = error as AtlasError
+      expect(atlas.code).toBe(ATLAS_CODES.runnerMissing)
+      expect(atlas.message).toContain('No coding-agent CLI was found')
+      expect(atlas.why).toContain('opencode, hermes, pi, codex, claude')
+      expect(atlas.fix).toContain('hermes')
     }
   })
 
-  it('fails a preferred runner with no adapter instead of falling through to detection', () => {
+  it('honours a preferred runner with an adapter instead of falling through to detection', () => {
+    expect(selectRunner({ preferred: 'hermes', env: stubPath(['hermes', 'opencode']) }).name).toBe(
+      'hermes',
+    )
+    // A preferred runner that is not installed still fails by name, never
+    // silently falling through to a detected CLI.
     try {
-      selectRunner({ preferred: 'hermes', env: stubPath(['hermes', 'opencode']) })
+      selectRunner({ preferred: 'codex', env: stubPath(['opencode']) })
       throw new Error('expected a coded error')
     } catch (error) {
       expect(error).toBeInstanceOf(AtlasError)
       const atlas = error as AtlasError
-      expect(atlas.code).toBe(ATLAS_CODES.runnerNoAdapter)
-      expect(atlas.message).toContain('preferred runner hermes')
-      expect(atlas.fix).toContain('--runner opencode')
+      expect(atlas.code).toBe(ATLAS_CODES.runnerUnavailable)
+      expect(atlas.message).toContain('preferred runner codex')
       expect(atlas.fix).toContain('atlas.config.json')
     }
   })

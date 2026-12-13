@@ -1,5 +1,9 @@
-import { noAdapterError } from './detect.ts'
+import { ClaudeRunner } from './claude.ts'
+import { CodexRunner } from './codex.ts'
+import { unknownRunnerError } from './detect.ts'
+import { HermesRunner } from './hermes.ts'
 import { OpenCodeRunner } from './opencode.ts'
+import { PiRunner } from './pi.ts'
 import type { Runner } from './runner.ts'
 
 export interface CreateRunnerOptions {
@@ -7,10 +11,15 @@ export interface CreateRunnerOptions {
 }
 
 /**
- * The Runner for a selected runner name. OpenCode is the only adapter in this
- * ticket; issue #13 adds Hermes, pi, Codex and Claude Code here.
+ * The Runner for a selected runner name: one adapter per CLI in the fixed
+ * detection order (OpenCode, Hermes, pi, Codex, Claude Code). An unknown
+ * name is the coded unknown-runner error naming the known runners.
  */
 export function createRunner(name: string, options: CreateRunnerOptions = {}): Runner {
   if (name === 'opencode') return new OpenCodeRunner(options)
-  throw noAdapterError(name)
+  if (name === 'hermes') return new HermesRunner(options)
+  if (name === 'pi') return new PiRunner(options)
+  if (name === 'codex') return new CodexRunner(options)
+  if (name === 'claude') return new ClaudeRunner(options)
+  throw unknownRunnerError(name)
 }

@@ -3,15 +3,15 @@ import { resolveExecutable } from '../core/exec/exec.ts'
 
 /**
  * The detection order, fixed by the spec: OpenCode, Hermes, pi, Codex and
- * Claude Code. `adapter` says whether this ticket implements the adapter;
- * issue #13 adds the rest.
+ * Claude Code. Every runner in the order has an adapter; `adapter` records
+ * that fact for choice reporting.
  */
 export const RUNNER_ORDER = [
   { name: 'opencode', executable: 'opencode', adapter: true },
-  { name: 'hermes', executable: 'hermes', adapter: false },
-  { name: 'pi', executable: 'pi', adapter: false },
-  { name: 'codex', executable: 'codex', adapter: false },
-  { name: 'claude', executable: 'claude', adapter: false },
+  { name: 'hermes', executable: 'hermes', adapter: true },
+  { name: 'pi', executable: 'pi', adapter: true },
+  { name: 'codex', executable: 'codex', adapter: true },
+  { name: 'claude', executable: 'claude', adapter: true },
 ] as const
 
 export type RunnerName = (typeof RUNNER_ORDER)[number]['name']
@@ -100,32 +100,12 @@ export function describeRunner(choice: RunnerChoice): string {
   return `${choice.name} (${tags.join(', ')})`
 }
 
-function noAdapter(entry: RunnerEntry): AtlasError {
-  return new AtlasError({
-    code: ATLAS_CODES.runnerNoAdapter,
-    message: `The ${entry.name} CLI has no adapter yet`,
-    why: `${entry.name} was found, but only the OpenCode adapter exists in this build; the ${entry.name} adapter arrives with issue #13`,
-    fix: 'Choose OpenCode for now with --runner opencode',
-    preserved: 'nothing was changed: the run did not start',
-  })
-}
-
-function preferredNoAdapter(entry: RunnerEntry): AtlasError {
-  return new AtlasError({
-    code: ATLAS_CODES.runnerNoAdapter,
-    message: `The workspace's preferred runner ${entry.name} has no adapter yet`,
-    why: `atlas.config.json prefers ${entry.name}, but only the OpenCode adapter exists in this build; the ${entry.name} adapter arrives with issue #13`,
-    fix: 'Pass --runner opencode to override the preference, or change the runner in atlas.config.json',
-    preserved: 'nothing was changed: the run did not start',
-  })
-}
-
 function preferredUnavailable(entry: RunnerEntry): AtlasError {
   return new AtlasError({
     code: ATLAS_CODES.runnerUnavailable,
     message: `The workspace's preferred runner ${entry.name} is not installed`,
     why: `${entry.executable} was not found on PATH (PATHEXT included), and atlas.config.json prefers it`,
-    fix: 'Pass --runner opencode to override the preference, or change the runner in atlas.config.json',
+    fix: 'Pass --runner <name> to override the preference, or change the runner in atlas.config.json',
     preserved: 'nothing was changed: the run did not start',
   })
 }
@@ -141,17 +121,12 @@ export function unknownRunnerError(name: string): AtlasError {
   })
 }
 
-/** The coded error for a runner whose adapter this build does not have. */
-export function noAdapterError(name: string): AtlasError {
-  const entry = runnerEntry(name)
-  return entry === null ? unknownRunnerError(name) : noAdapter(entry)
-}
-
 /**
  * The runner a run will use: the override, else the workspace preference,
- * else the first detected CLI. Unknown names, CLIs that are not installed and
- * CLIs without an adapter are coded errors that name the runner; a preference
- * never falls through to detection silently.
+ * else the first detected CLI in the fixed order. Unknown names and CLIs
+ * that are not installed are coded errors that name the runner; a preference
+ * never falls through to detection silently. Every runner in the order has
+ * an adapter, so a detected CLI is always usable.
  */
 export function selectRunner(options: SelectRunnerOptions = {}): RunnerEntry {
   const env = options.env ?? process.env
@@ -161,7 +136,6 @@ export function selectRunner(options: SelectRunnerOptions = {}): RunnerEntry {
     if (entry === null) throw unknownRunnerError(choice.name ?? '')
     if (choice.source === 'preferred') {
       if (!isAvailable(entry, env)) throw preferredUnavailable(entry)
-      if (!entry.adapter) throw preferredNoAdapter(entry)
       return entry
     }
     if (!isAvailable(entry, env)) {
@@ -173,20 +147,18 @@ export function selectRunner(options: SelectRunnerOptions = {}): RunnerEntry {
         preserved: 'nothing was changed: the run did not start',
       })
     }
-    if (!entry.adapter) throw noAdapter(entry)
     return entry
   }
   if (choice.source === 'detected') {
     const entry = runnerEntry(choice.name ?? '')
     if (entry === null) throw new Error(`detected runner ${choice.name} is not in the order`)
-    if (!entry.adapter) throw noAdapter(entry)
     return entry
   }
   throw new AtlasError({
     code: ATLAS_CODES.runnerMissing,
     message: 'No coding-agent CLI was found',
     why: `Looked for ${RUNNER_ORDER.map((entry) => entry.executable).join(', ')} on PATH, in that order`,
-    fix: 'Install OpenCode (https://opencode.ai), then run again',
+    fix: `Install one of ${RUNNER_ORDER.map((entry) => entry.name).join(', ')}, then run again`,
     preserved: 'nothing was changed: the run did not start',
   })
 }
