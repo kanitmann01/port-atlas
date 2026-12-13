@@ -34,6 +34,11 @@ function withoutExamples(body: string): string {
   return kept.join('\n')
 }
 
+/** The marker an issue body carries for one item, exactly as {@link parseMarkers} reads it. */
+export function portAtlasMarker(itemId: string): string {
+  return `<!-- port-atlas: ${itemId} -->`
+}
+
 /** The item ids a body marks, in order of appearance, each once. */
 export function parseMarkers(body: string): string[] {
   const ids: string[] = []

@@ -10,6 +10,7 @@ Commands:
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
   item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]
+  issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
   run     Run a swarm task over the graph: atlas run ontology | mining (mining proposals land in Review; accepting one creates its port item and starts no porting)
@@ -47,6 +48,10 @@ sync options:
 
 status options:
   --item <id>  Show the facts of one item, including its proof record inputs
+
+issues options:
+  --apply                 Refused with ATLAS_ISSUE_CREATION_DEFERRED while creation is deferred (asks to apply a preview)
+  --confirm               Refused with ATLAS_ISSUE_CREATION_DEFERRED while creation is deferred (confirms a preview)
 
 item options:
   --by <actor>            Who acts, recorded in the event log (default: cli)

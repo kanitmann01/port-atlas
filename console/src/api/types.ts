@@ -1021,6 +1021,28 @@ export interface TicketDetailView {
   sync: TicketSyncView | null
 }
 
+/**
+ * The link dry run (ticket #27): what writing the port-atlas marker into
+ * this ticket would do, preview only. Applying stays deferred, so nothing
+ * here is ever executed from the console.
+ */
+export interface TicketLinkPreviewView {
+  mode: 'preview'
+  action: 'link'
+  itemId: string
+  ticketNumber: number
+  ticketTitle: string
+  repository: string
+  marker: string
+  alreadyMarked: boolean
+  ready: boolean
+  gateBlockers: string[]
+  criteriaRevision: number | null
+  bodyAfter: string
+  wouldRunGhArgv: string[]
+  linked: number
+}
+
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'

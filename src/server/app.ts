@@ -87,7 +87,8 @@ export interface ServerApp {
  *             queue over core review logic; see resources/review.ts)
  * - charts:   GET /api/overview/charts (scope and burn series replayed
  *             from the event log; read-only, ticket #31)
- * - tickets:  GET /api/tickets, GET /api/tickets/:number (the read-only
+ * - tickets:  GET /api/tickets, GET /api/tickets/:number, and the read-only
+ *             GET /api/tickets/:number/link-preview dry run (ticket #27;
  *             ledger over the sync store; see resources/tickets.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {

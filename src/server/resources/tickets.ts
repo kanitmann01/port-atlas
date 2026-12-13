@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { AtlasError } from '../../core/errors.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { DB_FILE, type Workspace } from '../../core/workspace/config.ts'
+import { previewIssueLink } from '../../tracker/preview.ts'
 import { openTrackerStore, repositoryKey } from '../../tracker/sync.ts'
 import type { SyncState, TicketRecord, TrackerStore } from '../../tracker/tickets.ts'
 import { SERVER_CODES } from '../codes.ts'
@@ -32,6 +33,11 @@ import { failWithCode } from '../security.ts'
  * - GET /api/tickets/:number
  *     { ticket, sync }: one synced record with its body. An unknown
  *     number is refused with CONSOLE_TICKET_NOT_FOUND.
+ * - GET /api/tickets/:number/link-preview?item=<item id>
+ *     { ...IssueLinkPreview }: the ticket #27 link dry run (marker,
+ *     gate blockers, body after injection, would-run gh argv). Read-only:
+ *     it writes nothing and runs no gh; applying stays deferred, so this
+ *     resource still registers no write route.
  *
  * Linked items are already-stored linkage shown as stored, never new
  * linking logic: `markerItemIds` are the item ids the synced body marks,
@@ -341,6 +347,32 @@ export function ticketsResource(app: Hono, context: ResourceContext): void {
           sync: syncView(store?.syncState(repository) ?? null, new Date()),
         })
       })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.get('/api/tickets/:number/link-preview', (c) => {
+    const raw = c.req.param('number')
+    if (!/^\d+$/.test(raw) || Number(raw) <= 0) {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'The ticket number is not valid',
+        why: `${JSON.stringify(raw)} is not a positive ticket number`,
+        fix: 'Pick a ticket number from the ledger, then retry',
+      })
+    }
+    const itemId = c.req.query('item') ?? ''
+    if (itemId === '') {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'The link preview needs an item id',
+        why: 'no item query value was sent, so there is no item to preview linking',
+        fix: 'Send ?item=<item id> naming the port item to link, then retry',
+      })
+    }
+    try {
+      return c.json(previewIssueLink({ workspace, itemId, ticketNumber: Number(raw) }))
     } catch (error) {
       return failFromError(c, error)
     }

@@ -62,6 +62,12 @@ atlas serve
 
 Open the printed URL promptly: the token in its fragment is exchanged once for an HttpOnly session cookie and is dead afterwards. Press Ctrl+C to stop.
 
+Preview the target issues a queue batch would create (creation itself stays deferred until the owner decision after the live trial on #76, so this prints the dry run and creates nothing):
+
+```bash
+atlas issues preview
+```
+
 Then read the reference below for the remaining commands (`sync`, `run`, the checklist round trip, and `mcp`) and for how criteria, the queue, the board, and Done derivation work.
 
 ## Documentation

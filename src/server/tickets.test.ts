@@ -376,4 +376,54 @@ describe('the tickets resource (ticket #102)', () => {
     const { json } = await call(server, cookie, '/api/tickets')
     expect(json.counts).toMatchObject({ all: 6 })
   })
+
+  it('previews the link dry run for a synced ticket, naming gate blockers and writing nothing (ticket #27)', async () => {
+    const { workspace, server, cookie } = await boot(true)
+    const dbPath = join(workspace.cacheDir, DB_FILE)
+    const before = readFileSync(dbPath)
+
+    // F-001 has no criteria in this seed, so the gate blockers are named.
+    const preview = await call(server, cookie, '/api/tickets/254/link-preview?item=F-001')
+    expect(preview.status).toBe(200)
+    expect(preview.json).toMatchObject({
+      mode: 'preview',
+      action: 'link',
+      itemId: 'F-001',
+      ticketNumber: 254,
+      repository: 'kanitmann01/nexuus-bot',
+      marker: '<!-- port-atlas: F-001 -->',
+      alreadyMarked: false,
+      ready: false,
+      linked: 0,
+    })
+    expect(preview.json.gateBlockers).toEqual([
+      'acceptance criteria are not recorded for this item',
+    ])
+    const argv = preview.json.wouldRunGhArgv as string[]
+    expect(argv.slice(0, 4)).toEqual([
+      'api',
+      'repos/kanitmann01/nexuus-bot/issues/254',
+      '--method',
+      'PATCH',
+    ])
+    expect(
+      (preview.json.bodyAfter as string).trimEnd().endsWith('<!-- port-atlas: F-001 -->'),
+    ).toBe(true)
+
+    // The preview is a read: the sync store bytes are unchanged.
+    expect(readFileSync(dbPath)).toEqual(before)
+
+    const missingItem = await call(server, cookie, '/api/tickets/254/link-preview')
+    expect(missingItem.status).toBe(400)
+
+    const unknownItem = await call(server, cookie, '/api/tickets/254/link-preview?item=F-404')
+    expect(unknownItem.status).toBe(404)
+    expect((unknownItem.json.error as { code: string }).code).toBe('ATLAS_ITEM_UNKNOWN')
+
+    const unknownTicket = await call(server, cookie, '/api/tickets/999/link-preview?item=F-001')
+    expect(unknownTicket.status).toBe(404)
+    expect((unknownTicket.json.error as { code: string }).code).toBe('ATLAS_TICKET_UNKNOWN')
+
+    expect(readFileSync(dbPath)).toEqual(before)
+  })
 })

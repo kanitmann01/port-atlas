@@ -228,6 +228,37 @@ describe('the tickets screen (real in-process handler)', () => {
     expect(unlinked.textContent).toContain('Not linked to any port item')
   }, 60000)
 
+  it('opens the link dry run from the detail, showing the marker and gate blockers while writing nothing (ticket #27)', async () => {
+    const { rowFor } = await renderTickets(fixture)
+    fireEvent.click(rowFor(219))
+    const section = await screen.findByRole('region', { name: /link item dry run for ticket 219/i })
+    expect(section.textContent).toContain('never makes an item planned or Done')
+
+    // F-001 exists in this seed with no criteria recorded, so the gate
+    // blocker is named by the preview.
+    fireEvent.change(screen.getByLabelText('Link item id'), { target: { value: 'F-001' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview link dry run' }))
+
+    await waitFor(() => {
+      expect(section.textContent).toContain('<!-- port-atlas: F-001 -->')
+    })
+    expect(section.textContent).toContain('not marked yet')
+    expect(section.textContent).toContain('acceptance criteria are not recorded for this item')
+    expect(section.textContent).toContain('Would-run gh (not executed)')
+    expect(section.textContent).toContain('Nothing was created or linked')
+    expect(section.textContent).toContain('linked count 0')
+
+    // The synced store is unchanged: the dry run edited no ticket body.
+    const store = new TrackerStore(join(fixture.workspace.cacheDir, DB_FILE))
+    try {
+      const record = store.getTicket(repositoryKey(fixture.workspace), 219)
+      expect(record?.body).not.toContain('port-atlas:')
+      expect(record?.itemIds).toEqual([])
+    } finally {
+      store.close()
+    }
+  }, 60000)
+
   it('filters by tab and search, and the no-results state clears them', async () => {
     await renderTickets(fixture)
 

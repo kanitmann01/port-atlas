@@ -110,4 +110,5 @@ export const ATLAS_CODES = {
   checklistAlreadyDone: 'ATLAS_CHECKLIST_ALREADY_DONE',
   checklistParentInvalid: 'ATLAS_CHECKLIST_PARENT_INVALID',
   ticketUnknown: 'ATLAS_TICKET_UNKNOWN',
+  issueCreationDeferred: 'ATLAS_ISSUE_CREATION_DEFERRED',
 } as const

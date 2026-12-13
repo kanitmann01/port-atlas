@@ -43,6 +43,7 @@ import type {
   StatusReport,
   TicketDetailView,
   TicketKindFilter,
+  TicketLinkPreviewView,
   TicketsLedgerView,
   TicketTab,
   WaiveAdvisorNoteInput,
@@ -189,6 +190,9 @@ export interface ApiClient {
     label?: string
   }): Promise<TicketsLedgerView>
   ticket(number: number): Promise<TicketDetailView>
+  // The link dry run (ticket #27): a read that previews the marker
+  // injection. Applying the link stays deferred; no write exists here.
+  ticketLinkPreview(number: number, itemId: string): Promise<TicketLinkPreviewView>
 }
 
 interface ErrorBody {
@@ -473,6 +477,10 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       return request<TicketsLedgerView>(`/api/tickets${suffix}`)
     },
     ticket: (number) => request<TicketDetailView>(`/api/tickets/${number}`),
+    ticketLinkPreview: (number, itemId) =>
+      request<TicketLinkPreviewView>(
+        `/api/tickets/${number}/link-preview?item=${encodeURIComponent(itemId)}`,
+      ),
   }
 }
 

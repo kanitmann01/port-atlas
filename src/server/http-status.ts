@@ -50,6 +50,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.checklistAlreadyDone]: 409,
   [ATLAS_CODES.checklistParentInvalid]: 400,
   [ATLAS_CODES.ticketUnknown]: 404,
+  [ATLAS_CODES.issueCreationDeferred]: 409,
   // Proposal review (ticket #97, D33): unknown is 404, a recorded decision
   // conflicts (409), a duplicate or an uneditable field is the caller's
   // mistake (400), and an invalid stored proposal is a broken cache (500,

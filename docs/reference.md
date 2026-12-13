@@ -25,6 +25,7 @@ Flag values accept both `--name value` and `--name=value` forms. A repeated flag
 | `atlas init` | Create the workspace: registry, cache, repositories and adapters |
 | `atlas build` | Pin, export and extract both repositories, then load the graph |
 | `atlas status` | Show pins, live heads, counts, staleness and the last sync |
+| `atlas issues` | Preview target issues from the queue, and preview linking an item into a ticket (creation deferred) |
 | `atlas sync` | Read the target repository's issues and pull requests through `gh` |
 | `atlas serve` | Start the local console on 127.0.0.1 and print its URL |
 | `atlas run ontology` | Plan and run ontology slices over the graph with a runner CLI |
@@ -97,6 +98,23 @@ Actions:
 Output (text): one line naming the item and the recorded outcome. Output (JSON): the item id, the action, and the recorded fields (decision references, who and label offer, edited title and area, or the owner confirmation).
 
 Exit codes: 0 on success. 1 when the item does not exist, a skip has no decision reference, who is invalid, the digest is stale, or the proof gates refuse. 2 on usage errors.
+
+## atlas issues
+
+Previews target issues from the queue in dry-run and stub modes only (ticket #27, realigned 2026-12-13). Real creation in the configured target repository is deferred: it happens only after the owner records the deferred target-ticket decision and the live trial outcome is recorded successful on #76, and only for an item whose criteria gate has passed. Until then no form of this command creates an issue or edits a ticket body, and no code path in this command runs `gh` at all. A created or linked issue, when creation is one day authorised, is navigation provenance only: creating or linking never makes an item planned or Done, because board state derives from the queue, the criteria gate, and the proof record. Actions:
+
+- `atlas issues preview [item ids...]`: dry-run preview of creation. With item ids it previews exactly those items, in the order named; with none it previews every queued item in queue order, and says so in its selection line. Each preview names the configured target repository (from settings, never a built-in pair), the title, the port-atlas marker with the configured item id, the source evidence pointers, the current-versus-expected criteria from the item criteria revision, and the job sheet (source pointers, behaviour to preserve with checks, target conventions, done meaning, approved exceptions, advisor dispositions). It also shows the exact `gh` argv creation would run, labelled would-run, without executing it. An item whose criteria gate has not passed still previews, marked not ready with every gate blocker named; creation would refuse it. An unqueued item previews with a job sheet generated for the preview only; a queued item previews with its stored sheet. A preview creates nothing and writes nothing.
+- `atlas issues create [item ids...]`: the same dry-run preview. Without an apply flag it is identical to the preview form and creates nothing.
+- `atlas issues link <item id> <ticket number>`: preview of writing the marker into an existing synced ticket. The preview shows the marker, whether the synced body already marks the item (then nothing would run), the criteria gate state, the body after injection, and the exact would-run `gh` argv, labelled would-run and never executed. It reads the sync store only and edits nothing.
+
+Arguments:
+
+- `--apply`: ask to apply a preview. While creation is deferred this is refused with the coded error `ATLAS_ISSUE_CREATION_DEFERRED`, whose message names the deferred owner decision and the #76 live trial outcome condition. Nothing is created or changed.
+- `--confirm`: confirm a preview. Refused with the same coded error as the apply flag while creation is deferred.
+
+Output (text): the mode line (preview, creates nothing), the configured repository, the selection rule, then per item the title, marker, readiness with named gate and dependency blockers, criteria revision and any approved revision, source evidence, current-versus-expected criteria, the job sheet sections, and the would-run `gh` argv, followed by the would-be issue body. For link, the ticket, marker, already-marked state, gate blockers, would-run argv, and the body after injection. Output (JSON): the preview object (`mode`, `action`, `repository`, `selection` or ticket fields, per-item previews with `ready`, `gateBlockers`, `blockers`, criteria, `jobSheet`, `body`, and `wouldRunGhArgv`, plus a created or linked count that is always zero in this build).
+
+Exit codes: 0 on a preview, including a not-ready preview (the blockers are data in the preview, not a failure). 1 when the item or ticket does not exist, or on the coded deferred refusal for an apply or confirm flag. 2 on usage errors (unknown action, a link without exactly an item id and ticket number, an unknown flag).
 
 ## atlas sync
 
@@ -356,7 +374,7 @@ Paths must resolve inside the target repository; escapes through symlinks or jun
 
 Three owner decisions are recorded as deferred. This documentation describes current behaviour only; none of the three is decided by anything here.
 
-- **Real target ticket creation (issue #27).** Creating real issues in the target project from the queue is deferred until the owner records the decision, after the live trial outcome is recorded. Current truth: there is no `atlas issues` command in this build (the command index above is complete), and queue preview is the existing preview surface. When creation is authorised, created issues are to link back as navigation provenance only: creating or linking an issue never makes an item planned or Done by itself, because board state derives from the queue, the criteria gate, and the proof record.
+- **Real target ticket creation (issue #27).** Creating real issues in the target project from the queue is deferred until the owner records the decision, after the live trial outcome is recorded successful on #76. Current truth: `atlas issues preview` and `atlas issues link` preview the dry run only (title, marker, source evidence, current-versus-expected criteria, job sheet, advisor dispositions, and the would-run `gh` argv), create nothing, and write nothing; any apply or confirm flag is refused with `ATLAS_ISSUE_CREATION_DEFERRED`. When creation is authorised, created issues are to link back as navigation provenance only: creating or linking an issue never makes an item planned or Done by itself, because board state derives from the queue, the criteria gate, and the proof record.
 - **Final slice bound (issue #56, interim cap 30000).** The slice character bound is interim at 30,000 characters (`MAX_SLICE_CHARS` in `src/swarm/planning.ts`, with 40 files and 4,000 characters per file window) per D11. The final bound is the owner's decision and is tracked in #56; until it is set, preflights report per-slice included and cut counts so the cost of the interim bound stays visible.
 - **Live trial (issue #76).** The proof that the whole loop works on a real owner-named piece with a real coding agent is a recorded manual proof, never a CI test: the owner names the piece, criteria and advisor dispositions precede assignment, behaviour and tier proof and leanness are recorded, the owner personally confirms done, and the old project stays untouched. Its outcome is summarised on #76, and a failed outcome recorded there does not by itself authorise target ticket creation.
 

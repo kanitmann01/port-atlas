@@ -6,6 +6,7 @@ import {
   type TicketDetailView,
   type TicketKindFilter,
   type TicketLedgerRow,
+  type TicketLinkPreviewView,
   type TicketsLedgerView,
   type TicketTab,
 } from '../api/types.ts'
@@ -419,7 +420,13 @@ export function TicketsBrowser(props: ScreenProps) {
             </div>
           </div>
           {selected === null ? null : (
-            <TicketDetailPanel row={selected} detail={detail} detailError={detailError} />
+            <TicketDetailPanel
+              key={selected.number}
+              row={selected}
+              detail={detail}
+              detailError={detailError}
+              api={api}
+            />
           )}
         </div>
       )}
@@ -601,10 +608,12 @@ function TicketDetailPanel({
   row,
   detail,
   detailError,
+  api,
 }: {
   row: TicketLedgerRow
   detail: TicketDetailView | null
   detailError: string | null
+  api: ScreenProps['api']
 }) {
   const ticket = detail?.ticket ?? null
   const shown = ticket === null ? row : ticket
@@ -716,6 +725,113 @@ function TicketDetailPanel({
           read-only.
         </p>
       </section>
+
+      <LinkDryRunSection api={api} ticketNumber={row.number} />
     </aside>
+  )
+}
+
+/**
+ * The Link item dry run (ticket #27): naming an item and asking for the
+ * preview opens the server-owned GET link-preview preview (a read) and
+ * shows its marker, gate blockers, body after injection, and would-run
+ * argv. Applying stays deferred, so this section never writes a ticket,
+ * never makes the item planned or Done, and says so where it states its
+ * result.
+ */
+function LinkDryRunSection({
+  api,
+  ticketNumber,
+}: {
+  api: ScreenProps['api']
+  ticketNumber: number
+}) {
+  const [itemId, setItemId] = useState('')
+  const [preview, setPreview] = useState<TicketLinkPreviewView | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const runPreview = useCallback(async (): Promise<void> => {
+    const trimmed = itemId.trim()
+    if (trimmed === '') {
+      setPreview(null)
+      setPreviewError('Name a port item id first, then preview the link dry run.')
+      return
+    }
+    setBusy(true)
+    try {
+      const view = await api.ticketLinkPreview(ticketNumber, trimmed)
+      setPreview(view)
+      setPreviewError(null)
+    } catch (cause) {
+      setPreview(null)
+      setPreviewError(
+        cause instanceof ApiErrorClass
+          ? `${cause.message} (${cause.code})`
+          : 'The link preview did not load',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }, [api, itemId, ticketNumber])
+
+  return (
+    <section
+      aria-label={`Link item dry run for ticket ${ticketNumber}`}
+      className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3"
+    >
+      <h2 className="text-body font-semibold text-text">Link item (dry run)</h2>
+      <p className="text-body-sm text-text-2">
+        Preview writing the port-atlas marker for an item into this ticket. The preview creates
+        nothing and edits nothing: applying stays deferred until the owner decision after the live
+        trial (#76), and linking never makes an item planned or Done.
+      </p>
+      <div className="flex flex-wrap items-start gap-2">
+        <TextInput label="Link item id" value={itemId} onChange={setItemId} />
+        <Button pending={busy} onClick={() => void runPreview()}>
+          Preview link dry run
+        </Button>
+      </div>
+      {previewError !== null ? (
+        <p role="alert" className="text-body-sm break-words text-bad">
+          {previewError}
+        </p>
+      ) : null}
+      {preview !== null ? (
+        <div className="flex flex-col gap-1 text-body-sm text-text-2">
+          <p className="break-words">
+            Marker <span className="font-mono text-caption text-muted">{preview.marker}</span> for
+            item <span className="font-mono text-caption text-muted">{preview.itemId}</span> in{' '}
+            {preview.repository}:{' '}
+            {preview.alreadyMarked
+              ? 'already marked in the synced body, so nothing would run.'
+              : 'not marked yet.'}{' '}
+            {preview.ready
+              ? 'The criteria gate passes.'
+              : 'The criteria gate does not pass yet, so creation would refuse.'}
+          </p>
+          {preview.gateBlockers.length > 0 ? (
+            <ul className="flex list-disc flex-col gap-1 pl-5">
+              {preview.gateBlockers.map((blocker) => (
+                <li key={blocker} className="break-words">
+                  {blocker}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="break-words">
+            Would-run gh (not executed):{' '}
+            {preview.wouldRunGhArgv.length === 0
+              ? '(none: already marked)'
+              : preview.wouldRunGhArgv.join(' ')}
+          </p>
+          <p className="text-caption text-muted">
+            Criteria revision {preview.criteriaRevision ?? '(none recorded)'}. Nothing was created
+            or linked: linked count {preview.linked}. Board state still derives from the queue, the
+            criteria gate, and the proof record.
+          </p>
+        </div>
+      ) : null}
+    </section>
   )
 }
