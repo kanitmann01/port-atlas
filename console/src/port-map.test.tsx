@@ -625,6 +625,66 @@ describe('the Port map list', () => {
     }
   }, 60000)
 
+  it('opens a deep-linked File node page directly and round-trips its copied link', async () => {
+    const deep = await bootConsole({ build: true, afterBuild: seedTierGraph })
+    try {
+      const writeText = vi.fn(async (_text: string) => undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      const fileId = 'agent-desk:File/src/multi.ts'
+      renderConsole(deep, {}, `?view=map&focus=${encodeURIComponent(fileId)}`)
+
+      const breadcrumb = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+      expect(await within(breadcrumb).findByText('multi.ts')).toBeVisible()
+      expect(screen.getByRole('button', { name: /Back to list/ })).toBeVisible()
+      // Wait for the hidden list under the node page to load, so a URL write
+      // from its selected row would have happened by now.
+      await waitFor(() => {
+        const list = document.querySelector('[role="listbox"][aria-label="Port map nodes"]')
+        expect(list?.querySelectorAll('[role="option"]').length ?? 0).toBeGreaterThan(0)
+      })
+      expect(new URLSearchParams(window.location.search).get('focus')).toBe(fileId)
+
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      const dialog = screen.getByRole('dialog', { name: 'Go to a destination' })
+      fireEvent.click(within(dialog).getByRole('option', { name: /Copy link to multi.ts/ }))
+      expect(await within(dialog).findByText('Link to multi.ts copied.')).toBeVisible()
+      const copied = String(writeText.mock.calls[0]?.[0] ?? '')
+      const search = new URL(copied).search
+      expect(new URLSearchParams(search).get('view')).toBe('map')
+      expect(new URLSearchParams(search).get('focus')).toBe(fileId)
+
+      cleanup()
+      renderConsole(deep, {}, search)
+      const reopened = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+      expect(await within(reopened).findByText('multi.ts')).toBeVisible()
+      expect(screen.getByRole('button', { name: /Back to list/ })).toBeVisible()
+      await waitFor(() => {
+        const list = document.querySelector('[role="listbox"][aria-label="Port map nodes"]')
+        expect(list?.querySelectorAll('[role="option"]').length ?? 0).toBeGreaterThan(0)
+      })
+    } finally {
+      cleanup()
+      deep.cleanup()
+    }
+  }, 60000)
+
+  it('falls back with an inline note for a stale focused node id, never an error page', async () => {
+    const stale = await bootConsole({ build: true, afterBuild: seedTierGraph })
+    try {
+      renderConsole(stale, {}, '?view=map&focus=agent-desk%3AFile%2Fmissing.ts')
+      expect(
+        await screen.findByText(/linked node agent-desk:File\/missing\.ts is not in this graph/i),
+      ).toBeVisible()
+      expect(await screen.findByRole('listbox', { name: 'Port map nodes' })).toBeVisible()
+      expect(screen.queryByText('The node did not load')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Retry loading' })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Back to list/ })).toBeNull()
+    } finally {
+      cleanup()
+      stale.cleanup()
+    }
+  }, 60000)
+
   it('explains the screenless landing in plain words when the source has no capabilities (ticket 169)', async () => {
     const own = await bootConsole({ build: true })
     try {

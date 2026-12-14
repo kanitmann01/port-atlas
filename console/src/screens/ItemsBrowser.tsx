@@ -52,7 +52,7 @@ import { noPortItemsSentence } from './no-items-empty.ts'
 export function ItemsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onOpenProof } = props
   const { keyHandler, onSummary, onChips, graphVersion } = props
-  const { urlParams, onUrlParams, onFocusRecord } = props
+  const { urlParams, onUrlParams, onFocusRecord, onRefreshCounts } = props
   const [rows, setRows] = useState<BoardCard[] | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
@@ -141,12 +141,17 @@ export function ItemsBrowser(props: ScreenProps) {
           (parts.length === 0 ? '' : ` ${parts.join(' ')}`),
       )
       await load()
+      try {
+        await onRefreshCounts?.()
+      } catch {
+        // The rail keeps its last counts; the created items stay on screen.
+      }
     } catch (cause) {
       setSeedError(refusalOf(cause))
     } finally {
       setSeeding(false)
     }
-  }, [api, load])
+  }, [api, load, onRefreshCounts])
 
   const areas = [...new Set((rows ?? []).map((row) => row.area))].sort()
   const provenances = [...new Set((rows ?? []).flatMap((row) => row.linkProvenances))].sort()
@@ -378,6 +383,11 @@ export function ItemsBrowser(props: ScreenProps) {
         } else {
           await load()
         }
+        try {
+          await onRefreshCounts?.()
+        } catch {
+          // The rail keeps its last counts; the saved row stays on screen.
+        }
         return true
       } catch (cause) {
         setRows(snapshot)
@@ -391,7 +401,7 @@ export function ItemsBrowser(props: ScreenProps) {
         return false
       }
     },
-    [load, rows],
+    [load, onRefreshCounts, rows],
   )
 
   const recordSkip = useCallback(
@@ -733,6 +743,7 @@ export function ItemsBrowser(props: ScreenProps) {
               onRecordSkip={recordSkip}
               onSetWho={setWho}
               onEditItem={editItem}
+              onRefreshCounts={onRefreshCounts}
             />
           )}
         </div>
@@ -1277,6 +1288,7 @@ function ItemSidePanel({
   onRecordSkip,
   onSetWho,
   onEditItem,
+  onRefreshCounts,
 }: {
   api: ScreenProps['api']
   /** The workspace preferred runner from settings, when the status read carried it. */
@@ -1296,6 +1308,7 @@ function ItemSidePanel({
     itemId: string,
     fields: { title?: string; area?: string; who?: 'owner' | 'agent' },
   ): Promise<boolean>
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   const [agentId, setAgentId] = useState('')
   const [targetPath, setTargetPath] = useState('')
@@ -1387,6 +1400,11 @@ function ItemSidePanel({
     setPreviewStale(false)
     setNotice(message)
     await onReread()
+    try {
+      await onRefreshCounts?.()
+    } catch {
+      // The rail keeps its last counts; the write notice stays on screen.
+    }
   }
 
   const onPreview = (): void => {
@@ -1745,6 +1763,7 @@ function WorkQueueActions({
     itemId: string,
     fields: { title?: string; area?: string; who?: 'owner' | 'agent' },
   ): Promise<boolean>
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   const itemId = row.itemId
   const [decisionRef, setDecisionRef] = useState('')

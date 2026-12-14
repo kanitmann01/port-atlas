@@ -20,7 +20,7 @@ import { DB_FILE } from '../../../src/core/workspace/config.ts'
 import type { PortItem } from '../../../src/shared/contracts.ts'
 import type { StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
-import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
+import { bootConsole, type ConsoleFixture, renderConsole } from '../test/harness.tsx'
 import { ItemsBrowser } from './ItemsBrowser.tsx'
 import { ItemsScreen } from './ItemsScreen.tsx'
 
@@ -379,6 +379,37 @@ describe('the items screen (real in-process handler)', () => {
     // Release returns the item to the queue.
     fireEvent.click(screen.getByRole('button', { name: 'Release F-005' }))
     await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Waiting'))
+  }, 60000)
+
+  it('refreshes the rail counts in-session after a queue release and assign on Items', async () => {
+    const full = await bootConsole({ build: true, afterBuild: seedItems })
+    try {
+      renderConsole(full, {}, '?view=items')
+      await screen.findByRole('grid', { name: 'Work queue items' })
+      const rail = screen.getByRole('navigation', { name: 'Port Atlas' })
+      expect(await within(rail).findByRole('button', { name: 'Items, 6' })).toBeVisible()
+
+      // Another writer adds an item while this console is open; the rail is
+      // still on the old read until a queue write triggers the counts refresh.
+      savePortItem(full.workspace.registryDir, item({ id: 'F-007', title: 'Late arrival' }))
+      fireEvent.click(screen.getByRole('row', { name: /F-001/ }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Release F-001' }))
+      await waitFor(() =>
+        expect(within(rail).getByRole('button', { name: 'Items, 7' })).toBeVisible(),
+      )
+
+      savePortItem(full.workspace.registryDir, item({ id: 'F-008', title: 'Second arrival' }))
+      fireEvent.click(screen.getByRole('row', { name: /F-002/ }))
+      await screen.findByRole('button', { name: 'Assign F-002' })
+      fireEvent.change(screen.getByLabelText('Agent id'), { target: { value: 'agent-b' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Assign F-002' }))
+      await waitFor(() =>
+        expect(within(rail).getByRole('button', { name: 'Items, 8' })).toBeVisible(),
+      )
+    } finally {
+      cleanup()
+      full.cleanup()
+    }
   }, 60000)
 
   it('warns in the queue form when the preferred runner cannot port, and states the target path rules', async () => {

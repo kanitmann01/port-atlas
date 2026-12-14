@@ -223,6 +223,22 @@ describe('selecting a migration unit from the Port Map (ticket 147)', () => {
     }
   }, 60000)
 
+  it('refreshes the rail Items count after selecting a file without reloading', async () => {
+    const fixture = await bootConsole({ build: true, afterBuild: seedGraph })
+    try {
+      await openFilePage(fixture)
+      const rail = screen.getByRole('navigation', { name: 'Port Atlas' })
+      expect(await within(rail).findByRole('button', { name: 'Items, 0' })).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: 'Select this file as migration unit' }))
+      await screen.findByRole('heading', { name: 'Proof record for F-001' })
+      await waitFor(() =>
+        expect(within(rail).getByRole('button', { name: 'Items, 1' })).toBeVisible(),
+      )
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
   it('shows the coded conflict anatomy inline and writes nothing', async () => {
     const fixture = await bootConsole({
       build: true,
@@ -297,6 +313,7 @@ describe('selecting a migration unit from the Port Map (ticket 147)', () => {
     const fixture = await bootConsole({ build: true, afterBuild: seedGraph })
     try {
       const onOpenProof = vi.fn()
+      const onRefreshCounts = vi.fn()
       // The first select widens to two files through the real handler, so the
       // real derivation answers candidates; the per-file select then runs plain.
       let widened = false
@@ -316,6 +333,7 @@ describe('selecting a migration unit from the Port Map (ticket 147)', () => {
           nodeId={FILE_MULTI}
           nodeKind="File"
           onOpenProof={onOpenProof}
+          onRefreshCounts={onRefreshCounts}
         />,
       )
       fireEvent.click(screen.getByRole('button', { name: 'Select this file as migration unit' }))
@@ -327,6 +345,7 @@ describe('selecting a migration unit from the Port Map (ticket 147)', () => {
         screen.getByRole('button', { name: 'Select file src/other.py as migration unit' }),
       )
       await waitFor(() => expect(onOpenProof).toHaveBeenCalledWith('F-001'))
+      expect(onRefreshCounts).toHaveBeenCalledTimes(1)
       const items = await fixture.api.items()
       expect(items.map((item) => item.unitKey)).toEqual(['file:agent-desk:src/other.py'])
     } finally {

@@ -33,6 +33,7 @@ export function NodePage({
   onOpen,
   onRetry,
   onOpenProof,
+  onRefreshCounts,
 }: {
   api?: ApiClient | undefined
   detail: NodeDetail | null
@@ -44,6 +45,7 @@ export function NodePage({
   onOpen(nodeId: string): void
   onRetry(): void
   onOpenProof?: ((itemId: string) => void) | undefined
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   const [expandedGroup, setExpandedGroup] = useState<NodeEdgeGroup | null>(null)
   const crumbs = trail ?? []
@@ -104,6 +106,7 @@ export function NodePage({
             detail={detail}
             onOpen={onOpen}
             onOpenProof={onOpenProof}
+            onRefreshCounts={onRefreshCounts}
             onShowAll={(group) => setExpandedGroup(group)}
           />
           {api === undefined ? null : <NodeChildren api={api} node={detail.node} onOpen={onOpen} />}

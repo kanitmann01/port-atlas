@@ -25,6 +25,7 @@ export function PeekPanel({
   onRetry,
   onPromote,
   onOpenProof,
+  onRefreshCounts,
 }: {
   api?: ApiClient | undefined
   state: PeekState
@@ -33,6 +34,7 @@ export function PeekPanel({
   onRetry(): void
   onPromote(): void
   onOpenProof?: ((itemId: string) => void) | undefined
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   return (
     <aside
@@ -60,7 +62,13 @@ export function PeekPanel({
             <Skeleton rows={4} label="Loading the details" />
           </div>
         ) : (
-          <NodeFacts api={api} detail={state.detail} onOpen={onOpen} onOpenProof={onOpenProof} />
+          <NodeFacts
+            api={api}
+            detail={state.detail}
+            onOpen={onOpen}
+            onOpenProof={onOpenProof}
+            onRefreshCounts={onRefreshCounts}
+          />
         )}
       </div>
     </aside>

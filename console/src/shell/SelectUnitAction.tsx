@@ -87,6 +87,7 @@ export function SelectUnitAction({
   nodeKind,
   featureId,
   onOpenProof,
+  onRefreshCounts,
 }: {
   api: ApiClient
   /** The node selection form; omit when selecting by feature instead. */
@@ -95,6 +96,8 @@ export function SelectUnitAction({
   /** The discovered-feature selection form (ticket 155). */
   featureId?: string
   onOpenProof(itemId: string): void
+  /** Re-read the rail counts after a successful selection. */
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   const [pending, setPending] = useState(false)
   const [pendingUnitKey, setPendingUnitKey] = useState<string | null>(null)
@@ -113,8 +116,15 @@ export function SelectUnitAction({
     return null
   }
 
-  const applyResult = (result: Awaited<ReturnType<ApiClient['selectUnit']>>): void => {
+  const applyResult = async (
+    result: Awaited<ReturnType<ApiClient['selectUnit']>>,
+  ): Promise<void> => {
     if (result.kind === 'unit') {
+      try {
+        await onRefreshCounts?.()
+      } catch {
+        // The shell keeps its last counts; the proof detail still opens.
+      }
       onOpenProof(result.itemId)
       return
     }
@@ -125,7 +135,7 @@ export function SelectUnitAction({
     setPending(true)
     setRefusal(null)
     try {
-      applyResult(
+      await applyResult(
         featureId === undefined
           ? await api.selectUnit([nodeId ?? ''])
           : await api.selectUnit([], [featureId]),
@@ -161,7 +171,7 @@ export function SelectUnitAction({
         })
         return
       }
-      applyResult(await api.selectUnit([fileNode.id]))
+      await applyResult(await api.selectUnit([fileNode.id]))
     } catch (cause) {
       setRefusal(refusalOf(cause))
     } finally {

@@ -22,8 +22,17 @@ type CoverageFilter = 'all' | DiscoveredFeatureView['coverage']
  * uses. Only reads plus that one selection write happen here.
  */
 export function FeaturesBrowser(props: ScreenProps) {
-  const { api, graphVersion, onOpenProof, onSummary, onChips, onNavigate, urlParams, onUrlParams } =
-    props
+  const {
+    api,
+    graphVersion,
+    onOpenProof,
+    onSummary,
+    onChips,
+    onNavigate,
+    urlParams,
+    onUrlParams,
+    onRefreshCounts,
+  } = props
   const [features, setFeatures] = useState<DiscoveredFeatureView[] | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
   const [retrying, setRetrying] = useState(false)
@@ -200,7 +209,12 @@ export function FeaturesBrowser(props: ScreenProps) {
             ))}
           </ul>
           {selected === null ? null : (
-            <FeatureDetail api={api} feature={selected} onOpenProof={onOpenProof} />
+            <FeatureDetail
+              api={api}
+              feature={selected}
+              onOpenProof={onOpenProof}
+              onRefreshCounts={onRefreshCounts}
+            />
           )}
         </div>
       )}
@@ -212,10 +226,12 @@ function FeatureDetail({
   api,
   feature,
   onOpenProof,
+  onRefreshCounts,
 }: {
   api: ScreenProps['api']
   feature: DiscoveredFeatureView
   onOpenProof(itemId: string): void
+  onRefreshCounts?: ScreenProps['onRefreshCounts']
 }) {
   return (
     <section
@@ -256,7 +272,12 @@ function FeatureDetail({
         Accepted by {feature.acceptedBy} at {feature.acceptedAt} from proposal {feature.proposalKey}
         . Confidence {feature.confidence}.
       </p>
-      <SelectUnitAction api={api} featureId={feature.id} onOpenProof={onOpenProof} />
+      <SelectUnitAction
+        api={api}
+        featureId={feature.id}
+        onOpenProof={onOpenProof}
+        onRefreshCounts={onRefreshCounts}
+      />
     </section>
   )
 }

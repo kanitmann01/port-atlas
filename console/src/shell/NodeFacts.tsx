@@ -31,6 +31,7 @@ export function NodeFacts({
   detail,
   onOpen,
   onOpenProof,
+  onRefreshCounts,
   onShowAll,
 }: {
   /** The select-as-migration-unit action needs the client (ticket 147). */
@@ -39,6 +40,8 @@ export function NodeFacts({
   onOpen(nodeId: string): void
   /** Open the proof detail route for a linked port item (ticket 120). */
   onOpenProof?: ((itemId: string) => void) | undefined
+  /** Re-read the rail counts after a successful migration-unit selection. */
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
   /** Open the paged list for one connection group (the full node page only). */
   onShowAll?: ((group: NodeEdgeGroup) => void) | undefined
 }) {
@@ -119,6 +122,7 @@ export function NodeFacts({
                   nodeId={node.id}
                   nodeKind={node.kind}
                   onOpenProof={onOpenProof}
+                  onRefreshCounts={onRefreshCounts}
                 />
               </dd>
             </>

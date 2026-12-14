@@ -1,5 +1,6 @@
 import { type Dispatch, type SetStateAction, useCallback, useState } from 'react'
 import type { ApiClient, ApiError } from '../api/client.ts'
+import type { NodeDetail } from '../api/types.ts'
 import type { PeekState } from './PeekPanel.tsx'
 
 export interface Peek {
@@ -12,6 +13,8 @@ export interface Peek {
   fetchNode(id: string, set: Dispatch<SetStateAction<PeekState | null>>): Promise<void>
   togglePeek(id: string): void
   openFocused(id: string): void
+  /** Open a full node page from a detail already read (deep link resolution). */
+  openFocusedDetail(detail: NodeDetail): void
   /** Refetch the current focused page (its retry action). */
   retryFocused(): Promise<void>
   /** Pop one level: back one page, or off the stack at level 1 (ticket 122). */
@@ -91,6 +94,10 @@ export function usePeek(api: ApiClient): Peek {
     },
     [fetchInto],
   )
+  const openFocusedDetail = useCallback((detail: NodeDetail) => {
+    setPeek(null)
+    setFocusedStack((stack) => [...stack, { id: detail.node.id, detail, error: null }])
+  }, [])
   const retryFocused = useCallback(async (): Promise<void> => {
     const top = focusedStack[focusedStack.length - 1]
     if (top === undefined) return
@@ -117,6 +124,7 @@ export function usePeek(api: ApiClient): Peek {
     fetchNode,
     togglePeek,
     openFocused,
+    openFocusedDetail,
     retryFocused,
     back,
     crumbTo,

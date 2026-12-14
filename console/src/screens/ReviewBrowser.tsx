@@ -185,7 +185,16 @@ function contentLines(proposal: ReviewProposalView): string[] {
  * proposal cards.
  */
 export function ReviewBrowser(props: ScreenProps) {
-  const { api, status, keyHandler, graphVersion, onSummary, onChips, onOpenProof } = props
+  const {
+    api,
+    status,
+    keyHandler,
+    graphVersion,
+    onSummary,
+    onChips,
+    onOpenProof,
+    onRefreshCounts,
+  } = props
   const [view, setView] = useState<ReviewQueueView | null>(null)
   const viewRef = useRef<ReviewQueueView | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
@@ -397,6 +406,11 @@ export function ReviewBrowser(props: ScreenProps) {
           ),
       )
       await load('afterWrite')
+      try {
+        await onRefreshCounts?.()
+      } catch {
+        // The rail keeps its last counts; the decision notice stays on screen.
+      }
     } catch (cause) {
       setRefusal({ key: proposal.key, scope: 'proposal', refusal: refusalOf(cause) })
     } finally {
@@ -463,6 +477,11 @@ export function ReviewBrowser(props: ScreenProps) {
           advisorAttachNotice(result.advisorNotesAttached, result.advisorNotesSkipped, null),
       )
       await load('afterWrite')
+      try {
+        await onRefreshCounts?.()
+      } catch {
+        // The rail keeps its last counts; the completion notice stays on screen.
+      }
     } catch (cause) {
       setRefusal({ key, scope: 'complete', refusal: refusalOf(cause) })
     } finally {

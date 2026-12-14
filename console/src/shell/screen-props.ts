@@ -74,4 +74,15 @@ export interface ScreenProps {
   onUrlParams?(patch: Partial<Record<keyof UrlParams, string | null>>): void
   /** Report the focused record so the palette can act on it; null clears it. */
   onFocusRecord?(record: FocusRecord | null): void
+  /**
+   * Re-read the rail counts after a successful write that changes them. The
+   * shell keeps the last counts if the read fails; screens never derive them.
+   */
+  onRefreshCounts?(): Promise<void> | void
+  /**
+   * The focused node page the shell is showing for this destination, or null.
+   * The Port map uses it so its URL writer keeps a deep-linked node focused
+   * while the node page sits over the list.
+   */
+  focusedNodeId?: string | null
 }

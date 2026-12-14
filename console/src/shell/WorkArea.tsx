@@ -88,6 +88,7 @@ export function WorkArea(props: WorkAreaProps) {
                   onOpen={openFocused}
                   onRetry={() => void retryFocused()}
                   onOpenProof={screenProps.onOpenProof}
+                  onRefreshCounts={screenProps.onRefreshCounts}
                 />
               )}
             </>
@@ -103,6 +104,7 @@ export function WorkArea(props: WorkAreaProps) {
           onRetry={() => void fetchNode(peek.id, setPeek)}
           onPromote={() => openFocused(peek.id)}
           onOpenProof={screenProps.onOpenProof}
+          onRefreshCounts={screenProps.onRefreshCounts}
         />
       )}
     </div>

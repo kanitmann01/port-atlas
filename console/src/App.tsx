@@ -93,6 +93,8 @@ interface ScreenPropsInput {
   urlParams: UrlParams
   onUrlParams(patch: Partial<Record<keyof UrlParams, string | null>>): void
   onFocusRecord(record: FocusRecord | null): void
+  onRefreshCounts(): Promise<void>
+  focusedNodeId: string | null
 }
 
 /** Everything a screen receives, assembled in one place. */
@@ -118,6 +120,8 @@ function screenPropsFor(input: ScreenPropsInput): ScreenProps {
     urlParams: input.urlParams,
     onUrlParams: input.onUrlParams,
     onFocusRecord: input.onFocusRecord,
+    onRefreshCounts: input.onRefreshCounts,
+    focusedNodeId: input.focusedNodeId,
   }
 }
 
@@ -137,6 +141,12 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
   const [destination, setDestination] = useState<DestinationId>(initial.destination)
   const [urlParams, setUrlParams] = useState<UrlParams>(initial.params)
   const [urlNotices, setUrlNotices] = useState<string[]>(initial.notices)
+  // A map focus link opens its node page once the node is confirmed to exist.
+  const [pendingNodeFocus, setPendingNodeFocus] = useState<string | null>(() =>
+    initial.destination === 'map' && initial.params.focus !== undefined
+      ? initial.params.focus
+      : null,
+  )
   const [viewKey, setViewKey] = useState(0)
   // The proof detail route (ticket #96): a full-screen route container in
   // the work area for one item, opened from Board cards (and Items later).
@@ -153,7 +163,35 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
   const keyHandler = useRef<ScreenKeyHandler | null>(null)
   const data = useConsoleData(api, jobPollMs)
   const peek = usePeek(api)
-  const { close } = peek
+  const { close, openFocusedDetail } = peek
+
+  // Resolve a deep-linked map focus: a real node opens its detail page
+  // directly; a stale or unknown id clears the focus and explains the
+  // fallback inline instead of showing an error page.
+  useEffect(() => {
+    if (pendingNodeFocus === null) return
+    const id = pendingNodeFocus
+    let cancelled = false
+    void (async () => {
+      try {
+        const detail = await api.node(id)
+        if (cancelled) return
+        setPendingNodeFocus(null)
+        openFocusedDetail(detail)
+      } catch {
+        if (cancelled) return
+        setPendingNodeFocus(null)
+        setUrlParams((current) => patchUrlParams(current, { focus: null }))
+        setUrlNotices((current) => [
+          ...current,
+          `The linked node ${id} is not in this graph, so the Port map list is shown instead.`,
+        ])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [api, openFocusedDetail, pendingNodeFocus])
 
   const reportFocus = useCallback((record: FocusRecord | null): void => {
     const current = focusedRef.current
@@ -174,6 +212,7 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
       setUrlParams(params === undefined ? {} : patchUrlParams({}, params))
       setViewKey((value) => value + 1)
       setProofItemId(null)
+      setPendingNodeFocus(null)
       setChips([])
       setSummary('')
       focusedRef.current = null
@@ -202,6 +241,11 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
       setUrlNotices(parsed.notices)
       setViewKey((value) => value + 1)
       setProofItemId(null)
+      setPendingNodeFocus(
+        parsed.destination === 'map' && parsed.params.focus !== undefined
+          ? parsed.params.focus
+          : null,
+      )
       focusedRef.current = null
       setFocusedRecord(null)
       close()
@@ -300,9 +344,19 @@ export function App({ api, jobPollMs = 500 }: AppProps) {
       urlParams,
       onUrlParams,
       onFocusRecord: reportFocus,
+      onRefreshCounts: data.refreshCounts,
+      focusedNodeId: peek.focused?.id ?? pendingNodeFocus,
     }),
     api,
-    focusedRecord,
+    focusedRecord:
+      proofItemId === null && peek.focused !== null
+        ? {
+            kind: 'node',
+            id: peek.focused.id,
+            label: peek.focused.detail?.node.label ?? peek.focused.id,
+            destination: 'map',
+          }
+        : focusedRecord,
     onOpenRecord: openRecord,
     onPeekRecord: peekRecord,
     onCopyLink: copyRecordLink,

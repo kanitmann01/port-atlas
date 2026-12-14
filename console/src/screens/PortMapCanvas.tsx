@@ -105,6 +105,7 @@ export interface PortMapCanvasProps {
   keyHandler: RefObject<ScreenKeyHandler | null>
   onOpen(nodeId: string): void
   onOpenProof(itemId: string): void
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
   onClear(): void
   /** Move the person's hands to the search field to narrow the filter. */
   onNarrow(): void
@@ -121,7 +122,8 @@ export interface PortMapCanvasProps {
  * the canvas only navigates there via Open item.
  */
 export function PortMapCanvas(props: PortMapCanvasProps) {
-  const { api, view, graphVersion, keyHandler, onOpen, onOpenProof, onClear, onNarrow } = props
+  const { api, view, graphVersion, keyHandler, onOpen, onOpenProof, onRefreshCounts } = props
+  const { onClear, onNarrow } = props
   const { onSummary } = props
   const [baseNodes, setBaseNodes] = useState<GraphNode[]>([])
   const [baseEdges, setBaseEdges] = useState<MapEdgeRef[]>([])
@@ -561,6 +563,7 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
           onExpand={() => void expandNode(selectedNode.id)}
           onOpen={() => onOpen(selectedNode.id)}
           onOpenProof={onOpenProof}
+          onRefreshCounts={onRefreshCounts}
         />
       )}
     </div>
@@ -581,6 +584,7 @@ function CanvasDetailPane({
   onExpand,
   onOpen,
   onOpenProof,
+  onRefreshCounts,
 }: {
   api: ApiClient
   node: GraphNode
@@ -594,6 +598,7 @@ function CanvasDetailPane({
   onExpand(): void
   onOpen(): void
   onOpenProof(itemId: string): void
+  onRefreshCounts?: (() => Promise<void> | void) | undefined
 }) {
   const tiers = nodeTierLabels(node)
   return (
@@ -689,6 +694,7 @@ function CanvasDetailPane({
                 nodeId={node.id}
                 nodeKind={node.kind}
                 onOpenProof={onOpenProof}
+                onRefreshCounts={onRefreshCounts}
               />
             </dd>
           </>
