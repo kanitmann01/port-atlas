@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { GraphStore } from '../core/graph/store.ts'
 import { assignQueuedItem, enqueueItem, loadQueueRecord } from '../core/queue/store.ts'
 import { savePortItem } from '../core/registry/items.ts'
 import { createRunnerStub } from '../swarm/stub.test-utils.ts'
@@ -24,6 +25,38 @@ async function setupAssigned(seam: Seam): Promise<void> {
     'acme',
   ])
   expect(init.code, init.stderr).toBe(0)
+  // Seed the pinned export and graph the port reads source contents from.
+  const cacheDir = join(seam.workspace, '.atlas')
+  const exportDir = join(cacheDir, 'repos', 'agent-desk', 'seampin123', 'src')
+  mkdirSync(exportDir, { recursive: true })
+  writeFileSync(join(exportDir, 'app.py'), 'def hello(name):\n    return "pinned seam " + name\n')
+  const store = new GraphStore(join(cacheDir, 'graph.db'))
+  try {
+    const build = store.createBuild({
+      builtAt: ISO,
+      substrate: 'graphify',
+      repos: { 'agent-desk': { commit: 'seampin123', exportedAt: ISO } },
+    })
+    store.setCurrentBuild(build.id)
+    store.writeGraph(
+      build.id,
+      [
+        {
+          id: 'agent-desk:File/src/app.py',
+          repo: 'agent-desk',
+          kind: 'File',
+          label: 'app.py',
+          file: 'src/app.py',
+          props: {},
+          provenance: 'parsed',
+          extractor: 'test',
+        },
+      ],
+      [],
+    )
+  } finally {
+    store.close()
+  }
   const registryDir = join(seam.workspace, 'registry')
   savePortItem(registryDir, {
     schemaVersion: 1,
@@ -86,6 +119,8 @@ describe('atlas run port (seam)', () => {
     expect(result.stdout).toContain('port/F-001-')
     expect(result.stdout).toContain('port-worktrees')
     expect(result.stdout).toContain('agent-1')
+    expect(result.stdout).toContain('seampin123')
+    expect(result.stdout).toContain('src/app.py')
     expect(queueAndEvents(seam)).toEqual(before)
     expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
   })
@@ -129,8 +164,17 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
       permissions: Array<{ action: string; effect: string }>
     }
     expect(config.permissions).toEqual(
-      expect.arrayContaining([expect.objectContaining({ action: 'edit', effect: 'allow' })]),
+      expect.arrayContaining([
+        expect.objectContaining({ action: 'edit', effect: 'deny' }),
+        expect.objectContaining({ action: 'edit', effect: 'allow' }),
+        expect.objectContaining({ action: 'shell', effect: 'deny' }),
+        expect.objectContaining({ action: 'external_directory', effect: 'deny' }),
+      ]),
     )
+    // The bundle carries pinned contents, never the live source path.
+    expect(calls[0]?.stdin).toContain('pinned seam ')
+    expect(calls[0]?.stdin).not.toContain(seam.source)
+    expect(calls[0]?.stdin).toContain('Leave your changes UNCOMMITTED')
     expect(existsSync(join(seam.target, 'src', 'ported-by-stub.ts'))).toBe(false)
     const entry = loadQueueRecord(join(seam.workspace, 'registry')).entries.find(
       (candidate) => candidate.itemId === 'F-001',
@@ -180,6 +224,25 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
       (candidate) => candidate.itemId === 'F-001',
     )
     expect(entry?.state).toBe('assigned')
+  })
+
+  it('refuses pi by name before creating a worktree', async () => {
+    const seam = createSeam()
+    seams.push(seam)
+    await setupAssigned(seam)
+    const stub = createRunnerStub({ names: ['pi'] })
+    const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
+
+    const result = await runInProcess(
+      seam,
+      ['run', 'port', '--item', 'F-001', '--runner', 'pi'],
+      env,
+    )
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_RUNNER_MODE_UNSUPPORTED')
+    expect(() => stub.calls()).toThrow()
+    expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
   })
 
   it('rejects a missing item and a bad timeout as usage errors', async () => {

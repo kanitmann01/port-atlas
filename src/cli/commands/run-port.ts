@@ -107,8 +107,8 @@ function planText(plan: PortingPlan): string {
     `worktree    ${plan.worktreePath}`,
     `branch      ${plan.branch}`,
     `base        ${plan.baseCommit}${plan.targetDirty ? ' (target checkout dirty; worktree bases on HEAD)' : ''}`,
-    `source      ${plan.sourcePath}`,
-    `sources     ${plan.sourceFiles.length} resolved file(s)`,
+    `source      pinned commit ${plan.sourceCommit ?? '(none cited)'}`,
+    `sources     ${plan.sourceFiles.length} resolved file(s) from the pinned export`,
     ...plan.sourceFiles.map((file) => `  ${file}`),
     'writes      nothing: no worktree, no assignment change, no events',
   ]
@@ -128,6 +128,7 @@ function resultText(result: PortingResult): string {
     `worktree    ${result.worktreePath}`,
     `branch      ${result.branch}`,
     `base        ${result.baseCommit}`,
+    `source      pinned commit ${result.sourceCommit ?? '(none cited)'}`,
     ...(result.headCommit === undefined
       ? ['commit      none (agent did not commit; diff stat recorded, Atlas did not commit)']
       : [`commit      ${result.headCommit}`]),
@@ -135,6 +136,12 @@ function resultText(result: PortingResult): string {
     ...result.changedFiles.map((file) => `  ${file}`),
     ...(result.targetDirty ? ['target      checkout was dirty; the worktree bases on HEAD'] : []),
     `transcript  ${result.transcriptPath}`,
+    ...(result.skippedRelease === true
+      ? ['assignment  release skipped: the item was reassigned during the run']
+      : []),
+    ...(result.sourceDelta !== undefined
+      ? ['source      MODIFIED during the run (see outcome.json)']
+      : []),
     result.outcome === 'succeeded'
       ? 'assignment  stays assigned to the holder for the proof-return step'
       : 'assignment  released; the worktree is kept for inspection',
