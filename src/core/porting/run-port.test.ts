@@ -1055,6 +1055,8 @@ describe('native porting execution', () => {
       expect(path.startsWith('"')).toBe(false)
     }
     expect(result.diffStat).toContain('src/untracked-é.ts (untracked, not committed)')
+    expect(result.diffStat).toContain('src/naïve.ts')
+    expect(result.diffStat).not.toContain('\\303')
   })
 
   it('surfaces malformed-line warnings from a real CLI adapter through result, outcome.json and finished event (issue #186)', async () => {

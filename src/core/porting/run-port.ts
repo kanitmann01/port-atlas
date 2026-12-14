@@ -12,11 +12,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import {
-  BUNDLE_STDIN_LIMIT_BYTES,
-  MAX_STREAM_WARNINGS,
-  WARNINGS_TRUNCATED_NAME,
-} from '../../swarm/cli-runner.ts'
+import { appendBoundedRunnerWarning, BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent } from '../../swarm/runner.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import {
@@ -867,31 +863,6 @@ export function buildPortingBundle(
   return `${lines.join('\n')}\n`
 }
 
-/**
- * Keep the outcome and finished-event warning list bounded (issue #186).
- * A CLI runner already caps its own warning events, but an injected or
- * custom Runner can emit any number; this cap keeps the recorded list
- * bounded too, noting truncation once while preserving a truncation note
- * the CLI runner emitted itself.
- */
-function recordRunnerWarning(warnings: string[], warning: { name: string; message: string }): void {
-  if (warning.name === WARNINGS_TRUNCATED_NAME) {
-    if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
-      warnings.push(`${warning.name}: ${warning.message}`)
-    }
-    return
-  }
-  if (warnings.length < MAX_STREAM_WARNINGS) {
-    warnings.push(`${warning.name}: ${warning.message}`)
-    return
-  }
-  if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
-    warnings.push(
-      `${WARNINGS_TRUNCATED_NAME}: further runner warnings were not listed; more than ${MAX_STREAM_WARNINGS} warnings were recorded`,
-    )
-  }
-}
-
 interface SourceState {
   head: string | null
   status: string[]
@@ -1208,7 +1179,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
             if (event.type === 'error') {
               failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
             } else if (event.type === 'warning') {
-              recordRunnerWarning(runnerWarnings, event)
+              appendBoundedRunnerWarning(runnerWarnings, event)
             }
           }
         } catch (error) {
@@ -1288,7 +1259,13 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
         const changedFiles = [
           ...new Set([...statusEntries.map((entry) => entry.path), ...diffNames]),
         ].sort()
-        const trackedStat = git(plan.worktreePath, ['diff', '--stat', plan.baseCommit]).stdout
+        const trackedStat = git(plan.worktreePath, [
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '--stat',
+          plan.baseCommit,
+        ]).stdout
         const untracked = statusEntries
           .filter((entry) => entry.code === '??')
           .map((entry) => entry.path)
