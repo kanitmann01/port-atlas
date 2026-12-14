@@ -174,7 +174,7 @@ interface StubRun {
 
 function stubRunner(
   behaviour: (cwd: string, bundle: RunnerBundle) => void,
-  name = 'opencode',
+  name = 'claude',
 ): { runner: Runner; calls: StubRun[] } {
   const calls: StubRun[] = []
   const runner: Runner = {
@@ -194,12 +194,12 @@ function stubRunner(
 function failingRunner(code: string, message: string): { runner: Runner; calls: StubRun[] } {
   const calls: StubRun[] = []
   const runner: Runner = {
-    name: 'opencode',
+    name: 'claude',
     detect: async () => true,
     cancel: () => {},
     async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
       calls.push({ bundle, options })
-      yield { type: 'started', runner: 'opencode' }
+      yield { type: 'started', runner: 'claude' }
       yield { type: 'error', code, message }
     },
   }
@@ -282,7 +282,7 @@ describe('native porting execution', () => {
     try {
       const job = jobs.list().find((candidate) => candidate.type === 'porting')
       expect(job?.state).toBe('succeeded')
-      expect(job?.runner).toBe('opencode')
+      expect(job?.runner).toBe('claude')
       expect(job?.model).toBe('test-model')
     } finally {
       jobs.close()
@@ -398,9 +398,9 @@ describe('native porting execution', () => {
     expectNothingCreated(s)
   })
 
-  it('refuses hermes and pi before creating anything', async () => {
+  it('refuses hermes, pi and opencode before creating anything', async () => {
     const s = setup()
-    for (const name of ['hermes', 'pi']) {
+    for (const name of ['hermes', 'pi', 'opencode']) {
       await expect(
         runPorting({
           registryDir: s.registryDir,
@@ -503,7 +503,7 @@ describe('native porting execution', () => {
         registryDir: unresolved.registryDir,
         cacheDir: unresolved.cacheDir,
         itemId: unresolved.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         createRunner: () => stubRunner(() => {}).runner,
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PORTING_SOURCE_UNRESOLVED' })
@@ -516,7 +516,7 @@ describe('native porting execution', () => {
         registryDir: missing.registryDir,
         cacheDir: missing.cacheDir,
         itemId: missing.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         createRunner: () => stubRunner(() => {}).runner,
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PORTING_PINNED_EXPORT_MISSING' })
@@ -539,7 +539,7 @@ describe('native porting execution', () => {
         registryDir: subdir.registryDir,
         cacheDir: subdir.cacheDir,
         itemId: subdir.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         createRunner: () => stubRunner(() => {}).runner,
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PORTING_TARGET_NOT_TOP_LEVEL' })
@@ -559,7 +559,7 @@ describe('native porting execution', () => {
         registryDir: nested.registryDir,
         cacheDir: nested.cacheDir,
         itemId: nested.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         createRunner: () => stubRunner(() => {}).runner,
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PORTING_TARGET_OVERLAPS_SOURCE' })
@@ -578,7 +578,7 @@ describe('native porting execution', () => {
         registryDir: inside.registryDir,
         cacheDir: inside.cacheDir,
         itemId: inside.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         createRunner: () => stubRunner(() => {}).runner,
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_QUEUE_TARGET_IN_SOURCE' })
@@ -609,11 +609,11 @@ describe('native porting execution', () => {
   it('does not release a reassigned item on failure and records skippedRelease', async () => {
     const s = setup()
     const runner: Runner = {
-      name: 'opencode',
+      name: 'claude',
       detect: async () => true,
       cancel: () => {},
       async *run(): AsyncIterable<RunnerEvent> {
-        yield { type: 'started', runner: 'opencode' }
+        yield { type: 'started', runner: 'claude' }
         releaseQueuedItem({ registryDir: s.registryDir, itemId: s.itemId, by: 'agent-1' })
         assignQueuedItem({
           registryDir: s.registryDir,
@@ -693,7 +693,7 @@ describe('native porting execution', () => {
         registryDir: s.registryDir,
         cacheDir: s.cacheDir,
         itemId: s.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         runId: '../evil',
       }),
     ).toThrow(AtlasError)
@@ -702,7 +702,7 @@ describe('native porting execution', () => {
         registryDir: s.registryDir,
         cacheDir: s.cacheDir,
         itemId: s.itemId,
-        runnerName: 'opencode',
+        runnerName: 'codex',
         runId: 'a/../b',
         createRunner: () => stubRunner(() => {}).runner,
       }),

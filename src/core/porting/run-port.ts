@@ -47,13 +47,16 @@ import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../wo
  *   checkout path. The live source HEAD and status are captured before and
  *   after the runner; any delta fails the run coded and is never repaired
  *   by this service.
- * - Supported porting adapters are edit-only in practice (see
- *   PORTING_AGENT_CAPABILITIES): opencode (shell denied), claude
- *   (acceptEdits approves edits, not general bash) and codex
- *   (workspace-write keeps .git read-only) leave an uncommitted diff; no
- *   porting adapter is told to run shell, git, tests, or commit. Hermes
- *   and pi are refused before spawn: neither can confine its tools to the
- *   worktree.
+ * - Supported porting adapters are claude and codex only, both edit-only
+ *   in practice (see PORTING_AGENT_CAPABILITIES): claude (acceptEdits
+ *   approves edits, not general bash) and codex (workspace-write keeps
+ *   .git read-only) leave an uncommitted diff; no porting adapter is told
+ *   to run shell, git, tests, or commit. Opencode, hermes and pi are
+ *   refused before spawn: opencode's env permission config was live-tested
+ *   (2026-12-13, v2.5.1) in both formats and did not confine writes to the
+ *   worktree, and the other two cannot confine their tools at all. Claude
+ *   and codex are stub-verified only; their live confinement smoke is a
+ *   recorded pre-second-migration gate.
  * - Success leaves the assignment assigned (returning proof is the
  *   holder's next step, ticket #150 territory); failure, cancel and
  *   timeout release the assignment only while the original holder still
@@ -75,7 +78,6 @@ export interface PortingAgentCapabilities {
 }
 
 export const PORTING_AGENT_CAPABILITIES: Record<string, PortingAgentCapabilities> = {
-  opencode: { runner: 'opencode', canEditFiles: true, canRunShell: false, canCommit: false },
   claude: { runner: 'claude', canEditFiles: true, canRunShell: false, canCommit: false },
   codex: { runner: 'codex', canEditFiles: true, canRunShell: false, canCommit: false },
 }
@@ -281,6 +283,8 @@ function runnerNameOf(input: RunPortingInput): string | undefined {
 
 /** Runners that cannot confine worktree writes, refused before anything is written. */
 const WORKTREE_REFUSAL_REASONS: Record<string, string> = {
+  opencode:
+    'opencode cannot run a porting execution: its env permission config was live-tested on v2.5.1 in both list and nested formats and did not confine writes to the target worktree',
   hermes:
     'Hermes cannot run a porting execution: it has no documented tool gating, so its writes cannot be confined to the target worktree',
   pi: 'pi cannot run a porting execution: its tool selection does not confine write, edit or bash tools to the target worktree',
@@ -293,7 +297,7 @@ function assertWorktreeRunnerAllowed(runnerName: string): void {
     code: ATLAS_CODES.runnerModeUnsupported,
     message: reason,
     why: 'faking confinement would risk edits outside the isolated worktree',
-    fix: 'Retry with --runner opencode, claude or codex',
+    fix: 'Retry with --runner claude or codex',
     preserved: 'nothing was changed: no worktree was created and the assignment is unchanged',
   })
 }
@@ -473,7 +477,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
       code: ATLAS_CODES.usage,
       message: 'A porting run needs a runner',
       why: 'no runner instance, factory or runnerName was given',
-      fix: 'Choose a runner (opencode, claude or codex) and retry',
+      fix: 'Choose a runner (claude or codex) and retry',
       preserved: 'nothing was changed',
     })
   }

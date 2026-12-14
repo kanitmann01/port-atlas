@@ -104,13 +104,13 @@ describe('atlas run port (seam)', () => {
     const seam = createSeam()
     seams.push(seam)
     await setupAssigned(seam)
-    const stub = createRunnerStub({ names: ['opencode'] })
+    const stub = createRunnerStub({ names: ['codex'] })
     const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
     const before = queueAndEvents(seam)
 
     const result = await runInProcess(
       seam,
-      ['run', 'port', '--item', 'F-001', '--runner', 'opencode', '--dry-run'],
+      ['run', 'port', '--item', 'F-001', '--runner', 'codex', '--dry-run'],
       env,
     )
 
@@ -125,28 +125,24 @@ describe('atlas run port (seam)', () => {
     expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
   })
 
-  it('ports end to end through a stub opencode that writes and commits in the worktree', async () => {
+  it('ports end to end through a stub codex that writes in the worktree', async () => {
     const seam = createSeam()
     seams.push(seam)
     await setupAssigned(seam)
     const stub = createRunnerStub({
-      names: ['opencode'],
+      names: ['codex'],
       behaviour: `
-const { execFileSync } = require('node:child_process')
 const { writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 writeFileSync(join(process.cwd(), 'src', 'ported-by-stub.ts'), 'export const stubbed = true\\n')
-const env = { ...process.env, GIT_AUTHOR_NAME: 'Stub', GIT_AUTHOR_EMAIL: 'stub@example.com', GIT_COMMITTER_NAME: 'Stub', GIT_COMMITTER_EMAIL: 'stub@example.com' }
-execFileSync('git', ['add', '-A'], { cwd: process.cwd(), env })
-execFileSync('git', ['commit', '-q', '-m', 'feat(ask): port hello'], { cwd: process.cwd(), env })
-console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: 'done' } }))
+console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }))
 `,
     })
     const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
 
     const result = await runInProcess(
       seam,
-      ['run', 'port', '--item', 'F-001', '--runner', 'opencode'],
+      ['run', 'port', '--item', 'F-001', '--runner', 'codex'],
       env,
     )
 
@@ -155,22 +151,18 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     expect(result.stdout).toContain('src/ported-by-stub.ts')
     const worktreesDir = join(seam.workspace, '.atlas', 'port-worktrees')
     expect(existsSync(worktreesDir)).toBe(true)
-    // The stub ran in the worktree in worktree mode (opencode env pins the scope).
+    // The stub ran in the worktree in worktree mode (workspace-write sandbox).
     const calls = stub.calls()
     expect(calls).toHaveLength(1)
     expect(calls[0]?.cwd).toContain('port-worktrees')
-    expect(calls[0]?.argv).toEqual(['run', '--format', 'json'])
-    const config = JSON.parse(calls[0]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
-      permissions: Array<{ action: string; effect: string }>
-    }
-    expect(config.permissions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ action: 'edit', effect: 'deny' }),
-        expect.objectContaining({ action: 'edit', effect: 'allow' }),
-        expect.objectContaining({ action: 'shell', effect: 'deny' }),
-        expect.objectContaining({ action: 'external_directory', effect: 'deny' }),
-      ]),
-    )
+    expect(calls[0]?.argv).toEqual([
+      'exec',
+      '--json',
+      '--sandbox',
+      'workspace-write',
+      '--skip-git-repo-check',
+      '-',
+    ])
     // The bundle carries pinned contents, never the live source path.
     expect(calls[0]?.stdin).toContain('pinned seam ')
     expect(calls[0]?.stdin).not.toContain(seam.source)
@@ -186,13 +178,13 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     const seam = createSeam()
     seams.push(seam)
     await setupAssigned(seam)
-    const stub = createRunnerStub({ names: ['opencode'] })
+    const stub = createRunnerStub({ names: ['codex'] })
     const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
     const before = queueAndEvents(seam)
 
     const result = await runInProcess(
       seam,
-      ['run', 'port', '--item', 'F-001', '--agent', 'someone-else', '--runner', 'opencode'],
+      ['run', 'port', '--item', 'F-001', '--agent', 'someone-else', '--runner', 'codex'],
       env,
     )
 
@@ -241,6 +233,26 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
 
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('ATLAS_RUNNER_MODE_UNSUPPORTED')
+    expect(() => stub.calls()).toThrow()
+    expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
+  })
+
+  it('refuses opencode by name before creating a worktree (live smoke: env config did not confine)', async () => {
+    const seam = createSeam()
+    seams.push(seam)
+    await setupAssigned(seam)
+    const stub = createRunnerStub({ names: ['opencode'] })
+    const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
+
+    const result = await runInProcess(
+      seam,
+      ['run', 'port', '--item', 'F-001', '--runner', 'opencode'],
+      env,
+    )
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_RUNNER_MODE_UNSUPPORTED')
+    expect(result.stderr).toContain('did not confine')
     expect(() => stub.calls()).toThrow()
     expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
   })

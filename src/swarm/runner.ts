@@ -35,12 +35,15 @@ export interface RunnerBundle {
 /**
  * How much a runner may write. `read-only` (the default) is the swarm
  * proposal behaviour: the CLI may inspect but never edit, wherever it runs.
- * `worktree` is native porting execution (ticket #149): the CLI may edit and
- * run shell commands, constrained by the adapter to the working directory,
- * which the porting service sets to an isolated target worktree (never the
- * source, never a sibling checkout in place). An adapter with no documented
- * way to confine writes to that directory refuses `worktree` before spawning
- * rather than faking safety.
+ * `worktree` is native porting execution (ticket #149): the porting service
+ * sets the working directory to an isolated target worktree (never the
+ * source, never a sibling checkout in place), but confinement inside that
+ * directory differs per adapter and is not guaranteed by this interface.
+ * Adapters whose confinement could not be verified (or has no documented
+ * mechanism) refuse `worktree` before spawning rather than faking safety:
+ * currently opencode, pi and hermes refuse, and claude and codex are the
+ * supported porting adapters (stub-verified; their live confinement is a
+ * recorded pre-second-migration gate).
  */
 export type RunnerMode = 'read-only' | 'worktree'
 

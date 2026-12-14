@@ -13,7 +13,7 @@ Commands:
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: opencode, claude, codex; hermes and pi are refused for porting)
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: claude, codex; opencode, pi and hermes are refused for porting)
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target

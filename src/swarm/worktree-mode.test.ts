@@ -23,23 +23,25 @@ async function collect(events: AsyncIterable<RunnerEvent>): Promise<RunnerEvent[
 const BUNDLE = { content: '{"jobSheet":"port this"}', fileName: 'bundle.json' }
 
 describe('runner worktree mode (ticket #149)', () => {
-  it('opencode worktree mode is edit-only: edit scoped to the cwd after a catch-all deny, shell and external_directory denied', async () => {
+  it('opencode refuses worktree mode before spawning (live smoke: env config did not confine), and still runs read-only', async () => {
     const stub = createRunnerStub({ names: ['opencode'] })
     const runner = new OpenCodeRunner({ env: stub.env })
+    const refused = await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    expect(refused).toHaveLength(1)
+    expect(refused[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' })
+    if (refused[0]?.type === 'error') {
+      expect(refused[0].message).toContain('did not confine')
+    }
+    expect(() => stub.calls()).toThrow()
+
     const cwd = runFolder()
     await collect(runner.run(BUNDLE, { cwd }))
-    const worktreeCwd = runFolder()
-    await collect(runner.run(BUNDLE, { cwd: worktreeCwd, mode: 'worktree' }))
-
     const calls = stub.calls()
-    expect(calls).toHaveLength(2)
-    // Transport is unchanged: same argv, bundle on stdin, never an argument.
+    expect(calls).toHaveLength(1)
     expect(calls[0]?.argv).toEqual(['run', '--format', 'json'])
-    expect(calls[1]?.argv).toEqual(['run', '--format', 'json'])
-    expect(calls[1]?.stdin).toBe(BUNDLE.content)
-    expect(calls[1]?.argv.join('\n')).not.toContain(BUNDLE.content)
-    expect(calls[1]?.cwd).toBe(worktreeCwd)
-
+    expect(calls[0]?.stdin).toBe(BUNDLE.content)
+    expect(calls[0]?.cwd).toBe(cwd)
+    // Read-only env payload is retained unchanged (not a verified control).
     const denied = JSON.parse(calls[0]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
       permissions: Array<{ action: string; resource: string; effect: string }>
     }
@@ -47,19 +49,6 @@ describe('runner worktree mode (ticket #149)', () => {
       { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
     ])
-    const allowed = JSON.parse(calls[1]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
-      permissions: Array<{ action: string; resource: string; effect: string }>
-    }
-    const scopedEdit = `${worktreeCwd.replace(/\\/g, '/')}/**`
-    // Exact ordered rules: documented last-match-wins, so the deny catch-all
-    // precedes the scoped allow; no shell allow anywhere.
-    expect(allowed.permissions).toEqual([
-      { action: 'edit', resource: '*', effect: 'deny' },
-      { action: 'edit', resource: scopedEdit, effect: 'allow' },
-      { action: 'shell', resource: '*', effect: 'deny' },
-      { action: 'external_directory', resource: '*', effect: 'deny' },
-    ])
-    expect(calls[1]?.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1')
   })
 
   it('pi refuses worktree mode before spawning, and still runs read-only', async () => {

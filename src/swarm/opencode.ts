@@ -22,56 +22,38 @@ export const OPENCODE_EXECUTABLE = 'opencode'
 export { BUNDLE_STDIN_LIMIT_BYTES, FILE_TRANSPORT_MESSAGE }
 
 /**
- * Tools are disabled wherever the CLI allows it: OpenCode's permission model
- * (opencode.ai/docs/config) takes an effect per action, so editing files and
- * running shell commands are denied. The document has no project config of
- * its own, and project config discovery is turned off so the run folder cannot
- * pick up anything from the workspace around it.
+ * The read-only deny payload, retained unchanged. Honesty record (live smoke,
+ * 2026-12-13, opencode v2.5.1 on this machine): env permission config did
+ * NOT confine the CLI in either format tried (the adapter's list format and
+ * the documented nested `permission` object format): a worktree attempt
+ * created the inside file, an outside escape file, and a shell-created file
+ * all succeeded. So this payload is not a verified control. Read-only mode
+ * relies on the run-folder working directory plus the bundle instruction
+ * (the env payload is kept unchanged for whatever partial effect the CLI
+ * gives it, and project config discovery stays off), and worktree mode
+ * refuses outright below rather than presenting this config as confinement.
  */
 export const OPENCODE_PERMISSIONS_DENIED = [
   { action: 'edit', resource: '*', effect: 'deny' },
   { action: 'shell', resource: '*', effect: 'deny' },
 ] as const
 
-/**
- * Worktree permissions (ticket #149 review C1): edit-only, no shell. OpenCode
- * documents ordered permission rules with last-matching-rule-wins
- * (opencode.ai/docs/permissions), and config loaded from the environment
- * appends after shipped defaults, so the scoped allow must come AFTER the
- * edit catch-all deny for it to take effect inside the worktree while every
- * other edit stays denied. Shell is denied outright (no command can widen the
- * edit scope, run git, or run tests), and external_directory is denied so
- * reads and edits outside the worktree are blocked rather than prompted.
- * This proves confinement only to the extent those deny rules are honoured
- * by the installed CLI; project config discovery stays off so no surrounding
- * project config can append looser rules after these.
- */
-export function openCodeWorktreePermissions(cwd: string) {
-  const scoped = `${cwd.replace(/\\/g, '/')}/**`
-  return [
-    { action: 'edit', resource: '*', effect: 'deny' },
-    { action: 'edit', resource: scoped, effect: 'allow' },
-    { action: 'shell', resource: '*', effect: 'deny' },
-    { action: 'external_directory', resource: '*', effect: 'deny' },
-  ] as const
-}
+/** Why worktree mode is refused for OpenCode (ticket #149 live smoke). */
+export const OPENCODE_WORKTREE_REFUSAL =
+  'opencode cannot run in worktree mode: its env permission config was live-tested on v2.5.1 in both list and nested formats and did not confine writes to the worktree (outside and shell writes succeeded)'
 
 /**
  * Variables the adapter itself sets, on top of the inherited allowlist.
- * The mode decides the permission config: read-only (default) denies edit
- * and shell; worktree is edit-only scoped to the cwd as above, with no shell.
+ * Always the read-only deny payload above, in every mode that reaches
+ * spawn; worktree mode never reaches spawn (see the refusal in `run`).
  */
 export function openCodeEnvironment(
   base: NodeJS.ProcessEnv = process.env,
-  options?: RunnerOptions,
+  _options?: RunnerOptions,
 ): NodeJS.ProcessEnv {
-  const permissions =
-    options?.mode === 'worktree'
-      ? openCodeWorktreePermissions(options.cwd)
-      : OPENCODE_PERMISSIONS_DENIED
   return {
     ...swarmEnvironment(base),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions }),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions: OPENCODE_PERMISSIONS_DENIED }),
     OPENCODE_CONFIG_PROJECT_DISABLE: '1',
   }
 }
@@ -132,10 +114,10 @@ export type OpenCodeRunnerOptions = CliRunnerOptions
  *   BUNDLE_STDIN_LIMIT_BYTES with a path relative to the run folder.
  * - `--model <provider/model#variant>`: only when a model is configured.
  *
- * Mode (ticket #149): read-only (default) denies edit and shell through the
- * OPENCODE_CONFIG_CONTENT permissions above; worktree is edit-only (see
- * openCodeWorktreePermissions), so this agent cannot run shell commands,
- * git, or tests, and leaves an uncommitted diff for Atlas to capture.
+ * Mode (ticket #149): read-only (default) runs in the run folder with the
+ * deny payload above (not a verified control, see its honesty record).
+ * Worktree mode refuses before spawning: the live smoke showed the env
+ * permission config does not confine this CLI, in either format.
  *
  * The bundle is never an argument. Below the threshold it is piped on stdin,
  * which `opencode run` reads when stdin is not a terminal and no message
@@ -173,8 +155,17 @@ export class OpenCodeRunner implements Runner {
     this.inner.cancel()
   }
 
-  run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
-    return this.inner.run(bundle, options)
+  async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+    // Worktree mode is refused before spawning (see OPENCODE_WORKTREE_REFUSAL).
+    if (options.mode === 'worktree') {
+      yield {
+        type: 'error',
+        code: ATLAS_CODES.runnerModeUnsupported,
+        message: OPENCODE_WORKTREE_REFUSAL,
+      }
+      return
+    }
+    yield* this.inner.run(bundle, options)
   }
 }
 
