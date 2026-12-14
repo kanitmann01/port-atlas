@@ -52,7 +52,7 @@ export async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
     throw new AtlasError({
       code: SERVER_CODES.consoleStale,
       message: 'The built console is out of date',
-      why: `${consoleDir} does not match the console sources in this tree (its build stamp is missing or stale), so serving it would show an old console`,
+      why: `${consoleDir} does not match the console sources and built assets in this tree (its build stamp is missing or stale), so serving it would show an old console`,
       fix: 'Run pnpm build in the Port Atlas folder, then run atlas serve again',
     })
   }

@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import {
   CONSOLE_STAMP_FILE,
   consoleSourceHash,
@@ -11,31 +11,33 @@ import {
 } from '../server/console-freshness.ts'
 import { CLI_PATH, createSeam, runInProcess, type Seam } from './seam.test-utils.ts'
 
-const consoleDist = resolve('console/dist')
-const consoleRoot = resolve('console')
-let createdConsole = false
+/**
+ * An isolated stand-in built console (ticket #173): a temp folder shaped
+ * like a checkout (`console/` sources beside `console/dist` assets) with a
+ * stamp binding both, handed to serve through PORT_ATLAS_CONSOLE_DIR. No
+ * test in this file may stamp or write into the real `console/dist`:
+ * stamping the real folder without rebuilding it once vouched for a stale
+ * real bundle in the post-#169 walkthrough.
+ */
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'port-atlas-serve-console-'))
+const fixtureConsoleRoot = join(fixtureRoot, 'console')
+const fixtureConsoleDist = join(fixtureConsoleRoot, 'dist')
+mkdirSync(join(fixtureConsoleRoot, 'src'), { recursive: true })
+mkdirSync(join(fixtureConsoleDist, 'assets'), { recursive: true })
+writeFileSync(join(fixtureConsoleRoot, 'index.html'), '<!doctype html><div id="root"></div>')
+writeFileSync(join(fixtureConsoleRoot, 'src', 'app.ts'), 'export const a = 1\n')
+writeFileSync(join(fixtureConsoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
+writeFileSync(join(fixtureConsoleDist, 'assets', 'app.js'), 'console.log(1)\n')
+writeConsoleStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
 
-/** Stamp a stand-in dist as built from the current console sources (ticket #169). */
-function stampConsole(): void {
-  const hash = consoleSourceHash(consoleRoot)
-  if (hash === null) throw new Error('console sources missing for the test stamp')
-  writeConsoleStamp(consoleDist, hash)
+/** The seam environment with serve pointed at the isolated stand-in bundle. */
+function serveEnv(seam: Seam): NodeJS.ProcessEnv {
+  return { ...seam.env, PORT_ATLAS_CONSOLE_DIR: fixtureConsoleDist }
 }
 
-/** A built console must exist for serve; make a stand-in when none was built. */
-function ensureConsole(): void {
-  if (existsSync(join(consoleDist, 'index.html'))) {
-    // A dist built before the latest console edits carries a stale stamp
-    // serve rightly refuses; refresh it so these handshake tests exercise
-    // serving, not staleness (the stale path has its own fixture test).
-    stampConsole()
-    return
-  }
-  mkdirSync(consoleDist, { recursive: true })
-  writeFileSync(join(consoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
-  stampConsole()
-  createdConsole = true
-}
+afterAll(() => {
+  rmSync(fixtureRoot, { recursive: true, force: true })
+})
 
 interface ServeProcess {
   child: ChildProcess
@@ -66,10 +68,9 @@ async function prepareWorkspace(): Promise<Seam> {
 
 /** Spawn the real `atlas serve` and wait for the handshake URL on stdout. */
 function startServe(seam: Seam): Promise<ServeProcess> {
-  ensureConsole()
   const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
     cwd: seam.workspace,
-    env: seam.env,
+    env: serveEnv(seam),
   })
   let stdout = ''
   let stderr = ''
@@ -175,10 +176,6 @@ afterEach(async () => {
     await Promise.race([exited, new Promise((resolveWait) => setTimeout(resolveWait, 5000))])
   }
   for (const seam of seams.splice(0)) seam.cleanup()
-  if (createdConsole) {
-    rmSync(consoleDist, { recursive: true, force: true })
-    createdConsole = false
-  }
 })
 
 describe('atlas serve as a process', () => {
@@ -286,7 +283,7 @@ describe('atlas serve as a process', () => {
     const server = await startServe(seam)
     const child = spawn(process.execPath, [CLI_PATH, 'serve', '--port', String(server.port)], {
       cwd: seam.workspace,
-      env: seam.env,
+      env: serveEnv(seam),
     })
     let stderr = ''
     child.stderr?.on('data', (chunk: Buffer) => {
@@ -318,13 +315,15 @@ describe('atlas serve as a process', () => {
     }
   })
 
-  it.skipIf(existsSync(join(consoleDist, 'index.html')))(
-    'exits with a coded error when the console was never built',
-    async () => {
-      const seam = await prepareWorkspace()
+  it('exits with a coded error when the console was never built', async () => {
+    const seam = await prepareWorkspace()
+    // An isolated empty bundle folder, so this never depends on (or
+    // touches) the real console/dist (ticket #173).
+    const emptyDist = mkdtempSync(join(tmpdir(), 'port-atlas-serve-unbuilt-'))
+    try {
       const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
         cwd: seam.workspace,
-        env: seam.env,
+        env: { ...seam.env, PORT_ATLAS_CONSOLE_DIR: emptyDist },
       })
       let stderr = ''
       child.stderr?.on('data', (chunk: Buffer) => {
@@ -334,8 +333,10 @@ describe('atlas serve as a process', () => {
       expect(code).toBe(1)
       expect(stderr).toContain('CONSOLE_ASSETS_MISSING')
       expect(stderr).toMatch(/pnpm build/)
-    },
-  )
+    } finally {
+      rmSync(emptyDist, { recursive: true, force: true })
+    }
+  })
 
   it('refuses a stale built console coded, telling the user to rebuild (ticket #169)', {
     timeout: 60000,
@@ -382,10 +383,23 @@ describe('atlas serve as a process', () => {
       expect(unstamped.code).toBe(1)
       expect(unstamped.stderr).toContain('CONSOLE_ASSETS_STALE')
 
-      // A stamp matching the sources serves again.
+      // Walkthrough regression (ticket #173): a stamp freshly written for
+      // the current sources beside OLD assets still refuses, because the
+      // stamp also binds the assets it was written with. This is the exact
+      // shape that slipped past the source-only stamp in the #169
+      // walkthrough (matching stamp, stale bundle silently served).
       const hash = consoleSourceHash(fixtureRoot)
       if (hash === null) throw new Error('fixture sources missing for the stamp')
       writeConsoleStamp(fixtureDist, hash)
+      writeFileSync(join(fixtureDist, 'index.html'), '<div id="root">OLD ASSETS</div>')
+      const oldAssets = await runServe()
+      expect(oldAssets.code).toBe(1)
+      expect(oldAssets.stderr).toContain('CONSOLE_ASSETS_STALE')
+      expect(oldAssets.stderr).toMatch(/pnpm build/)
+
+      // Assets and stamp together again (the rebuild shape) serves: restore
+      // the exact asset bytes the stamp was written with.
+      writeFileSync(join(fixtureDist, 'index.html'), '<!doctype html><div id="root"></div>')
       const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
         cwd: seam.workspace,
         env,
@@ -405,8 +419,10 @@ describe('atlas serve as a process', () => {
         })
         expect(url).toMatch(/http:\/\/127\.0\.0\.1:\d+\/#token=/)
       } finally {
-        child.kill()
-        await new Promise((done) => child.once('exit', done))
+        if (child.exitCode === null) {
+          child.kill()
+          await new Promise((done) => child.once('exit', done))
+        }
       }
     } finally {
       rmSync(root, { recursive: true, force: true })

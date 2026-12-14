@@ -510,6 +510,9 @@ describe('the proof detail screen (real in-process handler)', () => {
       // plain words (ticket 169), matching the reference wording.
       expect(screen.getByText(/judged matched, missing or excepted/)).toBeVisible()
       expect(screen.getByText(/matched means the new code/)).toBeVisible()
+      expect(
+        screen.getByText(/missing means no entry \(or a missing new counterpart\) and blocks/),
+      ).toBeVisible()
       expect(screen.getByText(/excepted means a deliberate difference/)).toBeVisible()
       expect(screen.getByText(/Exception gate is closed/)).toBeVisible()
       expect(screen.getByText(/Owner confirmation gate is closed/)).toBeVisible()

@@ -37,9 +37,11 @@ const contentSecurityPolicy = (): Plugin => {
   }
 }
 
-// Stamp the build with a hash of the console sources (ticket #169): serve
-// compares it against the sources in the tree and refuses a stale bundle
-// coded instead of silently presenting an old console as current.
+// Stamp the build with hashes of the console sources and of the built
+// assets (tickets #169, #173): closeBundle runs after the bundle is fully
+// written, so writeConsoleStamp binds the source hash to the final asset
+// files. Serve recomputes both and refuses a stale bundle coded instead
+// of silently presenting an old console as current.
 const buildStamp = (): Plugin => ({
   name: 'port-atlas:build-stamp',
   closeBundle() {

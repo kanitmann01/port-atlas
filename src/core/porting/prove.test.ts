@@ -625,6 +625,48 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(parseExecutedCount('')).toBeNull()
     expect(parseSkippedCount('')).toBeNull()
   })
+
+  it('fails closed on unsafe-integer counts and duplicate summaries (ticket #173)', () => {
+    const huge = '9'.repeat(400)
+    // Spec branch: a 400-digit count parses to Infinity and must not satisfy
+    // the completeness equality (executed + skipped === tests).
+    const specHuge = `ℹ tests ${huge}\nℹ pass ${huge}\nℹ fail 0\nℹ skipped 0\n`
+    expect(parseExecutedCount(specHuge)).toBeNull()
+    expect(parseSkippedCount(specHuge)).toBeNull()
+    expect(parseTestOutput(specHuge)).toEqual({ executed: null, skipped: null })
+    // A huge optional count alone also stays unknown.
+    const specHugeTodo = `ℹ tests 3\nℹ pass 3\nℹ fail 0\nℹ skipped 0\nℹ todo ${huge}\n`
+    expect(parseTestOutput(specHugeTodo)).toEqual({ executed: null, skipped: null })
+    // TAP `#` branch shares the pattern and gets the same guard.
+    const tapHuge = `# pass ${huge}\n# fail 0\n# skipped 0\n`
+    expect(parseTestOutput(tapHuge)).toEqual({ executed: null, skipped: null })
+    // Segment branches (Jest, pytest) reject unsafe segment counts too.
+    expect(parseTestOutput(`Tests: ${huge} passed, ${huge} total`)).toEqual({
+      executed: null,
+      skipped: null,
+    })
+    expect(parseExecutedCount(`===== ${huge} passed in 0.1s =====`)).toBeNull()
+    // Duplicate summary blocks fail closed to unknown, never first-wins:
+    // two complete spec blocks, a repeated single spec name, and a repeated
+    // TAP `# pass` line all stay unknown for both counts.
+    const specBlock = 'ℹ tests 3\nℹ pass 3\nℹ fail 0\nℹ skipped 0\n'
+    expect(parseTestOutput(`${specBlock}${specBlock}`)).toEqual({
+      executed: null,
+      skipped: null,
+    })
+    expect(parseTestOutput(`${specBlock}ℹ pass 3\n`)).toEqual({ executed: null, skipped: null })
+    expect(parseTestOutput('# pass 3\n# pass 3\n# fail 0\n# skipped 0\n')).toEqual({
+      executed: null,
+      skipped: null,
+    })
+    // Sanity: the single-block forms still parse (guard is not over-broad).
+    expect(parseTestOutput(specBlock)).toEqual({ executed: 3, skipped: 0 })
+    expect(parseTestOutput('# pass 3\n# fail 0\n# skipped 0\n')).toEqual({
+      executed: 3,
+      skipped: 0,
+    })
+  })
+
   it('fails an all-skipped Jest run even at exit 0', async () => {
     const s = setup()
     const script = stubScript(

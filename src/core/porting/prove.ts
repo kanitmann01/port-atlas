@@ -46,7 +46,9 @@ import { newPortingRunId } from './run-port.ts'
  * `# pass`/`# fail`/`# skipped`/`# todo` lines (todo counts as skipped),
  * the node:test spec reporter summary lines (the complete `ℹ tests` /
  * `ℹ pass` / `ℹ fail` / `ℹ skipped` set, cross-checked against the tests
- * total; a partial set parses as unknown, never manufactured),
+ * total; a partial set parses as unknown, never manufactured; in the
+ * node:test branches a duplicated summary name or any count that is not a
+ * safe integer also parses as unknown, ticket #173),
  * the Vitest `Tests` line and the Jest `Tests:` line (executed = passed
  * + failed, never the total; skipped and todo segments count skipped),
  * TAP ok/not ok lines with `# SKIP` directives accounted (absence of a
@@ -885,12 +887,22 @@ export interface TestOutputCounts {
   xfailed?: number | null
 }
 
-function segmentCounts(line: string): Map<string, number> {
+/**
+ * Segment counts from a summary line, or null when any parsed count (or a
+ * running sum of them) is not a safe integer (ticket #173): a 400-digit
+ * count would otherwise parse to Infinity and could satisfy later equality
+ * checks. Callers treat null as unknown, never as 0.
+ */
+function segmentCounts(line: string): Map<string, number> | null {
   const counts = new Map<string, number>()
   for (const match of line.matchAll(
     /(\d+)\s+(passed|failed|skipped|todo|error|deselected|xfailed|xpassed)\b/g,
   )) {
-    counts.set(match[2] as string, (counts.get(match[2] ?? '') ?? 0) + Number(match[1]))
+    const value = Number(match[1])
+    if (!Number.isSafeInteger(value)) return null
+    const next = (counts.get(match[2] ?? '') ?? 0) + value
+    if (!Number.isSafeInteger(next)) return null
+    counts.set(match[2] as string, next)
   }
   return counts
 }
@@ -920,20 +932,42 @@ function segmentCounts(line: string): Map<string, number> {
  * that default cannot prove zero skips for a quiet run. First matching
  * runner wins, in that order. Null means the summary did not state the
  * count, never 0.
+ *
+ * Numeric hardening (ticket #173): every parsed count must be a safe
+ * integer (`Number.isSafeInteger`), sums included, or the branch stays
+ * unknown. In the node:test `#` TAP-summary and spec-reporter branches a
+ * duplicated summary name (two blocks in one output, or one name printed
+ * twice) also fails closed to unknown for both counts: first-match-wins
+ * would silently pick one claim over another, and unknown can never
+ * satisfy the passed semantics. The ok/not ok TAP branch parses no
+ * counts (it counts lines), so no safe-integer question arises there.
  */
 export function parseTestOutput(output: string): TestOutputCounts {
-  const nodePass = /^\s*#\s*pass\s+(\d+)\s*$/m.exec(output)
-  const nodeFail = /^\s*#\s*fail\s+(\d+)\s*$/m.exec(output)
-  const nodeCancelled = /^\s*#\s*cancelled\s+(\d+)\s*$/m.exec(output)
-  const nodeSkipped = /^\s*#\s*skipped\s+(\d+)\s*$/m.exec(output)
-  const nodeTodo = /^\s*#\s*todo\s+(\d+)\s*$/m.exec(output)
-  if (nodePass !== null || nodeFail !== null) {
-    const executed =
-      Number(nodePass?.[1] ?? 0) + Number(nodeFail?.[1] ?? 0) + Number(nodeCancelled?.[1] ?? 0)
+  const nodeCounts = (name: string): number[] =>
+    [...output.matchAll(new RegExp(`^\\s*#\\s*${name}\\s+(\\d+)\\s*$`, 'gm'))].map((match) =>
+      Number(match[1]),
+    )
+  const nodePass = nodeCounts('pass')
+  const nodeFail = nodeCounts('fail')
+  const nodeCancelled = nodeCounts('cancelled')
+  const nodeSkipped = nodeCounts('skipped')
+  const nodeTodo = nodeCounts('todo')
+  const nodeAll = [...nodePass, ...nodeFail, ...nodeCancelled, ...nodeSkipped, ...nodeTodo]
+  const nodeDuplicated = [nodePass, nodeFail, nodeCancelled, nodeSkipped, nodeTodo].some(
+    (values) => values.length > 1,
+  )
+  const nodeUnsafe = nodeAll.some((value) => !Number.isSafeInteger(value))
+  if (nodePass.length > 0 || nodeFail.length > 0) {
+    if (nodeDuplicated || nodeUnsafe) return { executed: null, skipped: null }
+    const executed = (nodePass[0] ?? 0) + (nodeFail[0] ?? 0) + (nodeCancelled[0] ?? 0)
     const skipped =
-      nodeSkipped === null && nodeTodo === null
+      nodeSkipped.length === 0 && nodeTodo.length === 0
         ? null
-        : Number(nodeSkipped?.[1] ?? 0) + Number(nodeTodo?.[1] ?? 0)
+        : (nodeSkipped[0] ?? 0) + (nodeTodo[0] ?? 0)
+    if (!Number.isSafeInteger(executed)) return { executed: null, skipped: null }
+    if (skipped !== null && !Number.isSafeInteger(skipped)) {
+      return { executed: null, skipped: null }
+    }
     return { executed, skipped }
   }
 
@@ -941,46 +975,63 @@ export function parseTestOutput(output: string): TestOutputCounts {
   // #169): anchored `\u2139 <name> <n>` lines. Only the complete set counts,
   // and it must cross-check against the tests total; a truncated or
   // inconsistent summary stays unknown rather than manufacturing counts.
-  const specLine = (name: string): number | null => {
-    const match = new RegExp(`^\\s*\\u2139\\s*${name}\\s+(\\d+)\\s*$`, 'm').exec(output)
-    return match === null ? null : Number(match[1])
+  type SpecLine = { kind: 'absent' } | { kind: 'invalid' } | { kind: 'value'; value: number }
+  const specLine = (name: string): SpecLine => {
+    const matches = [...output.matchAll(new RegExp(`^\\s*\\u2139\\s*${name}\\s+(\\d+)\\s*$`, 'gm'))]
+    if (matches.length === 0) return { kind: 'absent' }
+    if (matches.length > 1) return { kind: 'invalid' }
+    const value = Number(matches[0]?.[1])
+    return Number.isSafeInteger(value) ? { kind: 'value', value } : { kind: 'invalid' }
   }
   const specTests = specLine('tests')
-  if (specTests !== null) {
+  if (specTests.kind !== 'absent') {
+    if (specTests.kind === 'invalid') return { executed: null, skipped: null }
     const specPass = specLine('pass')
     const specFail = specLine('fail')
     const specSkipped = specLine('skipped')
-    if (specPass === null || specFail === null || specSkipped === null) {
+    if (specPass.kind !== 'value' || specFail.kind !== 'value' || specSkipped.kind !== 'value') {
       return { executed: null, skipped: null }
     }
-    const cancelled = specLine('cancelled') ?? 0
-    const todo = specLine('todo') ?? 0
-    const executed = specPass + specFail + cancelled
-    const skipped = specSkipped + todo
-    if (executed + skipped !== specTests) return { executed: null, skipped: null }
+    const cancelledLine = specLine('cancelled')
+    const todoLine = specLine('todo')
+    if (cancelledLine.kind === 'invalid' || todoLine.kind === 'invalid') {
+      return { executed: null, skipped: null }
+    }
+    const cancelled = cancelledLine.kind === 'value' ? cancelledLine.value : 0
+    const todo = todoLine.kind === 'value' ? todoLine.value : 0
+    const executed = specPass.value + specFail.value + cancelled
+    const skipped = specSkipped.value + todo
+    if (!Number.isSafeInteger(executed) || !Number.isSafeInteger(skipped)) {
+      return { executed: null, skipped: null }
+    }
+    if (executed + skipped !== specTests.value) return { executed: null, skipped: null }
     return { executed, skipped }
   }
 
   const vitestLine = /^Tests[ \t]+(.+)$/m.exec(output)
   if (vitestLine !== null) {
     const counts = segmentCounts(vitestLine[1] as string)
+    if (counts === null) return { executed: null, skipped: null }
     if (counts.size > 0) {
       const executed = (counts.get('passed') ?? 0) + (counts.get('failed') ?? 0)
-      return {
-        executed,
-        skipped: (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0),
+      const skipped = (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0)
+      if (!Number.isSafeInteger(executed) || !Number.isSafeInteger(skipped)) {
+        return { executed: null, skipped: null }
       }
+      return { executed, skipped }
     }
   }
 
   const jestLine = /^\s*Tests:\s+(.+)$/m.exec(output)
   if (jestLine !== null) {
     const counts = segmentCounts(jestLine[1] as string)
+    if (counts === null) return { executed: null, skipped: null }
     const executed = (counts.get('passed') ?? 0) + (counts.get('failed') ?? 0)
-    return {
-      executed,
-      skipped: (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0),
+    const skipped = (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0)
+    if (!Number.isSafeInteger(executed) || !Number.isSafeInteger(skipped)) {
+      return { executed: null, skipped: null }
     }
+    return { executed, skipped }
   }
 
   const tapLines = [...output.matchAll(/^(ok|not ok)\s+\d+\b(.*)$/gm)]
@@ -999,13 +1050,14 @@ export function parseTestOutput(output: string): TestOutputCounts {
 
   for (const lineMatch of output.matchAll(/^=+.+\bin\s+\d+(?:\.\d+)?s\b.*=+$/gm)) {
     const counts = segmentCounts(lineMatch[0])
-    if (counts.size === 0) continue
+    if (counts === null || counts.size === 0) continue
     const executed =
       (counts.get('passed') ?? 0) +
       (counts.get('failed') ?? 0) +
       (counts.get('error') ?? 0) +
       (counts.get('xfailed') ?? 0) +
       (counts.get('xpassed') ?? 0)
+    if (!Number.isSafeInteger(executed)) continue
     if (
       executed === 0 &&
       !counts.has('skipped') &&
@@ -1033,7 +1085,11 @@ export function parseTestOutput(output: string): TestOutputCounts {
     }
   }
 
-  return { executed: null, skipped: nodeSkipped === null ? null : Number(nodeSkipped[1]) }
+  const loneSkipped = nodeSkipped.length === 1 ? (nodeSkipped[0] ?? null) : null
+  return {
+    executed: null,
+    skipped: loneSkipped !== null && Number.isSafeInteger(loneSkipped) ? loneSkipped : null,
+  }
 }
 
 /** Skipped count from the anchored summary parse, or null when unknown (never inferred 0 from absence outside structural lines). */

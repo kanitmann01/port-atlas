@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { workspaceConfigSchema } from '../core/workspace/config.ts'
@@ -132,28 +133,27 @@ describe('documentation drift guard', () => {
   })
 })
 
-const consoleDist = resolve('console/dist')
-let createdConsole = false
-
-/** A built console must exist for serve; make a stand-in when none was built. */
-function ensureConsole(): void {
-  // Stamp the dist as built from the current console sources, or serve
-  // rightly refuses it as stale (ticket 169). Refreshing the stamp of a
-  // pre-existing dist keeps this handshake test about serving.
-  const hash = consoleSourceHash(resolve('console'))
-  if (hash === null) throw new Error('console sources missing for the test stamp')
-  if (existsSync(join(consoleDist, 'index.html'))) {
-    writeConsoleStamp(consoleDist, hash)
-    return
-  }
-  mkdirSync(consoleDist, { recursive: true })
-  writeFileSync(join(consoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
-  writeConsoleStamp(consoleDist, hash)
-  createdConsole = true
-}
+/**
+ * An isolated stand-in built console (ticket #173): a temp folder shaped
+ * like a checkout (`console/` sources beside `console/dist` assets) with a
+ * stamp binding both, handed to serve through PORT_ATLAS_CONSOLE_DIR. This
+ * test must never stamp or write into the real `console/dist`: stamping
+ * the real folder without rebuilding it once vouched for a stale real
+ * bundle in the post-#169 walkthrough.
+ */
+const fixtureRoot = mkdtempSync(join(tmpdir(), 'port-atlas-docs-console-'))
+const fixtureConsoleRoot = join(fixtureRoot, 'console')
+const fixtureConsoleDist = join(fixtureConsoleRoot, 'dist')
+mkdirSync(join(fixtureConsoleRoot, 'src'), { recursive: true })
+mkdirSync(join(fixtureConsoleDist, 'assets'), { recursive: true })
+writeFileSync(join(fixtureConsoleRoot, 'index.html'), '<!doctype html><div id="root"></div>')
+writeFileSync(join(fixtureConsoleRoot, 'src', 'app.ts'), 'export const a = 1\n')
+writeFileSync(join(fixtureConsoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
+writeFileSync(join(fixtureConsoleDist, 'assets', 'app.js'), 'console.log(1)\n')
+writeConsoleStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
 
 afterAll(() => {
-  if (createdConsole) rmSync(consoleDist, { recursive: true, force: true })
+  rmSync(fixtureRoot, { recursive: true, force: true })
 })
 
 const seams: Seam[] = []
@@ -190,10 +190,9 @@ describe('quick start end to end against a throwaway workspace', { timeout: 120_
     expect(status.stdout).toContain('agent-desk')
     expect(status.stdout).toContain('nexuus-bot')
 
-    ensureConsole()
     const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
       cwd: seam.workspace,
-      env: seam.env,
+      env: { ...seam.env, PORT_ATLAS_CONSOLE_DIR: fixtureConsoleDist },
     })
     try {
       const { base, token } = await new Promise<{ base: string; token: string }>(
