@@ -9,6 +9,7 @@ import {
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
+import { behaviourCheckKindSchema } from '../../shared/vocab.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
 /** Tracked workspace config at the workspace root. */
@@ -123,6 +124,19 @@ export const workspaceConfigSchema = z
      * existed publish to the default path in the checklist module.
      */
     checklist: z.object({ path: repositoryPathSchema }).optional(),
+    /**
+     * Default target test command and check kind for machine-generated
+     * proof (ticket #150). Optional: workspaces configured before the field
+     * existed stay valid and name no default; a prove run then needs the
+     * command from the command line. testCommand is an argv array, never a
+     * shell string, so no shell splitting or quoting is implied.
+     */
+    porting: z
+      .object({
+        testCommand: z.array(z.string().min(1)).optional(),
+        checkKind: behaviourCheckKindSchema.optional(),
+      })
+      .optional(),
   })
   .superRefine((config, ctx) => {
     for (const role of ['source', 'target'] as const) {
