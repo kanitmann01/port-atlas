@@ -738,4 +738,137 @@ describe('applyTier3Maps Go functions (ticket #177)', () => {
     expect(names).not.toContain('B')
     expect(points.some((entry) => entry.props.origin === 'unknown')).toBe(false)
   })
+
+  it('keeps dotted reads through closure-parameter member names intact (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func F() int {',
+      '    fn := func(x int) int {',
+      '        return globalUser.x + x',
+      '    }',
+      '    return fn(1)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/f`, 'Symbol', 'F()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['fn', 'globalUser.x'])
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+    const dotted = points.find((entry) => entry.props.name === 'globalUser.x')
+    expect(dotted?.props).toMatchObject({ origin: 'unknown', destinations: ['return'] })
+    expect(dotted?.props.evidence).toEqual([`${SRC}:src/feed.go:5`])
+  })
+
+  it('does not turn an outer parameter into a dotted read when a closure member matches its name (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func F(globalUser User) int {',
+      '    fn := func(x int) int {',
+      '        return globalUser.x + x',
+      '    }',
+      '    return fn(1)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/f`, 'Symbol', 'F()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual([
+      'fn',
+      'globalUser',
+      'globalUser.x',
+    ])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('globalUser')?.props).toMatchObject({ origin: 'parameter' })
+    expect(byName.get('globalUser')?.props.destinations).toEqual([])
+    expect(byName.get('globalUser')?.props.evidence).toEqual([`${SRC}:src/feed.go:3`])
+    expect(byName.get('globalUser.x')?.props).toMatchObject({
+      origin: 'unknown',
+      destinations: ['return'],
+    })
+    expect(byName.get('globalUser.x')?.props.evidence).toEqual([`${SRC}:src/feed.go:5`])
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+  })
+
+  it('consumes whitespace around the dot in a closure-parameter receiver chain (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func W() int {',
+      '    fn := func(x Obj) int {',
+      '        return x . Field',
+      '    }',
+      '    return fn(1)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/w`, 'Symbol', 'W()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name)).toEqual(['fn'])
+    expect(points.some((entry) => entry.props.name === 'Field')).toBe(false)
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+    expect(points.some((entry) => entry.props.origin === 'unknown')).toBe(false)
+  })
+
+  it('scopes named closure results to the closure body (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Named(raw string) int {',
+      '    fn := func(x int) (out int) {',
+      '        out = raw',
+      '        return out + x',
+      '    }',
+      '    return fn(1)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/named`, 'Symbol', 'Named()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['fn', 'raw'])
+    expect(points.some((entry) => entry.props.name === 'out')).toBe(false)
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+    expect(points.filter((entry) => entry.props.origin === 'unknown')).toEqual([])
+  })
+
+  it('keeps an outer parameter when a closure-local type shadows its name (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Shadow(box string) string {',
+      '    fn := func() string {',
+      '        type box struct{ X int }',
+      '        return "ok"',
+      '    }',
+      '    return box + fn()',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/shadow`, 'Symbol', 'Shadow()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['box', 'fn'])
+    const box = points.find((entry) => entry.props.name === 'box')
+    expect(box?.props).toMatchObject({ origin: 'parameter' })
+    expect(box?.props.destinations).toEqual(expect.arrayContaining(['return']))
+    expect(box?.props.evidence).toEqual(
+      expect.arrayContaining([`${SRC}:src/feed.go:3`, `${SRC}:src/feed.go:8`]),
+    )
+    expect(points.some((entry) => entry.props.name === 'X')).toBe(false)
+  })
 })

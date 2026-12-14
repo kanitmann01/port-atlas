@@ -1177,15 +1177,17 @@ function isGoFunctionTypeContext(line: string, funcIndex: number): boolean {
 
 interface GoClosureSignature {
   paramsText: string
+  resultNames: string[]
   bodyBrace: number
 }
 
 /**
  * Parse one actual Go closure literal at `funcIndex` on a stripped line
  * (issue #186): params, result type and body opening brace must all be
- * present. Function types (whose result does not open a body), including
- * parenthesized conversions and map/slice element types, return null and
- * the scan continues to later `func` tokens on the same line.
+ * present. Named results (`(out int)`) are part of the closure scope like
+ * parameters. Function types (whose result does not open a body),
+ * including parenthesized conversions and map/slice element types, return
+ * null and the scan continues to later `func` tokens on the same line.
  */
 function parseGoFunctionLiteral(line: string, funcIndex: number): GoClosureSignature | null {
   if (isGoFunctionTypeContext(line, funcIndex)) return null
@@ -1193,11 +1195,16 @@ function parseGoFunctionLiteral(line: string, funcIndex: number): GoClosureSigna
   if (line[open] !== '(') return null
   const close = matchingClose(line, open)
   if (close === -1) return null
+  const resultStart = skipGoSpaces(line, close + 1)
   const resultEnd = consumeGoResultType(line, close + 1)
   if (resultEnd === -1) return null
   const bodyBrace = skipGoSpaces(line, resultEnd)
   if (line[bodyBrace] !== '{') return null
-  return { paramsText: line.slice(open + 1, close), bodyBrace }
+  let resultNames: string[] = []
+  if (resultStart < resultEnd && line[resultStart] === '(' && line[resultEnd - 1] === ')') {
+    resultNames = goParameterNames(line.slice(resultStart + 1, resultEnd - 1))
+  }
+  return { paramsText: line.slice(open + 1, close), resultNames, bodyBrace }
 }
 
 interface GoClosureScope {
@@ -1205,15 +1212,25 @@ interface GoClosureScope {
   depth: number
 }
 
+/** True when the token at `tokenStart` is a selector member after a dot. */
+function isGoSelectorMember(line: string, tokenStart: number): boolean {
+  let previous = tokenStart - 1
+  while (previous >= 0 && (line[previous] === ' ' || line[previous] === '\t')) previous -= 1
+  return previous >= 0 && line[previous] === '.'
+}
+
 /**
  * Scrub actual closure signatures and blank closure-parameter reads only
- * inside their own closure body (issue #186). Closure parameters are
- * lexically scoped: an outer read of the same name after the closure ends
- * still counts, and a closure body's captured outer reads (e.g. a param
- * of the enclosing function) still count. Function types, parenthesized
- * conversions and multiple func tokens on one line are handled by walking
- * every `func` token; closure body assignments remain folded into the
- * enclosing scan as documented.
+ * inside their own closure body (issue #186). Closure parameters and named
+ * results are lexically scoped: an outer read of the same name after the
+ * closure ends still counts, and a closure body's captured outer reads
+ * (e.g. a param of the enclosing function) still count. Selector members
+ * (`globalUser.x`) never match closure parameter names even when the
+ * member name equals one, and whitespace around `.` is consumed when
+ * blanking a parameter receiver chain (`x . Field`). Function types,
+ * parenthesized conversions and multiple func tokens on one line are
+ * handled by walking every `func` token; closure body assignments remain
+ * folded into the enclosing scan as documented.
  */
 function transformGoClosures(line: string, scopes: GoClosureScope[]): string {
   const output = line.split('')
@@ -1234,7 +1251,7 @@ function transformGoClosures(line: string, scopes: GoClosureScope[]): string {
         if (literal !== null) {
           blank(index, literal.bodyBrace + 1)
           scopes.push({
-            params: new Set(goParameterNames(literal.paramsText)),
+            params: new Set([...goParameterNames(literal.paramsText), ...literal.resultNames]),
             depth: 1,
           })
           index = literal.bodyBrace + 1
@@ -1243,12 +1260,22 @@ function transformGoClosures(line: string, scopes: GoClosureScope[]): string {
         index = tokenEnd
         continue
       }
-      if (scopes.some((scope) => scope.params.has(token))) {
+      if (!isGoSelectorMember(line, index) && scopes.some((scope) => scope.params.has(token))) {
         let chainEnd = tokenEnd
-        while (line[chainEnd] === '.') {
-          const member = /^\.([A-Za-z_][A-Za-z0-9_]*)/.exec(line.slice(chainEnd))
+        while (true) {
+          let dot = chainEnd
+          while (dot < line.length && (line[dot] === ' ' || line[dot] === '\t')) dot += 1
+          if (line[dot] !== '.') break
+          let memberStart = dot + 1
+          while (
+            memberStart < line.length &&
+            (line[memberStart] === ' ' || line[memberStart] === '\t')
+          ) {
+            memberStart += 1
+          }
+          const member = /^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(memberStart))
           if (member === null) break
-          chainEnd += member[0].length
+          chainEnd = memberStart + member[0].length
         }
         blank(index, chainEnd)
         index = chainEnd
@@ -1481,14 +1508,20 @@ function goFunction(
   }
   // Local type declarations are skipped and their names ignored so type
   // tokens never become data points; predeclared type names are ignored
-  // for the same reason (issue #186).
-  // Local type declarations are skipped and their names ignored so type
-  // tokens never become data points; predeclared type names are ignored
   // for the same reason (issue #186). Closure parameters are scoped by
   // transformGoClosures instead, so outer reads of the same name survive.
+  // A local type declared inside a nested block may shadow an existing
+  // parameter; keep that existing accumulator and its outer reads instead
+  // of letting the function-wide type name delete or hide it.
   const { skip, localTypes } = collectGoTypeSkips(entries)
+  const existingNames = new Set(accs.keys())
   const ignored = new Set<string>(GO_PREDECLARED_TYPES)
-  for (const name of localTypes) ignored.add(name)
+  const ignoredLocalTypes = new Set<string>()
+  for (const name of localTypes) {
+    if (existingNames.has(name)) continue
+    ignoredLocalTypes.add(name)
+    ignored.add(name)
+  }
   const closureScopes: GoClosureScope[] = []
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
     const entry = entries[entryIndex]
@@ -1512,7 +1545,7 @@ function goFunction(
   // Predeclared and local type names are dropped even if an assignment or
   // parameter target happened to use one.
   accs.delete('_')
-  for (const name of localTypes) accs.delete(name)
+  for (const name of ignoredLocalTypes) accs.delete(name)
   for (const name of GO_PREDECLARED_TYPES) accs.delete(name)
   return { accs, skippedDataPoints: skipped.count }
 }
@@ -1559,11 +1592,13 @@ function originOf(acc: Accumulator): Origin {
  * leaking types or `_`, multi-line block comments and backtick raw strings
  * are stripped across lines with line numbers kept stable, predeclared Go
  * types and local type names declared by skipped local type blocks
- * (including single-line grouped forms) are excluded from data points,
- * local type declaration blocks are skipped, actual one-line closure
- * literals are scrubbed while function types stay untouched, and closure
- * parameters are scoped to their closure body so inner reads are
- * suppressed while outer reads of the same name still count) are covered;
+ * (including single-line grouped forms) are excluded from data points
+ * unless shadowing an existing parameter or named result, local type
+ * declaration blocks are skipped, actual one-line closure literals are
+ * scrubbed while function types stay untouched, and closure parameters
+ * and named results are scoped to their closure body so inner reads are
+ * suppressed while outer reads and selector members of the same name
+ * still count) are covered;
  * every other file is skipped
  * and counted. Strings and comments are stripped before reads are scanned,
  * multi-line expressions contribute their reads but only a single-line
