@@ -162,6 +162,82 @@ describe('mining acceptance', () => {
     expect(loadPortItems(workspace.registryDir).map((item) => item.id)).toEqual(['F-001'])
   })
 
+  it('creates a cross-tier entry sharing nodes with an earlier tier entry, but still skips a fully covered same-tier duplicate (ticket #146)', () => {
+    const workspace = throwaway()
+    const pipeline = entry({
+      tier: 'tier2',
+      title: 'Parser stream pipeline',
+      sourceNodeIds: ['agent-desk:Symbol/shared', 'agent-desk:Symbol/pipeline'],
+    })
+    minedProposal(workspace, [
+      entry({
+        tier: 'tier0',
+        title: 'Parse things broadly',
+        sourceNodeIds: ['agent-desk:Symbol/shared', 'agent-desk:Symbol/broad'],
+      }),
+      pipeline,
+    ])
+
+    const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
+
+    expect(result.createdItemIds).toEqual(['F-001', 'F-002'])
+    expect(result.skippedMinedEntries).toEqual([])
+    const created = loadPortItems(workspace.registryDir)
+    expect(created.map((item) => item.title)).toEqual([
+      'Parse things broadly',
+      'Parser stream pipeline',
+    ])
+    expect(created[1]?.sourceNodeIds).toEqual([
+      'agent-desk:Symbol/shared',
+      'agent-desk:Symbol/pipeline',
+    ])
+
+    // The same tier2 entry arriving again in a later proposal is fully
+    // covered at its own tier, so legitimate dedupe still skips it.
+    minedProposal(workspace, [pipeline], 'P-002')
+    const repeat = decideProposal(workspace.options(), `${RUN}/P-002`, { action: 'accept' })
+    expect(repeat.createdItemIds).toEqual([])
+    expect(repeat.skippedMinedEntries).toEqual([
+      {
+        title: 'Parser stream pipeline',
+        sourceNodeIds: ['agent-desk:Symbol/shared', 'agent-desk:Symbol/pipeline'],
+        reason: 'already-covered',
+      },
+    ])
+  })
+
+  it('creates a partially overlapping same-tier entry, and skips only the fully covered one (ticket #146)', () => {
+    const workspace = throwaway()
+    minedProposal(workspace, [
+      entry({
+        tier: 'tier2',
+        title: 'First pipeline half',
+        sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
+      }),
+      entry({
+        tier: 'tier2',
+        title: 'Second pipeline half',
+        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
+      }),
+      entry({
+        tier: 'tier2',
+        title: 'Second pipeline half again',
+        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
+      }),
+    ])
+
+    const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
+
+    expect(result.createdItemIds).toEqual(['F-001', 'F-002'])
+    expect(result.skippedMinedEntries).toEqual([
+      {
+        title: 'Second pipeline half again',
+        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
+        reason: 'already-covered',
+      },
+    ])
+  })
+
   it('excludes the unknown-fallback bucket like seeding does', () => {
     const workspace = throwaway()
     const proposalPath = minedProposal(workspace, [

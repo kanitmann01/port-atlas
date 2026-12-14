@@ -17,12 +17,16 @@ import { nextItemNumber } from './seed.ts'
  * one, padded to at least three digits, so an id is never reused. Each item
  * is one file with sorted keys, carrying its tier pointer, its evidence
  * pointers and its source node ids, so each source node traces one-to-one
- * to exactly one new item.
+ * to exactly one new item within its tier (ticket #146): the tiers are
+ * separate ontologies, so a Tier 0 feature claiming a symbol does not
+ * consume that symbol for a Tier 2 code-connection entry about it.
  *
  * Two skips are reported, never duplicated:
- * - `already-covered`: a source node id already traces to an existing item
- *   (including a deterministic Tier 0 seeded capability from ticket #120),
- *   so the entry is not created again.
+ * - `already-covered`: every source node id of the entry already traces to
+ *   an existing item at the entry's own tier (including a deterministic
+ *   Tier 0 seeded capability from ticket #120), so the entry is not created
+ *   again. A partial overlap, or an overlap at a different tier, still
+ *   creates the item: nodes naturally participate in several features.
  * - `unknown-bucket`: the no-section unknown fallback bucket, excluded the
  *   way seeding excludes it (the `unknown` capability, an `unknown` area,
  *   or an `Unknown section` title).
@@ -73,12 +77,34 @@ export interface AcceptMinedInput {
   proposal: GenericProposal
 }
 
+const ALL_TIERS = ['tier0', 'tier1', 'tier2', 'tier3'] as const
+
+/**
+ * Coverage keys for existing items, one per (tier, node id) pair the item
+ * already traces at. An item's tiers come from its tier pointers; an item
+ * without pointers (written by older paths) conservatively covers its
+ * nodes at every tier, preserving the pre-#146 dedupe for it.
+ */
+function coveredKeysOf(items: ReturnType<typeof loadPortItems>): Set<string> {
+  const covered = new Set<string>()
+  for (const item of items) {
+    const tiers =
+      item.tierPointers !== undefined && item.tierPointers.length > 0
+        ? [...new Set(item.tierPointers.map((pointer) => pointer.tier))]
+        : ALL_TIERS
+    for (const tier of tiers) {
+      for (const nodeId of item.sourceNodeIds) covered.add(`${tier}:${nodeId}`)
+    }
+  }
+  return covered
+}
+
 /** Create one registry item per mined entry, skipping covered and bucket ones. */
 export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceResult {
   const content = minedEntriesOf(input.proposal)
   if (content === null) return { mined: false, createdIds: [], skipped: [] }
   const existing = loadPortItems(input.registryDir)
-  const covered = new Set(existing.flatMap((item) => item.sourceNodeIds))
+  const covered = coveredKeysOf(existing)
   let next = nextItemNumber(existing)
   const createdIds: string[] = []
   const skipped: MinedSkip[] = []
@@ -91,7 +117,10 @@ export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceRes
       })
       continue
     }
-    if (entry.sourceNodeIds.some((nodeId) => covered.has(nodeId))) {
+    if (
+      entry.sourceNodeIds.length > 0 &&
+      entry.sourceNodeIds.every((nodeId) => covered.has(`${entry.tier}:${nodeId}`))
+    ) {
       skipped.push({
         title: entry.title,
         sourceNodeIds: [...entry.sourceNodeIds],
@@ -119,7 +148,7 @@ export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceRes
       links: [],
       tickets: [],
     })
-    for (const nodeId of entry.sourceNodeIds) covered.add(nodeId)
+    for (const nodeId of entry.sourceNodeIds) covered.add(`${entry.tier}:${nodeId}`)
     createdIds.push(id)
   }
   return { mined: true, createdIds, skipped }
