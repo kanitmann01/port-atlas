@@ -516,7 +516,8 @@ describe('the items screen (real in-process handler)', () => {
         'building or rebuilding the graph does not create them',
       )
       const mainButtons = within(second.container).getAllByRole('button')
-      expect(mainButtons).toHaveLength(1)
+      // Ticket 147: the seed action plus the Port Map and Review directions.
+      expect(mainButtons).toHaveLength(3)
 
       fireEvent.click(action)
       await screen.findByRole('grid', { name: 'Work queue items' })

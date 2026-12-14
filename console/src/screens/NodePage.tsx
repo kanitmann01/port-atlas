@@ -100,6 +100,7 @@ export function NodePage({
       ) : (
         <div className="max-w-[860px]">
           <NodeFacts
+            api={api}
             detail={detail}
             onOpen={onOpen}
             onOpenProof={onOpenProof}

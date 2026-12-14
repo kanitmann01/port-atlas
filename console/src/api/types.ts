@@ -38,6 +38,10 @@ export interface GraphNode {
   connectionCounts?: ConnectionCount[]
   /** Port items tracing to this node, with lifecycle status (ticket 122). */
   linkedItems?: LinkedItemRef[]
+  /** Discovered features touching this node or its file (ticket 147). */
+  features?: FeatureRefView[]
+  /** Exact touching-feature total when `features` is capped (ticket 147). */
+  featuresTotal?: number
   /** The nearest capability ancestor over contains and triggers hops. */
   ancestorCapability?: { id: string; label: string } | null
   /** Screen, action and file counts plus the ports-to counterpart, on capability rows only. */
@@ -58,6 +62,23 @@ export interface LinkedItemRef {
   id: string
   status: string
 }
+
+/** One discovered feature touching a node, with its coverage word (ticket 147). */
+export interface FeatureRefView {
+  id: string
+  title: string
+  tier: string
+  coverage: 'covered' | 'partially-covered' | 'uncovered'
+  coveredNodeCount: number
+  sourceNodeCount: number
+}
+
+/** The coverage words a discovered feature can carry, in words (ticket 147). */
+export const FEATURE_COVERAGE_LABELS = {
+  covered: 'Covered',
+  'partially-covered': 'Partially covered',
+  uncovered: 'Uncovered',
+} as const satisfies Record<FeatureRefView['coverage'], string>
 
 /** The entry facts of one capability row (ticket 122). */
 export interface CapabilityFacts {
@@ -123,6 +144,10 @@ export interface NodeDetail {
   linkedItemIds?: string[]
   /** The linked items with lifecycle status (ticket 122). */
   linkedItems?: LinkedItemRef[]
+  /** Discovered features touching this node or its file (ticket 147). */
+  features?: FeatureRefView[]
+  /** Exact touching-feature total when `features` is capped (ticket 147). */
+  featuresTotal?: number
   /** The nearest capability ancestor, or null when this node sits under none. */
   ancestorCapability?: { id: string; label: string } | null
   /** This node's linked item, else its capability ancestor's (ticket 122). */
@@ -142,6 +167,26 @@ export interface NodeEdgeGroup {
   tier: string
   count: number
   edges: NodeEdge[]
+}
+
+/** One per-file candidate when a selection spans several files (ticket 146). */
+export interface MigrationUnitCandidateView {
+  unitKey: string
+  file: string
+  nodeCount: number
+}
+
+/** The select answer (ticket 146): POST /api/items/select. */
+export type SelectUnitResult =
+  | { kind: 'unit'; itemId: string; unitKey: string; sourceNodeIds: string[] }
+  | { kind: 'candidates'; units: MigrationUnitCandidateView[] }
+
+/** The discovered-feature coverage summary on GET /api/items (ticket 147). */
+export interface ItemsFeaturesSummary {
+  total: number
+  covered: number
+  partiallyCovered: number
+  uncovered: number
 }
 
 /** The seed answer (ticket 120): POST /api/items/seed-tier0. */
@@ -446,6 +491,8 @@ export interface BoardCard {
   advisorPendingCount: number
   advisorConvertedCount: number
   advisorWaivedCount: number
+  /** The derived migration unit key; null on legacy items (ticket 147). */
+  unitKey?: string | null
 }
 
 /** The who write answer (ticket #16): the row plus the honest label offer. */
@@ -626,6 +673,7 @@ export interface ItemReadView {
     area: string
     parity: string
     who?: 'owner' | 'agent'
+    unitKey?: string
     parentId?: string
     decisionRefs?: string[]
     statusOverride?: { status: string; reason: string; by: string; at: string }

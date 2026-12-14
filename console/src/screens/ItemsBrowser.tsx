@@ -10,9 +10,16 @@ import {
 import { rollUpStatus } from '../../../src/core/status/engine.ts'
 import type { Status } from '../../../src/shared/vocab.ts'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
-import type { BoardCard, BoardColumnId, ItemReadView, QueueHandOff } from '../api/types.ts'
+import type {
+  BoardCard,
+  BoardColumnId,
+  ItemReadView,
+  ItemsFeaturesSummary,
+  QueueHandOff,
+} from '../api/types.ts'
 import { BOARD_COLUMN_LABELS } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
+import { Chip } from '../kit/Chip.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { Icon } from '../kit/Icon.tsx'
 import { Select } from '../kit/Select.tsx'
@@ -75,13 +82,18 @@ export function ItemsBrowser(props: ScreenProps) {
   const [seeding, setSeeding] = useState(false)
   const [seedNotice, setSeedNotice] = useState<string | null>(null)
   const [seedError, setSeedError] = useState<Refusal | null>(null)
+  const [featuresSummary, setFeaturesSummary] = useState<ItemsFeaturesSummary | null>(null)
 
   const load = useCallback(async (): Promise<BoardCard[] | null> => {
     try {
-      const loaded = await api.items()
-      setRows(loaded)
+      const view =
+        typeof api.itemsView === 'function'
+          ? await api.itemsView()
+          : { items: await api.items(), features: null }
+      setRows(view.items)
+      setFeaturesSummary(view.features ?? null)
       setError(null)
-      return loaded
+      return view.items
     } catch (cause) {
       setError(cause instanceof ApiErrorClass ? cause : (cause as ApiErrorClass))
       return null
@@ -498,10 +510,19 @@ export function ItemsBrowser(props: ScreenProps) {
               Create one item per Tier 0 capability of the source repository. Seeding is idempotent:
               a capability that already carries an item is skipped, never duplicated.
             </p>
+            {featuresSummary === null ? null : (
+              <p className="max-w-[52ch] text-body-sm text-muted">
+                {featuresSummary.total === 0
+                  ? 'No discovered features are recorded yet. Accepting a mined proposal in Review records a discovered feature and creates no port item.'
+                  : `Discovered features: ${featuresSummary.total} recorded, ${featuresSummary.covered} covered, ${featuresSummary.partiallyCovered} partially covered, ${featuresSummary.uncovered} uncovered. Accepting a mined proposal in Review records a discovered feature and creates no port item; select a file on the Port Map to derive its migration unit.`}
+              </p>
+            )}
             <div className="mt-1 flex flex-wrap justify-center gap-2">
               <Button variant="primary" pending={seeding} onClick={() => void seedTier0()}>
                 Create items from Tier 0 capabilities
               </Button>
+              <Button onClick={() => onNavigate('map')}>Open Port Map to select a file</Button>
+              <Button onClick={() => onNavigate('review')}>Open Review for mined proposals</Button>
             </div>
             {seedNotice === null ? null : (
               <p aria-live="polite" className="max-w-[52ch] text-body-sm text-text-2">
@@ -1004,6 +1025,7 @@ function rowAriaLabel(row: BoardCard, entry: DisplayRow): string {
     `who ${row.who ?? 'not set'}`,
     tierSummary(row),
   ]
+  if (row.unitKey != null) parts.push(`migration unit ${row.unitKey}`)
   if (entry.rollup !== null) parts.push(entry.rollup)
   if (row.legacyOverride !== null)
     parts.push(
@@ -1040,6 +1062,11 @@ function rowCells(
           />
         ) : null}
         <span className="font-mono text-caption text-muted">{row.itemId}</span>
+        {row.unitKey == null ? null : (
+          <span className="flex-none" title={row.unitKey}>
+            <Chip>{row.unitKey}</Chip>
+          </span>
+        )}
         <span
           className="truncate text-text"
           title={row.title}
@@ -1407,6 +1434,12 @@ function ItemSidePanel({
           </p>
         ) : (
           <>
+            {row.unitKey == null ? null : (
+              <p className="text-body-sm break-words text-text-2">
+                <span className="font-semibold">Migration unit:</span>{' '}
+                <span className="font-mono text-caption">{row.unitKey}</span>
+              </p>
+            )}
             {row.sourceNodeIds.length === 0 ? null : (
               <p className="text-body-sm break-words text-text-2">
                 <span className="font-semibold">Source nodes:</span> {row.sourceNodeIds.join(', ')}

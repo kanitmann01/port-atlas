@@ -96,6 +96,7 @@ export function WorkArea(props: WorkAreaProps) {
       </main>
       {peek === null ? null : (
         <PeekPanel
+          api={screenProps.api}
           state={peek}
           onClose={() => setPeek(null)}
           onOpen={(id) => void fetchNode(id, setPeek)}

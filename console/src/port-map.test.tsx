@@ -515,8 +515,10 @@ describe('the Port map list', () => {
       // No 'o': ticket 103 made Overview a real dashboard once built, so
       // it has no built-empty sentence to hold here.
       i: {
+        // Ticket 147: the built-empty Items state also directs to the
+        // Port Map (select a file) and to Review (mined proposals).
         text: 'building or rebuilding the graph does not create them',
-        buttons: 1,
+        buttons: 3,
       },
       b: {
         text: 'building or rebuilding the graph does not create them',

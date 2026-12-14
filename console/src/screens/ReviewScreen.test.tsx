@@ -229,6 +229,9 @@ describe('the review screen (real in-process handler)', () => {
       fireEvent.click(screen.getByRole('button', { name: `Accept proposal ${KEY1}` }))
       expect(await screen.findByText('No undecided proposals')).toBeVisible()
       expect(screen.getByText(/5 decided/)).toBeVisible()
+      // The fixture entries record no discovered features, so the notice
+      // stays free of a feature claim here; the mined-accept test below
+      // covers the DF-001 wording.
 
       const queue = await fixture.api.reviewQueue()
       expect(queue.total).toBe(0)
@@ -239,6 +242,43 @@ describe('the review screen (real in-process handler)', () => {
       expect(kinds).toContain('review.duplicate')
       expect(kinds).toContain('review.snoozed')
       expect(kinds).toContain('review.edited')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('names the discovered feature an accepted mined proposal recorded (ticket 147)', async () => {
+    const fixture = await boot((workspace) => {
+      writeProposalFixture(workspace.cacheDir, {
+        runId: RUN,
+        id: 'P-001',
+        kind: 'feature',
+        createdAt: '2026-12-11T10:00:00.000Z',
+        title: 'Mined panel',
+        content: {
+          entries: [
+            {
+              tier: 'tier2',
+              title: 'Fetch inbox',
+              area: 'inbox',
+              sourceNodeIds: ['agent-desk:Symbol/fetchInbox()'],
+              evidence: ['agent-desk:src/multi.ts:1'],
+              confidence: 0.9,
+            },
+          ],
+        },
+      })
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Mined panel')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: `Accept proposal ${KEY1}` }))
+      expect(
+        await screen.findByText(
+          /Recorded discovered feature DF-001\. Accepting features creates no port items and no board entries; migration units are derived when you select what moves\./,
+        ),
+      ).toBeVisible()
+      expect((await fixture.api.items()).map((entry) => entry.itemId)).toEqual([])
     } finally {
       fixture.cleanup()
     }

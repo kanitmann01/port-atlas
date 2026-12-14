@@ -1,11 +1,13 @@
 import { useId } from 'react'
 import type { Status } from '../../../src/shared/vocab.ts'
+import type { ApiClient } from '../api/client.ts'
 import type { LinkedItemRef, NodeDetail, NodeEdgeGroup } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Chip } from '../kit/Chip.tsx'
 import { STATUS_LABELS, StatusTag } from '../kit/StatusTag.tsx'
 import { shortCommit } from './JobProgress.tsx'
 import { NodeEdges } from './NodeEdges.tsx'
+import { FeatureAnnotations, isSelectableKind, SelectUnitAction } from './SelectUnitAction.tsx'
 
 /** Whether a server status word is one the StatusTag knows. */
 function asStatus(value: string): Status | null {
@@ -25,11 +27,14 @@ function statusWord(item: LinkedItemRef): string {
  * Part-of context line instead, with no select action.
  */
 export function NodeFacts({
+  api,
   detail,
   onOpen,
   onOpenProof,
   onShowAll,
 }: {
+  /** The select-as-migration-unit action needs the client (ticket 147). */
+  api?: ApiClient | undefined
   detail: NodeDetail
   onOpen(nodeId: string): void
   /** Open the proof detail route for a linked port item (ticket 120). */
@@ -102,6 +107,30 @@ export function NodeFacts({
                 {detail.contextItem != null && ancestor === null
                   ? ` (${detail.contextItem.id})`
                   : null}
+              </dd>
+            </>
+          )}
+          {api === undefined || onOpenProof === undefined || !isSelectableKind(node.kind) ? null : (
+            <>
+              <dt className="text-muted">Migration unit</dt>
+              <dd className="text-text-2">
+                <SelectUnitAction
+                  api={api}
+                  nodeId={node.id}
+                  nodeKind={node.kind}
+                  onOpenProof={onOpenProof}
+                />
+              </dd>
+            </>
+          )}
+          {detail.features === undefined || detail.features.length === 0 ? null : (
+            <>
+              <dt className="text-muted">Discovered features</dt>
+              <dd className="text-text-2">
+                <FeatureAnnotations
+                  features={detail.features}
+                  featuresTotal={detail.featuresTotal}
+                />
               </dd>
             </>
           )}

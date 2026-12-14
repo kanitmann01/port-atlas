@@ -17,6 +17,11 @@ import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { NoResultsEmptyState } from '../kit/NoResultsEmptyState.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { exactCount } from '../shell/counts.ts'
+import {
+  FeatureAnnotations,
+  isSelectableKind,
+  SelectUnitAction,
+} from '../shell/SelectUnitAction.tsx'
 import type { ScreenKeyHandler } from '../shell/screen-props.ts'
 import { ConformanceMark, PortMapCanvasNode, type PortMapFlowNode } from './PortMapCanvasNode.tsx'
 import {
@@ -544,7 +549,9 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
       </div>
       {selectedNode === null || paneConformance === null ? null : (
         <CanvasDetailPane
+          api={api}
           node={selectedNode}
+          detail={detail}
           conformance={paneConformance}
           itemId={paneItemId}
           loading={detailLoading}
@@ -562,7 +569,9 @@ export function PortMapCanvas(props: PortMapCanvasProps) {
 
 /** The selected node's words under the canvas: facts, conformance, and its actions. */
 function CanvasDetailPane({
+  api,
   node,
+  detail,
   conformance,
   itemId,
   loading,
@@ -573,7 +582,9 @@ function CanvasDetailPane({
   onOpen,
   onOpenProof,
 }: {
+  api: ApiClient
   node: GraphNode
+  detail: NodeDetail | null
   conformance: NodeConformance
   itemId: string | null
   loading: boolean
@@ -669,6 +680,31 @@ function CanvasDetailPane({
             </>
           )}
         </dd>
+        {isSelectableKind(node.kind) ? (
+          <>
+            <dt className="text-muted">Migration unit</dt>
+            <dd className="text-text-2">
+              <SelectUnitAction
+                api={api}
+                nodeId={node.id}
+                nodeKind={node.kind}
+                onOpenProof={onOpenProof}
+              />
+            </dd>
+          </>
+        ) : null}
+        {(detail?.features ?? node.features) === undefined ||
+        (detail?.features ?? node.features)?.length === 0 ? null : (
+          <>
+            <dt className="text-muted">Discovered features</dt>
+            <dd className="text-text-2">
+              <FeatureAnnotations
+                features={detail?.features ?? node.features}
+                featuresTotal={detail?.featuresTotal ?? node.featuresTotal}
+              />
+            </dd>
+          </>
+        )}
       </dl>
       <p className="pt-2 text-caption text-muted">
         {loading ? 'Loading node details. ' : ''}

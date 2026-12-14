@@ -1,4 +1,4 @@
-import type { ApiError } from '../api/client.ts'
+import type { ApiClient, ApiError } from '../api/client.ts'
 import type { NodeDetail } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
@@ -18,6 +18,7 @@ export interface PeekState {
  * shows one node's provenance and edges, and can promote to a full page.
  */
 export function PeekPanel({
+  api,
   state,
   onClose,
   onOpen,
@@ -25,6 +26,7 @@ export function PeekPanel({
   onPromote,
   onOpenProof,
 }: {
+  api?: ApiClient | undefined
   state: PeekState
   onClose(): void
   onOpen(nodeId: string): void
@@ -58,7 +60,7 @@ export function PeekPanel({
             <Skeleton rows={4} label="Loading the details" />
           </div>
         ) : (
-          <NodeFacts detail={state.detail} onOpen={onOpen} onOpenProof={onOpenProof} />
+          <NodeFacts api={api} detail={state.detail} onOpen={onOpen} onOpenProof={onOpenProof} />
         )}
       </div>
     </aside>

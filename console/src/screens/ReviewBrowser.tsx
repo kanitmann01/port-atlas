@@ -429,7 +429,10 @@ export function ReviewBrowser(props: ScreenProps) {
     try {
       const result = await api.completeProposal(key)
       setNotice(
-        `Incomplete decision for ${key} completed (${result.completed.join(', ') || 'nothing missing'}). No second event was written.`,
+        `Incomplete decision for ${key} completed (${result.completed.join(', ') || 'nothing missing'}). No second event was written.` +
+          (result.createdFeatureIds !== undefined && result.createdFeatureIds.length > 0
+            ? ` Recorded discovered feature${result.createdFeatureIds.length === 1 ? '' : 's'} ${result.createdFeatureIds.join(', ')}. Accepting features creates no port items and no board entries; migration units are derived when you select what moves.`
+            : ''),
       )
       await load('afterWrite')
     } catch (cause) {

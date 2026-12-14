@@ -21,6 +21,7 @@ import type {
   EditProposalInput,
   Health,
   ItemReadView,
+  ItemsFeaturesSummary,
   Job,
   JobListPage,
   JobsQuery,
@@ -40,6 +41,7 @@ import type {
   ReviewQueueView,
   SaveCriteriaDraftInput,
   SeedTier0Result,
+  SelectUnitResult,
   StatusReport,
   TicketDetailView,
   TicketKindFilter,
@@ -96,6 +98,10 @@ export interface ApiClient {
   item(itemId: string): Promise<ItemReadView>
   /** Seed port items from Tier 0 capabilities (ticket 120). */
   seedTier0Items(): Promise<SeedTier0Result>
+  /** Items plus the discovered-feature coverage summary (ticket 147). */
+  itemsView(): Promise<{ items: BoardCard[]; features: ItemsFeaturesSummary }>
+  /** Derive the migration unit for an owner node selection (ticket 146). */
+  selectUnit(nodeIds: readonly string[]): Promise<SelectUnitResult>
   /** Record a skip with its decision reference (ticket #16). */
   skipItem(itemId: string, input: { by: string; decisionRef: string }): Promise<BoardCard | null>
   /** Set who an item is for (ticket #16). */
@@ -271,6 +277,12 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       request<SeedTier0Result>('/api/items/seed-tier0', {
         method: 'POST',
         body: JSON.stringify({}),
+      }),
+    itemsView: () => request<{ items: BoardCard[]; features: ItemsFeaturesSummary }>('/api/items'),
+    selectUnit: (nodeIds) =>
+      request<SelectUnitResult>('/api/items/select', {
+        method: 'POST',
+        body: JSON.stringify({ nodeIds: [...nodeIds] }),
       }),
     skipItem: async (itemId, input) =>
       (
