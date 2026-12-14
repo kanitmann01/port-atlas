@@ -11,6 +11,7 @@ import {
   mappingAnswerSchema,
   mappingConformanceSignature,
   mappingInstruction,
+  UNAVAILABLE_TIER_REASON,
 } from './mapping.ts'
 import { OpenCodeRunner } from './opencode.ts'
 import type { PlannedSlice } from './planning.ts'
@@ -215,6 +216,122 @@ describe('the mapping answer schema', () => {
     expect(kept.proposal?.parity).toBeUndefined()
     expect(kept.proposal?.confidence).toBeUndefined()
     expect(kept.proposal?.targetEvidence).toContain('beta:Screen/main')
+  })
+})
+
+describe('unavailable tiers (ticket #148)', () => {
+  const librarySlice: PlannedSlice = {
+    ...SLICE,
+    tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+  }
+
+  it('tells the agent an unextracted tier is excepted, never matched or missing', () => {
+    const instruction = mappingInstruction({ sourceName: 'alpha', targetName: 'beta' })
+    expect(instruction).toContain(UNAVAILABLE_TIER_REASON)
+    expect(instruction).toContain('unavailable, not matched and not missing')
+    expect(instruction).toContain('navigation candidates only')
+  })
+
+  it('downgrades a matched claim on an unextracted tier to excepted with the recorded reason', () => {
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Capability/ask',
+          targetPointer: 'beta:Capability/ask',
+          evidence: ['src/ask.py:1'],
+        },
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Symbol/Ask',
+          targetPointer: 'beta:Symbol/Ask',
+          evidence: ['src/ask.py:2'],
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier0', fromOutcome: 'matched', toOutcome: 'excepted' },
+    ])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance.find((entry) => entry.tier === 'tier0')?.outcome).toBe('excepted')
+    expect(content.conformance.find((entry) => entry.tier === 'tier2')?.outcome).toBe('matched')
+    expect(content.exceptions).toEqual([
+      {
+        tier: 'tier0',
+        sourceBehaviour: 'alpha:Capability/ask',
+        targetDifference: 'beta:Capability/ask',
+        reason: UNAVAILABLE_TIER_REASON,
+      },
+    ])
+  })
+
+  it('drops a missing claim with no target pointer on an unextracted tier instead of fabricating one', () => {
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier1',
+          outcome: 'missing',
+          sourcePointer: 'alpha:Screen/main',
+          evidence: ['src/ask.py:1'],
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier1', fromOutcome: 'missing', toOutcome: 'dropped' },
+    ])
+  })
+
+  it('keeps an excepted claim on an unextracted tier as the agent recorded it', () => {
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'excepted',
+          sourcePointer: 'alpha:Capability/ask',
+          targetPointer: 'beta:Capability/ask',
+          evidence: ['src/ask.py:1'],
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier0',
+          sourceBehaviour: 'old capability',
+          targetDifference: 'none extracted',
+          reason: UNAVAILABLE_TIER_REASON,
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance[0]?.outcome).toBe('excepted')
+    expect(content.exceptions?.[0]?.reason).toBe(UNAVAILABLE_TIER_REASON)
   })
 })
 

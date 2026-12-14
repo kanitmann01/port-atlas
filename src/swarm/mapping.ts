@@ -64,6 +64,16 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     `and target pointers use the target token, for example ${targetToken}:File/<path in this bundle> and ${targetToken}:Symbol/<symbol name>, copied from the targetNodeIndex section.`,
     'Copy node ids verbatim from those index sections, never invent one, and',
     'never use a bare file path as a node id.',
+    'A tier whose layer was not extracted on either side (no nodes of that',
+    'tier on the source side or on the target side, for example Tier 0 and',
+    'Tier 1 on a library repository with no screens) is unavailable, not',
+    'matched and not missing: record it excepted with the reason',
+    '"tier not present in source/target extraction", naming its source',
+    'pointer and, when the bundle names a target node for it, its target',
+    'pointer. Never fabricate a matched or missing entry for an absent tier.',
+    'Target nodes linked automatically from deterministic counterpart facts',
+    'are navigation candidates only: they are not conformance, not parity',
+    'and not proof.',
     'Propose no parity value and no confidence: confidence is never',
     'conformance. Then propose tracked_by hints to existing issues, and usage',
     'flows as step trees. Usage flows document source behaviour only: read',
@@ -105,36 +115,98 @@ export interface BuildMappingProposalInput {
   excludedSignatures?: ReadonlySet<string> | undefined
 }
 
+/**
+ * The recorded reason for a tier absent from an extraction (ticket #148):
+ * a tier with no nodes on a side was never extracted there, so it is
+ * excepted for that reason, never claimed matched or missing. The exact
+ * phrase rides on the synthesized exception so Review and proof readers
+ * meet the same words everywhere.
+ */
+export const UNAVAILABLE_TIER_REASON = 'tier not present in source/target extraction'
+
+/** One entry the builder coerced or dropped for an unavailable tier. */
+export interface UnavailableTierNote {
+  tier: MappingConformanceEntry['tier']
+  fromOutcome: MappingConformanceEntry['outcome']
+  /** `excepted` when downgraded in place, `dropped` when no target pointer existed to except against. */
+  toOutcome: 'excepted' | 'dropped'
+}
+
 export interface BuiltMappingProposal {
   /** Null when every entry was already rejected: nothing is left to review. */
   proposal: GenericProposal | null
   /** How many entries the rejection memory dropped from this answer. */
   excluded: number
+  /** Entries coerced or dropped because their tier was not extracted on a side. */
+  unavailableTiers: UnavailableTierNote[]
 }
 
 /**
  * Assemble the pending `ports_to` proposal for one validated mapping answer.
  * Entries a rejected proposal already carries (by signature) are dropped, so
- * a later run does not propose them again. The proposal carries no parity and
- * no confidence: accepting it records conformance only (ticket #18).
+ * a later run does not propose them again. Entries for tiers the slice
+ * reports as not extracted on a side are downgraded or dropped per the
+ * unavailable-tier handling in the loop below (ticket #148). The proposal
+ * carries no parity and no confidence: accepting it records conformance only
+ * (ticket #18).
  */
 export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMappingProposal {
   const excludedSet = input.excludedSignatures ?? new Set<string>()
   const itemId = input.answer.itemId
+  const availability = input.slice.tierAvailability
+  const tierUnavailable = (tier: MappingConformanceEntry['tier']): boolean => {
+    if (availability === undefined) return false
+    if (!availability.source.includes(tier)) return true
+    return availability.target !== undefined && !availability.target.includes(tier)
+  }
   let excluded = 0
   const conformance: MappingConformanceEntry[] = []
+  const unavailableTiers: UnavailableTierNote[] = []
+  const synthesizedExceptions = new Map<
+    MappingConformanceEntry['tier'],
+    NonNullable<MappingContent['exceptions']>[number]
+  >()
   for (const entry of input.answer.conformance) {
     if (excludedSet.has(mappingConformanceSignature(itemId, entry))) {
       excluded += 1
       continue
     }
+    // Unavailable tiers (ticket #148): a matched or missing claim for a
+    // tier extracted on neither side is never kept as written. The chosen
+    // handling is downgrade in place to excepted with a synthesized
+    // exception recording UNAVAILABLE_TIER_REASON (the proposal stays
+    // pending for the owner, and excepted still needs owner approval
+    // before it can count toward Done). A missing entry with no target
+    // pointer has nothing to except against, so it is dropped and
+    // reported in unavailableTiers instead of being fabricated.
+    if (tierUnavailable(entry.tier) && entry.outcome !== 'excepted') {
+      if (entry.outcome === 'matched' || entry.targetPointer !== undefined) {
+        unavailableTiers.push({
+          tier: entry.tier,
+          fromOutcome: entry.outcome,
+          toOutcome: 'excepted',
+        })
+        synthesizedExceptions.set(entry.tier, {
+          tier: entry.tier,
+          sourceBehaviour: entry.sourcePointer,
+          targetDifference: entry.targetPointer ?? 'none present',
+          reason: UNAVAILABLE_TIER_REASON,
+        })
+        conformance.push({ ...entry, outcome: 'excepted', evidence: [...entry.evidence] })
+        continue
+      }
+      unavailableTiers.push({ tier: entry.tier, fromOutcome: entry.outcome, toOutcome: 'dropped' })
+      continue
+    }
     conformance.push({ ...entry, evidence: [...entry.evidence] })
   }
   const keptTiers = new Set(conformance.map((entry) => entry.tier))
-  const exceptions = (input.answer.exceptions ?? []).filter((exception) => {
-    if (!keptTiers.has(exception.tier)) return false
-    return true
-  })
+  const exceptions = [
+    ...(input.answer.exceptions ?? []).filter(
+      (exception) => keptTiers.has(exception.tier) && !synthesizedExceptions.has(exception.tier),
+    ),
+    ...[...synthesizedExceptions.values()].filter((exception) => keptTiers.has(exception.tier)),
+  ]
   const trackedBy: MappingTrackedBy[] = []
   for (const hint of input.answer.trackedBy ?? []) {
     if (excludedSet.has(mappingTrackedBySignature(itemId, hint))) {
@@ -155,7 +227,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     })
   }
   if (conformance.length === 0) {
-    return { proposal: null, excluded }
+    return { proposal: null, excluded, unavailableTiers }
   }
   // An excepted tier whose entry was dropped by the rejection memory must not
   // leave a dangling exception behind; the content schema re-validates the rest.
@@ -209,5 +281,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       createdAt: input.createdAt,
     },
     excluded,
+    unavailableTiers,
   }
 }
