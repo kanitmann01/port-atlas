@@ -99,9 +99,15 @@ export class ClaudeRunner implements Runner {
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  // Worktree mode (ticket #149) uses Claude Code's documented acceptEdits
-  // permission mode instead of plan: edits (and the shell the agent needs to
-  // test) run inside the isolated target worktree that is the cwd.
+  // Worktree mode (ticket #149 review C9) uses Claude Code's documented
+  // acceptEdits permission mode instead of plan. acceptEdits auto-approves
+  // file edits; it does not auto-approve general bash, so in a porting run
+  // this agent edits files only and cannot run shell commands, git, or
+  // tests (the bundle says so). No setting-sources pinning flag is used: none
+  // appears in this adapter's documented flag patterns above, so none is
+  // invented here. Residual risk, recorded for review: Claude Code settings
+  // inherited from user or project settings (including any configured
+  // additional directories) are not pinned away by this adapter.
   const permissionMode = options.mode === 'worktree' ? 'acceptEdits' : 'plan'
   const args = [
     '-p',

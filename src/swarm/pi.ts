@@ -25,12 +25,14 @@ export const PI_PROMPT_MESSAGE = 'Follow the bundle given on stdin and answer wi
 export const PI_READ_ONLY_TOOLS = 'read,grep,find,ls'
 
 /**
- * Pi's worktree toolset (ticket #149): the read-only tools plus pi's built-in
- * write, edit and bash tools (pi.dev/docs names read, bash, edit and write
- * among its built-in tools), so a porting agent can implement and test inside
- * the isolated target worktree it is run in. Read-only runs never select these.
+ * Why worktree mode is refused for pi (ticket #149 review C2). Pi can include
+ * write/edit/bash tools, but a tool-name selection does not confine those
+ * tools to the working directory (bash in particular runs anywhere), so a
+ * worktree run would not be confined to the isolated target worktree. Pi
+ * stays a read-only review runner only.
  */
-export const PI_WORKTREE_TOOLS = 'read,grep,find,ls,write,edit,bash'
+export const PI_WORKTREE_REFUSAL =
+  'pi cannot run in worktree mode: its tool selection does not confine write, edit or bash tools to the target worktree'
 
 export type PiRunnerOptions = CliRunnerOptions
 
@@ -112,14 +114,22 @@ export class PiRunner implements Runner {
     this.inner.cancel()
   }
 
-  run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
-    return this.inner.run(bundle, options)
+  async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+    // Worktree mode is refused before spawning (see PI_WORKTREE_REFUSAL).
+    if (options.mode === 'worktree') {
+      yield {
+        type: 'error',
+        code: ATLAS_CODES.runnerModeUnsupported,
+        message: PI_WORKTREE_REFUSAL,
+      }
+      return
+    }
+    yield* this.inner.run(bundle, options)
   }
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  const tools = options.mode === 'worktree' ? PI_WORKTREE_TOOLS : PI_READ_ONLY_TOOLS
-  const args = ['--mode', 'json', '--tools', tools]
+  const args = ['--mode', 'json', '--tools', PI_READ_ONLY_TOOLS]
   if (options.model !== undefined) args.push('--model', options.model)
   args.push(PI_PROMPT_MESSAGE)
   return { args, input: bundle.content }

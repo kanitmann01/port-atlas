@@ -3,15 +3,25 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from '../../swarm/runner.ts'
 import { AtlasError } from '../errors.ts'
 import { GraphStore } from '../graph/store.ts'
 import { JobStore } from '../jobs/store.ts'
-import { assignQueuedItem, enqueueItem, loadQueueRecord } from '../queue/store.ts'
+import {
+  assignQueuedItem,
+  enqueueItem,
+  loadQueueRecord,
+  QUEUE_FILE,
+  releaseQueuedItem,
+} from '../queue/store.ts'
 import { savePortItem } from '../registry/items.ts'
-import { planPorting, runPorting } from './run-port.ts'
+import { planPorting, portingBundleFileName, runPorting } from './run-port.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
+const PIN = 'abc1234pin'
+const PINNED_CONTENT = 'def hello(name):\n    return "pinned " + name\n'
+const LIVE_CONTENT = 'def hello(name):\n    return "LIVE MUTATED " + name\n'
 const roots: string[] = []
 
 afterEach(() => {
@@ -56,7 +66,15 @@ interface Setup {
   itemId: string
 }
 
-function setup(assigned = true): Setup {
+interface SetupOptions {
+  assigned?: boolean
+  targetPath?: string
+  seed?: boolean
+  pinnedContent?: string
+  withBundleJson?: boolean
+}
+
+function setup(options: SetupOptions = {}): Setup {
   const root = mkdtempSync(join(tmpdir(), 'atlas-porting-'))
   roots.push(root)
   const registryDir = join(root, 'registry')
@@ -65,10 +83,10 @@ function setup(assigned = true): Setup {
   mkdirSync(cacheDir, { recursive: true })
   const source = join(root, 'agent-desk')
   const target = join(root, 'nexuus-bot')
-  initRepo(source, { 'src/app.py': 'def hello(name):\n    return "hi " + name\n' })
+  initRepo(source, { 'src/app.py': LIVE_CONTENT })
   initRepo(target, {
     'src/app.ts': 'export const x = 1\n',
-    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    ...(options.withBundleJson === true ? { 'bundle.json': '{"original":true}\n' } : {}),
   })
   const itemId = 'F-001'
   savePortItem(registryDir, {
@@ -96,37 +114,52 @@ function setup(assigned = true): Setup {
     },
   })
   enqueueItem({ registryDir, itemId })
-  if (assigned) {
+  if (options.assigned !== false) {
     assignQueuedItem({
       registryDir,
       itemId,
       agentId: 'agent-1',
-      targetPath: target,
+      targetPath: options.targetPath ?? target,
       sourcePath: source,
     })
   }
+  if (options.seed !== false) seedGraph(cacheDir, { content: options.pinnedContent })
   return { root, registryDir, cacheDir, source, target, itemId }
 }
 
-function seedGraph(cacheDir: string): void {
+function seedGraph(
+  cacheDir: string,
+  options: { content?: string; nodes?: boolean; exportDir?: boolean } = {},
+): void {
+  const exportDir = join(cacheDir, 'repos', 'agent-desk', PIN)
+  if (options.exportDir !== false) {
+    mkdirSync(join(exportDir, 'src'), { recursive: true })
+    writeFileSync(join(exportDir, 'src', 'app.py'), options.content ?? PINNED_CONTENT)
+  }
   const store = new GraphStore(join(cacheDir, 'graph.db'))
   try {
-    const build = store.createBuild({ builtAt: ISO, substrate: 'graphify', repos: {} })
+    const build = store.createBuild({
+      builtAt: ISO,
+      substrate: 'graphify',
+      repos: { 'agent-desk': { commit: PIN, exportedAt: ISO } },
+    })
     store.setCurrentBuild(build.id)
     store.writeGraph(
       build.id,
-      [
-        {
-          id: 'agent-desk:File/src/app.py',
-          repo: 'agent-desk',
-          kind: 'File',
-          label: 'app.py',
-          file: 'src/app.py',
-          props: {},
-          provenance: 'parsed',
-          extractor: 'test',
-        },
-      ],
+      options.nodes === false
+        ? []
+        : [
+            {
+              id: 'agent-desk:File/src/app.py',
+              repo: 'agent-desk',
+              kind: 'File',
+              label: 'app.py',
+              file: 'src/app.py',
+              props: {},
+              provenance: 'parsed',
+              extractor: 'test',
+            },
+          ],
       [],
     )
   } finally {
@@ -173,15 +206,23 @@ function failingRunner(code: string, message: string): { runner: Runner; calls: 
   return { runner, calls }
 }
 
+function entryOf(s: Setup) {
+  return loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
+}
+
+function expectNothingCreated(s: Setup): void {
+  expect(existsSync(join(s.cacheDir, 'port-worktrees'))).toBe(false)
+  expect(existsSync(join(s.cacheDir, 'runs'))).toBe(false)
+}
+
 describe('native porting execution', () => {
-  it('ports in an isolated worktree, commits by the agent, and leaves assignment and checkouts correct', async () => {
+  it('ports from pinned contents in an isolated worktree, leaving assignment and checkouts correct', async () => {
     const s = setup()
-    seedGraph(s.cacheDir)
     const targetHead = git(s.target, 'rev-parse', 'HEAD')
     const sourceHead = git(s.source, 'rev-parse', 'HEAD')
     const { runner, calls } = stubRunner((cwd) => {
       writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
-      git(cwd, 'add', '-A')
+      git(cwd, 'add', 'src/ported.ts')
       git(cwd, 'commit', '-q', '-m', 'feat(ask): port hello')
     })
 
@@ -195,45 +236,47 @@ describe('native porting execution', () => {
     })
 
     expect(result.outcome).toBe('succeeded')
+    expect(result.sourceCommit).toBe(PIN)
+    expect(result.sourceFiles).toEqual(['src/app.py'])
     expect(result.agentCommitted).toBe(true)
-    expect(result.headCommit).toBeDefined()
     expect(result.headCommit).not.toBe(result.baseCommit)
     expect(result.branch).toBe(`port/${s.itemId}-${result.runId}`)
     expect(result.worktreePath).toContain(join('.atlas', 'port-worktrees'))
     expect(result.changedFiles).toContain('src/ported.ts')
-    expect(result.sourceFiles).toEqual([join(s.source, 'src', 'app.py')])
     expect(git(result.worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(result.branch)
-    expect(git(result.worktreePath, 'rev-parse', 'HEAD')).toBe(result.headCommit)
 
-    // The runner ran in the worktree in worktree mode with the bundle never as an argument.
     expect(calls).toHaveLength(1)
     expect(calls[0]?.options.cwd).toBe(result.worktreePath)
     expect(calls[0]?.options.mode).toBe('worktree')
-    expect(calls[0]?.bundle.content).toContain('Job sheet')
-    expect(calls[0]?.bundle.content).toContain(join(s.source, 'src', 'app.py'))
+    // Pinned contents travel in the bundle; the live checkout path/content do not.
+    expect(calls[0]?.bundle.content).toContain('pinned ')
+    expect(calls[0]?.bundle.content).not.toContain('LIVE MUTATED')
+    expect(calls[0]?.bundle.content).not.toContain(s.source)
+    expect(calls[0]?.bundle.content).toContain(`Pinned source commit: ${PIN}`)
+    // Edit-only capability instruction: no shell/git/tests/commit asks.
+    expect(calls[0]?.bundle.content).toContain('Do NOT attempt shell commands, git, or tests')
+    expect(calls[0]?.bundle.content).toContain('Leave your changes UNCOMMITTED')
+    expect(calls[0]?.bundle.content).not.toContain('Commit your work')
 
-    // Neither main checkout moved, and the ported file exists only in the worktree.
     expect(git(s.target, 'rev-parse', 'HEAD')).toBe(targetHead)
     expect(git(s.source, 'rev-parse', 'HEAD')).toBe(sourceHead)
     expect(git(s.target, 'status', '--porcelain')).toBe('')
     expect(git(s.source, 'status', '--porcelain')).toBe('')
     expect(existsSync(join(s.target, 'src', 'ported.ts'))).toBe(false)
-    expect(existsSync(join(result.worktreePath, 'src', 'ported.ts'))).toBe(true)
-    // The bundle artifact is cleaned out of the worktree.
-    expect(existsSync(join(result.worktreePath, 'bundle.json'))).toBe(false)
-    expect(git(result.worktreePath, 'status', '--porcelain')).toBe('')
 
-    // Assignment stays with the holder for the proof-return step.
-    const entry = loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
+    const entry = entryOf(s)
     expect(entry?.state).toBe('assigned')
     expect(entry?.assignment?.agentId).toBe('agent-1')
 
-    // Events and the job record name the run.
     const events = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
     expect(events).toContain('porting.started')
     expect(events).toContain('porting.finished')
-    expect(events).toContain(result.headCommit ?? '')
+    expect(events).toContain(PIN)
+    expect(events).toContain('transcript.jsonl')
+    expect(events).toContain(result.runId)
     expect(existsSync(result.transcriptPath)).toBe(true)
+    // The launch lock is gone after the run.
+    expect(existsSync(join(s.cacheDir, 'port-worktrees', '.locks', `${s.itemId}.lock`))).toBe(false)
 
     const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
     try {
@@ -262,9 +305,9 @@ describe('native porting execution', () => {
     expect(result.headCommit).toBeUndefined()
     expect(result.changedFiles).toContain('src/draft.ts')
     expect(result.diffStat).toContain('draft.ts')
+    expect(result.diffStat).toContain('untracked, not committed')
     expect(git(result.worktreePath, 'rev-parse', 'HEAD')).toBe(result.baseCommit)
-    const entry = loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
-    expect(entry?.state).toBe('assigned')
+    expect(entryOf(s)?.state).toBe('assigned')
   })
 
   it('releases the assignment on runner failure and timeout, keeping the worktree', async () => {
@@ -280,9 +323,7 @@ describe('native porting execution', () => {
     expect(failed.outcome).toBe('failed')
     expect(failed.error?.message).toContain('provider exploded')
     expect(existsSync(failed.worktreePath)).toBe(true)
-    let entry = loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
-    expect(entry?.state).toBe('waiting')
-    expect(entry?.assignment).toBeUndefined()
+    expect(entryOf(s)?.state).toBe('waiting')
 
     assignQueuedItem({
       registryDir: s.registryDir,
@@ -291,21 +332,28 @@ describe('native porting execution', () => {
       targetPath: s.target,
       sourcePath: s.source,
     })
-    const timingOut = failingRunner('ATLAS_RUNNER_TIMEOUT', 'too slow')
     const timedOut = await runPorting({
       registryDir: s.registryDir,
       cacheDir: s.cacheDir,
       itemId: s.itemId,
-      runner: timingOut.runner,
+      runner: failingRunner('ATLAS_RUNNER_TIMEOUT', 'too slow').runner,
     })
     expect(timedOut.outcome).toBe('timeout')
-    entry = loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
-    expect(entry?.state).toBe('waiting')
+    expect(entryOf(s)?.state).toBe('waiting')
+
+    const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+    try {
+      const portingJobs = jobs.list().filter((candidate) => candidate.type === 'porting')
+      expect(portingJobs).toHaveLength(2)
+      expect(portingJobs.every((job) => job.state === 'failed')).toBe(true)
+    } finally {
+      jobs.close()
+    }
   })
 
-  it('refuses a non-holder writing nothing', async () => {
+  it('refuses a non-holder writing nothing (no lock, no worktree)', async () => {
     const s = setup()
-    const queueBefore = readFileSync(join(s.registryDir, 'queue.json'), 'utf8')
+    const queueBefore = readFileSync(join(s.registryDir, QUEUE_FILE), 'utf8')
     const eventsBefore = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
     const { runner, calls } = stubRunner(() => {})
     await expect(
@@ -318,24 +366,22 @@ describe('native porting execution', () => {
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PORTING_NOT_HOLDER' })
     expect(calls).toHaveLength(0)
-    expect(readFileSync(join(s.registryDir, 'queue.json'), 'utf8')).toBe(queueBefore)
+    expect(readFileSync(join(s.registryDir, QUEUE_FILE), 'utf8')).toBe(queueBefore)
     expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
-    expect(existsSync(join(s.cacheDir, 'port-worktrees'))).toBe(false)
-    expect(existsSync(join(s.cacheDir, 'runs'))).toBe(false)
+    expectNothingCreated(s)
   })
 
-  it('plans a dry run writing nothing, naming a dirty target and the base commit', () => {
+  it('plans a dry run writing nothing, naming a dirty target, the pinned commit and the bundle file', () => {
     const s = setup()
-    seedGraph(s.cacheDir)
     writeFileSync(join(s.target, 'src', 'app.ts'), 'export const dirty = true\n')
-    const queueBefore = readFileSync(join(s.registryDir, 'queue.json'), 'utf8')
+    const queueBefore = readFileSync(join(s.registryDir, QUEUE_FILE), 'utf8')
     const eventsBefore = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
 
     const plan = planPorting({
       registryDir: s.registryDir,
       cacheDir: s.cacheDir,
       itemId: s.itemId,
-      runnerName: 'opencode',
+      runnerName: 'codex',
       runId: 'run-plan-1',
     })
 
@@ -344,27 +390,323 @@ describe('native porting execution', () => {
     expect(plan.worktreePath).toBe(join(s.cacheDir, 'port-worktrees', `${s.itemId}-run-plan-1`))
     expect(plan.baseCommit).toBe(git(s.target, 'rev-parse', 'HEAD'))
     expect(plan.targetDirty).toBe(true)
-    expect(plan.sourceFiles).toEqual([join(s.source, 'src', 'app.py')])
-    expect(plan.targetTestScript).toBe('test')
-    expect(readFileSync(join(s.registryDir, 'queue.json'), 'utf8')).toBe(queueBefore)
+    expect(plan.sourceCommit).toBe(PIN)
+    expect(plan.sourceFiles).toEqual(['src/app.py'])
+    expect(plan.bundleFileName).toBe('port-bundle-run-plan-1.json')
+    expect(readFileSync(join(s.registryDir, QUEUE_FILE), 'utf8')).toBe(queueBefore)
     expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
-    expect(existsSync(join(s.cacheDir, 'port-worktrees'))).toBe(false)
-    expect(existsSync(join(s.cacheDir, 'runs'))).toBe(false)
+    expectNothingCreated(s)
   })
 
-  it('refuses hermes in worktree mode before creating anything', async () => {
+  it('refuses hermes and pi before creating anything', async () => {
     const s = setup()
+    for (const name of ['hermes', 'pi']) {
+      await expect(
+        runPorting({
+          registryDir: s.registryDir,
+          cacheDir: s.cacheDir,
+          itemId: s.itemId,
+          runnerName: name,
+          createRunner: () => stubRunner(() => {}, name).runner,
+        }),
+      ).rejects.toMatchObject({ code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' })
+    }
+    expectNothingCreated(s)
+    expect(entryOf(s)?.state).toBe('assigned')
+  })
+
+  it('cleans a >threshold transport bundle artifact and leaves a pre-existing bundle.json untouched', async () => {
+    const big = `${'x'.repeat(BUNDLE_STDIN_LIMIT_BYTES + 4096)}\n`
+    const s = setup({ pinnedContent: big, withBundleJson: true })
+    // Emulate the file transport: over the threshold the adapter writes the
+    // bundle file into the worktree cwd; the stub then commits only its port.
+    const { runner } = stubRunner((cwd, bundle) => {
+      if (Buffer.byteLength(bundle.content, 'utf8') > BUNDLE_STDIN_LIMIT_BYTES) {
+        writeFileSync(join(cwd, bundle.fileName), bundle.content)
+      }
+      writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
+      git(cwd, 'add', 'src/ported.ts')
+      git(cwd, 'commit', '-q', '-m', 'feat(ask): port hello')
+    })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(portingBundleFileName(result.runId)).toContain('port-bundle-')
+    expect(existsSync(join(result.worktreePath, portingBundleFileName(result.runId)))).toBe(false)
+    expect(result.changedFiles).not.toContain(portingBundleFileName(result.runId))
+    expect(
+      readFileSync(join(result.worktreePath, 'bundle.json'), 'utf8').replace(/\r\n/g, '\n'),
+    ).toBe('{"original":true}\n')
+    expect(git(result.worktreePath, 'status', '--porcelain')).toBe('')
+    expect(git(result.worktreePath, 'ls-files')).not.toContain(portingBundleFileName(result.runId))
+  })
+
+  it('fails coded when the agent commits the bundle transport artifact', async () => {
+    const big = `${'y'.repeat(BUNDLE_STDIN_LIMIT_BYTES + 4096)}\n`
+    const s = setup({ pinnedContent: big })
+    const { runner } = stubRunner((cwd, bundle) => {
+      writeFileSync(join(cwd, bundle.fileName), bundle.content)
+      writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
+      git(cwd, 'add', '-A')
+      git(cwd, 'commit', '-q', '-m', 'feat(ask): port hello')
+    })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      runner,
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.error?.code).toBe('ATLAS_PORTING_BUNDLE_COMMITTED')
+    expect(result.bundleCommitted).toBe(true)
+    expect(result.changedFiles).toContain('src/ported.ts')
+    expect(entryOf(s)?.state).toBe('waiting')
+    const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+    try {
+      expect(jobs.list().find((job) => job.type === 'porting')?.state).toBe('failed')
+    } finally {
+      jobs.close()
+    }
+  })
+
+  it('fails and releases when the runner modifies the live source, without repairing it', async () => {
+    const s = setup()
+    const { runner } = stubRunner(() => {
+      writeFileSync(join(s.source, 'src', 'sentinel.txt'), 'tampered\n')
+    })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      runner,
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.error?.code).toBe('ATLAS_PORTING_SOURCE_MODIFIED')
+    expect(result.sourceDelta?.join('\n')).toContain('sentinel.txt')
+    expect(entryOf(s)?.state).toBe('waiting')
+    // The service did not restore the source; the fixture restores itself.
+    expect(existsSync(join(s.source, 'src', 'sentinel.txt'))).toBe(true)
+    git(s.source, 'clean', '-fd')
+    git(s.source, 'checkout', '--', '.')
+    expect(git(s.source, 'status', '--porcelain')).toBe('')
+  })
+
+  it('refuses unresolved pointers and a missing pinned export, writing nothing', async () => {
+    const unresolved = setup({ seed: false })
+    seedGraph(unresolved.cacheDir, { nodes: false })
+    await expect(
+      runPorting({
+        registryDir: unresolved.registryDir,
+        cacheDir: unresolved.cacheDir,
+        itemId: unresolved.itemId,
+        runnerName: 'opencode',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PORTING_SOURCE_UNRESOLVED' })
+    expectNothingCreated(unresolved)
+
+    const missing = setup({ seed: false })
+    seedGraph(missing.cacheDir, { exportDir: false })
+    await expect(
+      runPorting({
+        registryDir: missing.registryDir,
+        cacheDir: missing.cacheDir,
+        itemId: missing.itemId,
+        runnerName: 'opencode',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PORTING_PINNED_EXPORT_MISSING' })
+    expectNothingCreated(missing)
+  })
+
+  it('refuses a target subdirectory, source-inside-target, and target-inside-source assignments', async () => {
+    const subdir = setup({ targetPath: undefined })
+    // Reassign by hand: queue the subdir target through the store after release.
+    releaseQueuedItem({ registryDir: subdir.registryDir, itemId: subdir.itemId, by: 'agent-1' })
+    assignQueuedItem({
+      registryDir: subdir.registryDir,
+      itemId: subdir.itemId,
+      agentId: 'agent-1',
+      targetPath: join(subdir.target, 'src'),
+      sourcePath: subdir.source,
+    })
+    await expect(
+      runPorting({
+        registryDir: subdir.registryDir,
+        cacheDir: subdir.cacheDir,
+        itemId: subdir.itemId,
+        runnerName: 'opencode',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PORTING_TARGET_NOT_TOP_LEVEL' })
+    expectNothingCreated(subdir)
+
+    const nested = setup()
+    releaseQueuedItem({ registryDir: nested.registryDir, itemId: nested.itemId, by: 'agent-1' })
+    assignQueuedItem({
+      registryDir: nested.registryDir,
+      itemId: nested.itemId,
+      agentId: 'agent-1',
+      targetPath: nested.root,
+      sourcePath: nested.source,
+    })
+    await expect(
+      runPorting({
+        registryDir: nested.registryDir,
+        cacheDir: nested.cacheDir,
+        itemId: nested.itemId,
+        runnerName: 'opencode',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PORTING_TARGET_OVERLAPS_SOURCE' })
+    expectNothingCreated(nested)
+
+    const inside = setup()
+    const queuePath = join(inside.registryDir, QUEUE_FILE)
+    const record = JSON.parse(readFileSync(queuePath, 'utf8')) as {
+      entries: Array<{ assignment?: { targetPath: string } }>
+    }
+    const first = record.entries[0]
+    if (first?.assignment !== undefined) first.assignment.targetPath = join(inside.source, 'sub')
+    writeFileSync(queuePath, JSON.stringify(record, null, 2))
+    await expect(
+      runPorting({
+        registryDir: inside.registryDir,
+        cacheDir: inside.cacheDir,
+        itemId: inside.itemId,
+        runnerName: 'opencode',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_QUEUE_TARGET_IN_SOURCE' })
+    expectNothingCreated(inside)
+  })
+
+  it('refuses a second launch under a held lock and leaves the foreign lock untouched', async () => {
+    const s = setup()
+    const locksDir = join(s.cacheDir, 'port-worktrees', '.locks')
+    mkdirSync(locksDir, { recursive: true })
+    const lockPath = join(locksDir, `${s.itemId}.lock`)
+    writeFileSync(lockPath, 'run-other\nagent-9\n')
+    const { runner, calls } = stubRunner(() => {})
     await expect(
       runPorting({
         registryDir: s.registryDir,
         cacheDir: s.cacheDir,
         itemId: s.itemId,
-        runnerName: 'hermes',
-        createRunner: () => stubRunner(() => {}, 'hermes').runner,
+        runner,
       }),
-    ).rejects.toBeInstanceOf(AtlasError)
-    expect(existsSync(join(s.cacheDir, 'port-worktrees'))).toBe(false)
-    const entry = loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === s.itemId)
+    ).rejects.toMatchObject({ code: 'ATLAS_PORTING_ALREADY_RUNNING' })
+    expect(calls).toHaveLength(0)
+    expect(readFileSync(lockPath, 'utf8')).toBe('run-other\nagent-9\n')
+    expect(existsSync(join(s.cacheDir, 'runs'))).toBe(false)
+    expect(entryOf(s)?.state).toBe('assigned')
+  })
+
+  it('does not release a reassigned item on failure and records skippedRelease', async () => {
+    const s = setup()
+    const runner: Runner = {
+      name: 'opencode',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'opencode' }
+        releaseQueuedItem({ registryDir: s.registryDir, itemId: s.itemId, by: 'agent-1' })
+        assignQueuedItem({
+          registryDir: s.registryDir,
+          itemId: s.itemId,
+          agentId: 'agent-2',
+          targetPath: s.target,
+          sourcePath: s.source,
+        })
+        yield { type: 'error', code: 'ATLAS_RUNNER_FAILED', message: 'boom after reassign' }
+      },
+    }
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.skippedRelease).toBe(true)
+    const entry = entryOf(s)
     expect(entry?.state).toBe('assigned')
+    expect(entry?.assignment?.agentId).toBe('agent-2')
+    const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+    try {
+      expect(jobs.list().find((job) => job.type === 'porting')?.state).toBe('failed')
+    } finally {
+      jobs.close()
+    }
+    expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toContain('skippedRelease')
+  })
+
+  it('cancel via signal lands cancelled, released, with the job finalized', async () => {
+    const s = setup()
+    const controller = new AbortController()
+    let enteredRun: () => void = () => {}
+    const entered = new Promise<void>((resolve) => {
+      enteredRun = resolve
+    })
+    const runner: Runner = {
+      name: 'claude',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(_bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'claude' }
+        enteredRun()
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted === true) resolve()
+          else options.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+      },
+    }
+    const pending = runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      runner,
+      signal: controller.signal,
+    })
+    await entered
+    controller.abort()
+    const result = await pending
+    expect(result.outcome).toBe('cancelled')
+    expect(entryOf(s)?.state).toBe('waiting')
+    const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+    try {
+      expect(jobs.list().find((job) => job.type === 'porting')?.state).toBe('cancelled')
+    } finally {
+      jobs.close()
+    }
+  })
+
+  it('rejects a traversal runId before creating anything', async () => {
+    const s = setup()
+    expect(() =>
+      planPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runnerName: 'opencode',
+        runId: '../evil',
+      }),
+    ).toThrow(AtlasError)
+    await expect(
+      runPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runnerName: 'opencode',
+        runId: 'a/../b',
+        createRunner: () => stubRunner(() => {}).runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_USAGE' })
+    expectNothingCreated(s)
   })
 })

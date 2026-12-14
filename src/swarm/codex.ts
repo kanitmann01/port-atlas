@@ -93,9 +93,12 @@ export class CodexRunner implements Runner {
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  // Worktree mode (ticket #149) uses Codex's documented workspace-write
-  // sandbox instead of read-only: writes are confined to the workspace,
-  // which the porting service sets to the isolated target worktree (cwd).
+  // Worktree mode (ticket #149 review C10) uses Codex's documented
+  // workspace-write sandbox instead of read-only: writes are confined to the
+  // workspace, which the porting service sets to the isolated target
+  // worktree (cwd). workspace-write keeps .git read-only, so this agent
+  // cannot commit; it leaves an uncommitted diff for Atlas to capture (the
+  // bundle says so, rather than asking it to commit).
   const sandbox = options.mode === 'worktree' ? 'workspace-write' : 'read-only'
   const args = ['exec', '--json', '--sandbox', sandbox, '--skip-git-repo-check']
   if (options.model !== undefined) args.push('--model', options.model)

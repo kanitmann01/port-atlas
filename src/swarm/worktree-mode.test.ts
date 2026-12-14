@@ -23,7 +23,7 @@ async function collect(events: AsyncIterable<RunnerEvent>): Promise<RunnerEvent[
 const BUNDLE = { content: '{"jobSheet":"port this"}', fileName: 'bundle.json' }
 
 describe('runner worktree mode (ticket #149)', () => {
-  it('opencode allows edit scoped to the cwd and shell in worktree mode, denies both by default', async () => {
+  it('opencode worktree mode is edit-only: edit scoped to the cwd after a catch-all deny, shell and external_directory denied', async () => {
     const stub = createRunnerStub({ names: ['opencode'] })
     const runner = new OpenCodeRunner({ env: stub.env })
     const cwd = runFolder()
@@ -51,24 +51,33 @@ describe('runner worktree mode (ticket #149)', () => {
       permissions: Array<{ action: string; resource: string; effect: string }>
     }
     const scopedEdit = `${worktreeCwd.replace(/\\/g, '/')}/**`
+    // Exact ordered rules: documented last-match-wins, so the deny catch-all
+    // precedes the scoped allow; no shell allow anywhere.
     expect(allowed.permissions).toEqual([
+      { action: 'edit', resource: '*', effect: 'deny' },
       { action: 'edit', resource: scopedEdit, effect: 'allow' },
-      { action: 'shell', resource: '*', effect: 'allow' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'deny' },
     ])
     expect(calls[1]?.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1')
   })
 
-  it('pi adds write, edit and bash tools in worktree mode only', async () => {
+  it('pi refuses worktree mode before spawning, and still runs read-only', async () => {
     const stub = createRunnerStub({ names: ['pi'] })
     const runner: Runner = new PiRunner({ env: stub.env })
-    await collect(runner.run(BUNDLE, { cwd: runFolder() }))
-    await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    const refused = await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    expect(refused).toHaveLength(1)
+    expect(refused[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' })
+    if (refused[0]?.type === 'error') {
+      expect(refused[0].message).toContain('does not confine')
+    }
+    expect(() => stub.calls()).toThrow()
 
+    await collect(runner.run(BUNDLE, { cwd: runFolder() }))
     const calls = stub.calls()
+    expect(calls).toHaveLength(1)
     expect(calls[0]?.argv).toContain('read,grep,find,ls')
-    expect(calls[1]?.argv).toContain('read,grep,find,ls,write,edit,bash')
-    expect(calls[1]?.stdin).toBe(BUNDLE.content)
-    expect(calls[1]?.argv.join('\n')).not.toContain(BUNDLE.content)
+    expect(calls[0]?.stdin).toBe(BUNDLE.content)
   })
 
   it('claude uses acceptEdits in worktree mode and plan by default', async () => {

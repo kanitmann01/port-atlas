@@ -109,7 +109,7 @@ export function isPathInsideOrEqual(candidate: string, root: string): boolean {
   const base = realPath(root)
   if (sameSpelling(target, base)) return true
   const rel = relative(base, target)
-  return rel !== '' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /**

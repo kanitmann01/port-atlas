@@ -1,42 +1,100 @@
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent } from '../../swarm/runner.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
 import { GraphStore } from '../graph/store.ts'
 import { JobStore } from '../jobs/store.ts'
-import { assertExecutionTargetAllowed } from '../queue/job-sheet.ts'
+import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
 
 /**
- * Native porting execution (ticket #149): consume one queued, assigned job
- * sheet, create an isolated git worktree of the target repository inside the
- * workspace cache, invoke one runner adapter there in worktree mode with the
- * job sheet as its bundle, and record the outcome truthfully.
+ * Native porting execution (ticket #149, hardened by its review): consume
+ * one queued, assigned job sheet, create an isolated git worktree of the
+ * target repository inside the workspace cache, invoke one runner adapter
+ * there in worktree mode with the job sheet and pinned source contents as
+ * its bundle, and record the outcome truthfully.
  *
  * Boundaries held here:
  * - The holder check is the gate: the item must be assigned, and the caller
  *   must be the assignment holder, or the run is refused writing nothing.
- * - The target comes from the assignment record and must stay outside the
- *   source checkout (`assertExecutionTargetAllowed` with the workspace config
- *   source path), the source stays pinned read-only, and the agent works only
- *   in the worktree, never in a sibling checkout in place.
- * - A dirty target checkout does not block the run: the worktree is added
- *   from HEAD, so the base commit is recorded and the dirt is named in the
- *   plan and the result.
- * - Success leaves the assignment assigned (returning proof is the holder's
- *   next step, ticket #150 territory); failure, cancel and timeout release
- *   the assignment through the queue store and keep the worktree for
- *   inspection. Nothing here marks proof or done.
- * - The agent commits its own work with a conventional message when it
- *   commits; Atlas never commits for it and records the uncommitted diff
- *   stat instead.
+ *   A per-item launch lock (created before the worktree, removed only by
+ *   its owner) refuses a second concurrent launch, and the holder is
+ *   re-verified after acquiring it.
+ * - Disjoint roots: neither the target inside the source nor the source
+ *   inside the target is accepted, the worktree/cache path must not sit
+ *   inside the source, and the target must be a git worktree root (its
+ *   --show-toplevel realpath equals the target realpath), never a subdir.
+ * - Source material is pinned and complete: files resolve from the job
+ *   sheet pointers through the current build to the pinned export at the
+ *   pinned source commit, are realpath-contained inside that export, and
+ *   travel in the bundle as contents (bounded, coded refusal over the cap
+ *   or on any unresolved pointer). The bundle never contains a live source
+ *   checkout path. The live source HEAD and status are captured before and
+ *   after the runner; any delta fails the run coded and is never repaired
+ *   by this service.
+ * - Supported porting adapters are edit-only in practice (see
+ *   PORTING_AGENT_CAPABILITIES): opencode (shell denied), claude
+ *   (acceptEdits approves edits, not general bash) and codex
+ *   (workspace-write keeps .git read-only) leave an uncommitted diff; no
+ *   porting adapter is told to run shell, git, tests, or commit. Hermes
+ *   and pi are refused before spawn: neither can confine its tools to the
+ *   worktree.
+ * - Success leaves the assignment assigned (returning proof is the
+ *   holder's next step, ticket #150 territory); failure, cancel and
+ *   timeout release the assignment only while the original holder still
+ *   holds it, keep the worktree, and always land the job record and the
+ *   finished event. Nothing here marks proof or done.
  */
 
+/** Total pinned source content a bundle may carry; over this the run is refused naming the files. */
+export const PORTING_SOURCE_CONTENT_CAP_BYTES = 256 * 1024
+
 export type PortingOutcome = 'succeeded' | 'failed' | 'cancelled' | 'timeout'
+
+/** What a porting agent can do, by runner. All supported adapters are edit-only here. */
+export interface PortingAgentCapabilities {
+  runner: string
+  canEditFiles: boolean
+  canRunShell: boolean
+  canCommit: boolean
+}
+
+export const PORTING_AGENT_CAPABILITIES: Record<string, PortingAgentCapabilities> = {
+  opencode: { runner: 'opencode', canEditFiles: true, canRunShell: false, canCommit: false },
+  claude: { runner: 'claude', canEditFiles: true, canRunShell: false, canCommit: false },
+  codex: { runner: 'codex', canEditFiles: true, canRunShell: false, canCommit: false },
+}
+
+export function portingCapabilities(runnerName: string): PortingAgentCapabilities {
+  return (
+    PORTING_AGENT_CAPABILITIES[runnerName] ?? {
+      runner: runnerName,
+      canEditFiles: false,
+      canRunShell: false,
+      canCommit: false,
+    }
+  )
+}
+
+/** The unique bundle transport file name for one run (review C3). */
+export function portingBundleFileName(runId: string): string {
+  return `port-bundle-${runId}.json`
+}
 
 export interface PortingPlan {
   runId: string
@@ -47,18 +105,19 @@ export interface PortingPlan {
   jobSheetRevision: number
   targetPath: string
   sourcePath: string
+  /** The pinned source commit the bundle contents come from, when the job sheet cites files. */
+  sourceCommit: string | null
   worktreePath: string
   branch: string
   baseCommit: string
   /** True when the target checkout had uncommitted changes (the worktree still bases on HEAD). */
   targetDirty: boolean
   targetStatus: string[]
-  /** Absolute source file paths resolved from the job sheet pointers (bounded to those pointers). */
+  /** Repo-relative source files resolved from the pinned export (bounded to the job sheet pointers). */
   sourceFiles: string[]
   sourcePointers: string[]
   runFolder: string
-  /** The target package.json test script name when one is declared, else null. */
-  targetTestScript: string | null
+  bundleFileName: string
 }
 
 export interface PortingResult {
@@ -71,8 +130,9 @@ export interface PortingResult {
   worktreePath: string
   branch: string
   baseCommit: string
+  sourceCommit: string | null
   headCommit?: string
-  /** True when the agent committed (HEAD moved past the base commit). */
+  /** True when HEAD moved past the base commit (some adapters cannot commit; then false). */
   agentCommitted: boolean
   changedFiles: string[]
   diffStat: string
@@ -81,6 +141,12 @@ export interface PortingResult {
   sourceFiles: string[]
   transcriptPath: string
   runFolder: string
+  /** True when a failed run skipped its release because the item had been reassigned. */
+  skippedRelease?: boolean
+  /** The live source delta (HEAD/status lines) when the source changed during the run. */
+  sourceDelta?: string[]
+  /** True when the agent staged the bundle transport artifact into the committed tree. */
+  bundleCommitted?: boolean
   error?: { code: string; message: string }
 }
 
@@ -103,12 +169,17 @@ export interface RunPortingInput {
   now?: (() => Date) | undefined
   runId?: string | undefined
   eventLog?: EventLog | undefined
-  /** An injected graph store for source file resolution; the caller keeps ownership. */
+  /** An injected graph store for source resolution; the caller keeps ownership. */
   graphStore?: GraphStore | undefined
+  /** Settings name of the source repository, when no workspace gives it. */
+  sourceName?: string | undefined
+  /** The pinned source export (directory and commit) when the caller resolved it; wins over the build. */
+  pinnedSource?: { exportDir: string; commit: string } | undefined
 }
 
 const DIFF_STAT_LIMIT = 8000
 const STATUS_LIMIT = 50
+const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 
 /** A run id that sorts by time, the swarm pattern: run-<UTC stamp>-<random>. */
 export function newPortingRunId(now: Date = new Date()): string {
@@ -117,6 +188,20 @@ export function newPortingRunId(now: Date = new Date()): string {
     .replace(/[-:]/g, '')
     .replace(/\.\d+Z$/, 'Z')
   return `run-${stamp}-${randomBytes(3).toString('hex')}`
+}
+
+/** Reject a caller runId that could escape its folders, before anything is created. */
+function assertRunIdValid(runId: string | undefined): void {
+  if (runId === undefined) return
+  if (!RUN_ID_PATTERN.test(runId) || runId.includes('..')) {
+    throw new AtlasError({
+      code: ATLAS_CODES.usage,
+      message: `Invalid porting run id "${runId}"`,
+      why: 'a run id is used inside cache paths, so it may contain only letters, digits, dot, underscore and hyphen, and no parent traversal',
+      fix: 'Retry without --run-id style input, or with a run id matching [A-Za-z0-9._-]+ without ".."',
+      preserved: 'nothing was changed',
+    })
+  }
 }
 
 function sanitize(value: string): string {
@@ -194,71 +279,170 @@ function runnerNameOf(input: RunPortingInput): string | undefined {
   return undefined
 }
 
-/** Refuse a runner that cannot confine worktree writes, before anything is written. */
+/** Runners that cannot confine worktree writes, refused before anything is written. */
+const WORKTREE_REFUSAL_REASONS: Record<string, string> = {
+  hermes:
+    'Hermes cannot run a porting execution: it has no documented tool gating, so its writes cannot be confined to the target worktree',
+  pi: 'pi cannot run a porting execution: its tool selection does not confine write, edit or bash tools to the target worktree',
+}
+
 function assertWorktreeRunnerAllowed(runnerName: string): void {
-  if (runnerName !== 'hermes') return
+  const reason = WORKTREE_REFUSAL_REASONS[runnerName]
+  if (reason === undefined) return
   throw new AtlasError({
     code: ATLAS_CODES.runnerModeUnsupported,
-    message:
-      'Hermes cannot run a porting execution: it has no documented tool gating, so its writes cannot be confined to the target worktree',
-    why: 'chat mode documents no read-only or workspace-confined toolset switch, and faking confinement would risk edits outside the worktree',
-    fix: 'Retry with --runner opencode, pi, codex or claude',
+    message: reason,
+    why: 'faking confinement would risk edits outside the isolated worktree',
+    fix: 'Retry with --runner opencode, claude or codex',
     preserved: 'nothing was changed: no worktree was created and the assignment is unchanged',
   })
 }
 
-/**
- * Resolve source files from the job sheet pointers through the graph store,
- * bounded to those pointers. A missing database or build resolves to no
- * files (the pointers themselves still travel in the bundle); the store is
- * opened read-only so planning writes nothing.
- */
-function resolveSourceFiles(
-  input: RunPortingInput,
-  cacheDir: string,
-  sourcePath: string,
-  pointers: readonly string[],
-): string[] {
-  if (pointers.length === 0) return []
-  const files = new Set<string>()
-  const collect = (store: GraphStore): void => {
-    for (const node of store.getNodes(pointers)) {
-      const raw = node.file ?? (typeof node.props.file === 'string' ? node.props.file : undefined)
-      if (raw !== undefined && raw !== '') {
-        files.add(isAbsolute(raw) ? raw : join(sourcePath, raw))
-      }
-    }
-  }
-  if (input.graphStore !== undefined) {
-    try {
-      collect(input.graphStore)
-    } catch {
-      return []
-    }
-    return [...files]
-  }
-  const dbPath = join(cacheDir, DB_FILE)
-  if (!existsSync(dbPath)) return []
-  let store: GraphStore | undefined
-  try {
-    store = new GraphStore(dbPath, { readonly: true })
-    collect(store)
-  } catch {
-    return []
-  } finally {
-    store?.close()
-  }
-  return [...files]
+interface SourceFileContent {
+  path: string
+  content: string
 }
 
-function targetTestScript(targetPath: string): string | null {
-  try {
-    const raw = JSON.parse(readFileSync(join(targetPath, 'package.json'), 'utf8')) as {
-      scripts?: Record<string, unknown>
+interface SourceResolution {
+  commit: string | null
+  files: string[]
+  contents: SourceFileContent[]
+}
+
+/**
+ * Resolve pinned source contents: job sheet pointers through the current
+ * build's graph to files in the pinned export (repos/<source>/<commit>
+ * under the cache, the run-plan pattern), realpath-contained inside the
+ * export. Coded refusals name every unresolved pointer (no node, no file,
+ * missing in the export, escaping the export) and refuse over the content
+ * cap naming the files. Opens the store read-only so planning writes
+ * nothing.
+ */
+function resolvePinnedSource(
+  input: RunPortingInput,
+  cacheDir: string,
+  sourceName: string | undefined,
+  pointers: readonly string[],
+): SourceResolution {
+  if (pointers.length === 0) return { commit: null, files: [], contents: [] }
+
+  let store: GraphStore | undefined
+  let owned = false
+  const openStore = (): GraphStore | null => {
+    if (input.graphStore !== undefined) return input.graphStore
+    const dbPath = join(cacheDir, DB_FILE)
+    if (!existsSync(dbPath)) return null
+    try {
+      store = new GraphStore(dbPath, { readonly: true })
+      owned = true
+      return store
+    } catch {
+      return null
     }
-    return typeof raw.scripts?.test === 'string' ? 'test' : null
-  } catch {
-    return null
+  }
+
+  try {
+    const graph = openStore()
+    if (graph === null) {
+      throw new AtlasError({
+        code: ATLAS_CODES.portingSourceUnresolved,
+        message: 'Cannot resolve the job sheet source files: no graph build is available',
+        why: `pointers ${pointers.join(', ')} cannot be resolved without the current build`,
+        fix: 'Run atlas build first, then retry',
+        preserved: 'nothing was changed: no worktree was created',
+      })
+    }
+    let buildCommit: string | null = null
+    try {
+      const build = graph.currentBuild()
+      if (build !== null && sourceName !== undefined) {
+        const repos = build.metadata.repos as Record<string, { commit: string } | undefined>
+        buildCommit = repos[sourceName]?.commit ?? null
+      }
+    } catch {
+      buildCommit = null
+    }
+    const commit = input.pinnedSource?.commit ?? buildCommit
+    const exportDir =
+      input.pinnedSource?.exportDir ??
+      (commit !== null && sourceName !== undefined
+        ? join(cacheDir, 'repos', sourceName, commit)
+        : null)
+    if (commit === null || exportDir === null || !existsSync(exportDir)) {
+      throw new AtlasError({
+        code: ATLAS_CODES.portingPinnedExportMissing,
+        message: 'The pinned source export is missing, so the job sheet source cannot be read',
+        why:
+          commit === null
+            ? 'the current build records no pin for the source repository'
+            : `${exportDir} does not exist`,
+        fix: 'Run atlas build again, then retry',
+        preserved: 'nothing was changed: no worktree was created',
+      })
+    }
+
+    const nodes = new Map(graph.getNodes(pointers).map((node) => [node.id, node]))
+    const unresolved: string[] = []
+    const byPath = new Map<string, string>()
+    for (const pointer of pointers) {
+      const node = nodes.get(pointer)
+      const raw = node?.file ?? (typeof node?.props.file === 'string' ? node.props.file : undefined)
+      if (raw === undefined || raw === '') {
+        unresolved.push(pointer)
+        continue
+      }
+      let rel: string
+      let abs: string
+      if (isAbsolute(raw)) {
+        if (!isPathInsideOrEqual(raw, exportDir)) {
+          unresolved.push(`${pointer} (${raw} escapes the pinned export)`)
+          continue
+        }
+        rel = relative(resolve(exportDir), resolve(raw)).split(sep).join('/')
+        abs = raw
+      } else {
+        rel = raw.split(sep).join('/')
+        abs = join(exportDir, rel)
+      }
+      if (rel.startsWith('../') || rel === '..' || !existsSync(abs)) {
+        unresolved.push(`${pointer} (${rel} is not in the pinned export)`)
+        continue
+      }
+      if (!isPathInsideOrEqual(abs, exportDir)) {
+        unresolved.push(`${pointer} (${rel} escapes the pinned export)`)
+        continue
+      }
+      byPath.set(rel, abs)
+    }
+    if (unresolved.length > 0) {
+      throw new AtlasError({
+        code: ATLAS_CODES.portingSourceUnresolved,
+        message: `Cannot resolve ${unresolved.length} job sheet source pointer(s) in the pinned export`,
+        why: `unresolved: ${unresolved.join('; ')}`,
+        fix: 'Rebuild the graph (atlas build), or fix the item source pointers, then retry',
+        preserved: 'nothing was changed: no worktree was created',
+      })
+    }
+
+    const contents: SourceFileContent[] = []
+    let total = 0
+    for (const path of [...byPath.keys()].sort()) {
+      const content = readFileSync(byPath.get(path) as string, 'utf8')
+      total += Buffer.byteLength(content, 'utf8')
+      contents.push({ path, content })
+    }
+    if (total > PORTING_SOURCE_CONTENT_CAP_BYTES) {
+      throw new AtlasError({
+        code: ATLAS_CODES.portingSourceTooLarge,
+        message: `The pinned source for this item is ${total} bytes, over the ${PORTING_SOURCE_CONTENT_CAP_BYTES} byte bundle cap`,
+        why: `files: ${contents.map((file) => file.path).join(', ')}`,
+        fix: 'Split the item into smaller pieces, then retry',
+        preserved: 'nothing was changed: no worktree was created',
+      })
+    }
+    return { commit, files: contents.map((file) => file.path), contents }
+  } finally {
+    if (owned) store?.close()
   }
 }
 
@@ -266,18 +450,21 @@ interface Resolved {
   plan: PortingPlan
   registryDir: string
   cacheDir: string
+  sourceContents: SourceFileContent[]
 }
 
 /**
- * Resolve a porting plan: queue holder check, target-in-source refusal,
- * target git state, source files and the worktree path and branch. Reads
- * only: no worktree, no run folder, no event, no queue write.
+ * Resolve a porting plan: holder check, disjoint-roots and worktree-cache
+ * containment, target toplevel equality, pinned source contents, worktree
+ * path and branch. Reads only: no worktree, no run folder, no lock, no
+ * event, no queue write.
  */
 export function planPorting(input: RunPortingInput): PortingPlan {
   return resolvePorting(input).plan
 }
 
 function resolvePorting(input: RunPortingInput): Resolved {
+  assertRunIdValid(input.runId)
   const registryDir = registryDirOf(input)
   const cacheDir = cacheDirOf(input, registryDir)
   const runnerName = runnerNameOf(input)
@@ -286,7 +473,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
       code: ATLAS_CODES.usage,
       message: 'A porting run needs a runner',
       why: 'no runner instance, factory or runnerName was given',
-      fix: 'Choose a runner (opencode, pi, codex or claude) and retry',
+      fix: 'Choose a runner (opencode, claude or codex) and retry',
       preserved: 'nothing was changed',
     })
   }
@@ -329,7 +516,17 @@ function resolvePorting(input: RunPortingInput): Resolved {
     input.workspace === undefined
       ? resolve(entry.assignment.sourcePath)
       : repositoryPath(input.workspace, repositoryByRole(input.workspace.config, 'source'))
+  // Disjoint roots (review C6): refused in both directions, before any write.
   assertExecutionTargetAllowed(targetPath, sourcePath)
+  if (isPathInsideOrEqual(sourcePath, targetPath)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetOverlapsSource,
+      message: `Refusing to port from a source inside the target: ${sourcePath} is inside ${targetPath}`,
+      why: 'source and target must be disjoint roots for execution, or writes cannot be told apart from source edits',
+      fix: 'Point the assignment at the target repository root, disjoint from the source root',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
 
   const inside = git(targetPath, ['rev-parse', '--is-inside-work-tree'])
   if (!inside.ok || inside.stdout !== 'true') {
@@ -338,6 +535,27 @@ function resolvePorting(input: RunPortingInput): Resolved {
       message: `The target ${targetPath} is not a git work tree`,
       why: inside.stderr === '' ? 'git rev-parse did not confirm a work tree' : inside.stderr,
       fix: 'Point the assignment at the target git repository, then retry',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
+  // Target toplevel equality (review C7): a subdirectory target is refused.
+  const toplevel = git(targetPath, ['rev-parse', '--show-toplevel'])
+  if (
+    !toplevel.ok ||
+    toplevel.stdout === '' ||
+    !(
+      isPathInsideOrEqual(toplevel.stdout, targetPath) &&
+      isPathInsideOrEqual(targetPath, toplevel.stdout)
+    )
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetNotTopLevel,
+      message: `The target ${targetPath} is not the git worktree root`,
+      why:
+        toplevel.stdout === ''
+          ? 'git rev-parse --show-toplevel returned nothing'
+          : `the worktree root is ${toplevel.stdout}, so porting here would silently scope to a subdirectory`,
+      fix: 'Point the assignment at the target repository root',
       preserved: 'nothing was changed: no worktree was created',
     })
   }
@@ -351,11 +569,32 @@ function resolvePorting(input: RunPortingInput): Resolved {
       preserved: 'nothing was changed: no worktree was created',
     })
   }
-  const targetStatus = gitLines(targetPath, ['status', '--porcelain']).slice(0, STATUS_LIMIT)
+  const targetStatus = gitLines(targetPath, [
+    'status',
+    '--porcelain',
+    '--untracked-files=all',
+  ]).slice(0, STATUS_LIMIT)
   const now = input.now ?? (() => new Date())
   const runId = input.runId ?? newPortingRunId(now())
   const suffix = `${sanitize(input.itemId)}-${runId}`
-  const sourceFiles = resolveSourceFiles(input, cacheDir, sourcePath, entry.jobSheet.sourcePointers)
+  const worktreePath = join(cacheDir, 'port-worktrees', suffix)
+  if (isPathInsideOrEqual(worktreePath, sourcePath) || isPathInsideOrEqual(cacheDir, sourcePath)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetOverlapsSource,
+      message: `Refusing to create the porting worktree inside the source checkout: ${worktreePath}`,
+      why: 'the cache and worktree parent must stay outside the pinned source, or agent writes could land in the source',
+      fix: 'Move the workspace cache outside the source repository, then retry',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
+
+  const sourceName =
+    input.sourceName ??
+    (input.workspace === undefined
+      ? entry.jobSheet.sourcePointers[0]?.split(':')[0]
+      : repositoryByRole(input.workspace.config, 'source').name)
+  const source = resolvePinnedSource(input, cacheDir, sourceName, entry.jobSheet.sourcePointers)
+
   const plan: PortingPlan = {
     runId,
     itemId: input.itemId,
@@ -365,41 +604,63 @@ function resolvePorting(input: RunPortingInput): Resolved {
     jobSheetRevision: entry.jobSheet.revision,
     targetPath,
     sourcePath,
-    worktreePath: join(cacheDir, 'port-worktrees', suffix),
+    sourceCommit: source.commit,
+    worktreePath,
     branch: `port/${suffix}`,
     baseCommit: head.stdout,
     targetDirty: targetStatus.length > 0,
     targetStatus,
-    sourceFiles,
+    sourceFiles: source.files,
     sourcePointers: [...entry.jobSheet.sourcePointers],
     runFolder: join(cacheDir, 'runs', runId),
-    targetTestScript: targetTestScript(targetPath),
+    bundleFileName: portingBundleFileName(runId),
   }
-  return { plan, registryDir, cacheDir }
+  return { plan, registryDir, cacheDir, sourceContents: source.contents }
 }
 
-/** The bundle content an agent receives: job sheet, source files, worktree-only instructions. */
-export function buildPortingBundle(plan: PortingPlan, jobSheet: unknown): string {
+/**
+ * The bundle an agent receives: job sheet, pinned source contents, and
+ * instructions normalized by adapter capability. No supported porting
+ * adapter can run shell or commit here, so every bundle says edits only,
+ * leave the diff uncommitted, and never stage the transport artifact.
+ */
+export function buildPortingBundle(
+  plan: PortingPlan,
+  jobSheet: unknown,
+  sourceContents: readonly SourceFileContent[] = [],
+): string {
+  const capabilities = portingCapabilities(plan.runnerName)
   const lines = [
-    'You are porting one item from the pinned source into the target, one-to-one.',
+    'You are porting one item into the target, one-to-one, from the pinned source contents below.',
     `Implement in THIS worktree only: ${plan.worktreePath} (branch ${plan.branch}, base ${plan.baseCommit}).`,
-    'Read the source at the absolute source paths below; the source is pinned read-only and must never be edited.',
+    `Pinned source commit: ${plan.sourceCommit ?? '(none cited)'}. The source contents below are complete for this job sheet; there is no live source checkout to read and none may be edited.`,
     'Follow the behaviours in the job sheet. Internal code shape follows target conventions; observable behaviour stays faithful to the source.',
-    plan.targetTestScript === null
-      ? 'Run the target tests if the worktree package.json declares them.'
-      : `Run the target tests declared in the worktree package.json (script: ${plan.targetTestScript}) when you finish.`,
-    'Commit your work with a conventional message (type(scope): imperative subject), for example feat(<area>): port <item>.',
-    'If you do not commit, Atlas records the uncommitted diff stat and does NOT commit for you.',
+    capabilities.canEditFiles
+      ? 'Make your changes by editing files in this worktree only.'
+      : 'This runner cannot edit files; report that instead of attempting writes.',
+    capabilities.canRunShell
+      ? 'You may run shell commands inside this worktree only.'
+      : 'Do NOT attempt shell commands, git, or tests: this runner cannot run them in a porting run.',
+    capabilities.canCommit
+      ? 'Commit your work with a conventional message (type(scope): imperative subject).'
+      : 'Leave your changes UNCOMMITTED: Atlas captures the diff stat and does NOT commit for you.',
+    `The file ${plan.bundleFileName} may appear in the worktree as bundle transport only. Never stage or commit it; Atlas owns it and removes it after the run.`,
     'Do not mark anything done and do not record proof: returning proof is a separate later step by the assignment holder.',
     '',
-    'Source files (read-only, absolute):',
-    ...(plan.sourceFiles.length === 0
-      ? ['(none resolved from the graph; use the source pointers in the job sheet)']
-      : plan.sourceFiles.map((file) => `- ${file}`)),
-    '',
-    'Job sheet (JSON):',
-    JSON.stringify(jobSheet, null, 2),
+    'Pinned source files (repo-relative path, then contents):',
   ]
+  if (sourceContents.length === 0) {
+    lines.push('(none cited by the job sheet)')
+  } else {
+    for (const file of sourceContents) {
+      lines.push(
+        '',
+        `--- ${file.path}`,
+        file.content.endsWith('\n') ? file.content : `${file.content}\n`,
+      )
+    }
+  }
+  lines.push('', 'Job sheet (JSON):', JSON.stringify(jobSheet, null, 2))
   return `${lines.join('\n')}\n`
 }
 
@@ -412,15 +673,110 @@ function statusPaths(lines: readonly string[]): string[] {
   })
 }
 
+interface SourceState {
+  head: string | null
+  status: string[]
+}
+
+/** Live source HEAD and status for integrity capture; nulls when the source is not a git worktree. */
+function captureSourceState(sourcePath: string): SourceState {
+  const inside = git(sourcePath, ['rev-parse', '--is-inside-work-tree'])
+  if (!inside.ok || inside.stdout !== 'true') return { head: null, status: [] }
+  const head = git(sourcePath, ['rev-parse', 'HEAD'])
+  return {
+    head: head.ok && head.stdout !== '' ? head.stdout : null,
+    status: gitLines(sourcePath, ['status', '--porcelain', '--untracked-files=all']),
+  }
+}
+
+function sourceDelta(before: SourceState, after: SourceState): string[] {
+  if (before.head === null && after.head === null && before.status.length === 0) return []
+  const lines: string[] = []
+  if (before.head !== after.head)
+    lines.push(`HEAD ${before.head ?? '(none)'} -> ${after.head ?? '(none)'}`)
+  const beforeSet = new Set(before.status)
+  const afterSet = new Set(after.status)
+  for (const line of after.status) if (!beforeSet.has(line)) lines.push(`+ ${line}`)
+  for (const line of before.status) if (!afterSet.has(line)) lines.push(`- ${line}`)
+  return lines.slice(0, STATUS_LIMIT)
+}
+
+interface LaunchLock {
+  path: string
+  runId: string
+}
+
+/** Acquire the per-item launch lock (wx create) before any worktree work. */
+function acquireLaunchLock(
+  cacheDir: string,
+  itemId: string,
+  runId: string,
+  agentId: string,
+): LaunchLock {
+  const locksDir = join(cacheDir, 'port-worktrees', '.locks')
+  mkdirSync(locksDir, { recursive: true })
+  const path = join(locksDir, `${sanitize(itemId)}.lock`)
+  const contents = `${runId}\n${agentId}\n`
+  let fd: number
+  try {
+    fd = openSync(path, 'wx')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      let heldBy = 'another run'
+      try {
+        heldBy = readFileSync(path, 'utf8').trim().split('\n')[0] || heldBy
+      } catch {
+        // The holder detail is best-effort only.
+      }
+      throw new AtlasError({
+        code: ATLAS_CODES.portingAlreadyRunning,
+        message: `Item ${itemId} already has a porting run launching or running (${heldBy})`,
+        why: 'the per-item launch lock is held, so a second agent process must not port the same job sheet at once',
+        fix: 'Wait for the running port to finish, then retry',
+        preserved: 'nothing was changed: no worktree was created and the assignment is unchanged',
+      })
+    }
+    throw error
+  }
+  try {
+    writeSync(fd, contents)
+  } finally {
+    closeSync(fd)
+  }
+  return { path, runId }
+}
+
+/** Remove the launch lock only when it is still ours. */
+function releaseLaunchLock(lock: LaunchLock): void {
+  try {
+    const held = readFileSync(lock.path, 'utf8').trim().split('\n')[0]
+    if (held === lock.runId) rmSync(lock.path, { force: true })
+  } catch {
+    // Already gone; releasing a lock must never fail the run landing.
+  }
+}
+
+/** Best-effort rmdir of folders this run created; never recursive, never non-empty. */
+function removeEmptyDir(path: string): void {
+  try {
+    rmdirSync(path)
+  } catch {
+    // Non-empty or already gone: leave it for inspection.
+  }
+}
+
 /**
  * Execute one porting run in an isolated target worktree. Refusals before
- * the run starts (holder mismatch, target inside the source, runner that
- * cannot confine writes, target not a git work tree) throw a coded
- * AtlasError writing nothing. A runner failure, cancel or timeout returns a
- * failed result, releases the assignment and keeps the worktree.
+ * the run starts throw a coded AtlasError writing nothing (or, after the
+ * launch lock, only the lock which is then released). A runner failure,
+ * cancel, timeout, committed bundle artifact, or live-source modification
+ * returns a failed (or cancelled/timeout) result, releases the assignment
+ * holder-scoped, keeps the worktree, and always finalizes the job record
+ * and finished event.
  */
 export async function runPorting(input: RunPortingInput): Promise<PortingResult> {
-  const { plan, registryDir, cacheDir } = resolvePorting(input)
+  assertRunIdValid(input.runId)
+  const first = resolvePorting(input)
   const runner = input.runner ?? input.createRunner?.()
   if (runner === undefined) {
     throw new AtlasError({
@@ -431,151 +787,58 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       preserved: 'nothing was changed: no worktree was created',
     })
   }
-  const eventLog = eventLogOf(input, registryDir)
-  const record = loadQueueRecord(registryDir)
-  const entry = record.entries.find((candidate) => candidate.itemId === plan.itemId)
-  if (entry === undefined) throw new Error(`queue entry vanished for ${plan.itemId}`)
-
-  mkdirSync(join(cacheDir, 'port-worktrees'), { recursive: true })
-  mkdirSync(plan.runFolder, { recursive: true })
-  const added = git(plan.targetPath, [
-    'worktree',
-    'add',
-    '-b',
-    plan.branch,
-    plan.worktreePath,
-    'HEAD',
-  ])
-  if (!added.ok) {
-    throw new AtlasError({
-      code: ATLAS_CODES.gitFailed,
-      message: `Could not create the porting worktree at ${plan.worktreePath}`,
-      why: added.stderr === '' ? 'git worktree add failed' : added.stderr,
-      fix: 'Check the target repository state, then retry',
-      preserved:
-        'the assignment is unchanged and no agent ran; remove any partial worktree folder before retrying',
-    })
-  }
-  const bundleContent = buildPortingBundle(plan, entry.jobSheet)
-  const bundle: RunnerBundle = { content: bundleContent, fileName: 'bundle.json' }
-  writeFileSync(join(plan.runFolder, 'bundle.json'), bundleContent, 'utf8')
-  const transcriptPath = join(plan.runFolder, 'transcript.jsonl')
-  writeFileSync(transcriptPath, '', 'utf8')
-
-  const startedAt = (input.now ?? (() => new Date()))().toISOString()
-  eventLog.append({
-    kind: 'porting.started',
-    subjectId: plan.itemId,
-    actor: plan.agentId,
-    time: startedAt,
-    after: {
-      runId: plan.runId,
-      runner: plan.runnerName,
-      ...(plan.model === null ? {} : { model: plan.model }),
-      worktreePath: plan.worktreePath,
-      branch: plan.branch,
-      baseCommit: plan.baseCommit,
-      jobSheetRevision: plan.jobSheetRevision,
-    },
-  })
-
-  const jobs = new JobStore(join(cacheDir, DB_FILE))
+  const lock = acquireLaunchLock(
+    first.cacheDir,
+    first.plan.itemId,
+    first.plan.runId,
+    first.plan.agentId,
+  )
   try {
-    const job = jobs.create({
-      name: `Porting run ${plan.itemId}`,
-      type: 'porting',
-      startedBy: 'cli',
-      runner: plan.runnerName,
-      model: plan.model,
+    // Re-resolve under the lock: re-verifies the holder and refreshes base/source.
+    const { plan, registryDir, cacheDir, sourceContents } = resolvePorting({
+      ...input,
+      runId: first.plan.runId,
     })
-    jobs.update(job.id, {
-      state: 'running',
-      startedAt,
-      phase: 'Porting in worktree',
-      total: 1,
-    })
-
-    const events: RunnerEvent[] = []
-    let failure: { code: string; message: string } | undefined
-    let sawResult = false
-    try {
-      for await (const event of runner.run(bundle, {
-        cwd: plan.worktreePath,
-        mode: 'worktree',
-        ...(input.model === undefined ? {} : { model: input.model }),
-        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })) {
-        events.push(event)
-        if (event.type === 'result') sawResult = true
-        if (event.type === 'error') {
-          failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
-        }
-      }
-    } catch (error) {
-      failure ??= {
-        code: error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed,
-        message: error instanceof Error ? error.message : String(error),
-      }
-    } finally {
-      // A file-transported bundle lands in the worktree cwd by adapter design;
-      // Atlas owns that artifact and removes it before reading git state.
-      rmSync(join(plan.worktreePath, bundle.fileName), { force: true })
-    }
-    writeFileSync(
-      transcriptPath,
-      `${events.map((event) => JSON.stringify(event)).join('\n')}${events.length === 0 ? '' : '\n'}`,
-      'utf8',
+    const eventLog = eventLogOf(input, registryDir)
+    const entry = loadQueueRecord(registryDir).entries.find(
+      (candidate) => candidate.itemId === plan.itemId,
     )
+    if (entry === undefined) throw new Error(`queue entry vanished for ${plan.itemId}`)
 
-    const cancelled = input.signal?.aborted === true
-    let outcome: PortingOutcome
-    if (cancelled) {
-      outcome = 'cancelled'
-      failure ??= { code: ATLAS_CODES.runCancelled, message: 'The porting run was cancelled' }
-    } else if (failure?.code === ATLAS_CODES.runnerTimeout) {
-      outcome = 'timeout'
-    } else if (failure !== undefined || !sawResult) {
-      outcome = 'failed'
-      failure ??= {
-        code: ATLAS_CODES.runnerFailed,
-        message: 'The runner ended without a result',
-      }
-    } else {
-      outcome = 'succeeded'
-    }
-
-    const headAfter = git(plan.worktreePath, ['rev-parse', 'HEAD'])
-    const headCommit = headAfter.ok ? headAfter.stdout : plan.baseCommit
-    const agentCommitted = headCommit !== plan.baseCommit
-    const porcelain = gitLines(plan.worktreePath, ['status', '--porcelain'])
-    const diffNames = gitLines(plan.worktreePath, ['diff', '--name-only', plan.baseCommit])
-    const changedFiles = [...new Set([...statusPaths(porcelain), ...diffNames])].sort()
-    const trackedStat = git(plan.worktreePath, ['diff', '--stat', plan.baseCommit]).stdout
-    // Untracked files never appear in a diff stat, so name them explicitly:
-    // an agent that did not commit still leaves a truthful record.
-    const untracked = statusPaths(porcelain.filter((line) => line.startsWith('??')))
-    const diffStat = [trackedStat, ...untracked.map((path) => `${path} (untracked, not committed)`)]
-      .filter((line) => line !== '')
-      .join('\n')
-      .slice(0, DIFF_STAT_LIMIT)
-
-    if (outcome !== 'succeeded') {
-      releaseQueuedItem({
-        registryDir,
-        itemId: plan.itemId,
-        by: plan.agentId,
-        eventLog,
-        ...(input.now === undefined ? {} : { now: input.now }),
+    mkdirSync(join(cacheDir, 'port-worktrees'), { recursive: true })
+    const added = git(plan.targetPath, [
+      'worktree',
+      'add',
+      '-b',
+      plan.branch,
+      plan.worktreePath,
+      'HEAD',
+    ])
+    if (!added.ok) {
+      removeEmptyDir(plan.worktreePath)
+      removeEmptyDir(join(cacheDir, 'port-worktrees'))
+      throw new AtlasError({
+        code: ATLAS_CODES.gitFailed,
+        message: `Could not create the porting worktree at ${plan.worktreePath}`,
+        why: added.stderr === '' ? 'git worktree add failed' : added.stderr,
+        fix: 'Check the target repository state, then retry',
+        preserved: 'the assignment is unchanged and no agent ran',
       })
     }
+    mkdirSync(plan.runFolder, { recursive: true })
 
-    const endedAt = (input.now ?? (() => new Date()))().toISOString()
+    const bundleContent = buildPortingBundle(plan, entry.jobSheet, sourceContents)
+    const bundle: RunnerBundle = { content: bundleContent, fileName: plan.bundleFileName }
+    writeFileSync(join(plan.runFolder, bundle.fileName), bundleContent, 'utf8')
+    const transcriptPath = join(plan.runFolder, 'transcript.jsonl')
+    writeFileSync(transcriptPath, '', 'utf8')
+
+    const startedAt = (input.now ?? (() => new Date()))().toISOString()
     eventLog.append({
-      kind: 'porting.finished',
+      kind: 'porting.started',
       subjectId: plan.itemId,
       actor: plan.agentId,
-      time: endedAt,
+      time: startedAt,
       after: {
         runId: plan.runId,
         runner: plan.runnerName,
@@ -583,66 +846,294 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
         worktreePath: plan.worktreePath,
         branch: plan.branch,
         baseCommit: plan.baseCommit,
-        ...(agentCommitted ? { headCommit, commit: headCommit } : {}),
-        outcome,
-        agentCommitted,
-        changedFiles,
+        ...(plan.sourceCommit === null ? {} : { sourceCommit: plan.sourceCommit }),
+        jobSheetRevision: plan.jobSheetRevision,
       },
     })
 
-    const preserved = `worktree kept at ${plan.worktreePath} for inspection`
-    jobs.update(job.id, {
-      state:
-        outcome === 'succeeded' ? 'succeeded' : outcome === 'cancelled' ? 'cancelled' : 'failed',
-      phase: `Porting ${outcome}`,
-      done: outcome === 'succeeded' ? 1 : 0,
-      total: 1,
-      endedAt,
-      error:
-        outcome === 'succeeded' || failure === undefined
-          ? null
-          : {
-              code: failure.code,
-              message: failure.message,
-              why:
-                outcome === 'timeout'
-                  ? 'the runner did not finish within its timeout'
-                  : outcome === 'cancelled'
-                    ? 'the porting run was cancelled before the agent finished'
-                    : 'the runner ended in failure',
-              preserved,
-            },
-      preserved: outcome === 'succeeded' ? null : preserved,
-    })
+    const jobs = new JobStore(join(cacheDir, DB_FILE))
+    try {
+      const job = jobs.create({
+        name: `Porting run ${plan.itemId}`,
+        type: 'porting',
+        startedBy: 'cli',
+        runner: plan.runnerName,
+        model: plan.model,
+      })
+      jobs.update(job.id, {
+        state: 'running',
+        startedAt,
+        phase: 'Porting in worktree',
+        total: 1,
+      })
 
-    const result: PortingResult = {
-      runId: plan.runId,
-      itemId: plan.itemId,
-      agentId: plan.agentId,
-      runnerName: plan.runnerName,
-      model: plan.model,
-      outcome,
-      worktreePath: plan.worktreePath,
-      branch: plan.branch,
-      baseCommit: plan.baseCommit,
-      ...(agentCommitted ? { headCommit } : {}),
-      agentCommitted,
-      changedFiles,
-      diffStat,
-      targetDirty: plan.targetDirty,
-      targetStatus: plan.targetStatus,
-      sourceFiles: plan.sourceFiles,
-      transcriptPath,
-      runFolder: plan.runFolder,
-      ...(outcome === 'succeeded' || failure === undefined ? {} : { error: failure }),
+      let outcome: PortingOutcome = 'failed'
+      let failure: { code: string; message: string } | undefined
+      let result: PortingResult | undefined
+      let finalized = false
+      const finalize = (): void => {
+        if (finalized) return
+        finalized = true
+        const endedAt = (input.now ?? (() => new Date()))().toISOString()
+        try {
+          eventLog.append({
+            kind: 'porting.finished',
+            subjectId: plan.itemId,
+            actor: plan.agentId,
+            time: endedAt,
+            after: {
+              runId: plan.runId,
+              runner: plan.runnerName,
+              ...(plan.model === null ? {} : { model: plan.model }),
+              worktreePath: plan.worktreePath,
+              branch: plan.branch,
+              baseCommit: plan.baseCommit,
+              ...(plan.sourceCommit === null ? {} : { sourceCommit: plan.sourceCommit }),
+              ...(result?.agentCommitted === true && result.headCommit !== undefined
+                ? { headCommit: result.headCommit, commit: result.headCommit }
+                : {}),
+              outcome,
+              agentCommitted: result?.agentCommitted ?? false,
+              changedFiles: result?.changedFiles ?? [],
+              transcriptPath,
+              ...(result?.skippedRelease === true ? { skippedRelease: true } : {}),
+              ...(failure === undefined
+                ? {}
+                : {
+                    error: failure.code,
+                    failureCode: failure.code,
+                    failureMessage: failure.message,
+                  }),
+            },
+          })
+        } catch {
+          // The job landing below must still happen.
+        }
+        const preserved = `worktree kept at ${plan.worktreePath} for inspection`
+        try {
+          jobs.update(job.id, {
+            state:
+              outcome === 'succeeded'
+                ? 'succeeded'
+                : outcome === 'cancelled'
+                  ? 'cancelled'
+                  : 'failed',
+            phase: `Porting ${outcome}`,
+            done: outcome === 'succeeded' ? 1 : 0,
+            total: 1,
+            endedAt,
+            error:
+              outcome === 'succeeded' || failure === undefined
+                ? null
+                : {
+                    code: failure.code,
+                    message: failure.message,
+                    why:
+                      outcome === 'timeout'
+                        ? 'the runner did not finish within its timeout'
+                        : outcome === 'cancelled'
+                          ? 'the porting run was cancelled before the agent finished'
+                          : 'the porting run ended in failure',
+                    preserved,
+                  },
+            preserved: outcome === 'succeeded' ? null : preserved,
+          })
+        } catch {
+          // Nothing else can land the record; the finished event above stands.
+        }
+      }
+
+      try {
+        const sourceBefore = captureSourceState(plan.sourcePath)
+        const artifactPath = join(plan.worktreePath, bundle.fileName)
+        const existedBefore = existsSync(artifactPath)
+        const transportWrote =
+          !existedBefore && Buffer.byteLength(bundleContent, 'utf8') > BUNDLE_STDIN_LIMIT_BYTES
+        const events: RunnerEvent[] = []
+        let sawResult = false
+        try {
+          for await (const event of runner.run(bundle, {
+            cwd: plan.worktreePath,
+            mode: 'worktree',
+            ...(input.model === undefined ? {} : { model: input.model }),
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+          })) {
+            events.push(event)
+            if (event.type === 'result') sawResult = true
+            if (event.type === 'error') {
+              failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
+            }
+          }
+        } catch (error) {
+          failure ??= {
+            code: error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed,
+            message: error instanceof Error ? error.message : String(error),
+          }
+        }
+        writeFileSync(
+          transcriptPath,
+          `${events.map((event) => JSON.stringify(event)).join('\n')}${events.length === 0 ? '' : '\n'}`,
+          'utf8',
+        )
+
+        // Bundle artifact (review C3): committed into HEAD by the agent is a
+        // coded failure; a merely transported file is Atlas-owned cleanup.
+        const headTree = gitLines(plan.worktreePath, [
+          'ls-tree',
+          '--name-only',
+          'HEAD',
+          '--',
+          bundle.fileName,
+        ])
+        const bundleCommitted = !existedBefore && headTree.includes(bundle.fileName)
+        if (transportWrote && !bundleCommitted) rmSync(artifactPath, { force: true })
+
+        const cancelled = input.signal?.aborted === true
+        if (cancelled) {
+          outcome = 'cancelled'
+          failure ??= { code: ATLAS_CODES.runCancelled, message: 'The porting run was cancelled' }
+        } else if (failure?.code === ATLAS_CODES.runnerTimeout) {
+          outcome = 'timeout'
+        } else if (failure !== undefined || !sawResult) {
+          outcome = 'failed'
+          failure ??= {
+            code: ATLAS_CODES.runnerFailed,
+            message: 'The runner ended without a result',
+          }
+        } else {
+          outcome = 'succeeded'
+        }
+        if (bundleCommitted && outcome === 'succeeded') {
+          outcome = 'failed'
+          failure = {
+            code: ATLAS_CODES.portingBundleCommitted,
+            message: `The agent committed the bundle transport artifact ${bundle.fileName} into the worktree HEAD`,
+          }
+        }
+
+        // Live source integrity (review C5): detected, recorded, never repaired here.
+        const sourceAfter = captureSourceState(plan.sourcePath)
+        const delta = sourceDelta(sourceBefore, sourceAfter)
+        const sourceModified = delta.length > 0
+        if (sourceModified && outcome === 'succeeded') {
+          outcome = 'failed'
+          failure = {
+            code: ATLAS_CODES.portingSourceModified,
+            message: `The live source checkout changed during the porting run: ${delta.join('; ')}`,
+          }
+        }
+
+        const headAfter = git(plan.worktreePath, ['rev-parse', 'HEAD'])
+        const headCommit = headAfter.ok ? headAfter.stdout : plan.baseCommit
+        const agentCommitted = headCommit !== plan.baseCommit
+        const porcelain = gitLines(plan.worktreePath, [
+          'status',
+          '--porcelain',
+          '--untracked-files=all',
+        ])
+        const diffNames = gitLines(plan.worktreePath, ['diff', '--name-only', plan.baseCommit])
+        const changedFiles = [...new Set([...statusPaths(porcelain), ...diffNames])].sort()
+        const trackedStat = git(plan.worktreePath, ['diff', '--stat', plan.baseCommit]).stdout
+        const untracked = statusPaths(porcelain.filter((line) => line.startsWith('??')))
+        const diffStat = [
+          trackedStat,
+          ...untracked.map((path) => `${path} (untracked, not committed)`),
+        ]
+          .filter((line) => line !== '')
+          .join('\n')
+          .slice(0, DIFF_STAT_LIMIT)
+
+        // Holder-scoped release (review C8): only the original holder's
+        // assignment is released; a reassignment mid-run is left alone.
+        let skippedRelease = false
+        if (outcome !== 'succeeded') {
+          try {
+            const current = loadQueueRecord(registryDir).entries.find(
+              (candidate) => candidate.itemId === plan.itemId,
+            )
+            if (current?.assignment?.agentId === plan.agentId) {
+              releaseQueuedItem({
+                registryDir,
+                itemId: plan.itemId,
+                by: plan.agentId,
+                eventLog,
+                ...(input.now === undefined ? {} : { now: input.now }),
+              })
+            } else {
+              skippedRelease = true
+            }
+          } catch {
+            skippedRelease = true
+          }
+        }
+
+        result = {
+          runId: plan.runId,
+          itemId: plan.itemId,
+          agentId: plan.agentId,
+          runnerName: plan.runnerName,
+          model: plan.model,
+          outcome,
+          worktreePath: plan.worktreePath,
+          branch: plan.branch,
+          baseCommit: plan.baseCommit,
+          sourceCommit: plan.sourceCommit,
+          ...(agentCommitted ? { headCommit } : {}),
+          agentCommitted,
+          changedFiles,
+          diffStat,
+          targetDirty: plan.targetDirty,
+          targetStatus: plan.targetStatus,
+          sourceFiles: plan.sourceFiles,
+          transcriptPath,
+          runFolder: plan.runFolder,
+          ...(skippedRelease ? { skippedRelease: true } : {}),
+          ...(sourceModified ? { sourceDelta: delta } : {}),
+          ...(bundleCommitted ? { bundleCommitted: true } : {}),
+          ...(outcome === 'succeeded' || failure === undefined ? {} : { error: failure }),
+        }
+      } catch (error) {
+        outcome = input.signal?.aborted === true ? 'cancelled' : 'failed'
+        failure ??= {
+          code: error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed,
+          message: error instanceof Error ? error.message : String(error),
+        }
+        result ??= {
+          runId: plan.runId,
+          itemId: plan.itemId,
+          agentId: plan.agentId,
+          runnerName: plan.runnerName,
+          model: plan.model,
+          outcome,
+          worktreePath: plan.worktreePath,
+          branch: plan.branch,
+          baseCommit: plan.baseCommit,
+          sourceCommit: plan.sourceCommit,
+          agentCommitted: false,
+          changedFiles: [],
+          diffStat: '',
+          targetDirty: plan.targetDirty,
+          targetStatus: plan.targetStatus,
+          sourceFiles: plan.sourceFiles,
+          transcriptPath,
+          runFolder: plan.runFolder,
+          ...(failure === undefined ? {} : { error: failure }),
+        }
+      } finally {
+        finalize()
+      }
+      if (result === undefined) throw new Error('porting run produced no result')
+      writeFileSync(
+        join(plan.runFolder, 'outcome.json'),
+        `${JSON.stringify(result, null, 2)}\n`,
+        'utf8',
+      )
+      return result
+    } finally {
+      jobs.close()
     }
-    writeFileSync(
-      join(plan.runFolder, 'outcome.json'),
-      `${JSON.stringify(result, null, 2)}\n`,
-      'utf8',
-    )
-    return result
   } finally {
-    jobs.close()
+    releaseLaunchLock(lock)
   }
 }

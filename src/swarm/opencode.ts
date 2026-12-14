@@ -34,24 +34,32 @@ export const OPENCODE_PERMISSIONS_DENIED = [
 ] as const
 
 /**
- * Worktree permissions (ticket #149): edits are allowed only under the
- * working directory, which the porting service sets to the isolated target
- * worktree, and shell commands are allowed for that invocation (whose
- * working directory is the same worktree). Project config discovery stays
- * off, so no configuration from the surrounding checkout can widen this.
+ * Worktree permissions (ticket #149 review C1): edit-only, no shell. OpenCode
+ * documents ordered permission rules with last-matching-rule-wins
+ * (opencode.ai/docs/permissions), and config loaded from the environment
+ * appends after shipped defaults, so the scoped allow must come AFTER the
+ * edit catch-all deny for it to take effect inside the worktree while every
+ * other edit stays denied. Shell is denied outright (no command can widen the
+ * edit scope, run git, or run tests), and external_directory is denied so
+ * reads and edits outside the worktree are blocked rather than prompted.
+ * This proves confinement only to the extent those deny rules are honoured
+ * by the installed CLI; project config discovery stays off so no surrounding
+ * project config can append looser rules after these.
  */
 export function openCodeWorktreePermissions(cwd: string) {
   const scoped = `${cwd.replace(/\\/g, '/')}/**`
   return [
+    { action: 'edit', resource: '*', effect: 'deny' },
     { action: 'edit', resource: scoped, effect: 'allow' },
-    { action: 'shell', resource: '*', effect: 'allow' },
+    { action: 'shell', resource: '*', effect: 'deny' },
+    { action: 'external_directory', resource: '*', effect: 'deny' },
   ] as const
 }
 
 /**
  * Variables the adapter itself sets, on top of the inherited allowlist.
  * The mode decides the permission config: read-only (default) denies edit
- * and shell; worktree allows them scoped as above.
+ * and shell; worktree is edit-only scoped to the cwd as above, with no shell.
  */
 export function openCodeEnvironment(
   base: NodeJS.ProcessEnv = process.env,
@@ -125,9 +133,9 @@ export type OpenCodeRunnerOptions = CliRunnerOptions
  * - `--model <provider/model#variant>`: only when a model is configured.
  *
  * Mode (ticket #149): read-only (default) denies edit and shell through the
- * OPENCODE_CONFIG_CONTENT permissions above; worktree allows edit only under
- * the working directory and shell for that invocation, because the porting
- * service runs this CLI inside an isolated target worktree as its cwd.
+ * OPENCODE_CONFIG_CONTENT permissions above; worktree is edit-only (see
+ * openCodeWorktreePermissions), so this agent cannot run shell commands,
+ * git, or tests, and leaves an uncommitted diff for Atlas to capture.
  *
  * The bundle is never an argument. Below the threshold it is piped on stdin,
  * which `opencode run` reads when stdin is not a terminal and no message
