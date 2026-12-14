@@ -22,7 +22,7 @@ The source project is pinned and read-only. It is never edited, never tested by 
 - pnpm (the package manager pinned in `package.json`) to install and run this checkout.
 - A substrate tool on PATH for `atlas build`: `graphify` (default) or `graphify-ts`. Pick with `--substrate` at init or in settings. Install the Python tool with `uv tool install graphifyy` (or `pipx install graphifyy`) so an executable named `graphify` lands on PATH, or install the MIT TypeScript alternative with `npm install -g graphify-ts` and choose it with `--substrate graphify-ts`. `atlas build` refuses with install instructions when the chosen tool is missing, and the console build action surfaces the same guidance; nothing is built until one of the two is on PATH.
 - The `gh` CLI, authenticated, for `atlas sync` (it reads the target repository's issues and pull requests).
-- A coding-agent CLI for `atlas run`. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order; when none is installed the error names every executable looked for. Only Claude Code and Codex can run a porting execution (`atlas run port`), because only they can be confined to the porting worktree; the init default preference (hermes) and the first detected runner (opencode) both refuse porting by name, so pass `--runner claude` or `--runner codex` to port. The console queue form says this before you assign.
+- A coding-agent CLI for `atlas run`. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order; when none is installed the error names every executable looked for. Only OpenCode, Claude Code and Codex can run a porting execution (`atlas run port`), because only they can be confined to the porting worktree (OpenCode in standalone mode with validated deny rules and the shell off, ticket #166); hermes and pi refuse porting by name, so the init default preference (hermes) cannot port: pass `--runner opencode`, `--runner claude` or `--runner codex`. The console queue form says this before you assign.
 
 ## Quick start (fresh workspace)
 
@@ -72,7 +72,7 @@ atlas issues preview
 
 Then read the reference below for the remaining commands (`sync`, `run`, the checklist round trip, and `mcp`) and for how criteria, the queue, the board, and Done derivation work.
 
-From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner claude`, `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
+From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner opencode` (or claude or codex), `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
 
 ## Documentation
 

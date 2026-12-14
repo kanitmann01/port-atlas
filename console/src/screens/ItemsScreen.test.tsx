@@ -389,12 +389,28 @@ describe('the items screen (real in-process handler)', () => {
     const forms = await screen.findByRole('region', { name: /criteria summary for F-005/i })
     void forms
     const queueRegion = screen.getByRole('region', { name: /Queue forms for F-005/i })
-    expect(queueRegion.textContent).toMatch(/claude and codex runners can run it/i)
+    expect(queueRegion.textContent).toMatch(/opencode, claude and codex runners can run it/i)
+    expect(queueRegion.textContent).toMatch(/hermes and pi refuse porting by name/i)
     expect(queueRegion.textContent).toMatch(/preferred runner is hermes, which cannot port/i)
-    expect(queueRegion.textContent).toMatch(/--runner claude or --runner codex/i)
+    expect(queueRegion.textContent).toMatch(/--runner opencode/i)
     expect(queueRegion.textContent).toMatch(/atlas run port --item F-005/)
+    expect(queueRegion.textContent).toMatch(/atlas run prove --item F-005/)
+    expect(queueRegion.textContent).toMatch(/atlas run promote --item F-005/)
     expect(queueRegion.textContent).toMatch(/target git worktree root itself/i)
     expect(queueRegion.textContent).toMatch(/inside the source repository/i)
+  }, 60000)
+
+  it('does not warn when opencode is the preferred runner, since opencode can port (ticket 166)', async () => {
+    const { rowFor } = await renderItems(fixture, {
+      status: statusReport({ runner: 'opencode' }),
+    })
+    fireEvent.click(rowFor('F-005'))
+    const queueRegion = await screen.findByRole('region', { name: /Queue forms for F-005/i })
+    expect(queueRegion.textContent).toMatch(/preferred runner is opencode, which can port/i)
+    expect(queueRegion.textContent).not.toMatch(/cannot port/)
+    expect(queueRegion.textContent).not.toMatch(/refused after the assignment paperwork/)
+    expect(queueRegion.textContent).toMatch(/atlas run prove --item F-005/)
+    expect(queueRegion.textContent).toMatch(/atlas run promote --item F-005/)
   }, 60000)
 
   it('refuses limit-reached, not-ready (dependency named) and gate-blocked enqueue with full anatomy', async () => {

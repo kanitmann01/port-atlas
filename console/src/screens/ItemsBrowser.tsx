@@ -1255,8 +1255,12 @@ interface PreviewState {
   handOff: QueueHandOff
 }
 
-/** The runners that can run a porting execution in a confined worktree. */
-const PORTING_RUNNERS = ['claude', 'codex']
+/**
+ * The runners that can run a porting execution in a confined worktree
+ * (ticket 166 confined opencode): every other known runner (hermes, pi)
+ * is refused porting by name before anything is created.
+ */
+const PORTING_RUNNERS = ['opencode', 'claude', 'codex']
 
 function ItemSidePanel({
   api,
@@ -1585,13 +1589,13 @@ function ItemSidePanel({
           Before you assign: assigning only records who holds the job sheet. Porting runs from the
           command line with{' '}
           <span className="font-mono text-caption">atlas run port --item {itemId}</span>, and only
-          the claude and codex runners can run it, because only they can be confined to the porting
-          worktree. opencode, hermes and pi refuse porting by name before anything is created.
+          the opencode, claude and codex runners can run it, because only they can be confined to
+          the porting worktree. hermes and pi refuse porting by name before anything is created.
           {preferredRunner === undefined
             ? ''
             : PORTING_RUNNERS.includes(preferredRunner)
               ? ` This workspace preferred runner is ${preferredRunner}, which can port: pass --runner ${preferredRunner} or rely on the preference, then prove with atlas run prove --item ${itemId} and promote with atlas run promote --item ${itemId}.`
-              : ` This workspace preferred runner is ${preferredRunner}, which cannot port, so a plain atlas run port would be refused after the assignment paperwork. Pass --runner claude or --runner codex to port, then prove and promote as above.`}
+              : ` This workspace preferred runner is ${preferredRunner}, which cannot port, so a plain atlas run port would be refused after the assignment paperwork. Pass --runner opencode, --runner claude or --runner codex to port, then prove with atlas run prove --item ${itemId} and promote with atlas run promote --item ${itemId}.`}
         </p>
         {row.queueState === 'not-queued' ? (
           <div className="flex flex-wrap gap-1.5">

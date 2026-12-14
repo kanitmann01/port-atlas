@@ -308,7 +308,8 @@ describe('the runs screen (real in-process handler)', () => {
         name: /job detail for Porting run F-009/i,
       })
       expect(detail.textContent).toMatch(/does not restart porting runs/i)
-      expect(detail.textContent).toContain('atlas run port --item F-009 --runner claude')
+      expect(detail.textContent).toContain('atlas run port --item F-009 --runner opencode')
+      expect(detail.textContent).toContain('--runner claude or --runner codex')
       expect(detail.textContent).not.toMatch(/ticket that owns/i)
 
       const events = await screen.findByRole('region', { name: 'Recent events' })

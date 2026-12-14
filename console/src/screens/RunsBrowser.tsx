@@ -636,7 +636,7 @@ function retryGuidance(job: Job): string {
   if (job.type === 'porting' && portingItem !== undefined) {
     return (
       `This screen does not restart porting runs. To try again, fix the cause above, ` +
-      `then run atlas run port --item ${portingItem} --runner claude (or --runner codex) from the ` +
+      `then run atlas run port --item ${portingItem} --runner opencode (or --runner claude or --runner codex) from the ` +
       `workspace. The failed run kept its porting worktree for inspection, and the assignment was ` +
       `released while its holder still held it, so assigning again is part of the rerun.`
     )
