@@ -8,6 +8,7 @@ import {
 } from '../core/registry/linking.ts'
 import type { Node, PortItem } from '../shared/contracts.ts'
 import { nodeRepoSchema } from '../shared/contracts.ts'
+import { parseNodeId } from '../shared/ids.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { moduleArea } from '../shared/module-area.ts'
 import type { ProofTier } from '../shared/vocab.ts'
@@ -67,6 +68,13 @@ export interface SliceReport {
   pastEndCitations: string[]
   /** True when the slice bound (characters or file count) left something out. */
   truncated: boolean
+  /**
+   * Target node ids whose files the slice bound cut (ticket #148 review):
+   * present on mapping slices, in slice target order (persisted first,
+   * then unambiguous candidates, then ambiguous), so a cut auto-linked
+   * target is visible in the report instead of silently absent.
+   */
+  cutTargetIds?: string[]
 }
 
 /**
@@ -122,7 +130,9 @@ export interface PlannedSlice {
    * a tier absent from a side's list was never extracted there (for
    * example Tier 0 and Tier 1 on a library repository), so a mapping
    * proposal records it excepted rather than matched or missing. The
-   * target list is absent when no target node is known yet.
+   * target list comes from the configured target repository (ticket #148
+   * review), so it is known even before any target is linked; it is
+   * absent only on hand-built slices that do not carry the field.
    */
   tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
   report: SliceReport
@@ -267,6 +277,12 @@ export interface PlanMappingSlicesInput {
   store: GraphStore
   /** The source repository's name as the workspace config and the graph tag it. */
   sourceRepository: string
+  /**
+   * The configured target repository's name (ticket #148 review): target
+   * tier availability is computed for this repo even when an item has no
+   * links or candidates yet, instead of staying unknown.
+   */
+  targetRepository: string
   /** The pinned exports of both repositories for the current build. */
   sourceExportDir: string
   targetExportDir: string
@@ -291,6 +307,26 @@ function pathsOfNodes(
 }
 
 /**
+ * The slice paths one ordered set of node ids cites, in the given order
+ * (ticket #148 review: persisted targets first, then unambiguous, then
+ * ambiguous candidates), read from the hoisted node map, with the missing
+ * named. Duplicate ids keep their first position.
+ */
+function pathsOfNodesInOrder(
+  nodesById: ReadonlyMap<string, Node>,
+  nodeIds: readonly string[],
+): { paths: SlicePath[]; missing: string[] } {
+  const paths: SlicePath[] = []
+  const missing: string[] = []
+  for (const id of [...new Set(nodeIds)]) {
+    const node = nodesById.get(id)
+    if (node?.file === undefined) missing.push(id)
+    else addPath(paths, node.file, node.line)
+  }
+  return { paths, missing }
+}
+
+/**
  * Plan the cross-mapping task's slices (ticket #18): one per port item. The
  * source side carries the item's old nodes from the pinned source export; the
  * target side carries its linked new nodes from the pinned target export.
@@ -302,39 +338,88 @@ function pathsOfNodes(
  * planning persists nothing at derivation-unaware seams (legacy and mined
  * items included), so an item with no links still gets its deterministic
  * counterparts into the slice, and the candidates it used are reported on
- * the slice as unconfirmed. Cost: one indexed outgoing-edge probe per
- * source node pair (the store's edges_by_source index), on top of the one
- * whole-build node read this function already makes for the node indexes;
- * no whole-graph edge scan is added.
+ * the slice as unconfirmed. Target order is persisted links first, then
+ * unambiguous candidates, then ambiguous ones, so the excerpt bound cuts
+ * ambiguous targets before any other, and cut targets are named in the
+ * report (ticket #148 review).
+ *
+ * Cost, stated plainly: one whole-build node read (already made for the
+ * node indexes), hoisted node-map and per-repository tier-presence maps
+ * built once before the item loop and reused for every item, plus one
+ * indexed outgoing-edge probe (the store's edges_by_source index) per
+ * distinct source node and per distinct File node of a cited source
+ * file. No whole-graph edge scan is added, and no per-item full-build
+ * node scan remains.
  */
 export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[] {
   const repo = nodeRepoSchema.parse(input.sourceRepository)
+  const targetRepo = nodeRepoSchema.parse(input.targetRepository)
   // One read of the current build feeds every slice's node index (ticket #143),
   // the same store access planOntologySlices uses for its source nodes.
   const allNodes = input.store.listNodes().nodes
+  // Hoisted once per run (ticket #148 review): the id-to-node map, the
+  // File node per (repo, file), and tier presence per repository are
+  // built here and reused by every item, never rescanned per item.
+  const nodesById = new Map<string, Node>()
+  const fileNodeByRepoPath = new Map<string, Node>()
+  for (const node of allNodes) {
+    if (!nodesById.has(node.id)) nodesById.set(node.id, node)
+    if (node.kind === 'File' && node.file !== undefined) {
+      const key = `${node.repo} ${node.file}`
+      const existing = fileNodeByRepoPath.get(key)
+      if (existing === undefined || node.id < existing.id) fileNodeByRepoPath.set(key, node)
+    }
+  }
+  const tiersByRepo = new Map<string, ProofTier[]>()
+  const tiersForRepo = (name: string): ProofTier[] => {
+    const cached = tiersByRepo.get(name)
+    if (cached !== undefined) return cached
+    const present = tiersPresentForRepos(allNodes, new Set([name]))
+    tiersByRepo.set(name, present)
+    return present
+  }
+  const sourceTiers = tiersForRepo(repo)
+  const targetTiers = tiersForRepo(targetRepo)
   return [...input.items]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((item) => {
       const persistedIds = item.links.map((link) => link.targetId)
-      const portsToEdges = [...new Set(item.sourceNodeIds)].flatMap((sourceId) =>
+      const probeIds = new Set(item.sourceNodeIds)
+      for (const sourceId of probeIds) {
+        const sourceNode = nodesById.get(sourceId)
+        if (sourceNode?.file === undefined) continue
+        const fileNode = fileNodeByRepoPath.get(`${sourceNode.repo} ${sourceNode.file}`)
+        if (fileNode !== undefined) probeIds.add(fileNode.id)
+      }
+      const portsToEdges = [...probeIds].flatMap((sourceId) =>
         input.store.getEdgesOf(sourceId, 'out').filter((edge) => edge.relation === 'ports_to'),
       )
       const autoLinkedCandidates = deriveAutoLinkCandidates({
         sourceNodeIds: item.sourceNodeIds,
         nodes: allNodes,
+        nodesById,
         edges: portsToEdges,
         persistedTargetIds: persistedIds,
       })
-      const targetIds = [
+      const orderedTargetIds = [
         ...new Set([
-          ...persistedIds,
-          ...autoLinkedCandidates.map((candidate) => candidate.targetId),
+          ...[...persistedIds].sort(),
+          ...autoLinkedCandidates
+            .filter((candidate) => !candidate.ambiguous)
+            .map((candidate) => candidate.targetId),
+          ...autoLinkedCandidates
+            .filter((candidate) => candidate.ambiguous)
+            .map((candidate) => candidate.targetId),
         ]),
       ]
       const sourceGathered = pathsOfNodes(input.store, item.sourceNodeIds)
-      const targetGathered = pathsOfNodes(input.store, targetIds)
+      const targetGathered = pathsOfNodesInOrder(nodesById, orderedTargetIds)
       const source = readExcerpts(input.sourceExportDir, sourceGathered.paths)
       const target = readExcerpts(input.targetExportDir, targetGathered.paths)
+      const cutTargetIds = orderedTargetIds.filter((id) => {
+        const file = nodesById.get(id)?.file
+        return file !== undefined && (target.cutChars.get(file)?.slice ?? 0) > 0
+      })
       const report: SliceReport = {
         filesIncluded: source.report.filesIncluded + target.report.filesIncluded,
         filesCut: source.report.filesCut + target.report.filesCut,
@@ -353,24 +438,25 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
           ...new Set([...source.report.pastEndCitations, ...target.report.pastEndCitations]),
         ],
         truncated: source.report.truncated || target.report.truncated,
+        cutTargetIds,
       }
-      const targetRepos = new Set(
-        targetIds.map((id) => id.slice(0, id.indexOf(':'))).filter((token) => token !== ''),
-      )
+      const inferredTargetRepos = orderedTargetIds.flatMap((id) => {
+        const parsed = parseNodeId(id)
+        return parsed === null || parsed.repo === 'item' ? [] : [parsed.repo]
+      })
+      const targetRepos = new Set([targetRepo, ...inferredTargetRepos])
       return {
         key: sliceKey({ task: 'mapping', repo, kind: 'Item', name: item.id }),
         title: item.title,
-        nodeIds: [...new Set([...item.sourceNodeIds, ...targetIds])].sort(),
+        nodeIds: [...new Set([...item.sourceNodeIds, ...orderedTargetIds])].sort(),
         files: source.files,
         targetFiles: target.files,
         nodeIndex: buildNodeIndex(allNodes, source.files, new Set([repo])),
         targetNodeIndex: buildNodeIndex(allNodes, target.files, targetRepos),
         autoLinkedCandidates,
         tierAvailability: {
-          source: tiersPresentForRepos(allNodes, new Set([repo])),
-          ...(targetRepos.size === 0
-            ? {}
-            : { target: tiersPresentForRepos(allNodes, targetRepos) }),
+          source: sourceTiers,
+          target: targetTiers,
         },
         report,
         aliases: [],

@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 import { GraphStore } from '../core/graph/store.ts'
 import type { Edge, Node, PortItem } from '../shared/contracts.ts'
 import { nodeIdSchema } from '../shared/ids.ts'
+import { type BundlePayload, buildBundle } from './bundle.ts'
+import { buildMappingProposal, mappingAnswerSchema } from './mapping.ts'
 import {
   MAX_CHARS_PER_FILE,
   MAX_FILES_PER_SLICE,
@@ -661,6 +663,7 @@ describe('slice node index (ticket #143)', () => {
     const slices = planMappingSlices({
       store,
       sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
       sourceExportDir: exportWith({ 'src/ask.py': 'class Ask:\n    pass\n' }),
       targetExportDir: exportWith({ 'src/ask.ts': 'export class Ask {}\n' }),
       items: [item],
@@ -754,6 +757,7 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     const slices = planMappingSlices({
       store,
       sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
       sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
       targetExportDir: exportWith({
         'src/ask.ts': 'export const text = ask()\n',
@@ -789,6 +793,7 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     const slices = planMappingSlices({
       store,
       sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
       sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
       targetExportDir: exportWith({
         'src/other.ts': 'export const other = 1\n',
@@ -823,6 +828,7 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     const slices = planMappingSlices({
       store,
       sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
       sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
       targetExportDir: exportWith({ 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' }),
       items: [item],
@@ -853,12 +859,168 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     const slices = planMappingSlices({
       store,
       sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
       sourceExportDir: exportWith({ 'src/lib.py': 'def run():\n    pass\n' }),
       targetExportDir: exportWith({ 'src/lib.ts': 'export const run = 1\n' }),
       items: [item],
     })
     expect(slices[0]?.tierAvailability?.source).toEqual(['tier2', 'tier3'])
     expect(slices[0]?.tierAvailability?.target).toEqual([])
+    store.close()
+  })
+
+  it('suppresses a derived candidate whose target is already persisted (ticket #148 review)', () => {
+    const { store, sourcePoint } = linkedFixture()
+    const item = linkedItem({
+      sourceNodeIds: [sourcePoint.id],
+      links: [
+        {
+          targetId: 'nexuus-bot:DataPoint/text',
+          parity: 'none',
+          provenance: 'parsed',
+          confidence: 1,
+        },
+      ],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({ 'src/ask.ts': 'export const text = ask()\n' }),
+      items: [item],
+    })
+    expect(slices[0]?.autoLinkedCandidates).toEqual([])
+    expect(slices[0]?.targetFiles?.map((file) => file.path)).toEqual(['src/ask.ts'])
+    store.close()
+  })
+
+  it('orders targets persisted, unambiguous, ambiguous and reports cut targets (ticket #148 review minor 19)', () => {
+    const sourcePoint = node('agent-desk:DataPoint/text', 'DataPoint', 'src/ask.py', 3)
+    const store = storeWith(
+      [
+        sourcePoint,
+        nodeIn('nexuus-bot', 'nexuus-bot:File/src/persisted.ts', 'File', 'src/persisted.ts'),
+        nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/textA', 'DataPoint', 'src/a.ts', 1),
+        nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/textB', 'DataPoint', 'src/b.ts', 2),
+      ],
+      [
+        portsTo(sourcePoint.id, 'nexuus-bot:DataPoint/textA', 'tier3', 1),
+        portsTo(sourcePoint.id, 'nexuus-bot:DataPoint/textB', 'tier3', 1),
+      ],
+    )
+    const item = linkedItem({
+      sourceNodeIds: [sourcePoint.id],
+      links: [
+        {
+          targetId: 'nexuus-bot:File/src/persisted.ts',
+          parity: 'partial',
+          provenance: 'parsed',
+        },
+      ],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({
+        'src/persisted.ts': 'export const p = 1\n',
+        'src/a.ts': 'a'.repeat(40_000),
+        'src/b.ts': 'b'.repeat(40_000),
+      }),
+      items: [item],
+    })
+    expect(slices[0]?.targetFiles?.[0]?.path).toBe('src/persisted.ts')
+    expect(slices[0]?.report.cutTargetIds).toEqual([
+      'nexuus-bot:DataPoint/textA',
+      'nexuus-bot:DataPoint/textB',
+    ])
+    store.close()
+  })
+
+  it('carries a library item from planning through bundle to builder (ticket #148 review)', () => {
+    const sourcePoint = withProps(node('agent-desk:DataPoint/text', 'DataPoint', 'src/ask.py', 3), {
+      tier: 'tier3',
+      counterpart: 'nexuus-bot:DataPoint/text',
+    })
+    const store = storeWith(
+      [
+        sourcePoint,
+        node('agent-desk:File/src/ask.py', 'File', 'src/ask.py'),
+        withProps(nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/text', 'DataPoint', 'src/ask.ts', 5), {
+          tier: 'tier3',
+          counterpart: 'agent-desk:DataPoint/text',
+        }),
+        nodeIn('nexuus-bot', 'nexuus-bot:File/src/ask.ts', 'File', 'src/ask.ts'),
+      ],
+      [portsTo(sourcePoint.id, 'nexuus-bot:DataPoint/text', 'tier3', 1)],
+    )
+    const item = linkedItem({
+      id: 'F-007',
+      title: 'Ask text datapoint',
+      sourceNodeIds: [sourcePoint.id],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({ 'src/ask.ts': 'export const text = ask()\n' }),
+      items: [item],
+    })
+    const slice = slices[0]
+    if (slice === undefined) throw new Error('expected one mapping slice')
+    expect(slice.targetFiles?.map((file) => file.path)).toEqual(['src/ask.ts'])
+    const payload = JSON.parse(
+      buildBundle({
+        runId: 'run-1',
+        task: 'mapping',
+        slice,
+        pair: { sourceName: 'agent-desk', targetName: 'nexuus-bot' },
+      }).content,
+    ) as BundlePayload
+    expect(payload.autoLinkedCandidates?.map((candidate) => candidate.targetId)).toEqual([
+      'nexuus-bot:DataPoint/text',
+    ])
+    expect(payload.tierAvailability?.target).toContain('tier3')
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer: {
+        itemId: 'F-007',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:Capability/ask',
+            targetPointer: 'nexuus-bot:Capability/ask',
+            evidence: ['src/ask.py:1'],
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: sourcePoint.id,
+            targetPointer: 'nexuus-bot:DataPoint/text',
+            evidence: ['src/ask.py:3'],
+          },
+        ],
+      },
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    // The claimed Tier 0 target pointer names no node in the slice target
+    // index, so the builder drops that entry as fabricated on an
+    // unavailable tier; the real Tier 3 match stays matched.
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier0', fromOutcome: 'matched', toOutcome: 'dropped' },
+    ])
+    expect(built.fabricatedTargetPointers).toEqual([
+      { tier: 'tier0', targetPointer: 'nexuus-bot:Capability/ask' },
+    ])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance.find((entry) => entry.tier === 'tier0')).toBeUndefined()
+    expect(content.conformance.find((entry) => entry.tier === 'tier3')?.outcome).toBe('matched')
     store.close()
   })
 })
