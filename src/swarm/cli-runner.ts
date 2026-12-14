@@ -28,6 +28,18 @@ export const BUNDLE_STDIN_LIMIT_BYTES = 24 * 1024
 /** Sent on stdin when the bundle travels as a file, so the CLI has a message. */
 export const FILE_TRANSPORT_MESSAGE = 'Read the attached bundle and follow its instructions.'
 
+/**
+ * Most named stream warnings stored and emitted for one CLI run (issue #186).
+ * Up to this many named warnings are kept, then one clear truncation note
+ * is recorded and emitted once; later warnings are only counted. The true
+ * total count stays on the stream state and in the ending refusal message,
+ * so bounding memory never hides how many malformed lines occurred.
+ */
+export const MAX_STREAM_WARNINGS = 20
+
+/** Stable warning name for the one note recording that more warnings followed the cap. */
+export const WARNINGS_TRUNCATED_NAME = 'warnings-truncated'
+
 export interface CliInvocation {
   args: string[]
   /** What goes on stdin: the bundle, or the short message for the file transport. */
@@ -42,12 +54,18 @@ export interface CliStreamState {
   usage: TokenUsage | undefined
   failure: { code: string; message: string } | null
   /**
-   * Named warnings for malformed lines tolerated mid-stream (ticket #178).
-   * The stream loop yields each as a `warning` event as it is recorded;
-   * a stream with warnings but no validated result evidence (text,
-   * result text or usage) still ends in a coded refusal.
+   * Named warnings for malformed lines tolerated mid-stream (ticket #178),
+   * bounded by MAX_STREAM_WARNINGS plus at most one truncation note
+   * (issue #186). The stream loop yields each stored warning as a
+   * `warning` event as it is recorded; a stream with warnings but no
+   * validated result evidence (text, result text or usage) still ends in
+   * a coded refusal.
    */
   warnings: RunnerWarning[]
+  /** True total warning count, including warnings after the storage cap. */
+  warningCount: number
+  /** True once the single truncation note has been stored (and yielded). */
+  warningsTruncated: boolean
 }
 
 /** One tolerated malformed line: a stable name plus the human detail. */
@@ -60,12 +78,35 @@ export interface RunnerWarning {
 export type CliLineParser = (state: CliStreamState, line: string) => RunnerEvent | null
 
 export function createStreamState(): CliStreamState {
-  return { text: '', resultText: undefined, usage: undefined, failure: null, warnings: [] }
+  return {
+    text: '',
+    resultText: undefined,
+    usage: undefined,
+    failure: null,
+    warnings: [],
+    warningCount: 0,
+    warningsTruncated: false,
+  }
 }
 
-/** Record a tolerated malformed line; the stream loop yields it as a warning event. */
+/**
+ * Record a tolerated malformed line; the stream loop yields it as a warning
+ * event. Storage and emission are capped at MAX_STREAM_WARNINGS named
+ * warnings with one truncation note when the cap is exceeded (issue #186).
+ */
 export function warnStream(state: CliStreamState, name: string, message: string): void {
-  state.warnings.push({ name, message })
+  state.warningCount += 1
+  if (state.warnings.length < MAX_STREAM_WARNINGS) {
+    state.warnings.push({ name, message })
+    return
+  }
+  if (!state.warningsTruncated) {
+    state.warningsTruncated = true
+    state.warnings.push({
+      name: WARNINGS_TRUNCATED_NAME,
+      message: `more than ${MAX_STREAM_WARNINGS} warnings were recorded; later warnings are not listed and the total is reported in the stream's refusal message`,
+    })
+  }
 }
 
 /** Record a known-kind shape failure as a named warning instead of failing the stream. */
@@ -427,7 +468,7 @@ function endingEvent(
     return { type: 'error', code: state.failure.code, message: state.failure.message }
   }
   if (
-    state.warnings.length > 0 &&
+    state.warningCount > 0 &&
     state.resultText === undefined &&
     state.text === '' &&
     state.usage === undefined
@@ -435,7 +476,7 @@ function endingEvent(
     return {
       type: 'error',
       code: ATLAS_CODES.runnerOutputInvalid,
-      message: `${display} produced ${state.warnings.length} malformed line(s) and no validated result: ${state.warnings[0]?.message ?? 'malformed output'}`,
+      message: `${display} produced ${state.warningCount} malformed line(s) and no validated result: ${state.warnings[0]?.message ?? 'malformed output'}`,
     }
   }
   if (exitCode !== 0) {
