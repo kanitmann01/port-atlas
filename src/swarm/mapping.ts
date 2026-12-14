@@ -69,6 +69,11 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'from the targetNodeIndex section: the schema refuses a matched or',
     'excepted entry with no target pointer, so claim matched or excepted',
     'only for a target node the index actually names.',
+    'When the targetNodeIndex section names both a source twin and a compiled',
+    'twin with the same path stem (for example a .ts file beside its compiled',
+    '.js output), prefer the source twin and cite it: name the .ts, .tsx, .mts',
+    'or .cts node, never the compiled .js, .jsx, .mjs or .cjs twin, unless no',
+    'source twin is named in the index.',
     'A tier whose layer was not extracted on either side (no nodes of that',
     'tier on the source side or on the target side, for example Tier 0 and',
     'Tier 1 on a library repository with no screens) is unavailable, not',
@@ -282,6 +287,26 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       }
       continue
     }
+    // Reason precedence (ticket #181): a pointer-less missing claim on a
+    // tier that is both unextracted and on an empty target side drops with
+    // the empty-target reason, the more specific absence (the slice
+    // offered no target node to copy at all), never the extraction reason.
+    // The outcome is dropped either way; only the recorded reason differs.
+    // Claims carrying a target pointer keep the unavailable-tier handling
+    // below, which is the branch that can except against that pointer.
+    if (
+      entry.outcome === 'missing' &&
+      entry.targetPointer === undefined &&
+      targetEvidenceUnavailable !== undefined
+    ) {
+      unavailableTiers.push({
+        tier: entry.tier,
+        fromOutcome: entry.outcome,
+        toOutcome: 'dropped',
+        reason: targetEvidenceUnavailable,
+      })
+      continue
+    }
     // Unavailable tiers (ticket #148): a matched or missing claim for a
     // tier extracted on neither side is never kept as written. The chosen
     // handling is downgrade in place to excepted with a synthesized
@@ -332,7 +357,10 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     }
     // Empty target side (ticket #177): a missing claim against a slice
     // that offered no target node is dropped with the named reason, so
-    // an empty bundle never lands as recorded tier missing. Matched
+    // an empty bundle never lands as recorded tier missing. Pointer-less
+    // missing claims already dropped above with this reason (ticket #181
+    // precedence); this branch keeps the same handling for a missing
+    // claim that carries a pointer on an available tier. Matched
     // and excepted entries cannot carry a real pointer on such a slice
     // either; pointer validation above already dropped any invented
     // one, and the schema refuses pointer-less ones before this point.

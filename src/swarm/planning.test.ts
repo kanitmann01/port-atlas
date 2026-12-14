@@ -1084,16 +1084,19 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     })
     const slice = slices[0]
     if (slice === undefined) throw new Error('expected one mapping slice')
+    // Ticket #181: the derived compiled twin is not shown to the runner
+    // when its source twin is a slice target, so only the .ts file and
+    // its nodes reach the slice; both twins stay recorded as ambiguous
+    // candidates below for transparency.
     expect(slice.targetFiles?.map((file) => file.path)).toEqual([
-      'src/internal/platform/identifier/id.js',
       'src/internal/platform/identifier/id.ts',
     ])
     expect(slice.targetEvidenceUnavailable).toBeUndefined()
     expect(slice.targetNodeIndex?.ids).toEqual([
-      'nexuus-bot:File/src/internal/platform/identifier/id.js',
       'nexuus-bot:File/src/internal/platform/identifier/id.ts',
       'nexuus-bot:Symbol/parseId',
     ])
+    expect(slice.nodeIds).not.toContain('nexuus-bot:File/src/internal/platform/identifier/id.js')
     expect(slice.autoLinkedCandidates?.map((candidate) => candidate.targetId)).toEqual([
       'nexuus-bot:File/src/internal/platform/identifier/id.js',
       'nexuus-bot:File/src/internal/platform/identifier/id.ts',
@@ -1108,12 +1111,13 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
       }).content,
     ) as BundlePayload
     expect(payload.targetContent?.map((file) => file.path)).toEqual([
-      'src/internal/platform/identifier/id.js',
       'src/internal/platform/identifier/id.ts',
     ])
-    expect(payload.targetNodeIndex?.ids).toContain(
+    expect(payload.targetNodeIndex?.ids).toEqual([
       'nexuus-bot:File/src/internal/platform/identifier/id.ts',
-    )
+      'nexuus-bot:Symbol/parseId',
+    ])
+    expect(payload.instruction).toContain('prefer the source twin')
     expect(payload.targetEvidenceUnavailable).toBeUndefined()
     // A schema-shaped answer can now copy a real target id verbatim for
     // every tier it claims matched or excepted (ticket #177).
@@ -1130,6 +1134,63 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
       ],
     })
     expect(answer.conformance[0]?.targetPointer).toBe('nexuus-bot:Symbol/parseId')
+    store.close()
+  })
+
+  it('keeps a compiled-only target target evidence when no source twin exists (ticket #181)', () => {
+    const sourceFile = withProps(
+      node(
+        'agent-desk:File/internal/platform/identifier/id.go',
+        'File',
+        'internal/platform/identifier/id.go',
+      ),
+      { counterpart: 'unknown' },
+    )
+    const store = storeWith([
+      sourceFile,
+      withProps(
+        nodeIn(
+          'nexuus-bot',
+          'nexuus-bot:File/src/internal/platform/identifier/id.js',
+          'File',
+          'src/internal/platform/identifier/id.js',
+        ),
+        { counterpart: 'unknown' },
+      ),
+      nodeIn(
+        'nexuus-bot',
+        'nexuus-bot:Symbol/parseId',
+        'Symbol',
+        'src/internal/platform/identifier/id.js',
+        12,
+      ),
+    ])
+    const item = linkedItem({ sourceNodeIds: [sourceFile.id] })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'internal/platform/identifier/id.go': 'package identifier\n' }),
+      targetExportDir: exportWith({
+        'src/internal/platform/identifier/id.js': 'export function parseId() {}\n',
+      }),
+      items: [item],
+    })
+    const slice = slices[0]
+    if (slice === undefined) throw new Error('expected one mapping slice')
+    // No .ts twin is named, so the compiled target is the only evidence
+    // and stays visible: a JS-only target still maps (ticket #181).
+    expect(slice.targetFiles?.map((file) => file.path)).toEqual([
+      'src/internal/platform/identifier/id.js',
+    ])
+    expect(slice.targetNodeIndex?.ids).toEqual([
+      'nexuus-bot:File/src/internal/platform/identifier/id.js',
+      'nexuus-bot:Symbol/parseId',
+    ])
+    expect(slice.autoLinkedCandidates?.map((candidate) => candidate.targetId)).toEqual([
+      'nexuus-bot:File/src/internal/platform/identifier/id.js',
+    ])
+    expect(slice.autoLinkedCandidates?.every((candidate) => !candidate.ambiguous)).toBe(true)
     store.close()
   })
 

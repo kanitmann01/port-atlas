@@ -495,8 +495,12 @@ function scriptParameters(
   }
 }
 
+// Group 1 captures the whole comma-separated target list (ticket #181):
+// it previously captured only the first target, so a sibling after a
+// skipped blank (`_, trimmed := ...`) was lost with it. Group 2 is the
+// compound operator and group 3 the right-hand side, as before.
 const ASSIGNMENT_PATTERN =
-  /^\s*(?:(?:const|let|var)\s+)?(this\.[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\])(?:\s*,\s*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\]))*\s*(\*\*|<<|>>|\+|-|\*|\/|%|&|\||\^)?=(?!=)\s*(.*)$/
+  /^\s*(?:(?:const|let|var)\s+)?((?:this\.[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\])(?:\s*,\s*(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*|\{[^}]*\}|\[[^\]]*\]))*)\s*(\*\*|<<|>>|\+|-|\*|\/|%|&|\||\^)?=(?!=)\s*(.*)$/
 
 function assignmentTargets(text: string): string[] {
   if (text.startsWith('{') || text.startsWith('[')) return destructureNames(text)
@@ -512,6 +516,7 @@ function processAssignmentLine(
   line: number,
   accs: Map<string, Accumulator>,
   skipped: SkippedCounter,
+  skipBlankIdentifier = false,
 ): boolean {
   const match = ASSIGNMENT_PATTERN.exec(stripped)
   if (match?.[1] === undefined) return false
@@ -527,6 +532,11 @@ function processAssignmentLine(
     targets.push(...assignmentTargets(part.trim()))
   }
   for (const target of targets) {
+    // Go only (ticket #181): the blank identifier discards the value and
+    // names no data point, so it is skipped without counting, exactly as
+    // the range and classic-for target handling above it already does.
+    // Other targets on the same line and the right-hand reads still count.
+    if (skipBlankIdentifier && target === '_') continue
     if (!isPlausibleDataPointName(target)) {
       skipped.count += 1
       continue
@@ -549,6 +559,7 @@ function processBodyLine(
   line: number,
   accs: Map<string, Accumulator>,
   skipped: SkippedCounter,
+  skipBlankIdentifier = false,
 ): void {
   const trimmed = stripped.trim()
   if (trimmed === '') return
@@ -581,7 +592,20 @@ function processBodyLine(
 
   // An assignment is judged on the stripped line; without one, every read is
   // a plain read, kept as a call argument when it sits inside a call.
-  if (processAssignmentLine(original, stripped, keywords, repo, file, line, accs, skipped)) return
+  if (
+    processAssignmentLine(
+      original,
+      stripped,
+      keywords,
+      repo,
+      file,
+      line,
+      accs,
+      skipped,
+      skipBlankIdentifier,
+    )
+  )
+    return
   recordReads(accs, stripped, 'read', keywords, repo, file, line)
 }
 
@@ -841,6 +865,7 @@ function goBodyLine(
     line,
     accs,
     skipped,
+    true,
   )
 }
 
@@ -882,6 +907,28 @@ function goFunction(
   const closeIndex = matchingClose(joined, openIndex)
   if (closeIndex === -1) return null
   goParameters(joined.slice(openIndex + 1, closeIndex), accs, sigIndex + 1, repo, file)
+  // Named results are parameters in Go (ticket #181): a parenthesised
+  // result group after the parameter list, `(result T, err error)`, names
+  // its identifiers exactly like a parameter list, so they are read with
+  // the same helper and keep parameter origin. An unnamed group
+  // (`(string, error)`) names nothing: its single-token parts stay pending
+  // in goParameters and are never flushed, and a bare unnamed result type
+  // has no paren group to read.
+  const resultsText = joined.slice(closeIndex + 1)
+  const resultsOpen = resultsText.indexOf('(')
+  const resultsBrace = resultsText.indexOf('{')
+  if (resultsOpen !== -1 && (resultsBrace === -1 || resultsOpen < resultsBrace)) {
+    const resultsClose = matchingClose(joined, closeIndex + 1 + resultsOpen)
+    if (resultsClose !== -1) {
+      goParameters(
+        joined.slice(closeIndex + 1 + resultsOpen + 1, resultsClose),
+        accs,
+        sigIndex + 1,
+        repo,
+        file,
+      )
+    }
+  }
 
   let depth = 0
   let opened = false
@@ -915,6 +962,10 @@ function goFunction(
     goBodyLine(original, stripped.replace(/[{}]/g, ' '), repo, file, index + 1, accs, skipped)
     if (depth <= 0) break
   }
+  // Defence in depth behind the assignment skip (ticket #181): a read path
+  // that scans a whole line (the classic-for init) can still capture the
+  // blank identifier as a read. It names no data point in Go, so drop it.
+  accs.delete('_')
   return { accs, skippedDataPoints: skipped.count }
 }
 
@@ -955,13 +1006,22 @@ function originOf(acc: Accumulator): Origin {
  * `.mjs`, `.cjs`, `.mts`, `.cts`) and Go (`.go`, ticket #177: named
  * parameters with the receiver skipped, `:=` and `=` assignments, range
  * and classic loop targets, returns and reads, with multi-line block
- * comments and raw strings covered only within one line) are covered;
+ * comments and raw strings covered only within one line; ticket #181:
+ * named result groups are parameters and the blank identifier `_` names
+ * no data point) are covered;
  * every other file is skipped
  * and counted. Strings and comments are stripped before reads are scanned,
  * nested functions are not separated from their enclosing body, multi-line
  * expressions contribute their reads but only a single-line right-hand side
  * becomes transformation text, and a name read but never assigned or
- * declared a parameter keeps origin `unknown`. A plausible name read is
+ * declared a parameter keeps origin `unknown`. Documented Go limits
+ * (ticket #181): closures and local type declarations are not separated
+ * from the enclosing body, so their parameters and assignments fold into
+ * it and their type tokens can surface as unknown-origin points; a
+ * multi-line block comment or raw string leaks its inner tokens as reads,
+ * because stripping is per line; and an `if` init statement records its
+ * target as a read (origin `unknown`) rather than an assignment.
+ * A plausible name read is
  * never dropped (an unknown-origin data point is still emitted), but a
  * captured fragment that is not an identifier or a dotted member chain, as
  * minified code produces, is skipped and counted as

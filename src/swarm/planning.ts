@@ -4,6 +4,7 @@ import type { GraphStore } from '../core/graph/store.ts'
 import {
   type AutoLinkCandidate,
   deriveAutoLinkCandidates,
+  normalizedPortPath,
   tiersPresentForRepos,
 } from '../core/registry/linking.ts'
 import type { Node, PortItem } from '../shared/contracts.ts'
@@ -347,6 +348,52 @@ function pathsOfNodesInOrder(
   return { paths, missing }
 }
 
+/** Target file extensions that are hand-written source (ticket #181). */
+const SOURCE_TWIN_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts'])
+/** Target file extensions that are compiled output of a same-stem source twin. */
+const COMPILED_TWIN_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs'])
+
+function fileExtension(file: string): string {
+  const base = file.replace(/\\/g, '/').split('/').pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot).toLowerCase() : ''
+}
+
+/**
+ * Target ids a mapping slice shows the runner (ticket #181): a derived
+ * candidate naming a compiled twin (`.js` beside its `.ts` source, same
+ * normalized stem) is left out when a source twin is among the slice
+ * targets, because a claim against compiled output proves no source
+ * position and the twin pair is ambiguous either way. Exclusion is
+ * planning-only: the candidate stays recorded on the slice as ambiguous
+ * for transparency, persisted links are never removed here (planning
+ * persists nothing and second-guesses no recorded link), and a compiled
+ * target with no source twin (a JS-only target) stays visible and maps.
+ */
+function visibleTargetIds(
+  orderedTargetIds: readonly string[],
+  persistedIds: ReadonlySet<string>,
+  nodesById: ReadonlyMap<string, Node>,
+): string[] {
+  const sourceStems = new Set<string>()
+  for (const id of orderedTargetIds) {
+    const file = nodesById.get(id)?.file
+    if (file !== undefined && SOURCE_TWIN_EXTENSIONS.has(fileExtension(file))) {
+      sourceStems.add(normalizedPortPath(file))
+    }
+  }
+  if (sourceStems.size === 0) return [...orderedTargetIds]
+  return orderedTargetIds.filter((id) => {
+    if (persistedIds.has(id)) return true
+    const file = nodesById.get(id)?.file
+    return !(
+      file !== undefined &&
+      COMPILED_TWIN_EXTENSIONS.has(fileExtension(file)) &&
+      sourceStems.has(normalizedPortPath(file))
+    )
+  })
+}
+
 /**
  * Plan the cross-mapping task's slices (ticket #18): one per port item. The
  * source side carries the item's old nodes from the pinned source export; the
@@ -362,7 +409,11 @@ function pathsOfNodesInOrder(
  * the slice as unconfirmed. Target order is persisted links first, then
  * unambiguous candidates, then ambiguous ones, so the excerpt bound cuts
  * ambiguous targets before any other, and cut targets are named in the
- * report (ticket #148 review).
+ * report (ticket #148 review). A derived compiled twin whose same-stem
+ * source twin is also a slice target is not shown to the runner at all
+ * (ticket #181, see visibleTargetIds): it stays on the slice's recorded
+ * candidates as ambiguous, but its file and nodes never enter the target
+ * excerpts or index a claim could cite.
  *
  * Cost, stated plainly: one whole-build node read (already made for the
  * node indexes), hoisted node-map and per-repository tier-presence maps
@@ -433,11 +484,12 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
             .map((candidate) => candidate.targetId),
         ]),
       ]
+      const shownTargetIds = visibleTargetIds(orderedTargetIds, new Set(persistedIds), nodesById)
       const sourceGathered = pathsOfNodes(input.store, item.sourceNodeIds)
-      const targetGathered = pathsOfNodesInOrder(nodesById, orderedTargetIds)
+      const targetGathered = pathsOfNodesInOrder(nodesById, shownTargetIds)
       const source = readExcerpts(input.sourceExportDir, sourceGathered.paths)
       const target = readExcerpts(input.targetExportDir, targetGathered.paths)
-      const cutTargetIds = orderedTargetIds.filter((id) => {
+      const cutTargetIds = shownTargetIds.filter((id) => {
         const file = nodesById.get(id)?.file
         return file !== undefined && (target.cutChars.get(file)?.slice ?? 0) > 0
       })
@@ -461,7 +513,7 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
         truncated: source.report.truncated || target.report.truncated,
         cutTargetIds,
       }
-      const inferredTargetRepos = orderedTargetIds.flatMap((id) => {
+      const inferredTargetRepos = shownTargetIds.flatMap((id) => {
         const parsed = parseNodeId(id)
         return parsed === null || parsed.repo === 'item' ? [] : [parsed.repo]
       })
@@ -471,7 +523,7 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
       return {
         key: sliceKey({ task: 'mapping', repo, kind: 'Item', name: item.id }),
         title: item.title,
-        nodeIds: [...new Set([...item.sourceNodeIds, ...orderedTargetIds])].sort(),
+        nodeIds: [...new Set([...item.sourceNodeIds, ...shownTargetIds])].sort(),
         files: source.files,
         targetFiles: target.files,
         nodeIndex: sliceNodeIndex,

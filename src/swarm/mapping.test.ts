@@ -197,6 +197,15 @@ describe('the mapping answer schema', () => {
     expect(generic).toContain('<target-repository>:File/')
   })
 
+  it('prefers the source twin over a compiled twin with the same stem (ticket #181)', () => {
+    const instruction = mappingInstruction({ sourceName: 'alpha', targetName: 'beta' })
+    expect(instruction).toContain('prefer the source twin')
+    expect(instruction).toContain('.ts file beside its compiled .js output')
+    expect(instruction).toContain('.tsx, .mts')
+    expect(instruction).toContain('never the compiled .js, .jsx, .mjs or .cjs twin')
+    expect(instruction).toContain('unless no source twin is named')
+  })
+
   it('drops entries a rejected proposal already carries, by signature', () => {
     const built = buildMappingProposal({
       id: 'P-001',
@@ -761,6 +770,43 @@ describe('empty target evidence (ticket #177)', () => {
     )
     const content = mappingAnswerSchema.parse(built.proposal?.content)
     expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier1'])
+  })
+
+  it('records the empty-target reason for a doubly unavailable tier (ticket #181 precedence)', () => {
+    // Tier 0 is unextracted on both sides and the slice carries no target
+    // nodes at all: the pointer-less missing claim drops with the
+    // empty-target reason (the more specific absence), never recorded as
+    // missing and never with the extraction reason.
+    const slice: PlannedSlice = {
+      ...emptySlice,
+      tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'missing',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+        ],
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.unavailableTiers).toEqual([
+      {
+        tier: 'tier0',
+        fromOutcome: 'missing',
+        toOutcome: 'dropped',
+        reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
+      },
+    ])
   })
 
   it('keeps a genuine missing claim when the target index names real nodes', () => {

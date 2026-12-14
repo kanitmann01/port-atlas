@@ -382,4 +382,77 @@ describe('applyTier3Maps Go functions (ticket #177)', () => {
     )
     expect(out.summary.tier3DataPoints).toBe(5)
   })
+
+  it('skips the blank identifier in Go assignments, keeping sibling targets and reads (ticket #181)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Load(raw string) string {',
+      '    _ = raw',
+      '    title, _ := clean(raw)',
+      '    _, trimmed := clean(raw)',
+      '    return title',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/load`, 'Symbol', 'Load()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['raw', 'title', 'trimmed'])
+    expect(points.some((entry) => entry.props.name === '_')).toBe(false)
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('raw')?.props.origin).toBe('parameter')
+    expect(byName.get('raw')?.props.destinations).toEqual(expect.arrayContaining(['assignment']))
+    expect(byName.get('title')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('title')?.props.transformations).toEqual(['clean(raw)'])
+    expect(byName.get('trimmed')?.props).toMatchObject({ origin: 'assignment' })
+    expect(out.summary.tier3DataPoints).toBe(3)
+  })
+
+  it('reads a Go named result group as parameters (ticket #181)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Fetch(raw string) (result string, err error) {',
+      '    result = clean(raw)',
+      '    err = nil',
+      '    return result, err',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/fetch`, 'Symbol', 'Fetch()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['err', 'raw', 'result'])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('result')?.props).toMatchObject({ origin: 'parameter' })
+    expect(byName.get('result')?.props.destinations).toEqual(expect.arrayContaining(['return']))
+    expect(byName.get('err')?.props).toMatchObject({ origin: 'parameter' })
+    expect(byName.get('raw')?.props).toMatchObject({ origin: 'parameter' })
+    expect(out.summary.tier3DataPoints).toBe(3)
+  })
+
+  it('names no data point for an unnamed Go result group (ticket #181)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Fetch(raw string) (string, error) {',
+      '    return clean(raw), nil',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/fetch`, 'Symbol', 'Fetch()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name)).toEqual(['raw'])
+    expect(out.summary.tier3DataPoints).toBe(1)
+  })
 })
