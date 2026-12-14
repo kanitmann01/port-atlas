@@ -253,7 +253,16 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
   if (hasFullLink) {
     return { status: 'ported', reason: 'A port link is full.' }
   }
-  if (item.reviewedAt === undefined && item.links.length === 0) {
+  // Deterministic auto-links (ticket #148 review) are parsed, parity-none
+  // and unconfirmed: a freshly derived item carrying only those was not
+  // reviewed by anyone, so they do not count as reviewed links here. Any
+  // other link (confirmed, proposed, override, or a parity above none)
+  // keeps the reviewed reading. Links still never feed Done either way.
+  const hasReviewedLink = item.links.some(
+    (link) =>
+      !(link.provenance === 'parsed' && link.parity === 'none' && link.confirmedBy === undefined),
+  )
+  if (item.reviewedAt === undefined && !hasReviewedLink) {
     return { status: 'unassessed', reason: 'Not reviewed yet.' }
   }
   return { status: 'missing', reason: 'Reviewed but no full port link.' }

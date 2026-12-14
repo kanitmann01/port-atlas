@@ -368,6 +368,44 @@ const STATUS_ROWS: StatusRow[] = [
     status: 'missing',
   },
   {
+    name: 'rule 7: an item with only unconfirmed parsed auto-links is still unassessed (ticket #148 review)',
+    item: item({
+      links: [
+        {
+          targetId: 'nexuus-bot:Symbol/Ask',
+          parity: 'none',
+          provenance: 'parsed',
+          confidence: 1,
+        },
+      ],
+    }),
+    tickets: [],
+    status: 'unassessed',
+    reason: /Not reviewed/,
+  },
+  {
+    name: 'rule 7: a parsed none link with a confirmer counts as reviewed (ticket #148 review)',
+    item: item({
+      links: [
+        {
+          targetId: 'nexuus-bot:Symbol/Ask',
+          parity: 'none',
+          provenance: 'parsed',
+          confirmedBy: 'owner',
+          confirmedAt: ISO,
+        },
+      ],
+    }),
+    tickets: [],
+    status: 'missing',
+  },
+  {
+    name: 'rule 7: a full link is ported, never unassessed (ticket #148 review)',
+    item: item({ links: [fullLink] }),
+    tickets: [],
+    status: 'ported',
+  },
+  {
     name: 'a referenced ticket without synced facts counts as open',
     item: item({ tickets: [{ number: 99, kind: 'issue' }] }),
     tickets: [],
