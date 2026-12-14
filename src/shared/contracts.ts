@@ -386,6 +386,12 @@ export const portItemSchema = z.object({
   /** Item ids this item must follow in the queue (dependencies, ticket #71). */
   dependsOn: z.array(itemIdSchema).optional(),
   checklistItemIds: z.array(z.string().min(1)).optional(),
+  /**
+   * The deterministic migration unit key (ticket #146): `file:<repo>:<path>`
+   * or `node:<id>` for a unit derived from an owner selection. Absent on
+   * items written before derivation existed (seeded and hand-written ones).
+   */
+  unitKey: z.string().min(1).optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>
 

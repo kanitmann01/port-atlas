@@ -99,7 +99,8 @@ function isUnknownBucket(node: Node): boolean {
 /**
  * The next item number after the highest existing one: ids are allocated
  * from the maximum numeric suffix plus one, so an id is never reused.
- * Shared by mining acceptance, which allocates the same way.
+ * Shared by migration unit derivation, which allocates the same way
+ * (mining acceptance allocates discovered feature ids instead, ticket #146).
  */
 export function nextItemNumber(items: readonly PortItem[]): number {
   let highest = 0

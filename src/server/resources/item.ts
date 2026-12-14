@@ -3,9 +3,10 @@ import { z } from 'zod'
 import { BOARD_COLUMN_LABELS } from '../../core/board/derive.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
-import { AtlasError } from '../../core/errors.ts'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
+import { deriveMigrationUnit, graphForRepo } from '../../core/registry/derive-units.ts'
 import {
   editItemFields,
   recordItemSkip,
@@ -16,7 +17,7 @@ import { findPortItem } from '../../core/registry/items.ts'
 import { seedTier0Items } from '../../core/registry/seed.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
 import { repositoryByRole } from '../../core/workspace/config.ts'
-import type { NodeRepo } from '../../shared/contracts.ts'
+import type { Edge, Node, NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
@@ -28,6 +29,13 @@ import { failWithCode } from '../security.ts'
  *     { createdIds, skipped: [{ nodeId, reason }], sourceRepo }
  *   Seeds one port item per source Tier 0 capability of the current build
  *   through the registry loader and saver; see core registry seed.ts.
+ * - POST /api/items/select { nodeIds?, featureIds? }
+ *     { kind: 'unit', itemId, unitKey, sourceNodeIds } or
+ *     { kind: 'candidates', units: [{ unitKey, file, nodeCount }] }
+ *   Derives the executable migration unit for an owner selection (ticket
+ *   #146) through core registry derive-units.ts: one source file per unit,
+ *   nothing written when the selection spans several files or overlaps an
+ *   existing item. At least one of nodeIds or featureIds is required.
  * - GET /api/items/:id
  *     { itemId, item, proof, proofPresent, proofDigest, criteria,
  *       criteriaRevision, gate, queue, board, lifecycle }
@@ -54,6 +62,10 @@ import { failWithCode } from '../security.ts'
  */
 
 const skipBodySchema = z.object({ by: z.string().min(1), decisionRef: z.string() })
+const selectBodySchema = z.object({
+  nodeIds: z.array(z.string().min(1)).optional(),
+  featureIds: z.array(z.string().min(1)).optional(),
+})
 const whoBodySchema = z.object({ by: z.string().min(1), who: z.enum(['owner', 'agent']) })
 const editItemBodySchema = z
   .object({
@@ -152,6 +164,58 @@ export function itemResource(app: Hono, context: ResourceContext): void {
     try {
       editItemFields({ registryDir, itemId, ...parsed.data })
       return c.json({ card: cardFor(itemId) })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  // Derive one migration unit from an owner selection (ticket #146):
+  // node ids and/or discovered feature ids in, the per-file unit (or the
+  // per-file candidates, writing nothing) out. Registered beside the seed
+  // route, before the item read, so the literal segment wins.
+  app.post('/api/items/select', async (c) => {
+    const parsed = selectBodySchema.safeParse(await parseJsonBody(c))
+    if (!parsed.success) return badItemBody(c, parsed.error)
+    const nodeIds = parsed.data.nodeIds ?? []
+    const featureIds = parsed.data.featureIds ?? []
+    if (nodeIds.length === 0 && featureIds.length === 0) {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'A selection needs at least one node id or feature id',
+        why: 'neither nodeIds nor featureIds named anything to derive a unit from',
+        fix: 'Send nodeIds, featureIds, or both, then retry',
+      })
+    }
+    try {
+      const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
+      const store = openGraphStore(context.workspace)
+      let nodes: Node[]
+      let edges: Edge[]
+      try {
+        if (store === null || store.currentBuild() === null) {
+          throw new AtlasError({
+            code: ATLAS_CODES.noBuild,
+            message: 'No graph build to derive a migration unit from',
+            why: 'There is no current graph build, so there are no source nodes to select from',
+            fix: 'Build the graph first, then select what moves',
+            preserved: 'nothing was changed: no item was written',
+          })
+        }
+        const graph = graphForRepo(store, sourceRepo)
+        nodes = graph.nodes
+        edges = graph.edges
+      } finally {
+        store?.close()
+      }
+      const result = deriveMigrationUnit({
+        registryDir,
+        sourceRepo,
+        nodes,
+        edges,
+        selectedNodeIds: nodeIds,
+        featureIds,
+      })
+      return c.json(result)
     } catch (error) {
       return failFromError(c, error)
     }
