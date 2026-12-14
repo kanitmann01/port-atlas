@@ -10,7 +10,7 @@ import {
 } from './advisor.ts'
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
-import { appendBoundedRunnerWarning } from './cli-runner.ts'
+import { appendBoundedRunnerWarning, mergeBoundedRunnerWarnings } from './cli-runner.ts'
 import {
   buildMappingProposal,
   type MappingAnswer,
@@ -555,7 +555,7 @@ async function attemptSlice(
     notify(context)
     const attempt = await runAttempt(context, slice)
     if (attempt.warnings.length > 0) {
-      entry.warnings = [...(entry.warnings ?? []), ...attempt.warnings]
+      entry.warnings = mergeBoundedRunnerWarnings(entry.warnings ?? [], attempt.warnings)
     }
     entry.tokensUsed += attempt.tokens?.total ?? 0
     const time = context.now().toISOString()

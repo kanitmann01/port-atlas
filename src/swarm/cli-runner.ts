@@ -138,6 +138,29 @@ export function appendBoundedRunnerWarning(
   }
 }
 
+/**
+ * Merge two already formatted `name: message` warning lists under the same
+ * cap, so a retried attempt cannot concatenate past the limit (issue #186).
+ */
+export function mergeBoundedRunnerWarnings(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const merged: string[] = []
+  for (const entry of [...existing, ...incoming]) {
+    const separator = entry.indexOf(': ')
+    if (separator === -1) {
+      appendBoundedRunnerWarning(merged, { name: 'warning', message: entry })
+    } else {
+      appendBoundedRunnerWarning(merged, {
+        name: entry.slice(0, separator),
+        message: entry.slice(separator + 2),
+      })
+    }
+  }
+  return merged
+}
+
 /** Record a known-kind shape failure as a named warning instead of failing the stream. */
 export function warnShape(
   state: CliStreamState,

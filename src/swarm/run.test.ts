@@ -453,4 +453,58 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     expect(warnings.at(-1)).toContain(`${WARNINGS_TRUNCATED_NAME}:`)
     cache.close()
   })
+
+  it('caps merged slice warnings across a retry at one named limit and truncation note (issue #186)', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    let attempts = 0
+    const runner: Runner = {
+      name: 'opencode',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        attempts += 1
+        for (let index = 0; index < MAX_STREAM_WARNINGS + 10; index += 1) {
+          yield {
+            type: 'warning',
+            name: 'malformed-line',
+            message: `a line of output is not JSON: garbage ${index}`,
+          }
+        }
+        yield {
+          type: 'result',
+          text:
+            attempts === 1
+              ? JSON.stringify({ types: 'broken' })
+              : JSON.stringify({
+                  types: [{ name: 'Screen', definition: 'A product surface' }],
+                  relations: [],
+                }),
+        }
+      },
+    }
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices: [SLICE],
+      createRunner: () => runner,
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+
+    expect(result.outcome).toBe('succeeded')
+    expect(result.slices[0]?.attempts).toBe(2)
+    const warnings = result.slices[0]?.warnings ?? []
+    expect(warnings).toHaveLength(MAX_STREAM_WARNINGS + 1)
+    expect(
+      warnings.filter((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`)),
+    ).toHaveLength(1)
+    cache.close()
+  })
 })
