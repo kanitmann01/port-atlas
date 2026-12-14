@@ -13,7 +13,7 @@ Commands:
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach)
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach); atlas run port --item <id> ports one assigned item in an isolated target worktree
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -77,9 +77,11 @@ run options:
   --model <name>        Model passed to the runner, when one is named
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
   --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor, where --item selects its one slice)
-  --item <id>           Port item an advisor run is scoped to (required for advisor, refused on other tasks)
+  --item <id>           Port item an advisor run is scoped to, or the assigned item a port run consumes (required for advisor and port, refused on the other tasks)
+  --agent <id>          Assignment holder a port run acts as (port only; default the holder, a mismatch is refused)
+  --timeout <ms>        Runner timeout in milliseconds for a port run (port only)
   --yes                 Start without asking
-  --dry-run             Print the preflight (slices, cached, estimate) and stop
+  --dry-run             Print the preflight (slices, cached, estimate) and stop; for port, print the worktree plan and write nothing
 
 An --import path is resolved against the workspace root, and its commit must
 exist in that repository. Each import is merged beside the pinned extraction,

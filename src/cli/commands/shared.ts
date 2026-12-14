@@ -31,6 +31,8 @@ export const VALUE_FLAGS = [
   'proof-digest',
   'node',
   'feature',
+  'agent',
+  'timeout',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {
