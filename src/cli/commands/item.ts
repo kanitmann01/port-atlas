@@ -4,7 +4,7 @@ import { confirmItemDone } from '../../core/board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
-import { deriveMigrationUnit, graphForRepo } from '../../core/registry/derive-units.ts'
+import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
 import {
   editItemFields,
   recordItemSkip,
@@ -59,7 +59,12 @@ async function selectCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         preserved: 'nothing was changed: no item was written',
       })
     }
-    const graph = graphForRepo(store, sourceRepo)
+    const graph = loadSelectionGraph(store, {
+      registryDir: workspace.registryDir,
+      sourceRepo,
+      selectedNodeIds: nodeIds,
+      featureIds,
+    })
     result = deriveMigrationUnit({
       registryDir: workspace.registryDir,
       sourceRepo,

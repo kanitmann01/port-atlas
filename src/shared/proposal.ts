@@ -200,7 +200,7 @@ export type MinedContent = z.infer<typeof minedContentSchema>
  * signature a rejected proposal already carries.
  */
 export function minedEntrySignature(entry: MinedEntry): string {
-  const nodes = [...entry.sourceNodeIds].sort().join(',')
+  const nodes = [...new Set(entry.sourceNodeIds)].sort().join(',')
   return `${entry.tier}|${entry.title.trim().toLowerCase()}|${nodes}`
 }
 

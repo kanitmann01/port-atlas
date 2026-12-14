@@ -7,8 +7,13 @@ import { advisorScopeForItem } from '../../swarm/planning.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { GraphStore } from '../graph/store.ts'
 import { enqueueItem, loadQueueRecord } from '../queue/store.ts'
-import { deriveMigrationUnit } from './derive-units.ts'
+import {
+  deriveMigrationUnit,
+  loadSelectionGraph,
+  type SelectionGraphSource,
+} from './derive-units.ts'
 import { featureCoverage, loadFeatures, saveFeatures } from './features.ts'
+import { recordItemSkip } from './item-writes.ts'
 import { loadPortItems, savePortItem } from './items.ts'
 import { seedTier0Items } from './seed.ts'
 
@@ -568,5 +573,175 @@ describe('migration unit derivation (ticket #146)', () => {
         uncoveredNodeIds: [otherSymbol.id],
       },
     ])
+  })
+
+  it('attaches parentId to a locked seeded parent queued first, and the queue refuses the child second (review critical 1)', () => {
+    const registryDir = throwawayRegistry()
+    seedTier0Items({ registryDir, sourceRepo: REPO, capabilities: [capability] })
+    const parent = loadPortItems(registryDir)[0] as PortItem
+    // Lock the parent fully: approved criteria and a queue entry.
+    savePortItem(registryDir, { ...parent, criteria: gateCriteria() })
+    enqueueItem({ registryDir, itemId: parent.id, now: () => new Date(ISO) })
+
+    const result = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: NODES,
+      edges: EDGES,
+      selectedNodeIds: [send.id],
+    })
+    if (result.kind !== 'unit') throw new Error('expected one unit')
+    const child = loadPortItems(registryDir).find((item) => item.id === result.itemId) as PortItem
+    expect(child.parentId).toBe(parent.id)
+
+    savePortItem(registryDir, { ...child, criteria: gateCriteria() })
+    const refused = expectCode(
+      () => enqueueItem({ registryDir, itemId: child.id, now: () => new Date(ISO) }),
+      ATLAS_CODES.queueSourceOverlap,
+    )
+    expect(refused.message).toContain(parent.id)
+    expect(loadQueueRecord(registryDir).entries.map((entry) => entry.itemId)).toEqual([parent.id])
+  })
+
+  it('re-derives a fresh unit when only a skipped item carries the unitKey (review critical 2)', () => {
+    const registryDir = throwawayRegistry()
+    const first = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: NODES,
+      edges: EDGES,
+      selectedNodeIds: [send.id],
+    })
+    if (first.kind !== 'unit') throw new Error('expected one unit')
+    recordItemSkip({
+      registryDir,
+      itemId: first.itemId,
+      decisionRef: 'decision-42',
+      by: 'owner',
+    })
+
+    const second = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: NODES,
+      edges: EDGES,
+      selectedNodeIds: [askFile.id],
+    })
+    expect(second).toEqual({
+      kind: 'unit',
+      itemId: 'F-002',
+      unitKey: ASK_UNIT_KEY,
+      sourceNodeIds: ASK_UNIT_NODES,
+    })
+    expect(loadPortItems(registryDir).map((item) => [item.id, item.unitKey])).toEqual([
+      ['F-001', ASK_UNIT_KEY],
+      ['F-002', ASK_UNIT_KEY],
+    ])
+
+    // A third derivation returns the live unit, not the skipped trap.
+    const third = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: NODES,
+      edges: EDGES,
+      selectedNodeIds: [store.id],
+    })
+    expect(third).toEqual(second)
+    expect(loadPortItems(registryDir)).toHaveLength(2)
+  })
+
+  it('owns a fileless symbol contained by the file node (review important 4)', () => {
+    const fileless = node({
+      id: `${REPO}:Symbol/fileless`,
+      kind: 'Symbol',
+      label: 'fileless',
+    })
+    const registryDir = throwawayRegistry()
+    const result = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: [...NODES, fileless],
+      edges: [...EDGES, contains(askFile.id, fileless.id)],
+      selectedNodeIds: [askFile.id],
+    })
+    expect(result.kind).toBe('unit')
+    if (result.kind !== 'unit') return
+    expect(result.sourceNodeIds).toContain(fileless.id)
+    expect(result.sourceNodeIds).toEqual([...ASK_UNIT_NODES, fileless.id].sort())
+  })
+
+  it('loads only the bounded selection subset from a graph source (review critical 3)', () => {
+    const registryDir = throwawayRegistry()
+    const unrelated: Node[] = Array.from({ length: 60 }, (_, index) =>
+      node({
+        id: `${REPO}:Symbol/unrelated-${index}`,
+        kind: 'Symbol',
+        label: `unrelated-${index}`,
+        file: `src/other-${index}.py`,
+        line: 1,
+      }),
+    )
+    const allNodes = [...NODES, ...unrelated]
+    const allEdges = EDGES
+    const listCalls: Array<{ repo: string; file?: string }> = []
+    const edgeCalls: string[] = []
+    const source: SelectionGraphSource = {
+      getNodes: (ids) => allNodes.filter((candidate) => ids.includes(candidate.id)),
+      listNodes: (filter) => {
+        listCalls.push({
+          repo: filter.repo,
+          ...(filter.file === undefined ? {} : { file: filter.file }),
+        })
+        const rows = allNodes
+          .filter(
+            (candidate) =>
+              candidate.repo === filter.repo &&
+              (filter.file === undefined || candidate.file === filter.file),
+          )
+          .sort((a, b) => (a.id < b.id ? -1 : 1))
+        const offset = filter.offset ?? 0
+        const limit = filter.limit ?? rows.length
+        return { nodes: rows.slice(offset, offset + limit), total: rows.length }
+      },
+      getEdgesOf: (nodeId, direction) => {
+        edgeCalls.push(nodeId)
+        return allEdges.filter(
+          (edge) =>
+            (direction === 'out' && edge.source === nodeId) ||
+            (direction === 'in' && edge.target === nodeId) ||
+            (direction !== 'in' &&
+              direction !== 'out' &&
+              (edge.source === nodeId || edge.target === nodeId)),
+        )
+      },
+    }
+
+    const graph = loadSelectionGraph(source, {
+      registryDir,
+      sourceRepo: REPO,
+      selectedNodeIds: [send.id],
+    })
+    // Bounded: every listNodes call carries an exact file filter, and edge
+    // probes stay within the selection, its file and the ancestor climb.
+    expect(listCalls.length).toBeGreaterThan(0)
+    expect(listCalls.every((call) => call.file === 'src/ask.py')).toBe(true)
+    expect(edgeCalls.length).toBeLessThan(15)
+    expect(graph.nodes.map((candidate) => candidate.id)).not.toContain(unrelated[0]?.id)
+    expect(graph.nodes.map((candidate) => candidate.id)).toContain(send.id)
+
+    // The bounded subset is sufficient: derivation over it yields the unit.
+    const result = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      selectedNodeIds: [send.id],
+    })
+    expect(result).toEqual({
+      kind: 'unit',
+      itemId: 'F-001',
+      unitKey: ASK_UNIT_KEY,
+      sourceNodeIds: ASK_UNIT_NODES,
+    })
   })
 })

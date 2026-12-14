@@ -4,7 +4,10 @@ import type { GraphStore } from '../core/graph/store.ts'
 import type { Node, PortItem } from '../shared/contracts.ts'
 import { nodeRepoSchema } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
+import { moduleArea } from '../shared/module-area.ts'
 import { sliceKey } from './rules.ts'
+
+export { moduleArea } from '../shared/module-area.ts'
 
 /** At most this many distinct files per slice; the rest are left out of its excerpts. */
 export const MAX_FILES_PER_SLICE = 40
@@ -129,18 +132,6 @@ function emptyReport(): SliceReport {
     pastEndCitations: [],
     truncated: false,
   }
-}
-
-/**
- * The module area of a node's file: its directory cut to the first two path
- * segments (`agent_desk/gui/main.py` is `agent_desk/gui`, `src/app.ts` is
- * `src`), or `(root)` for a file at the export root. Deterministic by design.
- */
-export function moduleArea(file: string): string {
-  const parts = file.split('/').filter((part) => part !== '' && part !== '.')
-  const directory = parts.slice(0, -1)
-  if (directory.length === 0) return '(root)'
-  return directory.slice(0, 2).join('/')
 }
 
 /**

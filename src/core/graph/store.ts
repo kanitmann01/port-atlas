@@ -21,6 +21,8 @@ export interface NodeFilter {
   provenance?: Provenance
   /** Only rows that came from an import (true) or only code-only rows (false). */
   imported?: boolean
+  /** Exact match on the node's cited file path. */
+  file?: string
   /** Case-insensitive substring match on id, label or file. */
   q?: string
   limit?: number
@@ -292,6 +294,10 @@ export class GraphStore {
     if (filter.imported !== undefined) {
       conditions.push('imported = @imported')
       params.imported = filter.imported ? 1 : 0
+    }
+    if (filter.file !== undefined) {
+      conditions.push('file = @file')
+      params.file = filter.file
     }
     if (filter.q !== undefined && filter.q !== '') {
       conditions.push(

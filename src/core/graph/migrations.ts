@@ -164,6 +164,13 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE jobs ADD COLUMN model TEXT;
     `,
   },
+  {
+    version: 9,
+    name: 'nodes by file',
+    sql: `
+      CREATE INDEX nodes_by_file ON nodes (build_id, repo, file);
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

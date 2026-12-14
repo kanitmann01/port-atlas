@@ -1,4 +1,5 @@
 import type { Edge, Node, NodeRepo, PortItem } from '../../shared/contracts.ts'
+import { moduleArea } from '../../shared/module-area.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EdgeDirection, NodePage } from '../graph/store.ts'
 import { loadQueueRecord } from '../queue/store.ts'
@@ -30,51 +31,221 @@ import { nextItemNumber } from './seed.ts'
  * in a non-skipped item (`ATLAS_ITEM_DERIVE_CONFLICT`), and any overlap
  * with an ownership-locked item (proof, criteria, links, tickets or a
  * queue entry), which is never mutated. Skipped items release their
- * nodes. An exact unitKey match returns the existing item idempotently,
- * even when it is locked. Legacy items are never deleted or renumbered.
+ * nodes. An exact unitKey match on a non-skipped item returns it
+ * idempotently, even when locked; a skipped item carrying the unitKey is
+ * no match, and a fresh unit is created with the same key (later lookups
+ * prefer the non-skipped item). Legacy items are never deleted or
+ * renumbered. Here and in the queue and features paths, "skipped" means
+ * the parts of the engine rules decidable from the item alone (parity
+ * replaced, or decision references): the not-planned-ticket rule needs
+ * synced ticket facts, which derivation does not load (the same known
+ * gap as the item-read derivation).
  *
- * A new unit hangs under the untouched seeded Tier 0 capability item for
- * its ancestor capability when one exists (area likewise comes from that
- * ancestor section), else its area is the file's module area (the first
- * two directory segments, mirroring swarm planning). The ancestor is found
- * by a bounded climb over incoming `contains` and `triggers` edges (six
- * hops, 300 visited nodes, first sorted Capability), mirroring the Port
- * map's ancestor logic in server/resources/map.ts.
+ * A new unit hangs under the seeded Tier 0 capability item for its
+ * ancestor capability when one exists, whatever that parent's lock state
+ * (setting the child's parentId does not mutate the parent; area likewise
+ * comes from that ancestor section), else its area is the file's module
+ * area (the first two directory segments). The ancestor is found by a
+ * bounded climb over incoming `contains` and `triggers` edges (six hops,
+ * 300 visited nodes, first sorted Capability), mirroring the Port map's
+ * ancestor logic in server/resources/map.ts. Callers on the store (the
+ * select route and CLI) load only the bounded selection subset via
+ * {@link loadSelectionGraph}, never the whole source repository.
  */
 
-/** The graph-store reads derivation needs, as one small surface. */
-export interface RepoGraphSource {
-  listNodes(filter: { repo: NodeRepo; limit?: number; offset?: number }): NodePage
+/** The graph-store reads a bounded selection load needs, as one small surface. */
+export interface SelectionGraphSource {
+  getNodes(ids: readonly string[]): Node[]
+  listNodes(filter: { repo: NodeRepo; file?: string; limit?: number; offset?: number }): NodePage
   getEdgesOf(nodeId: string, direction?: EdgeDirection): Edge[]
 }
 
+export interface LoadSelectionGraphInput {
+  registryDir: string
+  /** The configured source repository name (role `source` in settings). */
+  sourceRepo: string
+  selectedNodeIds?: readonly string[] | undefined
+  featureIds?: readonly string[] | undefined
+}
+
 /**
- * Every node of one repository in the current build, paged through the
- * graph store, plus every edge touching them (deduplicated). Derivation
- * needs the whole source side to group a selection per file and to climb
- * to its capability ancestor; on a very large build this pages all source
- * nodes, the accepted cost for now (ticket #146).
+ * Resolve a selection (direct node ids plus the nodes named by any selected
+ * discovered features) to ordered unique node ids. Unknown feature ids and
+ * an empty selection refuse exactly as derivation itself refuses.
  */
-export function graphForRepo(
-  source: RepoGraphSource,
-  repo: string,
+function resolveSelectedIds(
+  registryDir: string,
+  selectedNodeIds: readonly string[] | undefined,
+  featureIds: readonly string[] | undefined,
+): string[] {
+  const selectedIds: string[] = []
+  const seen = new Set<string>()
+  const add = (id: string): void => {
+    if (!seen.has(id)) {
+      seen.add(id)
+      selectedIds.push(id)
+    }
+  }
+  for (const id of selectedNodeIds ?? []) add(id)
+  const uniqueFeatureIds = [...new Set(featureIds ?? [])]
+  if (uniqueFeatureIds.length > 0) {
+    const features = loadFeatures(registryDir)
+    const byId = new Map(features.map((feature) => [feature.id, feature]))
+    const unknownFeatures = uniqueFeatureIds.filter((id) => !byId.has(id))
+    if (unknownFeatures.length > 0) {
+      throw deriveInvalid(
+        `No discovered feature ${unknownFeatures.join(', ')}`,
+        `the features record holds no entry for ${unknownFeatures.join(', ')}`,
+        'Read the discovered feature ids from registry/features.json, then retry',
+      )
+    }
+    for (const id of uniqueFeatureIds) {
+      for (const nodeId of byId.get(id)?.sourceNodeIds ?? []) add(nodeId)
+    }
+  }
+  if (selectedIds.length === 0) {
+    throw deriveInvalid(
+      'Nothing was selected to derive a migration unit from',
+      'neither node ids nor feature ids named any source node',
+      'Select at least one graph node or discovered feature, then retry',
+    )
+  }
+  return selectedIds
+}
+
+/**
+ * Load the bounded graph subset derivation needs for one selection, never
+ * the whole source repository: the selected nodes by id, the containing
+ * File node for any fileless selected node, every source node citing each
+ * resolved file (an exact `file` filter, paged), the nodes those files'
+ * File nodes contain (fileless owned nodes), and one level-by-level
+ * ancestor climb over incoming contains/triggers edges (six hops, 300
+ * visited nodes, mirroring the Port map). The returned nodes and edges are
+ * sufficient for {@link deriveMigrationUnit} grouping, ownership and
+ * ancestor resolution; unknown selected ids simply stay absent, and
+ * derivation refuses them.
+ */
+export function loadSelectionGraph(
+  source: SelectionGraphSource,
+  input: LoadSelectionGraphInput,
 ): { nodes: Node[]; edges: Edge[] } {
-  const nodes: Node[] = []
-  const pageSize = 500
-  for (;;) {
-    const page = source.listNodes({
-      repo: repo as NodeRepo,
-      limit: pageSize,
-      offset: nodes.length,
-    })
-    nodes.push(...page.nodes)
-    if (nodes.length >= page.total || page.nodes.length === 0) break
-  }
+  const selectedIds = resolveSelectedIds(input.registryDir, input.selectedNodeIds, input.featureIds)
+  const nodesById = new Map<string, Node>()
   const edgesById = new Map<string, Edge>()
-  for (const node of nodes) {
-    for (const edge of source.getEdgesOf(node.id, 'both')) edgesById.set(edge.id, edge)
+  const addNodes = (nodes: readonly Node[]): void => {
+    for (const node of nodes) {
+      if (!nodesById.has(node.id)) nodesById.set(node.id, node)
+    }
   }
-  return { nodes, edges: [...edgesById.values()] }
+  const addEdges = (edges: readonly Edge[]): void => {
+    for (const edge of edges) {
+      if (!edgesById.has(edge.id)) edgesById.set(edge.id, edge)
+    }
+  }
+  const selectedNodes = source.getNodes(selectedIds)
+  addNodes(selectedNodes)
+
+  // The container of a fileless selected node comes from its incoming
+  // contains edges; load those File nodes so the file resolves.
+  const containerIds: string[] = []
+  for (const node of selectedNodes) {
+    if (node.file !== undefined) continue
+    const incoming = source
+      .getEdgesOf(node.id, 'in')
+      .filter((edge) => edge.relation === 'contains' && edge.target !== edge.source)
+    addEdges(incoming)
+    for (const edge of incoming) containerIds.push(edge.source)
+  }
+  if (containerIds.length > 0) addNodes(source.getNodes([...new Set(containerIds)]))
+
+  const fileOf = (node: Node): string | null => {
+    if (node.file !== undefined) return node.file
+    const containers = [...edgesById.values()]
+      .filter(
+        (edge) =>
+          edge.relation === 'contains' &&
+          edge.target === node.id &&
+          nodesById.get(edge.source)?.kind === 'File',
+      )
+      .map((edge) => edge.source)
+      .sort()
+    const first = containers[0]
+    if (first === undefined) return null
+    return nodesById.get(first)?.file ?? first
+  }
+
+  // Every node citing each resolved file, plus what its File nodes contain
+  // (fileless owned nodes cite no file of their own).
+  const files = new Set<string>()
+  for (const node of selectedNodes) {
+    if (ROLLUP_KINDS.has(node.kind)) continue
+    const file = fileOf(node)
+    if (file !== null) files.add(file)
+  }
+  const pageSize = 500
+  for (const file of files) {
+    const pageNodes: Node[] = []
+    for (;;) {
+      const page = source.listNodes({
+        repo: input.sourceRepo as NodeRepo,
+        file,
+        limit: pageSize,
+        offset: pageNodes.length,
+      })
+      pageNodes.push(...page.nodes)
+      if (pageNodes.length >= page.total || page.nodes.length === 0) break
+    }
+    addNodes(pageNodes)
+    const targetIds: string[] = []
+    for (const node of pageNodes) {
+      if (node.kind !== 'File') continue
+      const outgoing = source
+        .getEdgesOf(node.id, 'out')
+        .filter((edge) => edge.relation === 'contains' && edge.target !== edge.source)
+      addEdges(outgoing)
+      for (const edge of outgoing) targetIds.push(edge.target)
+    }
+    if (targetIds.length > 0) addNodes(source.getNodes([...new Set(targetIds)]))
+  }
+
+  // One bounded ancestor climb from the owned starts, level by level over
+  // incoming contains/triggers edges (the Port map's ancestor logic).
+  const starts = new Set<string>()
+  const selectedSet = new Set(selectedIds)
+  for (const node of nodesById.values()) {
+    if (node.repo !== input.sourceRepo || ROLLUP_KINDS.has(node.kind)) continue
+    const file = fileOf(node)
+    if (file !== null && files.has(file)) starts.add(node.id)
+    else if (file === null && selectedSet.has(node.id)) starts.add(node.id)
+  }
+  const visited = new Set<string>(starts)
+  let frontier = [...starts]
+  for (let depth = 1; depth <= ANCESTOR_MAX_DEPTH; depth += 1) {
+    if (frontier.length === 0) break
+    const parents = new Set<string>()
+    for (const member of frontier) {
+      const incoming = source
+        .getEdgesOf(member, 'in')
+        .filter(
+          (edge) =>
+            (edge.relation === 'contains' || edge.relation === 'triggers') &&
+            edge.target !== edge.source,
+        )
+      addEdges(incoming)
+      for (const edge of incoming) {
+        if (!visited.has(edge.source)) parents.add(edge.source)
+      }
+    }
+    if (parents.size === 0) break
+    if (visited.size + parents.size > ANCESTOR_VISITED_BOUND) break
+    const parentNodes = source.getNodes([...parents].sort())
+    addNodes(parentNodes)
+    for (const node of parentNodes) visited.add(node.id)
+    frontier = parentNodes.map((node) => node.id)
+    if (parentNodes.some((node) => node.kind === 'Capability')) break
+  }
+
+  return { nodes: [...nodesById.values()], edges: [...edgesById.values()] }
 }
 
 /** Node kinds that describe scope and never count as owned source nodes. */
@@ -96,7 +267,10 @@ export interface DeriveMigrationUnitInput {
   registryDir: string
   /** The configured source repository name (role `source` in settings). */
   sourceRepo: string
-  /** The current build's nodes (the caller pages them from the graph store). */
+  /**
+   * The current build's nodes the selection resolved to (the store callers
+   * load the bounded subset via loadSelectionGraph; tests pass fixtures).
+   */
   nodes: readonly Node[]
   /** The current build's edges, for file resolution and the ancestor climb. */
   edges: readonly Edge[]
@@ -135,14 +309,6 @@ function deriveConflict(message: string, why: string): AtlasError {
     fix: 'Select a file no existing item owns, or release the owning item first (skip it with a decision reference), then retry',
     preserved: 'nothing was changed: no item was written',
   })
-}
-
-/** The module area of a file: its directory cut to the first two segments. */
-function moduleArea(file: string): string {
-  const parts = file.split('/').filter((part) => part !== '' && part !== '.')
-  const directory = parts.slice(0, -1)
-  if (directory.length === 0) return '(root)'
-  return directory.slice(0, 2).join('/')
 }
 
 /** The file basename a derived unit is titled by: no invented names. */
@@ -214,38 +380,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
 
   // Resolve the selection: direct node ids, plus the nodes named by any
   // selected discovered features. Unknown ids refuse before anything else.
-  const selectedIds: string[] = []
-  const seenSelected = new Set<string>()
-  const addSelected = (id: string): void => {
-    if (!seenSelected.has(id)) {
-      seenSelected.add(id)
-      selectedIds.push(id)
-    }
-  }
-  for (const id of input.selectedNodeIds ?? []) addSelected(id)
-  const featureIds = [...new Set(input.featureIds ?? [])]
-  if (featureIds.length > 0) {
-    const features = loadFeatures(input.registryDir)
-    const byId = new Map(features.map((feature) => [feature.id, feature]))
-    const unknownFeatures = featureIds.filter((id) => !byId.has(id))
-    if (unknownFeatures.length > 0) {
-      throw deriveInvalid(
-        `No discovered feature ${unknownFeatures.join(', ')}`,
-        `the features record holds no entry for ${unknownFeatures.join(', ')}`,
-        'Read the discovered feature ids from registry/features.json, then retry',
-      )
-    }
-    for (const id of featureIds) {
-      for (const nodeId of byId.get(id)?.sourceNodeIds ?? []) addSelected(nodeId)
-    }
-  }
-  if (selectedIds.length === 0) {
-    throw deriveInvalid(
-      'Nothing was selected to derive a migration unit from',
-      'neither node ids nor feature ids named any source node',
-      'Select at least one graph node or discovered feature, then retry',
-    )
-  }
+  const selectedIds = resolveSelectedIds(input.registryDir, input.selectedNodeIds, input.featureIds)
   const unknownNodes = selectedIds.filter((id) => !nodesById.has(id))
   if (unknownNodes.length > 0) {
     throw deriveInvalid(
@@ -319,12 +454,15 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
 
   const ownedFor = (group: Group): string[] => {
     if (group.singletonId !== null) return [group.singletonId]
+    // Ownership follows the resolved file per node, so a fileless node
+    // contained by the file's File node is owned too, not only nodes that
+    // cite the file directly.
     return input.nodes
       .filter(
         (node) =>
           node.repo === input.sourceRepo &&
-          node.file === group.file &&
-          !ROLLUP_KINDS.has(node.kind),
+          !ROLLUP_KINDS.has(node.kind) &&
+          resolveFile(node)?.file === group.file,
       )
       .map((node) => node.id)
       .sort()
@@ -352,7 +490,13 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   }
 
   const existing = loadPortItems(input.registryDir)
-  const byUnitKey = existing.find((item) => item.unitKey === group.unitKey)
+  // An exact unitKey match returns idempotently, but only a non-skipped
+  // item counts: a skipped item carrying the key released its unit, so a
+  // fresh item is derived with the same key and later lookups prefer the
+  // non-skipped one (first by id here today).
+  const byUnitKey = existing
+    .filter((item) => item.unitKey === group.unitKey && !isSkippedByEngineRules(item, []))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0]
   if (byUnitKey !== undefined) {
     return {
       kind: 'unit',
@@ -418,15 +562,17 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
 
   let parentId: string | undefined
   if (ancestor !== null) {
-    const queued = queuedIds
+    // The seeded parent attaches whatever its lock state: setting the
+    // child's parentId does not mutate the parent, so criteria, proof or a
+    // queue entry on it never suppresses the link. A skipped parent is
+    // released scope and stays unlinked.
     const parents = existing
       .filter(
         (item) =>
           item.sourceNodeIds.length === 1 &&
           item.sourceNodeIds[0] === ancestor.id &&
           item.unitKey === undefined &&
-          !isSkippedByEngineRules(item, []) &&
-          !isLocked(item, queued),
+          !isSkippedByEngineRules(item, []),
       )
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     parentId = parents[0]?.id

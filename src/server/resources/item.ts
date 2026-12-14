@@ -6,7 +6,7 @@ import { criteriaGate } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
-import { deriveMigrationUnit, graphForRepo } from '../../core/registry/derive-units.ts'
+import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
 import {
   editItemFields,
   recordItemSkip,
@@ -201,7 +201,12 @@ export function itemResource(app: Hono, context: ResourceContext): void {
             preserved: 'nothing was changed: no item was written',
           })
         }
-        const graph = graphForRepo(store, sourceRepo)
+        const graph = loadSelectionGraph(store, {
+          registryDir,
+          sourceRepo,
+          selectedNodeIds: nodeIds,
+          featureIds,
+        })
         nodes = graph.nodes
         edges = graph.edges
       } finally {
