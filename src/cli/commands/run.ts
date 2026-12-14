@@ -15,12 +15,16 @@ import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
 import { runPortCommand } from './run-port.ts'
 import { ambiguousCandidatesOf, preflightJson, preflightText } from './run-preflight.ts'
+import { runProveCommand } from './run-prove.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
 export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   // Native porting execution (ticket #149) is its own surface over the same
   // command: it consumes an assigned job sheet instead of planning slices.
   if (parsed.positionals[0] === 'port') return runPortCommand(parsed, io)
+  // Machine-generated proof (ticket #150) is its own surface over the same
+  // command: it tests the latest successful porting worktree.
+  if (parsed.positionals[0] === 'prove') return runProveCommand(parsed, io)
   const allowed = new Set([
     'runner',
     'model',

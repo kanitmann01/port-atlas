@@ -1,0 +1,282 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
+import { requirePortItem, savePortItem } from '../core/registry/items.ts'
+import { createSeam, git, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
+
+const ISO = '2026-12-13T00:00:00.000Z'
+const seams: Seam[] = []
+
+afterEach(() => {
+  while (seams.length > 0) seams.pop()?.cleanup()
+})
+
+interface ProveSetup {
+  seam: Seam
+  passScript: string
+  failScript: string
+  itemPath: string
+}
+
+/**
+ * A workspace whose item has a successful porting outcome fixture: a real
+ * git worktree of the target under the cache plus outcome.json, the same
+ * shape `atlas run port` records. The ported file uses its only helper,
+ * so leanness reports no single-use helper.
+ */
+async function setupProveSeam(): Promise<ProveSetup> {
+  const seam = createSeam()
+  seams.push(seam)
+  const init = await runInProcess(seam, [
+    'init',
+    '--source',
+    seam.source,
+    '--target',
+    seam.target,
+    '--owner',
+    'acme',
+  ])
+  expect(init.code, init.stderr).toBe(0)
+  const registryDir = join(seam.workspace, 'registry')
+  savePortItem(registryDir, {
+    schemaVersion: 1,
+    id: 'F-001',
+    title: 'Port hello',
+    area: 'Ask',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:File/src/app.py'],
+    links: [],
+    tickets: [],
+    criteria: {
+      revision: 1,
+      entries: [
+        {
+          id: 'hello-works',
+          tier: 'tier2',
+          currentBehaviour: 'hello greets by name',
+          expectedBehaviour: 'hello greets by name',
+          evidence: ['agent-desk:File/src/app.py'],
+        },
+      ],
+      advisorNotes: [],
+      approval: { revision: 1, by: 'owner', at: ISO },
+    },
+    proof: {
+      behaviourChecks: [],
+      tiers: [
+        { tier: 'tier0', outcome: 'matched', sourcePointer: 's0', targetPointer: 'd0' },
+        { tier: 'tier1', outcome: 'matched', sourcePointer: 's1', targetPointer: 'd1' },
+        { tier: 'tier2', outcome: 'matched', sourcePointer: 's2', targetPointer: 'd2' },
+        { tier: 'tier3', outcome: 'matched', sourcePointer: 's3', targetPointer: 'd3' },
+      ],
+      exceptions: [],
+    },
+  })
+  enqueueItem({ registryDir, itemId: 'F-001' })
+  assignQueuedItem({
+    registryDir,
+    itemId: 'F-001',
+    agentId: 'agent-1',
+    targetPath: seam.target,
+    sourcePath: seam.source,
+  })
+
+  const cacheDir = join(seam.workspace, '.atlas')
+  const portingRunId = 'run-20261213T000000Z-seam01'
+  const worktreePath = join(cacheDir, 'port-worktrees', `F-001-${portingRunId}`)
+  const baseCommit = git(seam.target, 'rev-parse', 'HEAD')
+  git(seam.target, 'worktree', 'add', '-b', `port/F-001-${portingRunId}`, worktreePath, 'HEAD')
+  writeFileSync(
+    join(worktreePath, 'src', 'ported.ts'),
+    "export function greet(name: string): string {\n  return 'hi ' + name\n}\nexport const greeting = greet('x')\n",
+  )
+  const runFolder = join(cacheDir, 'runs', portingRunId)
+  mkdirSync(runFolder, { recursive: true })
+  writeFileSync(
+    join(runFolder, 'outcome.json'),
+    `${JSON.stringify(
+      {
+        runId: portingRunId,
+        itemId: 'F-001',
+        agentId: 'agent-1',
+        runnerName: 'claude',
+        model: null,
+        outcome: 'succeeded',
+        worktreePath,
+        branch: `port/F-001-${portingRunId}`,
+        baseCommit,
+        sourceCommit: null,
+        agentCommitted: false,
+        changedFiles: ['src/ported.ts'],
+        diffStat: '',
+        targetDirty: false,
+        targetStatus: [],
+        sourceFiles: [],
+        transcriptPath: join(runFolder, 'transcript.jsonl'),
+        runFolder,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+
+  const passScript = join(seam.root, 'pass.cjs')
+  writeFileSync(passScript, "console.log('1 passed');\nconsole.log('# skipped 0')\n")
+  const failScript = join(seam.root, 'fail.cjs')
+  writeFileSync(failScript, "console.log('1 failed');\nprocess.exit(2)\n")
+  return { seam, passScript, failScript, itemPath: join(registryDir, 'items', 'F-001.json') }
+}
+
+describe('atlas run prove (seam)', () => {
+  it('dry-run prints the proving plan and writes nothing', async () => {
+    const { seam, passScript, itemPath } = await setupProveSeam()
+    const itemBefore = readFileSync(itemPath, 'utf8')
+    const eventsBefore = readFileSync(join(seam.workspace, 'registry', 'events.jsonl'), 'utf8')
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+      '--dry-run',
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('dry-run F-001')
+    expect(result.stdout).toContain('agent-1')
+    expect(result.stdout).toContain('port-worktrees')
+    expect(result.stdout).toContain(passScript)
+    expect(result.stdout).toContain('1 behaviour check(s)')
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(join(seam.workspace, 'registry', 'events.jsonl'), 'utf8')).toBe(
+      eventsBefore,
+    )
+  })
+
+  it('proves through repeated --test-command argv parts and records passed machine evidence', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+      '--json',
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    const parsed = parseJson<{
+      outcome: string
+      exitCode: number
+      skipped: number
+      testsExecuted: boolean
+      checksCount: number
+      logRelativePath: string
+      leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
+      card: { column: string }
+    }>(result)
+    expect(parsed.outcome).toBe('passed')
+    expect(parsed.exitCode).toBe(0)
+    expect(parsed.skipped).toBe(0)
+    expect(parsed.testsExecuted).toBe(true)
+    expect(parsed.checksCount).toBe(1)
+    expect(parsed.leanness).toEqual({ singleUseHelpers: [], productionLoc: 4, testLoc: 0 })
+    expect(parsed.card.column).toBe('being-checked')
+    expect(existsSync(join(seam.workspace, '.atlas', parsed.logRelativePath))).toBe(true)
+
+    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    expect(item.proof?.behaviourChecks[0]?.result).toBe('passed')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('tests:executed(1)')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('skipped:0')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('sha256:')
+    expect(item.proof?.tiers).toHaveLength(4)
+  })
+
+  it('falls back to porting.testCommand from the workspace config', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const configPath = join(seam.workspace, 'atlas.config.json')
+    const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+    config.porting = { testCommand: [process.execPath, passScript], checkKind: 'integration' }
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+
+    const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001'])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('outcome     passed')
+    expect(result.stdout).toContain('tests       executed (1 parsed from output)')
+    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    expect(item.proof?.behaviourChecks[0]?.kind).toBe('integration')
+  })
+
+  it('refuses with no flag and no config command, writing no proof', async () => {
+    const { seam, itemPath } = await setupProveSeam()
+    const before = readFileSync(itemPath, 'utf8')
+    const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_PROVING_NO_TEST_COMMAND')
+    expect(readFileSync(itemPath, 'utf8')).toBe(before)
+  })
+
+  it('refuses a non-holder agent by name, writing no proof', async () => {
+    const { seam, passScript, itemPath } = await setupProveSeam()
+    const before = readFileSync(itemPath, 'utf8')
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--agent',
+      'someone-else',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_PORTING_NOT_HOLDER')
+    expect(readFileSync(itemPath, 'utf8')).toBe(before)
+  })
+
+  it('returns failed checks and exit 1 when the test command fails', async () => {
+    const { seam, failScript } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      failScript,
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stdout).toContain('outcome     failed (test exit 2)')
+    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    expect(item.proof?.behaviourChecks[0]?.result).toBe('failed')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('exit 2')
+  })
+
+  it('rejects a missing item and a bad check kind as usage errors', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const missing = await runInProcess(seam, ['run', 'prove'])
+    expect(missing.code).toBe(2)
+    const badKind = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--check-kind',
+      'eyeball',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+    ])
+    expect(badKind.code).toBe(2)
+  })
+})

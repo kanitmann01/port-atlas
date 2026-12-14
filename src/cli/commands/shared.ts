@@ -33,6 +33,8 @@ export const VALUE_FLAGS = [
   'feature',
   'agent',
   'timeout',
+  'check-kind',
+  'test-command',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {

@@ -29,7 +29,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     const parsed = parseArgs(argv, {
       valueFlags: VALUE_FLAGS,
-      repeatableFlags: [...importCli.IMPORT_VALUE_FLAGS, 'node', 'feature'],
+      repeatableFlags: [...importCli.IMPORT_VALUE_FLAGS, 'node', 'feature', 'test-command'],
     })
     if (parsed.help) {
       io.stdout(usageText())
