@@ -82,6 +82,14 @@ export interface SliceResult {
    */
   proposalId?: string
   /**
+   * The run that wrote the served proposal, on a cached slice only
+   * (ticket #183 review): proposal ids restart at P-001 every run, so the
+   * full identity of a cached proposal is `originRunId/proposalId`, never
+   * the bare id under the current run. Absent on fresh slices and on
+   * cached rows written before the origin envelope existed.
+   */
+  originRunId?: string
+  /**
    * Mapping entries downgraded or dropped for unextracted tiers
    * (ticket #148 review): carried on the result and the swarm.call event
    * so a dropped entry is traceable in the run report, never silent.
@@ -412,10 +420,12 @@ async function runSlice(context: RunContext, index: number): Promise<void> {
 
 /**
  * The cached answer's origin proposal (ticket #183), when the cache row
- * carries the envelope succeedSlice wrote: the proposal id a cached hit
- * serves. A legacy row holds the bare answer and names no origin.
+ * carries the envelope succeedSlice wrote: the proposal id and the run
+ * that wrote it, which together are the served proposal's identity. A
+ * legacy row holds the bare answer and names no origin: both fields stay
+ * absent rather than fabricating a run.
  */
-function cachedOriginProposalId(result: string | null): string | undefined {
+function cachedOrigin(result: string | null): { proposalId: string; runId: string } | undefined {
   if (result === null) return undefined
   let parsed: unknown
   try {
@@ -424,9 +434,11 @@ function cachedOriginProposalId(result: string | null): string | undefined {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null) return undefined
-  const envelope = parsed as { atlasSliceCache?: unknown; proposalId?: unknown }
-  return envelope.atlasSliceCache === 1 && typeof envelope.proposalId === 'string'
-    ? envelope.proposalId
+  const envelope = parsed as { atlasSliceCache?: unknown; proposalId?: unknown; runId?: unknown }
+  return envelope.atlasSliceCache === 1 &&
+    typeof envelope.proposalId === 'string' &&
+    typeof envelope.runId === 'string'
+    ? { proposalId: envelope.proposalId, runId: envelope.runId }
     : undefined
 }
 
@@ -445,8 +457,11 @@ function reuseCachedSlice(
   const cached = context.input.cache.findByDigest(context.input.task, digest)
   if (cached === null) return false
   entry.state = 'cached'
-  const originProposalId = cachedOriginProposalId(cached.result)
-  if (originProposalId !== undefined) entry.proposalId = originProposalId
+  const origin = cachedOrigin(cached.result)
+  if (origin !== undefined) {
+    entry.proposalId = origin.proposalId
+    entry.originRunId = origin.runId
+  }
   saveSlice(context, slice.key, digest, 'cached', cached.tokensUsed, cached.result)
   notify(context)
   return true

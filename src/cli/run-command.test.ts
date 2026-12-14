@@ -625,11 +625,12 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
       tickets: [],
     })
-    // The second call answers on a different tier, so the entry the rejection
-    // excluded is not the entry the fresh attempt proposes.
+    // Each fresh call answers on a different tier, so the entry a rejection
+    // excluded is not the entry the fresh attempt proposes, across both
+    // rejection cycles below.
     const behaviour = `
 const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
-const tier = calls === 1 ? 'tier2' : 'tier3'
+const tier = calls === 1 ? 'tier2' : calls === 2 ? 'tier3' : 'tier1'
 const answer = JSON.stringify({ itemId: 'F-001', conformance: [{ tier, outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] }] })
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
@@ -680,6 +681,7 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     )
     expect(second.code, second.stderr).toBe(0)
     const secondPayload = jsonDocuments(second.stdout).at(-1) as {
+      runId: string
       proposals: string[]
       tokensUsed: number
       sliceResults: Array<{ state: string; attempts: number; tokensUsed: number; digest: string }>
@@ -700,18 +702,78 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     )
     expect(third.code, third.stderr).toBe(0)
     const thirdPayload = jsonDocuments(third.stdout).at(-1) as {
+      runId: string
       cached: number
       proposals: string[]
       tokensUsed: number
-      sliceResults: Array<{ state: string; attempts: number; proposalId?: string }>
+      sliceResults: Array<{
+        state: string
+        attempts: number
+        proposalId?: string
+        originRunId?: string
+      }>
     }
     expect(thirdPayload.cached).toBe(1)
     expect(thirdPayload.sliceResults[0]?.state).toBe('cached')
     expect(thirdPayload.sliceResults[0]?.attempts).toBe(0)
+    // A cached hit names the full origin key of the proposal it serves:
+    // bare P-001 under this run would name a proposal this run never wrote.
     expect(thirdPayload.sliceResults[0]?.proposalId).toBe('P-001')
-    expect(thirdPayload.proposals).toEqual(['P-001'])
+    expect(thirdPayload.sliceResults[0]?.originRunId).toBe(secondPayload.runId)
+    expect(thirdPayload.runId).not.toBe(secondPayload.runId)
+    expect(thirdPayload.proposals).toEqual([`${secondPayload.runId}/P-001`])
     expect(thirdPayload.tokensUsed).toBe(0)
     expect(stub.calls()).toHaveLength(2)
+
+    // A second rejection cycle busts again: the origin proposal the cached
+    // run served is rejected, and the next run attempts fresh once more.
+    decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${secondPayload.runId}/P-001`,
+      { action: 'reject', reason: 'still the wrong twin' },
+    )
+    const fourth = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(fourth.code, fourth.stderr).toBe(0)
+    const fourthPayload = jsonDocuments(fourth.stdout).at(-1) as {
+      runId: string
+      proposals: string[]
+      tokensUsed: number
+      sliceResults: Array<{ state: string; attempts: number; originRunId?: string }>
+    }
+    expect(fourthPayload.sliceResults[0]?.state).toBe('succeeded')
+    expect(fourthPayload.sliceResults[0]?.attempts).toBe(1)
+    expect(fourthPayload.sliceResults[0]?.originRunId).toBeUndefined()
+    expect(fourthPayload.proposals).toEqual(['P-001'])
+    expect(fourthPayload.tokensUsed).toBe(15)
+    expect(stub.calls()).toHaveLength(3)
+
+    const fifth = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(fifth.code, fifth.stderr).toBe(0)
+    const fifthPayload = jsonDocuments(fifth.stdout).at(-1) as {
+      cached: number
+      proposals: string[]
+      tokensUsed: number
+      sliceResults: Array<{ state: string; proposalId?: string; originRunId?: string }>
+    }
+    expect(fifthPayload.cached).toBe(1)
+    expect(fifthPayload.sliceResults[0]?.state).toBe('cached')
+    expect(fifthPayload.sliceResults[0]?.proposalId).toBe('P-001')
+    expect(fifthPayload.sliceResults[0]?.originRunId).toBe(fourthPayload.runId)
+    expect(fifthPayload.proposals).toEqual([`${fourthPayload.runId}/P-001`])
+    expect(fifthPayload.tokensUsed).toBe(0)
+    expect(stub.calls()).toHaveLength(3)
   })
 
   it('re-attempts only the rejected slice on a whole-graph rerun after a per-item rejection (ticket #183)', async () => {
@@ -788,6 +850,43 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(untouched?.tokensUsed).toBe(0)
     expect(secondPayload.cached).toBe(1)
     expect(stub.calls()).toHaveLength(3)
+  })
+
+  it('names the full origin proposal key on a cached hit, in text and JSON (ticket #183 review)', async () => {
+    const s = seam()
+    prepare(s)
+    const stub = createRunnerStub({ behaviour: VALID_ANSWER_BEHAVIOUR })
+    const env = withRunner(s, stub)
+
+    const first = await runInProcess(s, ['run', 'ontology', '--yes', '--json'], env)
+    expect(first.code, first.stderr).toBe(0)
+    const firstPayload = jsonDocuments(first.stdout).at(-1) as {
+      runId: string
+      proposals: string[]
+    }
+    expect(firstPayload.proposals).toEqual(['P-001'])
+    const originRunId = firstPayload.runId
+    expect(stub.calls()).toHaveLength(1)
+
+    const second = await runInProcess(s, ['run', 'ontology', '--yes'], env)
+    expect(second.code, second.stderr).toBe(0)
+    expect(second.stdout).toContain(`proposals   ${originRunId}/P-001`)
+    expect(second.stdout).not.toContain('proposals   P-001')
+    expect(stub.calls()).toHaveLength(1)
+
+    const third = await runInProcess(s, ['run', 'ontology', '--yes', '--json'], env)
+    expect(third.code, third.stderr).toBe(0)
+    const thirdPayload = jsonDocuments(third.stdout).at(-1) as {
+      runId: string
+      proposals: string[]
+      sliceResults: Array<{ state: string; proposalId?: string; originRunId?: string }>
+    }
+    expect(thirdPayload.runId).not.toBe(originRunId)
+    expect(thirdPayload.sliceResults[0]?.state).toBe('cached')
+    expect(thirdPayload.sliceResults[0]?.proposalId).toBe('P-001')
+    expect(thirdPayload.sliceResults[0]?.originRunId).toBe(originRunId)
+    expect(thirdPayload.proposals).toEqual([`${originRunId}/P-001`])
+    expect(stub.calls()).toHaveLength(1)
   })
 
   it('prints the advisor preflight naming task, item, module and criteria revision, and writes nothing on a dry run (ticket #142)', async () => {

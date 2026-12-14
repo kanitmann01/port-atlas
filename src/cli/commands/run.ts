@@ -6,10 +6,11 @@ import { EventLog } from '../../core/events/log.ts'
 import { JobStore } from '../../core/jobs/store.ts'
 import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { openWorkspaceStore } from '../../extract/build.ts'
+import { proposalKey } from '../../shared/proposal.ts'
 import { createRunner } from '../../swarm/adapters.ts'
 import { SliceCache } from '../../swarm/cache.ts'
 import { selectRunner } from '../../swarm/detect.ts'
-import { type RunProgress, type RunResult, startRun } from '../../swarm/run.ts'
+import { type RunProgress, type RunResult, type SliceResult, startRun } from '../../swarm/run.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
@@ -218,6 +219,19 @@ function newRunId(): string {
   return `run-${stamp}-${randomBytes(3).toString('hex')}`
 }
 
+/**
+ * How a slice's proposal is named (ticket #183 review): a fresh proposal
+ * keeps its bare id under the current run, while a cached hit names the
+ * full origin key, because proposal ids restart at P-001 every run. A
+ * cached row with no recorded origin names no proposal at all.
+ */
+function proposalLabel(slice: SliceResult): string | undefined {
+  if (slice.proposalId === undefined) return undefined
+  return slice.originRunId === undefined
+    ? slice.proposalId
+    : proposalKey(slice.originRunId, slice.proposalId)
+}
+
 function runText(
   prepared: PreparedRun,
   result: RunResult,
@@ -225,9 +239,10 @@ function runText(
   model: string | undefined,
 ): string {
   const cached = result.slices.filter((slice) => slice.state === 'cached').length
-  const proposals = result.slices.flatMap((slice) =>
-    slice.proposalId === undefined ? [] : [slice.proposalId],
-  )
+  const proposals = result.slices.flatMap((slice) => {
+    const label = proposalLabel(slice)
+    return label === undefined ? [] : [label]
+  })
   const lines = [
     `run         ${runId}  ${prepared.task}`,
     `runner      ${prepared.runnerLabel}`,
@@ -304,9 +319,10 @@ function runJson(
       concurrency: prepared.concurrency,
       startedAt: result.startedAt,
       endedAt: result.endedAt,
-      proposals: result.slices.flatMap((slice) =>
-        slice.proposalId === undefined ? [] : [slice.proposalId],
-      ),
+      proposals: result.slices.flatMap((slice) => {
+        const label = proposalLabel(slice)
+        return label === undefined ? [] : [label]
+      }),
       sliceResults: result.slices,
       ...(result.error === undefined ? {} : { error: result.error }),
       ...(prepared.task === 'mining'

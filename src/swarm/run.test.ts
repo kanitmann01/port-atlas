@@ -181,8 +181,10 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(second.slices[0]?.state).toBe('cached')
     expect(second.outcome).toBe('succeeded')
     expect(second.tokensUsed).toBe(0)
-    // A cached hit names the origin proposal it serves (ticket #183).
+    // A cached hit names the origin proposal it serves (ticket #183): the
+    // bare id plus the run that wrote it, its full proposal identity.
     expect(second.slices[0]?.proposalId).toBe('P-001')
+    expect(second.slices[0]?.originRunId).toBe('run-1')
     expect(stub.calls()).toHaveLength(callsAfterFirst)
     cache.close()
   })
@@ -230,6 +232,8 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     const third = await start('run-3').result
     expect(third.slices[0]?.state).toBe('cached')
     expect(third.slices[0]?.proposalId).toBe('P-001')
+    // Served during run-3, written by run-2: the origin run travels with it.
+    expect(third.slices[0]?.originRunId).toBe('run-2')
     expect(third.tokensUsed).toBe(0)
     expect(stub.calls()).toHaveLength(2)
     cache.close()
