@@ -1,4 +1,6 @@
+import type { AutoLinkCandidate } from '../core/registry/linking.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
+import type { ProofTier } from '../shared/vocab.ts'
 import { type AdvisorScope, advisorTaskDefinition } from './advisor.ts'
 import { mappingTaskDefinition } from './mapping.ts'
 import { miningTaskDefinition } from './mining.ts'
@@ -48,6 +50,14 @@ export interface BundlePayload {
   nodeIndex?: SliceNodeIndex
   /** The target side's node index on a mapping bundle; absent elsewhere. */
   targetNodeIndex?: SliceNodeIndex
+  /**
+   * Auto-linked target candidates the slice used (ticket #148): unconfirmed
+   * deterministic counterpart candidates, navigation only, never proof.
+   * Present on mapping bundles whose slice carries them.
+   */
+  autoLinkedCandidates?: AutoLinkCandidate[]
+  /** Tiers extracted per side (ticket #148); absent tiers are unavailable, not missing. */
+  tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
   /** JSON schema of the answer the task expects. */
   outputSchema: unknown
 }
@@ -95,6 +105,12 @@ export function buildBundle(input: BundleInput): RunnerBundle {
       : {}),
     ...(input.task === 'mapping' && input.slice.targetNodeIndex !== undefined
       ? { targetNodeIndex: input.slice.targetNodeIndex }
+      : {}),
+    ...(input.task === 'mapping' && input.slice.autoLinkedCandidates !== undefined
+      ? { autoLinkedCandidates: input.slice.autoLinkedCandidates }
+      : {}),
+    ...(input.task === 'mapping' && input.slice.tierAvailability !== undefined
+      ? { tierAvailability: input.slice.tierAvailability }
       : {}),
     outputSchema: definition.outputSchema,
   }

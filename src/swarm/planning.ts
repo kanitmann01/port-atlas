@@ -1,10 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { GraphStore } from '../core/graph/store.ts'
+import {
+  type AutoLinkCandidate,
+  deriveAutoLinkCandidates,
+  tiersPresentForRepos,
+} from '../core/registry/linking.ts'
 import type { Node, PortItem } from '../shared/contracts.ts'
 import { nodeRepoSchema } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { moduleArea } from '../shared/module-area.ts'
+import type { ProofTier } from '../shared/vocab.ts'
 import { sliceKey } from './rules.ts'
 
 export { moduleArea } from '../shared/module-area.ts'
@@ -100,6 +106,25 @@ export interface PlannedSlice {
   nodeIndex?: SliceNodeIndex
   /** The target side's node index on a mapping slice; absent elsewhere. */
   targetNodeIndex?: SliceNodeIndex
+  /**
+   * Deterministic auto-link candidates this mapping slice used beyond the
+   * item's persisted links (ticket #148): counterpart props and outgoing
+   * `ports_to` edges from the item's source nodes, each flagged ambiguous
+   * when the facts do not single out the pair. Present on mapping slices
+   * (empty when every derived target is already persisted), absent on
+   * ontology and mining slices. Unconfirmed candidates: planning persists
+   * nothing, and links are navigation and provenance only, never Done
+   * derivation.
+   */
+  autoLinkedCandidates?: AutoLinkCandidate[]
+  /**
+   * Proof tiers the extraction produced nodes of, per side (ticket #148):
+   * a tier absent from a side's list was never extracted there (for
+   * example Tier 0 and Tier 1 on a library repository), so a mapping
+   * proposal records it excepted rather than matched or missing. The
+   * target list is absent when no target node is known yet.
+   */
+  tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
   aliases: string[]
@@ -271,6 +296,16 @@ function pathsOfNodes(
  * target side carries its linked new nodes from the pinned target export.
  * Target future-goals documents are never read here: only files the graph
  * cites for the item's own nodes enter a slice. Both exports are read-only.
+ *
+ * Target ids are the union of the item's persisted links and its derived
+ * auto-link candidates (ticket #148, see linking.ts for the semantics):
+ * planning persists nothing at derivation-unaware seams (legacy and mined
+ * items included), so an item with no links still gets its deterministic
+ * counterparts into the slice, and the candidates it used are reported on
+ * the slice as unconfirmed. Cost: one indexed outgoing-edge probe per
+ * source node pair (the store's edges_by_source index), on top of the one
+ * whole-build node read this function already makes for the node indexes;
+ * no whole-graph edge scan is added.
  */
 export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[] {
   const repo = nodeRepoSchema.parse(input.sourceRepository)
@@ -280,7 +315,22 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
   return [...input.items]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((item) => {
-      const targetIds = item.links.map((link) => link.targetId)
+      const persistedIds = item.links.map((link) => link.targetId)
+      const portsToEdges = [...new Set(item.sourceNodeIds)].flatMap((sourceId) =>
+        input.store.getEdgesOf(sourceId, 'out').filter((edge) => edge.relation === 'ports_to'),
+      )
+      const autoLinkedCandidates = deriveAutoLinkCandidates({
+        sourceNodeIds: item.sourceNodeIds,
+        nodes: allNodes,
+        edges: portsToEdges,
+        persistedTargetIds: persistedIds,
+      })
+      const targetIds = [
+        ...new Set([
+          ...persistedIds,
+          ...autoLinkedCandidates.map((candidate) => candidate.targetId),
+        ]),
+      ]
       const sourceGathered = pathsOfNodes(input.store, item.sourceNodeIds)
       const targetGathered = pathsOfNodes(input.store, targetIds)
       const source = readExcerpts(input.sourceExportDir, sourceGathered.paths)
@@ -315,6 +365,13 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
         targetFiles: target.files,
         nodeIndex: buildNodeIndex(allNodes, source.files, new Set([repo])),
         targetNodeIndex: buildNodeIndex(allNodes, target.files, targetRepos),
+        autoLinkedCandidates,
+        tierAvailability: {
+          source: tiersPresentForRepos(allNodes, new Set([repo])),
+          ...(targetRepos.size === 0
+            ? {}
+            : { target: tiersPresentForRepos(allNodes, targetRepos) }),
+        },
         report,
         aliases: [],
       } satisfies PlannedSlice
@@ -539,12 +596,18 @@ export function sliceContent(slice: {
   targetFiles?: readonly SliceFile[]
   nodeIndex?: SliceNodeIndex
   targetNodeIndex?: SliceNodeIndex
+  autoLinkedCandidates?: readonly AutoLinkCandidate[]
+  tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
 }): string {
   return canonicalJson({
     files: slice.files,
     ...(slice.targetFiles === undefined ? {} : { targetFiles: slice.targetFiles }),
     ...(slice.nodeIndex === undefined ? {} : { nodeIndex: slice.nodeIndex }),
     ...(slice.targetNodeIndex === undefined ? {} : { targetNodeIndex: slice.targetNodeIndex }),
+    ...(slice.autoLinkedCandidates === undefined
+      ? {}
+      : { autoLinkedCandidates: slice.autoLinkedCandidates }),
+    ...(slice.tierAvailability === undefined ? {} : { tierAvailability: slice.tierAvailability }),
   } as unknown as Json)
 }
 

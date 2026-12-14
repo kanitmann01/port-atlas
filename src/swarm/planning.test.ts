@@ -677,6 +677,192 @@ describe('slice node index (ticket #143)', () => {
   })
 })
 
+describe('automatic candidate linking in mapping slices (ticket #148)', () => {
+  function portsTo(source: string, target: string, tier: string, confidence?: number): Edge {
+    return {
+      id: `${source}|ports_to|${target}`,
+      source,
+      target,
+      relation: 'ports_to',
+      props: { tier },
+      provenance: 'parsed',
+      ...(confidence === undefined ? {} : { confidence }),
+    }
+  }
+
+  function withProps(base: Node, props: Node['props']): Node {
+    return { ...base, props }
+  }
+
+  function linkedFixture() {
+    const sourceCapability = withProps(node('agent-desk:Capability/ask', 'Capability'), {
+      tier: 'tier0',
+      counterpart: 'nexuus-bot:Capability/ask',
+    })
+    const sourcePoint = withProps(node('agent-desk:DataPoint/text', 'DataPoint', 'src/ask.py', 3), {
+      tier: 'tier3',
+      counterpart: 'nexuus-bot:DataPoint/text',
+    })
+    const targetCapability = withProps(
+      nodeIn('nexuus-bot', 'nexuus-bot:Capability/ask', 'Capability'),
+      {
+        tier: 'tier0',
+        counterpart: 'agent-desk:Capability/ask',
+      },
+    )
+    const targetPoint = withProps(
+      nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/text', 'DataPoint', 'src/ask.ts', 5),
+      { tier: 'tier3', counterpart: 'agent-desk:DataPoint/text' },
+    )
+    const store = storeWith(
+      [
+        sourceCapability,
+        sourcePoint,
+        node('agent-desk:File/src/ask.py', 'File', 'src/ask.py'),
+        targetCapability,
+        targetPoint,
+        nodeIn('nexuus-bot', 'nexuus-bot:File/src/ask.ts', 'File', 'src/ask.ts'),
+        nodeIn('nexuus-bot', 'nexuus-bot:File/src/other.ts', 'File', 'src/other.ts'),
+      ],
+      [
+        portsTo(sourceCapability.id, targetCapability.id, 'tier0'),
+        portsTo(sourcePoint.id, targetPoint.id, 'tier3', 0.9),
+      ],
+    )
+    return { store, sourceCapability, sourcePoint, targetPoint }
+  }
+
+  function linkedItem(fields: Partial<PortItem>): PortItem {
+    return {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Ask text',
+      area: 'ask',
+      parity: 'none',
+      sourceNodeIds: [],
+      links: [],
+      tickets: [],
+      ...fields,
+    }
+  }
+
+  it('gives an item with empty links its target slice files from counterpart facts', () => {
+    const { store, sourceCapability, sourcePoint } = linkedFixture()
+    const item = linkedItem({
+      sourceNodeIds: [sourceCapability.id, sourcePoint.id, 'agent-desk:File/src/ask.py'],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({
+        'src/ask.ts': 'export const text = ask()\n',
+        'src/other.ts': 'export const other = 1\n',
+      }),
+      items: [item],
+    })
+    expect(slices[0]?.targetFiles?.map((file) => file.path)).toEqual(['src/ask.ts'])
+    expect(slices[0]?.nodeIds).toContain('nexuus-bot:DataPoint/text')
+    const candidates = slices[0]?.autoLinkedCandidates ?? []
+    expect(candidates).toHaveLength(2)
+    const point = candidates.find((candidate) => candidate.sourceNodeId === sourcePoint.id)
+    expect(point?.targetId).toBe('nexuus-bot:DataPoint/text')
+    expect(point?.via).toEqual(['counterpart', 'ports_to'])
+    expect(point?.tier).toBe('tier3')
+    expect(point?.confidence).toBe(0.9)
+    expect(point?.ambiguous).toBe(false)
+    // Planning persists nothing: the item still carries no links.
+    expect(item.links).toEqual([])
+    expect(slices[0]?.tierAvailability?.source).toEqual(['tier0', 'tier3'])
+    expect(slices[0]?.tierAvailability?.source).not.toContain('tier1')
+    store.close()
+  })
+
+  it('still honours persisted links and does not re-report them as candidates', () => {
+    const { store, sourcePoint } = linkedFixture()
+    const item = linkedItem({
+      sourceNodeIds: [sourcePoint.id],
+      links: [
+        { targetId: 'nexuus-bot:File/src/other.ts', parity: 'partial', provenance: 'parsed' },
+      ],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({
+        'src/other.ts': 'export const other = 1\n',
+        'src/ask.ts': 'export const text = ask()\n',
+      }),
+      items: [item],
+    })
+    expect(slices[0]?.targetFiles?.map((file) => file.path).sort()).toEqual([
+      'src/ask.ts',
+      'src/other.ts',
+    ])
+    expect(slices[0]?.autoLinkedCandidates?.map((candidate) => candidate.targetId)).toEqual([
+      'nexuus-bot:DataPoint/text',
+    ])
+    store.close()
+  })
+
+  it('reports ambiguous candidates as unconfirmed instead of picking a winner', () => {
+    const sourcePoint = node('agent-desk:DataPoint/text', 'DataPoint', 'src/ask.py', 3)
+    const store = storeWith(
+      [
+        sourcePoint,
+        nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/textA', 'DataPoint', 'src/a.ts', 1),
+        nodeIn('nexuus-bot', 'nexuus-bot:DataPoint/textB', 'DataPoint', 'src/b.ts', 2),
+      ],
+      [
+        portsTo(sourcePoint.id, 'nexuus-bot:DataPoint/textA', 'tier3'),
+        portsTo(sourcePoint.id, 'nexuus-bot:DataPoint/textB', 'tier3'),
+      ],
+    )
+    const item = linkedItem({ sourceNodeIds: [sourcePoint.id] })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      targetExportDir: exportWith({ 'src/a.ts': 'a\n', 'src/b.ts': 'b\n' }),
+      items: [item],
+    })
+    const candidates = slices[0]?.autoLinkedCandidates ?? []
+    expect(candidates).toHaveLength(2)
+    expect(candidates.every((candidate) => candidate.ambiguous)).toBe(true)
+    expect(candidates[0]?.ambiguousReason).toContain('several targets')
+    expect(slices[0]?.targetFiles?.map((file) => file.path).sort()).toEqual([
+      'src/a.ts',
+      'src/b.ts',
+    ])
+    expect(item.links).toEqual([])
+    store.close()
+  })
+
+  it('reports tier0 and tier1 unavailable on a library-shaped source with no screens', () => {
+    const store = storeWith([
+      node('agent-desk:File/src/lib.py', 'File', 'src/lib.py'),
+      node('agent-desk:Symbol/run', 'Symbol', 'src/lib.py', 2),
+      node('agent-desk:DataPoint/value', 'DataPoint', 'src/lib.py', 3),
+      nodeIn('nexuus-bot', 'nexuus-bot:File/src/lib.ts', 'File', 'src/lib.ts'),
+    ])
+    const item = linkedItem({
+      sourceNodeIds: ['agent-desk:File/src/lib.py'],
+      links: [{ targetId: 'nexuus-bot:File/src/lib.ts', parity: 'none', provenance: 'parsed' }],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      sourceExportDir: exportWith({ 'src/lib.py': 'def run():\n    pass\n' }),
+      targetExportDir: exportWith({ 'src/lib.ts': 'export const run = 1\n' }),
+      items: [item],
+    })
+    expect(slices[0]?.tierAvailability?.source).toEqual(['tier2', 'tier3'])
+    expect(slices[0]?.tierAvailability?.target).toEqual([])
+    store.close()
+  })
+})
+
 describe('--only selection', () => {
   const slice = (key: string, aliases: string[] = []): { key: string; aliases: string[] } => ({
     key,
