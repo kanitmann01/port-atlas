@@ -23,6 +23,9 @@ describe('the slice cache', () => {
     const found = slices.findByDigest('ontology', 'abc')
     expect(found?.result).toBe('{"ok":true}')
     expect(found?.tokensUsed).toBe(42)
+    // The row's write time rides along (ticket #183): the generation a
+    // later Review rejection is compared against.
+    expect(found?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
     expect(slices.findByDigest('mining', 'abc')).toBe(null)
     expect(slices.findByDigest('ontology', 'other')).toBe(null)
 

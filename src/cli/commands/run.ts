@@ -116,6 +116,7 @@ async function executeSwarm(
       },
       excludedMinedEntries: prepared.excludedMinedEntries,
       excludedMappingEntries: prepared.excludedMappingEntries,
+      cacheBustDigests: prepared.cacheBustDigests,
       advisor: prepared.advisorScope,
       onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })

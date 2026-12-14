@@ -8,6 +8,7 @@ import {
   mappingContentSchema,
   mappingFlowSignature,
   mappingTrackedBySignature,
+  proposalKey,
 } from '../../shared/proposal.ts'
 import type { EventLog } from '../events/log.ts'
 import { effectiveDecision, loadProposals, recordedDecisions } from '../review/queue.ts'
@@ -306,4 +307,30 @@ export function rejectedMappingSignatures(options: RejectedMappingOptions): Set<
     }
   }
   return signatures
+}
+
+/**
+ * The latest rejection time per item a rejected ports_to proposal carries
+ * (ticket #183): the cache generation a mapping rerun compares its cached
+ * slice against, so a slice whose cached answer was written before its
+ * proposal was rejected is re-attempted fresh instead of serving the
+ * rejected outcome as cached-empty. The event log is the record, exactly as
+ * in rejectedMappingSignatures above.
+ */
+export function rejectedMappingItems(options: RejectedMappingOptions): Map<string, string> {
+  const decisions = recordedDecisions(options.eventLog)
+  const latest = new Map<string, string>()
+  for (const stored of loadProposals(options.cacheDir)) {
+    const proposal = stored.proposal
+    if (proposal.kind !== 'ports_to') continue
+    if (effectiveDecision(proposal, decisions) !== 'rejected') continue
+    const itemId = proposal.item ?? mappingContentOf(proposal)?.itemId
+    if (itemId === undefined) continue
+    const recorded = decisions.get(proposalKey(proposal.runId, proposal.id))
+    const decidedAt = recorded?.decidedAt ?? proposal.decidedAt
+    if (decidedAt === undefined) continue
+    const known = latest.get(itemId)
+    if (known === undefined || decidedAt > known) latest.set(itemId, decidedAt)
+  }
+  return latest
 }

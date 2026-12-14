@@ -13,7 +13,7 @@ Commands:
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: opencode, claude, codex; hermes and pi are refused for porting); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping [--item <id>] | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: opencode, claude, codex; hermes and pi are refused for porting); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -76,8 +76,8 @@ run options:
                           codex or claude; without it, detection tries them in that order)
   --model <name>        Model passed to the runner, when one is named
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
-  --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor, where --item selects its one slice)
-  --item <id>           Port item an advisor run is scoped to, the assigned item a port run consumes, the assigned item a prove run tests, or the proven item a promote run commits (required for advisor, port, prove and promote, refused on the other tasks)
+  --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor and for mapping with --item, where --item selects its one slice)
+  --item <id>           Port item an advisor or mapping run is scoped to (optional for mapping, where it plans only that item's slice instead of the whole graph), the assigned item a port run consumes, the assigned item a prove run tests, or the proven item a promote run commits (required for advisor, port, prove and promote; refused for ontology and mining)
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
   --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.testCommand in atlas.config.json; a part starting with dashes needs the --test-command=<part> form, and an empty part is a usage error; for node --test include --test-reporter=tap so the counts parse)
   --check-kind <kind>   Behaviour check kind a prove run records: unit, integration or manual-scenario (prove only; default: porting.checkKind in the config, else unit)

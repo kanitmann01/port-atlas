@@ -75,6 +75,11 @@ export interface SliceResult {
   attempts: number
   /** Why it failed, or why it was cancelled. */
   reason?: string
+  /**
+   * The proposal this slice produced, or, on a cached slice (ticket #183),
+   * the origin proposal the cached result serves: a cached hit names the
+   * proposal it serves instead of looking like an empty attempt.
+   */
   proposalId?: string
   /**
    * Mapping entries downgraded or dropped for unextracted tiers
@@ -148,6 +153,13 @@ export interface StartRunInput {
    * mapping run drops them instead of proposing them again (ticket #18).
    */
   excludedMappingEntries?: ReadonlySet<string> | undefined
+  /**
+   * Input digests whose cached outcome a Review rejection has busted
+   * (ticket #183): a slice with one of these digests is never served from
+   * the cache and is attempted fresh. Scoped to the rejected slices only;
+   * every other slice reuses its cached result as before.
+   */
+  cacheBustDigests?: ReadonlySet<string> | undefined
   model?: string | undefined
   timeoutMs?: number | undefined
   now?: (() => Date) | undefined
@@ -398,16 +410,43 @@ async function runSlice(context: RunContext, index: number): Promise<void> {
   notify(context)
 }
 
-/** A succeeded slice with the same digest is reused and reported as cached. */
+/**
+ * The cached answer's origin proposal (ticket #183), when the cache row
+ * carries the envelope succeedSlice wrote: the proposal id a cached hit
+ * serves. A legacy row holds the bare answer and names no origin.
+ */
+function cachedOriginProposalId(result: string | null): string | undefined {
+  if (result === null) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const envelope = parsed as { atlasSliceCache?: unknown; proposalId?: unknown }
+  return envelope.atlasSliceCache === 1 && typeof envelope.proposalId === 'string'
+    ? envelope.proposalId
+    : undefined
+}
+
+/**
+ * A succeeded slice with the same digest is reused and reported as cached,
+ * unless a Review rejection busted that digest (ticket #183), in which case
+ * the rejected outcome is never served and the slice is attempted fresh.
+ */
 function reuseCachedSlice(
   context: RunContext,
   slice: PlannedSlice,
   entry: SliceResult,
   digest: string,
 ): boolean {
+  if (context.input.cacheBustDigests?.has(digest) === true) return false
   const cached = context.input.cache.findByDigest(context.input.task, digest)
   if (cached === null) return false
   entry.state = 'cached'
+  const originProposalId = cachedOriginProposalId(cached.result)
+  if (originProposalId !== undefined) entry.proposalId = originProposalId
   saveSlice(context, slice.key, digest, 'cached', cached.tokensUsed, cached.result)
   notify(context)
   return true
@@ -620,7 +659,19 @@ function succeedSlice(
   }
   entry.state = 'succeeded'
   delete entry.reason
-  saveSlice(context, slice.key, digest, 'succeeded', entry.tokensUsed, JSON.stringify(answer))
+  // The cached result carries its origin proposal (ticket #183) when one was
+  // written, so a later cached hit names the proposal it serves; a slice
+  // whose answer built no proposal caches the bare answer as before.
+  const cachedResult =
+    entry.proposalId === undefined
+      ? JSON.stringify(answer)
+      : JSON.stringify({
+          atlasSliceCache: 1,
+          proposalId: entry.proposalId,
+          runId: context.input.runId,
+          answer,
+        })
+  saveSlice(context, slice.key, digest, 'succeeded', entry.tokensUsed, cachedResult)
   logCall(
     context,
     slice.key,

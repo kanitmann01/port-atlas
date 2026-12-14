@@ -14,6 +14,8 @@ export interface SliceRecord {
   tokensUsed: number
   /** The validated answer, as JSON text, or null. */
   result: string | null
+  /** When this row was last written (ticket #183): the cache generation a later Review rejection is compared against. */
+  updatedAt?: string
 }
 
 interface SliceRow {
@@ -23,6 +25,7 @@ interface SliceRow {
   state: string
   tokens_used: number
   result: string | null
+  updated_at: string
 }
 
 function rowToRecord(row: SliceRow): SliceRecord {
@@ -33,6 +36,7 @@ function rowToRecord(row: SliceRow): SliceRecord {
     state: row.state as SliceState,
     tokensUsed: row.tokens_used,
     result: row.result,
+    updatedAt: row.updated_at,
   }
 }
 

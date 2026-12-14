@@ -130,6 +130,14 @@ describe('documentation drift guard', () => {
     )
   })
 
+  it('describes --item as supported for mapping, not refused (ticket #183)', () => {
+    const usage = usageText()
+    expect(usage).toContain('Port item an advisor or mapping run is scoped to')
+    expect(usage).toContain('optional for mapping')
+    expect(usage).toContain('refused for ontology and mining')
+    expect(usage).not.toContain('refused on the other tasks')
+  })
+
   it('shows a porting.testCommand example in README and reference that the workspace schema accepts (ticket #169)', () => {
     for (const [name, text] of [
       ['README', readme],

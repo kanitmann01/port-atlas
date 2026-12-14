@@ -4,12 +4,12 @@ import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
 import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
-import { rejectedMappingSignatures } from '../../core/registry/mapping.ts'
+import { rejectedMappingItems, rejectedMappingSignatures } from '../../core/registry/mapping.ts'
 import { rejectedMiningSignatures } from '../../core/registry/mining.ts'
 import { DB_FILE, type loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
 import { type AdvisorScope, advisorTaskDefinition, planAdvisorSlice } from '../../swarm/advisor.ts'
-import { SliceCache } from '../../swarm/cache.ts'
+import { SliceCache, type SliceRecord } from '../../swarm/cache.ts'
 import {
   chooseRunner,
   describeRunner,
@@ -64,6 +64,12 @@ export interface PreparedRun {
   plan: Preflight
   /** Slice key to input digest, computed once for the preflight and the cache. */
   digests: Map<string, string>
+  /**
+   * Input digests a Review rejection busted (ticket #183): the rejected
+   * slices only, so a rerun attempts those fresh and serves every other
+   * slice from the cache as before. Empty on other tasks.
+   */
+  cacheBustDigests: ReadonlySet<string>
   buildId: string
   sourceLine: string
   /**
@@ -219,26 +225,43 @@ export function prepareRun(
     },
     advisorPlan?.scope,
   )
-  const cachedKeys = cachedSliceKeys(workspace, task, slices, digests, dryRun)
+  const cachedRecords = cachedSliceRecords(workspace, task, slices, digests, dryRun)
+  const eventLog = new EventLog(join(workspace.registryDir, 'events.jsonl'))
   const excludedMappingEntries =
     task === 'mapping'
-      ? rejectedMappingSignatures({
-          cacheDir: workspace.cacheDir,
-          eventLog: new EventLog(join(workspace.registryDir, 'events.jsonl')),
-        })
+      ? rejectedMappingSignatures({ cacheDir: workspace.cacheDir, eventLog })
       : new Set<string>()
   const excludedMinedEntries =
     task === 'mining'
-      ? rejectedMiningSignatures({
-          cacheDir: workspace.cacheDir,
-          eventLog: new EventLog(join(workspace.registryDir, 'events.jsonl')),
-        })
+      ? rejectedMiningSignatures({ cacheDir: workspace.cacheDir, eventLog })
       : new Set<string>()
+  // Ticket #183: a mapping slice whose cached row predates the rejection of
+  // its item's proposal is busted, so the rerun attempts it fresh instead of
+  // serving the rejected outcome as cached-empty. A fresh success rewrites
+  // the cache row after the rejection, so the next rerun caches normally.
+  const cacheBustDigests = new Set<string>()
+  if (task === 'mapping') {
+    const rejectedItems = rejectedMappingItems({ cacheDir: workspace.cacheDir, eventLog })
+    for (const slice of slices) {
+      const record = cachedRecords.get(slice.key)
+      const itemId = mappingSliceItemId(slice.key)
+      if (record === undefined || itemId === null) continue
+      const rejectedAt = rejectedItems.get(itemId)
+      if (rejectedAt === undefined) continue
+      if (rejectionBustsCache(rejectedAt, record.updatedAt)) {
+        cacheBustDigests.add(digests.get(slice.key) ?? '')
+      }
+    }
+  }
+  const cachedKeys = new Set(
+    [...cachedRecords.keys()].filter((key) => !cacheBustDigests.has(digests.get(key) ?? '')),
+  )
   return {
     workspace,
     task,
     excludedMinedEntries,
     excludedMappingEntries,
+    cacheBustDigests,
     runner,
     runnerLabel: describeRunner(runner),
     concurrency,
@@ -413,24 +436,45 @@ function digestSlices(
   )
 }
 
-/** The keys of slices a rerun skips: those whose input digest already succeeded. */
-function cachedSliceKeys(
+/** The cached row per slice key whose input digest already succeeded. */
+function cachedSliceRecords(
   workspace: ReturnType<typeof loadWorkspace>,
   task: RunTask,
   slices: ReturnType<typeof planOntologySlices>,
   digests: Map<string, string>,
   dryRun: boolean,
-): Set<string> {
+): Map<string, SliceRecord> {
   const cache = new SliceCache(join(workspace.cacheDir, DB_FILE), { readonly: dryRun })
   try {
-    return new Set(
-      slices
-        .filter((slice) => cache.findByDigest(task, digests.get(slice.key) ?? '') !== null)
-        .map((slice) => slice.key),
-    )
+    const records = new Map<string, SliceRecord>()
+    for (const slice of slices) {
+      const record = cache.findByDigest(task, digests.get(slice.key) ?? '')
+      if (record !== null) records.set(slice.key, record)
+    }
+    return records
   } finally {
     cache.close()
   }
+}
+
+/** The item id a mapping slice key names (`mapping:<repo>:Item/<id>`), or null elsewhere. */
+function mappingSliceItemId(key: string): string | null {
+  const at = key.lastIndexOf(':Item/')
+  return at === -1 ? null : key.slice(at + ':Item/'.length)
+}
+
+/**
+ * Whether a rejection busts a cached row (ticket #183): decided at or after
+ * the row was written, the cached outcome may be the rejected one, so the
+ * slice must be attempted fresh. An unreadable timestamp busts too: serving
+ * a possibly rejected outcome is the failure this avoids.
+ */
+function rejectionBustsCache(rejectedAt: string, updatedAt: string | undefined): boolean {
+  if (updatedAt === undefined) return true
+  const rejectedTime = Date.parse(rejectedAt)
+  const updatedTime = Date.parse(updatedAt)
+  if (Number.isNaN(rejectedTime) || Number.isNaN(updatedTime)) return rejectedAt >= updatedAt
+  return rejectedTime >= updatedTime
 }
 
 /** Open the graph for reading only; a missing database is the no-build error. */

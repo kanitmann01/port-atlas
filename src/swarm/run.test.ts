@@ -181,7 +181,57 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(second.slices[0]?.state).toBe('cached')
     expect(second.outcome).toBe('succeeded')
     expect(second.tokensUsed).toBe(0)
+    // A cached hit names the origin proposal it serves (ticket #183).
+    expect(second.slices[0]?.proposalId).toBe('P-001')
     expect(stub.calls()).toHaveLength(callsAfterFirst)
+    cache.close()
+  })
+
+  it('attempts a busted digest fresh, then caches again with its origin proposal (ticket #183)', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const stub = createRunnerStub({
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify({ types: [{ name: 'Screen', definition: 'A surface' }], relations: [] }) } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`,
+    })
+    const start = (
+      runId: string,
+      cacheBustDigests?: ReadonlySet<string>,
+    ): ReturnType<typeof startRun> =>
+      startRun({
+        runId,
+        task: 'ontology',
+        slices: [SLICE],
+        createRunner: () => new OpenCodeRunner({ env: stub.env }),
+        runnerName: 'opencode',
+        concurrency: 1,
+        runFolder: join(cacheDir, 'runs', runId),
+        cacheDir,
+        cache,
+        eventLog,
+        ...(cacheBustDigests === undefined ? {} : { cacheBustDigests }),
+      })
+
+    const first = await start('run-1').result
+    expect(first.slices[0]?.state).toBe('succeeded')
+    const digest = first.slices[0]?.digest ?? ''
+    expect(stub.calls()).toHaveLength(1)
+
+    const second = await start('run-2', new Set([digest])).result
+    expect(second.slices[0]?.state).toBe('succeeded')
+    expect(second.slices[0]?.attempts).toBe(1)
+    expect(second.tokensUsed).toBe(15)
+    expect(stub.calls()).toHaveLength(2)
+
+    const third = await start('run-3').result
+    expect(third.slices[0]?.state).toBe('cached')
+    expect(third.slices[0]?.proposalId).toBe('P-001')
+    expect(third.tokensUsed).toBe(0)
+    expect(stub.calls()).toHaveLength(2)
     cache.close()
   })
 

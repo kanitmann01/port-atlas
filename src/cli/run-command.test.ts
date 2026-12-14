@@ -2,9 +2,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
+import { EventLog } from '../core/events/log.ts'
 import { resolveExecutable } from '../core/exec/exec.ts'
 import { JobStore } from '../core/jobs/store.ts'
 import { savePortItem } from '../core/registry/items.ts'
+import { decideProposal } from '../core/review/decide.ts'
 import { DB_FILE } from '../core/workspace/config.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
 import { createRunnerStub, type RunnerStub } from '../swarm/stub.test-utils.ts'
@@ -608,6 +610,184 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(onlyToo.code).toBe(2)
     expect(onlyToo.stderr).toContain('--only')
     expect(onlyToo.stderr).toContain('--item')
+  })
+
+  it('re-attempts a mapping slice fresh after its proposal is rejected, then caches again (ticket #183)', async () => {
+    const s = seam()
+    prepare(s)
+    savePortItem(join(s.workspace, 'registry'), {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Hello capability',
+      area: 'greeting',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/app.py'],
+      links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
+      tickets: [],
+    })
+    // The second call answers on a different tier, so the entry the rejection
+    // excluded is not the entry the fresh attempt proposes.
+    const behaviour = `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+const tier = calls === 1 ? 'tier2' : 'tier3'
+const answer = JSON.stringify({ itemId: 'F-001', conformance: [{ tier, outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] }] })
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const stub = createRunnerStub({ behaviour })
+    const env = withRunner(s, stub)
+
+    const first = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(first.code, first.stderr).toBe(0)
+    const firstPayload = jsonDocuments(first.stdout).at(-1) as {
+      runId: string
+      proposals: string[]
+      tokensUsed: number
+      sliceResults: Array<{ state: string; digest: string }>
+    }
+    expect(firstPayload.proposals).toEqual(['P-001'])
+    expect(firstPayload.tokensUsed).toBe(15)
+    expect(stub.calls()).toHaveLength(1)
+
+    decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${firstPayload.runId}/P-001`,
+      { action: 'reject', reason: 'wrong twin pointer' },
+    )
+
+    const dry = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--dry-run', '--json'],
+      env,
+    )
+    expect(dry.code, dry.stderr).toBe(0)
+    const dryPlan = JSON.parse(dry.stdout) as { cached: number; toRun: number }
+    expect(dryPlan.cached).toBe(0)
+    expect(dryPlan.toRun).toBe(1)
+
+    const second = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(second.code, second.stderr).toBe(0)
+    const secondPayload = jsonDocuments(second.stdout).at(-1) as {
+      proposals: string[]
+      tokensUsed: number
+      sliceResults: Array<{ state: string; attempts: number; tokensUsed: number; digest: string }>
+    }
+    expect(secondPayload.sliceResults[0]?.state).toBe('succeeded')
+    expect(secondPayload.sliceResults[0]?.attempts).toBe(1)
+    // The rejection busts reuse, never the digest: the fresh attempt plans
+    // the same slice the cached one did.
+    expect(secondPayload.sliceResults[0]?.digest).toBe(firstPayload.sliceResults[0]?.digest)
+    expect(secondPayload.proposals).toEqual(['P-001'])
+    expect(secondPayload.tokensUsed).toBe(15)
+    expect(stub.calls()).toHaveLength(2)
+
+    const third = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(third.code, third.stderr).toBe(0)
+    const thirdPayload = jsonDocuments(third.stdout).at(-1) as {
+      cached: number
+      proposals: string[]
+      tokensUsed: number
+      sliceResults: Array<{ state: string; attempts: number; proposalId?: string }>
+    }
+    expect(thirdPayload.cached).toBe(1)
+    expect(thirdPayload.sliceResults[0]?.state).toBe('cached')
+    expect(thirdPayload.sliceResults[0]?.attempts).toBe(0)
+    expect(thirdPayload.sliceResults[0]?.proposalId).toBe('P-001')
+    expect(thirdPayload.proposals).toEqual(['P-001'])
+    expect(thirdPayload.tokensUsed).toBe(0)
+    expect(stub.calls()).toHaveLength(2)
+  })
+
+  it('re-attempts only the rejected slice on a whole-graph rerun after a per-item rejection (ticket #183)', async () => {
+    const s = seam()
+    prepare(s)
+    const base = {
+      schemaVersion: 1 as const,
+      title: 'Hello capability',
+      area: 'greeting',
+      parity: 'none' as const,
+      sourceNodeIds: ['agent-desk:File/src/app.py'],
+      tickets: [],
+    }
+    savePortItem(join(s.workspace, 'registry'), {
+      ...base,
+      id: 'F-001',
+      links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
+    })
+    savePortItem(join(s.workspace, 'registry'), { ...base, id: 'F-002', links: [] })
+    const behaviour = `
+const bundle = JSON.parse(stdin)
+const itemId = /:Item\\/(.+)$/.exec(bundle.slice)?.[1] ?? 'F-001'
+const answer = JSON.stringify({ itemId, conformance: [{ tier: 'tier2', outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] }] })
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const stub = createRunnerStub({ behaviour })
+    const env = withRunner(s, stub)
+    const byKey = (payload: { sliceResults: Array<Record<string, unknown>> }, key: string) =>
+      payload.sliceResults.find((slice) => slice.key === key)
+
+    const first = await runInProcess(s, ['run', 'mapping', '--yes', '--json'], env)
+    expect(first.code, first.stderr).toBe(0)
+    const firstPayload = jsonDocuments(first.stdout).at(-1) as {
+      runId: string
+      sliceResults: Array<{ key: string; state: string; digest: string }>
+    }
+    expect(firstPayload.sliceResults.map((slice) => slice.state)).toEqual([
+      'succeeded',
+      'succeeded',
+    ])
+    expect(stub.calls()).toHaveLength(2)
+
+    decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${firstPayload.runId}/P-001`,
+      { action: 'reject', reason: 'wrong twin pointer' },
+    )
+
+    const second = await runInProcess(s, ['run', 'mapping', '--yes', '--json'], env)
+    expect(second.code, second.stderr).toBe(0)
+    const secondPayload = jsonDocuments(second.stdout).at(-1) as {
+      cached: number
+      sliceResults: Array<{
+        key: string
+        state: string
+        attempts: number
+        tokensUsed: number
+        digest: string
+      }>
+    }
+    const rejected = byKey(secondPayload, 'mapping:agent-desk:Item/F-001')
+    const untouched = byKey(secondPayload, 'mapping:agent-desk:Item/F-002')
+    expect(rejected?.state).toBe('succeeded')
+    expect(rejected?.attempts).toBe(1)
+    expect(rejected?.tokensUsed).toBe(15)
+    expect(rejected?.digest).toBe(byKey(firstPayload, 'mapping:agent-desk:Item/F-001')?.digest)
+    expect(untouched?.state).toBe('cached')
+    expect(untouched?.attempts).toBe(0)
+    expect(untouched?.tokensUsed).toBe(0)
+    expect(secondPayload.cached).toBe(1)
+    expect(stub.calls()).toHaveLength(3)
   })
 
   it('prints the advisor preflight naming task, item, module and criteria revision, and writes nothing on a dry run (ticket #142)', async () => {
