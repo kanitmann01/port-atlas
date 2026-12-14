@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { EventLog } from '../core/events/log.ts'
+import { loadPortItems, savePortItem } from '../core/registry/items.ts'
+import { acceptMappingProposal } from '../core/registry/mapping.ts'
+import { deriveStatus, proofBlockers } from '../core/status/engine.ts'
 import { SliceCache } from './cache.ts'
 import {
   buildMappingProposal,
@@ -268,11 +271,12 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(content.exceptions).toEqual([
       {
         tier: 'tier0',
-        sourceBehaviour: 'alpha:Capability/ask',
-        targetDifference: 'beta:Capability/ask',
+        sourceBehaviour: 'source tier not extracted',
+        targetDifference: 'target tier not extracted',
         reason: UNAVAILABLE_TIER_REASON,
       },
     ])
+    expect(built.proposal?.rationale).toContain('tier0 matched->excepted')
   })
 
   it('drops a missing claim with no target pointer on an unextracted tier instead of fabricating one', () => {
@@ -300,7 +304,7 @@ describe('unavailable tiers (ticket #148)', () => {
     ])
   })
 
-  it('keeps an excepted claim on an unextracted tier as the agent recorded it', () => {
+  it('normalizes an excepted claim on an unextracted tier to the exact reason, keeping pointers (ticket #148 review minor 17)', () => {
     const answer: MappingAnswer = {
       itemId: 'F-001',
       conformance: [
@@ -317,7 +321,7 @@ describe('unavailable tiers (ticket #148)', () => {
           tier: 'tier0',
           sourceBehaviour: 'old capability',
           targetDifference: 'none extracted',
-          reason: UNAVAILABLE_TIER_REASON,
+          reason: 'the library has no capability layer',
         },
       ],
     }
@@ -331,7 +335,124 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(built.unavailableTiers).toEqual([])
     const content = mappingAnswerSchema.parse(built.proposal?.content)
     expect(content.conformance[0]?.outcome).toBe('excepted')
+    expect(content.conformance[0]?.targetPointer).toBe('beta:Capability/ask')
     expect(content.exceptions?.[0]?.reason).toBe(UNAVAILABLE_TIER_REASON)
+    expect(content.exceptions?.[0]?.sourceBehaviour).toBe('old capability')
+  })
+
+  it('downgrades on target-side unavailability alone (ticket #148 review)', () => {
+    const targetOnlySlice: PlannedSlice = {
+      ...SLICE,
+      tierAvailability: {
+        source: ['tier0', 'tier1', 'tier2', 'tier3'],
+        target: ['tier3'],
+      },
+    }
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Symbol/Ask',
+          targetPointer: 'beta:Symbol/Ask',
+          evidence: ['src/ask.py:2'],
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: targetOnlySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier2', fromOutcome: 'matched', toOutcome: 'excepted' },
+    ])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance[0]?.outcome).toBe('excepted')
+  })
+
+  it('drops a fabricated target pointer on an unavailable tier (ticket #148 review)', () => {
+    const indexedSlice: PlannedSlice = {
+      ...librarySlice,
+      targetNodeIndex: { ids: ['beta:File/src/ask.ts'], omitted: 0 },
+    }
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Capability/ask',
+          targetPointer: 'beta:Capability/ask',
+          evidence: ['src/ask.py:1'],
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: indexedSlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier0', fromOutcome: 'matched', toOutcome: 'dropped' },
+    ])
+    expect(built.fabricatedTargetPointers).toEqual([
+      { tier: 'tier0', targetPointer: 'beta:Capability/ask' },
+    ])
+  })
+
+  it('acceptance end to end: the synthesized exception stays unapproved and blocks Done (ticket #148 review)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-mapping-accept-'))
+    const registryDir = join(dir, 'registry')
+    savePortItem(registryDir, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Ask panel',
+      area: 'ask',
+      parity: 'none',
+      sourceNodeIds: ['alpha:Screen/main'],
+      links: [],
+      tickets: [],
+    })
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'matched',
+            sourcePointer: 'alpha:Capability/ask',
+            targetPointer: 'beta:Capability/ask',
+            evidence: ['src/ask.py:1'],
+          },
+        ],
+      },
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a proposal')
+    const accepted = acceptMappingProposal({ registryDir, proposal: built.proposal })
+    expect(accepted.conformanceItemIds).toEqual(['F-001'])
+    const item = loadPortItems(registryDir)[0]
+    if (item?.proof === undefined) throw new Error('expected a proof record')
+    expect(item.proof.tiers.find((tier) => tier.tier === 'tier0')?.outcome).toBe('excepted')
+    expect(item.proof.exceptions.find((exception) => exception.tier === 'tier0')?.approver).toBe(
+      undefined,
+    )
+    expect(
+      proofBlockers(item.proof).some((blocker) =>
+        blocker.includes('excepted without an approved exception'),
+      ),
+    ).toBe(true)
+    expect(deriveStatus(item, []).status).not.toBe('verified')
   })
 })
 
@@ -394,6 +515,40 @@ describe('a mapping run', () => {
     expect(result.outcome).toBe('succeeded')
     expect(result.slices[0]?.attempts).toBe(2)
     expect(stub.calls()).toHaveLength(2)
+    cache.close()
+  })
+
+  it('carries unavailable-tier handling on the slice result and the event log (ticket #148 review)', async () => {
+    const { cacheDir, cache, eventLog } = setup()
+    const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
+    const slice: PlannedSlice = {
+      ...SLICE,
+      tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+    }
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'mapping',
+      slices: [slice],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+    expect(result.outcome).toBe('succeeded')
+    expect(result.slices[0]?.unavailableTiers).toEqual([
+      { tier: 'tier1', fromOutcome: 'matched', toOutcome: 'excepted' },
+    ])
+    const written = JSON.parse(
+      readFileSync(join(cacheDir, 'proposals', 'ports_to', 'run-1', 'P-001.json'), 'utf8'),
+    ) as { content: MappingAnswer; rationale: string }
+    expect(written.content.conformance[0]?.outcome).toBe('excepted')
+    expect(written.rationale).toContain('tier1 matched->excepted')
+    const events = readFileSync(join(cacheDir, '..', 'registry', 'events.jsonl'), 'utf8')
+    expect(events).toContain('unavailableTiers')
+    expect(events).toContain('tier1')
     cache.close()
   })
 })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseNodeId } from '../shared/ids.ts'
 import type { Json } from '../shared/json.ts'
 import {
   type GenericProposal,
@@ -124,6 +125,10 @@ export interface BuildMappingProposalInput {
  */
 export const UNAVAILABLE_TIER_REASON = 'tier not present in source/target extraction'
 
+/** The synthesized exception texts for an unextracted tier (ticket #148 review, minor 16). */
+export const UNAVAILABLE_SOURCE_BEHAVIOUR = 'source tier not extracted'
+export const UNAVAILABLE_TARGET_DIFFERENCE = 'target tier not extracted'
+
 /** One entry the builder coerced or dropped for an unavailable tier. */
 export interface UnavailableTierNote {
   tier: MappingConformanceEntry['tier']
@@ -139,6 +144,12 @@ export interface BuiltMappingProposal {
   excluded: number
   /** Entries coerced or dropped because their tier was not extracted on a side. */
   unavailableTiers: UnavailableTierNote[]
+  /**
+   * Target pointers on unavailable tiers that name no node in the slice's
+   * target index (ticket #148 review): dropped with their entry, never
+   * kept as matched or excepted evidence.
+   */
+  fabricatedTargetPointers: Array<{ tier: MappingConformanceEntry['tier']; targetPointer: string }>
 }
 
 /**
@@ -159,13 +170,24 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     if (!availability.source.includes(tier)) return true
     return availability.target !== undefined && !availability.target.includes(tier)
   }
+  // A target pointer is fabricated on an unavailable tier when it parses
+  // as a node id but the slice's (complete) target index and node cover do
+  // not contain it (ticket #148 review). Pointers that are not node ids,
+  // and indexes the cap truncated, are not judged here.
+  const targetIndex = input.slice.targetNodeIndex
+  const pointerFabricated = (pointer: string | undefined): boolean => {
+    if (pointer === undefined || targetIndex === undefined || targetIndex.omitted > 0) return false
+    const parsed = parseNodeId(pointer)
+    if (parsed === null || parsed.repo === 'item') return false
+    return !targetIndex.ids.includes(pointer) && !input.slice.nodeIds.includes(pointer)
+  }
   let excluded = 0
   const conformance: MappingConformanceEntry[] = []
   const unavailableTiers: UnavailableTierNote[] = []
-  const synthesizedExceptions = new Map<
-    MappingConformanceEntry['tier'],
-    NonNullable<MappingContent['exceptions']>[number]
-  >()
+  const fabricatedTargetPointers: BuiltMappingProposal['fabricatedTargetPointers'] = []
+  type ExceptionRecord = NonNullable<MappingContent['exceptions']>[number]
+  const synthesizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
+  const normalizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
   for (const entry of input.answer.conformance) {
     if (excludedSet.has(mappingConformanceSignature(itemId, entry))) {
       excluded += 1
@@ -178,9 +200,42 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     // pending for the owner, and excepted still needs owner approval
     // before it can count toward Done). A missing entry with no target
     // pointer has nothing to except against, so it is dropped and
-    // reported in unavailableTiers instead of being fabricated.
-    if (tierUnavailable(entry.tier) && entry.outcome !== 'excepted') {
+    // reported in unavailableTiers instead of being fabricated. An
+    // already-excepted entry on an unavailable tier keeps its pointers
+    // and evidence, with its exception reason normalized to the exact
+    // UNAVAILABLE_TIER_REASON (ticket #148 review, minor 17).
+    if (tierUnavailable(entry.tier)) {
+      if (entry.outcome === 'excepted') {
+        const agentException = (input.answer.exceptions ?? []).find(
+          (exception) => exception.tier === entry.tier,
+        )
+        normalizedExceptions.set(
+          entry.tier,
+          agentException === undefined
+            ? {
+                tier: entry.tier,
+                sourceBehaviour: UNAVAILABLE_SOURCE_BEHAVIOUR,
+                targetDifference: UNAVAILABLE_TARGET_DIFFERENCE,
+                reason: UNAVAILABLE_TIER_REASON,
+              }
+            : { ...agentException, reason: UNAVAILABLE_TIER_REASON },
+        )
+        conformance.push({ ...entry, evidence: [...entry.evidence] })
+        continue
+      }
       if (entry.outcome === 'matched' || entry.targetPointer !== undefined) {
+        if (pointerFabricated(entry.targetPointer)) {
+          unavailableTiers.push({
+            tier: entry.tier,
+            fromOutcome: entry.outcome,
+            toOutcome: 'dropped',
+          })
+          fabricatedTargetPointers.push({
+            tier: entry.tier,
+            targetPointer: entry.targetPointer as string,
+          })
+          continue
+        }
         unavailableTiers.push({
           tier: entry.tier,
           fromOutcome: entry.outcome,
@@ -188,8 +243,8 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
         })
         synthesizedExceptions.set(entry.tier, {
           tier: entry.tier,
-          sourceBehaviour: entry.sourcePointer,
-          targetDifference: entry.targetPointer ?? 'none present',
+          sourceBehaviour: UNAVAILABLE_SOURCE_BEHAVIOUR,
+          targetDifference: UNAVAILABLE_TARGET_DIFFERENCE,
           reason: UNAVAILABLE_TIER_REASON,
         })
         conformance.push({ ...entry, outcome: 'excepted', evidence: [...entry.evidence] })
@@ -203,9 +258,13 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   const keptTiers = new Set(conformance.map((entry) => entry.tier))
   const exceptions = [
     ...(input.answer.exceptions ?? []).filter(
-      (exception) => keptTiers.has(exception.tier) && !synthesizedExceptions.has(exception.tier),
+      (exception) =>
+        keptTiers.has(exception.tier) &&
+        !synthesizedExceptions.has(exception.tier) &&
+        !normalizedExceptions.has(exception.tier),
     ),
     ...[...synthesizedExceptions.values()].filter((exception) => keptTiers.has(exception.tier)),
+    ...[...normalizedExceptions.values()].filter((exception) => keptTiers.has(exception.tier)),
   ]
   const trackedBy: MappingTrackedBy[] = []
   for (const hint of input.answer.trackedBy ?? []) {
@@ -227,7 +286,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     })
   }
   if (conformance.length === 0) {
-    return { proposal: null, excluded, unavailableTiers }
+    return { proposal: null, excluded, unavailableTiers, fabricatedTargetPointers }
   }
   // An excepted tier whose entry was dropped by the rejection memory must not
   // leave a dangling exception behind; the content schema re-validates the rest.
@@ -261,6 +320,24 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     ),
     ...trackedBy.map((hint) => `${hint.kind}#${hint.number}`),
   ]
+  // Review-visible trace of the unavailable-tier handling (ticket #148
+  // review): the proposal rationale carries what was downgraded or
+  // dropped, so a dropped entry is never silent in Review.
+  const traceParts = [
+    ...unavailableTiers.map(
+      (note) => `${note.tier} ${note.fromOutcome}->${note.toOutcome} (${UNAVAILABLE_TIER_REASON})`,
+    ),
+    ...fabricatedTargetPointers.map(
+      (fabricated) =>
+        `${fabricated.tier} fabricated target pointer dropped: ${fabricated.targetPointer}`,
+    ),
+  ]
+  const rationale =
+    traceParts.length === 0
+      ? (input.answer.rationale ?? '')
+      : [input.answer.rationale ?? '', `Unavailable-tier handling: ${traceParts.join('; ')}`]
+          .filter((part) => part !== '')
+          .join('\n')
   return {
     proposal: {
       schemaVersion: 1,
@@ -271,7 +348,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       title: `Cross-mapping for ${itemId}`,
       sourceEvidence: [...new Set(sourceEvidence)],
       targetEvidence: [...new Set(targetEvidence)],
-      rationale: input.answer.rationale ?? '',
+      rationale,
       content: content as unknown as Json,
       quotedExcerpts: input.slice.files.map((file) => file.text.slice(0, MAX_QUOTE_CHARS)),
       targetQuotedExcerpts: (input.slice.targetFiles ?? []).map((file) =>
@@ -282,5 +359,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     },
     excluded,
     unavailableTiers,
+    fabricatedTargetPointers,
   }
 }
