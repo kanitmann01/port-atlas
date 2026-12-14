@@ -35,10 +35,13 @@ import type { EventRecord, TokenUsage } from './log.ts'
  * creates it. No logged event kind records a board state transition
  * directly, and none records tier conformance on return.
  *
- * Burn replay, per swarm run: the `run.finished` token total when one is
- * recorded, otherwise the sum of the run's `swarm.call` token totals. A
- * run with no recorded tokens has no point. Burn is cost observability
- * only, never leanness or completion evidence.
+ * Burn replay, per run: the `run.finished` token total when one is
+ * recorded, otherwise the sum of the run's `swarm.call` token totals;
+ * a `porting.finished` event contributes its recorded token total under
+ * the run id in its payload (ticket #163). A run with no recorded tokens
+ * has no point, and tokenless legacy `porting.finished` events never gain
+ * one. Burn is cost observability only, never leanness or completion
+ * evidence.
  */
 
 export const MAX_CHART_POINTS = 200
@@ -253,6 +256,26 @@ export function buildScopeBurnCharts(
       run.finishedAt = event.time
       run.finishedTokens = effectiveTokens(event.tokens)
       runs.set(event.subjectId, run)
+    } else if (event.kind === 'porting.finished') {
+      // Porting spend (ticket #163): the run id rides the payload (the
+      // subject is the item), and the recorded total is the event tokens
+      // when present, else the numeric payload total. No recorded tokens
+      // means no burn point, never a fabricated one.
+      const after = asRecord(event.after)
+      const runId = after.runId
+      if (typeof runId === 'string' && runId !== '') {
+        const fromTokens = effectiveTokens(event.tokens)
+        const payloadTotal = after.tokens
+        const run = runs.get(runId) ?? { callTokens: 0 }
+        run.finishedAt = event.time
+        run.finishedTokens =
+          fromTokens !== undefined && fromTokens > 0
+            ? fromTokens
+            : typeof payloadTotal === 'number' && Number.isFinite(payloadTotal) && payloadTotal > 0
+              ? Math.trunc(payloadTotal)
+              : undefined
+        runs.set(runId, run)
+      }
     }
 
     if (!isScopeKind(event.kind) || !leaf.has(event.subjectId)) continue

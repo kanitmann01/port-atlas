@@ -27,13 +27,13 @@ export const SCOPE_DEFINITION =
   'Scope counts leaf items by board state over time from recorded events, and Done counts only items whose proof record passes with no behaviour-check failures, every Tier 0 to Tier 3 entry matched or excepted, approved exceptions and leanness breaches, and owner confirmation present, so linked, planned or checked items are not done.'
 
 export const BURN_DEFINITION =
-  'Burn shows swarm tokens per run over time from recorded run events, for cost observability only and never as evidence of leanness or completion.'
+  'Burn shows token spend per run over time from recorded swarm and porting run events, for cost observability only and never as evidence of leanness or completion.'
 
 const SCOPE_POPULATION =
   'Population: leaf items only (items that are not the parent of another item), entering the count at their first recorded queue, criteria or board event; skipped items leave the board count.'
 
 const BURN_POPULATION =
-  'Population: swarm runs with recorded token usage; a run with no recorded tokens has no point.'
+  'Population: swarm and porting runs with recorded token usage; a run with no recorded tokens has no point.'
 
 const NUMBER_FORMATTER = new Intl.NumberFormat('en-GB')
 
@@ -472,7 +472,7 @@ export function OverviewCharts({
         stale={stale}
         truncated={charts.burn.truncated}
         firstRunTitle="No burn history yet"
-        firstRunBody="Burn points fill from recorded swarm run events as runs finish and report token usage. Nothing is drawn until a run records tokens, and no empty axis is shown."
+        firstRunBody="Burn points fill from recorded swarm and porting run events as runs finish and report token usage. Nothing is drawn until a run records tokens, and no empty axis is shown."
         firstRunAction={{ label: 'Open Runs', to: 'runs' }}
         onNavigate={onNavigate}
       >

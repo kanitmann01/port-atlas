@@ -206,6 +206,69 @@ describe('scope and burn charts from a fixed log', () => {
     expect(charts.burn.total).toBe(2)
   })
 
+  it('builds burn points from porting.finished spend, skipping tokenless legacy events', () => {
+    const usage = { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 }
+    const ported = buildScopeBurnCharts(
+      [
+        event({ kind: 'queue.enqueued', subjectId: 'F-001', time: at(1) }),
+        // Swarm behaviour is unchanged beside the porting points.
+        event({
+          kind: 'run.finished',
+          subjectId: 'run-swarm',
+          time: at(2),
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 42 },
+        }),
+        // The current porting shape: run id and token total in the payload,
+        // the full usage on the event tokens field (ticket #163).
+        event({
+          kind: 'porting.finished',
+          subjectId: 'F-001',
+          time: at(3),
+          actor: 'agent-a',
+          after: {
+            runId: 'run-port-1',
+            runner: 'claude',
+            model: 'test-model',
+            tokens: 15,
+            outcome: 'succeeded',
+          },
+          tokens: usage,
+        }),
+        // A payload-only total (no event tokens field) still counts.
+        event({
+          kind: 'porting.finished',
+          subjectId: 'F-001',
+          time: at(4),
+          actor: 'agent-a',
+          after: { runId: 'run-port-2', runner: 'codex', tokens: 7, outcome: 'failed' },
+        }),
+        // Legacy tokenless porting events contribute no point, never fabricated.
+        event({
+          kind: 'porting.finished',
+          subjectId: 'F-001',
+          time: at(5),
+          actor: 'agent-a',
+          after: { runId: 'run-port-legacy', runner: 'claude', outcome: 'succeeded' },
+        }),
+        event({
+          kind: 'porting.finished',
+          subjectId: 'F-001',
+          time: at(6),
+          actor: 'agent-a',
+          after: { runId: 'run-port-zero', runner: 'claude', tokens: 0, outcome: 'failed' },
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        }),
+      ],
+      ['F-001'],
+    )
+    expect(ported.burn.points).toEqual([
+      { at: at(2), runId: 'run-swarm', tokens: 42 },
+      { at: at(3), runId: 'run-port-1', tokens: 15 },
+      { at: at(4), runId: 'run-port-2', tokens: 7 },
+    ])
+    expect(ported.burn.total).toBe(3)
+  })
+
   it('caps points deterministically, keeping the first and last', () => {
     const many: EventRecord[] = Array.from({ length: MAX_CHART_POINTS + 50 }, (_, index) =>
       event({

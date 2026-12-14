@@ -525,11 +525,14 @@ describe('the overview dashboard (real in-process handler)', () => {
     definition.focus()
     expect(document.activeElement).toBe(definition)
 
-    // No swarm run is recorded, so burn shows first-run, never an empty axis.
+    // No swarm or porting run is recorded, so burn shows first-run, never an empty axis.
     const burn = screen.getByRole('region', { name: 'Burn chart' })
     expect(within(burn).getByRole('heading', { name: 'No burn history yet' })).toBeVisible()
     expect(within(burn).queryByRole('img')).toBeNull()
     expect(within(burn).getByText(/cost observability only/)).toBeVisible()
+    // The burn definition and population name porting runs beside swarm runs (ticket 163).
+    expect(within(burn).getByText(/token spend per run over time/)).toBeVisible()
+    expect(burn.textContent).toContain('swarm and porting runs with recorded token usage')
     fireEvent.click(within(burn).getByRole('button', { name: 'Open Runs' }))
     expect(props.onNavigate).toHaveBeenCalledWith('runs')
   }, 60000)
@@ -575,6 +578,21 @@ describe('the overview dashboard (real in-process handler)', () => {
           time: '2026-12-05T00:00:00.000Z',
           tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 42 },
         })
+        // Porting spend joins the same burn series under its payload run id (ticket 163).
+        log.append({
+          kind: 'porting.finished',
+          subjectId: 'F-001',
+          actor: 'agent-a',
+          time: '2026-12-06T00:00:00.000Z',
+          after: {
+            runId: 'run-port-chart',
+            runner: 'claude',
+            model: 'test-model',
+            tokens: 7,
+            outcome: 'succeeded',
+          },
+          tokens: { input: 4, output: 3, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 },
+        })
       },
     })
     try {
@@ -585,13 +603,16 @@ describe('the overview dashboard (real in-process handler)', () => {
       const scopeTable = within(scope).getByRole('table', { name: /Scope chart data/ })
       expect(scopeTable.textContent).toContain('2026-12-03T00:00:00.000Z')
       const burn = screen.getByRole('region', { name: 'Burn chart' })
+      expect(await within(burn).findByRole('img', { name: /Burn chart, 2 runs/ })).toBeVisible()
       expect(
-        await within(burn).findByRole('img', { name: /run-chart used 42 tokens/ }),
+        within(burn).getByRole('img', { name: /Last run run-port-chart used 7 tokens/ }),
       ).toBeVisible()
       const burnTable = within(burn).getByRole('table', { name: /Burn chart data/ })
       expect(burnTable.textContent).toContain('run-chart')
       expect(burnTable.textContent).toContain('42')
-      expect(burn.textContent).toContain('As of 2026-12-05T00:00:00.000Z')
+      expect(burnTable.textContent).toContain('run-port-chart')
+      expect(burnTable.textContent).toContain('7')
+      expect(burn.textContent).toContain('As of 2026-12-06T00:00:00.000Z')
     } finally {
       seeded.cleanup()
     }

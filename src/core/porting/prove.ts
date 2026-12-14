@@ -8,7 +8,7 @@ import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { recordAgentReturn } from '../board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
+import { type EventLog, EventLog as EventLogCtor, tokenUsageSchema } from '../events/log.ts'
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from '../exec/exec.ts'
 import { JobStore } from '../jobs/store.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
@@ -369,6 +369,9 @@ export const portingOutcomeSchema = z.object({
   skippedRelease: z.boolean().optional(),
   sourceDelta: z.array(z.string()).optional(),
   bundleCommitted: z.boolean().optional(),
+  // Runner-reported spend (ticket #163), cost observability only; older
+  // outcome files without it stay valid.
+  tokens: tokenUsageSchema.optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 })
 export type PortingOutcomeRecord = z.infer<typeof portingOutcomeSchema>

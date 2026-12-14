@@ -289,6 +289,135 @@ describe('native porting execution', () => {
     }
   })
 
+  it('records runner token usage on the outcome and the finished event (ticket #163)', async () => {
+    const s = setup()
+    const usageRunner: Runner = {
+      name: 'claude',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'claude' }
+        yield {
+          type: 'usage',
+          tokens: { input: 10, output: 5, reasoning: 1, cacheRead: 2, cacheWrite: 0, total: 18 },
+        }
+        yield {
+          type: 'usage',
+          tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+        }
+        yield {
+          type: 'result',
+          text: 'ported',
+          tokens: { input: 20, output: 9, reasoning: 1, cacheRead: 2, cacheWrite: 0, total: 32 },
+        }
+      },
+    }
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner: usageRunner,
+      model: 'test-model',
+    })
+    expect(result.outcome).toBe('succeeded')
+    // Swarm accounting: usage events accumulate, a result carrying tokens
+    // replaces the accumulation with that run total.
+    expect(result.tokens).toEqual({
+      input: 20,
+      output: 9,
+      reasoning: 1,
+      cacheRead: 2,
+      cacheWrite: 0,
+      total: 32,
+    })
+    const outcome = JSON.parse(readFileSync(join(result.runFolder, 'outcome.json'), 'utf8')) as {
+      tokens?: unknown
+    }
+    expect(outcome.tokens).toEqual(result.tokens)
+
+    const finished = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.kind === 'porting.finished')
+    expect(finished?.tokens).toEqual(result.tokens)
+    const after = (finished?.after ?? {}) as Record<string, unknown>
+    expect(after.runId).toBe(result.runId)
+    expect(after.runner).toBe('claude')
+    expect(after.model).toBe('test-model')
+    expect(after.tokens).toBe(32)
+  })
+
+  it('records partial token spend when a porting run fails after reporting usage', async () => {
+    const s = setup()
+    const failingUsageRunner: Runner = {
+      name: 'claude',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'claude' }
+        yield {
+          type: 'usage',
+          tokens: { input: 4, output: 3, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        }
+        yield { type: 'error', code: 'ATLAS_RUNNER_FAILED', message: 'provider exploded' }
+      },
+    }
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner: failingUsageRunner,
+    })
+    expect(result.outcome).toBe('failed')
+    // The parts sum to the effective total even when the total counter is 0.
+    expect(result.tokens).toEqual({
+      input: 4,
+      output: 3,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 0,
+    })
+    const outcome = JSON.parse(readFileSync(join(result.runFolder, 'outcome.json'), 'utf8')) as {
+      tokens?: unknown
+    }
+    expect(outcome.tokens).toEqual(result.tokens)
+    const finished = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.kind === 'porting.finished')
+    expect(finished?.tokens).toEqual(result.tokens)
+    const after = (finished?.after ?? {}) as Record<string, unknown>
+    expect(after.tokens).toBe(7)
+    expect(after.outcome).toBe('failed')
+  })
+
+  it('records no tokens when the runner reports none', async () => {
+    const s = setup()
+    const { runner } = stubRunner(() => {})
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(result.tokens).toBeUndefined()
+    const finished = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((entry) => entry.kind === 'porting.finished')
+    expect(finished?.tokens).toBeUndefined()
+    const after = (finished?.after ?? {}) as Record<string, unknown>
+    expect(after.tokens).toBeUndefined()
+  })
+
   it('records an agent that writes without committing and does not commit for it', async () => {
     const s = setup()
     const { runner } = stubRunner((cwd) => {

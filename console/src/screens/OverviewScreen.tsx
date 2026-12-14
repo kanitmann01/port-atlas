@@ -55,7 +55,7 @@ const SLOT_SOURCES: Array<{ slot: string; source: string }> = [
   {
     slot: 'Burn chart',
     source:
-      'fills from recorded swarm run events once a run reports token usage; cost only, never proof of completion.',
+      'fills from recorded swarm and porting run events once a run reports token usage; cost only, never proof of completion.',
   },
   {
     slot: 'Flows',

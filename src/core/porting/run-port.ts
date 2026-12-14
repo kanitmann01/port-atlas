@@ -15,7 +15,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent } from '../../swarm/runner.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
-import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
+import {
+  addTokenUsage,
+  type EventLog,
+  EventLog as EventLogCtor,
+  type TokenUsage,
+} from '../events/log.ts'
 import { GraphStore } from '../graph/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
@@ -99,6 +104,25 @@ export function portingBundleFileName(runId: string): string {
   return `port-bundle-${runId}.json`
 }
 
+/**
+ * The effective token total a runner reported, or undefined when it
+ * reported nothing usable: the total counter wins, otherwise the parts
+ * sum (the charts replay reads the same way). Cost observability only.
+ */
+function effectiveTokenTotal(tokens: TokenUsage | undefined): number | undefined {
+  if (tokens === undefined) return undefined
+  const total =
+    tokens.total > 0
+      ? tokens.total
+      : tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite
+  return total > 0 ? total : undefined
+}
+
+/** The usage worth recording (ticket #163): present only with a positive effective total. */
+function recordedTokenUsage(tokens: TokenUsage | undefined): TokenUsage | undefined {
+  return effectiveTokenTotal(tokens) === undefined ? undefined : tokens
+}
+
 export interface PortingPlan {
   runId: string
   itemId: string
@@ -152,6 +176,12 @@ export interface PortingResult {
   sourceDelta?: string[]
   /** True when the agent staged the bundle transport artifact into the committed tree. */
   bundleCommitted?: boolean
+  /**
+   * Token usage the runner reported for this run, when it reported any
+   * (ticket #163). Cost observability only, never proof of leanness or
+   * completion; absent when the runner reported nothing usable.
+   */
+  tokens?: TokenUsage
   error?: { code: string; message: string }
 }
 
@@ -877,17 +907,26 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       let outcome: PortingOutcome = 'failed'
       let failure: { code: string; message: string } | undefined
       let result: PortingResult | undefined
+      // Token usage accumulated from runner events as they stream, so a
+      // failed or cancelled run still records what it spent (ticket #163).
+      let runnerTokens: TokenUsage | undefined
       let finalized = false
       const finalize = (): void => {
         if (finalized) return
         finalized = true
         const endedAt = (input.now ?? (() => new Date()))().toISOString()
+        // The recorded spend (ticket #163): the full usage rides the event
+        // tokens field as on run.finished, and its total rides the payload
+        // beside runner and model. Cost observability only.
+        const finishedTokens = recordedTokenUsage(result?.tokens ?? runnerTokens)
+        const finishedTokenTotal = effectiveTokenTotal(finishedTokens)
         try {
           eventLog.append({
             kind: 'porting.finished',
             subjectId: plan.itemId,
             actor: plan.agentId,
             time: endedAt,
+            ...(finishedTokens === undefined ? {} : { tokens: finishedTokens }),
             after: {
               runId: plan.runId,
               runner: plan.runnerName,
@@ -902,6 +941,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
               outcome,
               agentCommitted: result?.agentCommitted ?? false,
               changedFiles: result?.changedFiles ?? [],
+              ...(finishedTokenTotal === undefined ? {} : { tokens: finishedTokenTotal }),
               transcriptPath,
               ...(result?.skippedRelease === true ? { skippedRelease: true } : {}),
               ...(failure === undefined
@@ -967,7 +1007,18 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
             ...(input.signal === undefined ? {} : { signal: input.signal }),
           })) {
             events.push(event)
-            if (event.type === 'result') sawResult = true
+            // Token accounting follows the swarm run (swarm/run.ts): usage
+            // events accumulate per step, a result carrying tokens replaces
+            // the accumulation with that run total (ticket #163).
+            if (event.type === 'usage') {
+              runnerTokens =
+                runnerTokens === undefined
+                  ? event.tokens
+                  : addTokenUsage(runnerTokens, event.tokens)
+            } else if (event.type === 'result') {
+              sawResult = true
+              if (event.tokens !== undefined) runnerTokens = event.tokens
+            }
             if (event.type === 'error') {
               failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
             }
@@ -1085,6 +1136,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           }
         }
 
+        const recordedTokens = recordedTokenUsage(runnerTokens)
         result = {
           runId: plan.runId,
           itemId: plan.itemId,
@@ -1109,6 +1161,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           ...(skippedRelease ? { skippedRelease: true } : {}),
           ...(sourceModified ? { sourceDelta: delta } : {}),
           ...(bundleCommitted ? { bundleCommitted: true } : {}),
+          ...(recordedTokens === undefined ? {} : { tokens: recordedTokens }),
           ...(outcome === 'succeeded' || failure === undefined ? {} : { error: failure }),
         }
       } catch (error) {
@@ -1117,6 +1170,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           code: error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed,
           message: error instanceof Error ? error.message : String(error),
         }
+        const recordedTokensOnFailure = recordedTokenUsage(runnerTokens)
         result ??= {
           runId: plan.runId,
           itemId: plan.itemId,
@@ -1136,6 +1190,8 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           sourceFiles: plan.sourceFiles,
           transcriptPath,
           runFolder: plan.runFolder,
+          // Spend already streamed before the failure still counts (ticket #163).
+          ...(recordedTokensOnFailure === undefined ? {} : { tokens: recordedTokensOnFailure }),
           ...(failure === undefined ? {} : { error: failure }),
         }
       } finally {
