@@ -105,7 +105,10 @@ function titleOf(section: string): string {
  *
  * Tier 2 classifies substrate Symbol and Module nodes as function, class or
  * unknown from their labels and keeps the substrate calls and inherits
- * edges that join them. No new code parser is involved.
+ * edges that join them. It also pairs File nodes across the repositories
+ * by equal repo-relative path, else by unique basename stem, tracing each
+ * pair with `ports_to` at confidence 1 and recording the `counterpart`
+ * prop on both File nodes. No new code parser is involved.
  *
  * The pass is idempotent: running it on its own output adds nothing.
  */
@@ -235,6 +238,9 @@ export function applyTierMaps(input: TierMapsInput): TierMapsResult {
       relation: 'ports_to',
       props: { tier: 'tier0' },
       provenance: 'parsed',
+      // Equal section name on both sides (ticket #148 review): confidence 1
+      // records the deterministic rule, not an estimate.
+      confidence: 1,
       evidence: [citationOf(source.firstScreen), citationOf(match.firstScreen)],
     })
     if (addedEdges.length > before) tier0Edges += 1
@@ -329,6 +335,79 @@ export function applyTierMaps(input: TierMapsInput): TierMapsResult {
     if (addedEdges.length > before) tier1Edges += 1
   }
 
+  // Tier 2 file pairing (ticket #148): File nodes pair across the two
+  // repositories by equal repo-relative path, else by equal basename stem
+  // when that stem is unique on both sides. Pairs trace with `ports_to`
+  // at confidence 1 (an exact-match rule) and each File node records the
+  // pairing as its `counterpart` prop (`unknown` when unpaired), the same
+  // shape Tier 0 and Tier 3 write. Linking reads these facts for items
+  // and for Tier 2 symbol pairing. Idempotent: edges dedupe by id and the
+  // props are recomputed identically on a second run.
+  let tier2FilePairs = 0
+  const fileCounterpart = new Map<string, string>()
+  const sourceFiles = annotated
+    .filter(
+      (node) => node.kind === 'File' && node.repo === input.sourceRepo && node.file !== undefined,
+    )
+    .sort((a, b) => a.id.localeCompare(b.id))
+  const targetFiles = annotated
+    .filter(
+      (node) => node.kind === 'File' && node.repo === input.targetRepo && node.file !== undefined,
+    )
+    .sort((a, b) => a.id.localeCompare(b.id))
+  for (const file of [...sourceFiles, ...targetFiles]) fileCounterpart.set(file.id, 'unknown')
+  const pairFiles = (source: Node, target: Node): void => {
+    fileCounterpart.set(source.id, target.id)
+    fileCounterpart.set(target.id, source.id)
+    const before = addedEdges.length
+    addEdge({
+      id: `${source.id}|ports_to|${target.id}`,
+      source: source.id,
+      target: target.id,
+      relation: 'ports_to',
+      props: { tier: 'tier2' },
+      provenance: 'parsed',
+      confidence: 1,
+      evidence: [citationOf(source), citationOf(target)],
+    })
+    if (addedEdges.length > before) tier2FilePairs += 1
+  }
+  const targetByPath = new Map<string, Node>()
+  for (const file of targetFiles) {
+    if (file.file !== undefined && !targetByPath.has(file.file)) targetByPath.set(file.file, file)
+  }
+  for (const source of sourceFiles) {
+    const target = source.file === undefined ? undefined : targetByPath.get(source.file)
+    if (target !== undefined) pairFiles(source, target)
+  }
+  const stemOf = (file: string): string => {
+    const base = file.split('/').at(-1) ?? file
+    const dot = base.lastIndexOf('.')
+    return (dot > 0 ? base.slice(0, dot) : base).toLowerCase()
+  }
+  const unpairedByStem = (files: Node[]): Map<string, Node[]> => {
+    const byStem = new Map<string, Node[]>()
+    for (const file of files) {
+      if (file.file === undefined || fileCounterpart.get(file.id) !== 'unknown') continue
+      const stem = stemOf(file.file)
+      byStem.set(stem, [...(byStem.get(stem) ?? []), file])
+    }
+    return byStem
+  }
+  const sourceStems = unpairedByStem(sourceFiles)
+  const targetStems = unpairedByStem(targetFiles)
+  for (const [stem, sources] of sourceStems) {
+    const targets = targetStems.get(stem) ?? []
+    if (sources.length === 1 && targets.length === 1) {
+      pairFiles(sources[0] as Node, targets[0] as Node)
+    }
+  }
+  const pairedNodes = annotated.map((node) => {
+    const counterpart = fileCounterpart.get(node.id)
+    if (counterpart === undefined || node.props.counterpart === counterpart) return node
+    return { ...node, props: { ...node.props, counterpart } }
+  })
+
   // Tier 2 counts over the edges the substrate already drew.
   let tier2Functions = 0
   let tier2Classes = 0
@@ -352,7 +431,7 @@ export function applyTierMaps(input: TierMapsInput): TierMapsResult {
   }
 
   const nodes = [
-    ...annotated.filter((node) => !capabilityNodes.some((cap) => cap.id === node.id)),
+    ...pairedNodes.filter((node) => !capabilityNodes.some((cap) => cap.id === node.id)),
     ...capabilityNodes,
   ]
   const edges = [...input.edges, ...addedEdges]
@@ -363,6 +442,7 @@ export function applyTierMaps(input: TierMapsInput): TierMapsResult {
       tier0Capabilities: groups.size,
       tier0Edges,
       tier1Edges,
+      tier2FilePairs,
       tier2Functions,
       tier2Classes,
       tier2Unknown,

@@ -848,6 +848,9 @@ export function applyTier3Maps(input: Tier3Input): Tier3Result {
         relation: 'ports_to',
         props: { tier: 'tier3' },
         provenance: 'parsed',
+        // Exact folded-name match (ticket #148 review): confidence 1 records
+        // the deterministic rule, not an estimate.
+        confidence: 1,
         evidence: [source.acc.evidence[0] ?? source.id, target.acc.evidence[0] ?? target.id],
       })
     })

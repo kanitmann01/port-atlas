@@ -1405,7 +1405,10 @@ describe('atlas status', { timeout: 30_000 }, () => {
     expect(freshReport.stale).toBe(false)
     expect(freshReport.build?.id).toBe(built.buildId)
     // Counted by hand from the stub substrate: two files per repository give
-    // four nodes (file + symbol each) and three edges (two contains, one imports).
+    // four nodes (file + symbol each) and three edges (two contains, one
+    // imports). The Tier 2 file pairing (ticket #148 review) adds one
+    // `ports_to` edge from the paired source file, attributed to the
+    // source repository, so the source counts four edges.
     expect(freshReport.repositories[0]).toMatchObject({
       name: 'agent-desk',
       role: 'source',
@@ -1413,11 +1416,11 @@ describe('atlas status', { timeout: 30_000 }, () => {
       head: head(s.source),
       stale: false,
       nodes: 4,
-      edges: 3,
+      edges: 4,
     })
     expect(freshReport.repositories[1]).toMatchObject({ nodes: 4, edges: 3 })
     expect(freshReport.repositories[0]?.byExtractor).toEqual({
-      graphify: { nodes: 4, edges: 3 },
+      graphify: { nodes: 4, edges: 4 },
     })
     expect(freshReport.repositories[1]?.byExtractor).toEqual({
       graphify: { nodes: 4, edges: 3 },
