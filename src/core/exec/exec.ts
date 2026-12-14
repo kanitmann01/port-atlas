@@ -84,6 +84,8 @@ export interface RunOptions {
   maxOutputBytes?: number | undefined
   /** Abort when the tool runs longer than this, ending its whole tree. */
   timeoutMs?: number | undefined
+  /** When aborted, the tool tree is stopped (like the timeout path) and the run rejects coded. */
+  signal?: AbortSignal | undefined
 }
 
 export interface RunResult {
@@ -267,10 +269,25 @@ interface ToolRun {
   env: NodeJS.ProcessEnv
 }
 
-/** Spawn the tool and collect its output, stopping it at the cap or timeout. */
+/** The error for a tool whose caller aborted it. */
+function toolAbortError(tool: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.runCancelled,
+    message: `The tool ${tool} was aborted by its caller`,
+    why: 'The abort signal fired while the tool was running, so it was stopped',
+    fix: 'Retry without cancelling, or fix why the run was aborted',
+    preserved: STOPPED_PRESERVED,
+  })
+}
+
+/** Spawn the tool and collect its output, stopping it at the cap, timeout, or abort. */
 function collectOutput(run: ToolRun): Promise<RunResult> {
   const { name, command, args, verbatim, options, env } = run
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted === true) {
+      reject(toolAbortError(name))
+      return
+    }
     const child = spawnTool(command, args, verbatim, options, env)
     const limit = options.maxOutputBytes ?? MAX_OUTPUT_BYTES
     const timeoutMs = options.timeoutMs
@@ -281,11 +298,13 @@ function collectOutput(run: ToolRun): Promise<RunResult> {
     let outputBytes = 0
     let settled = false
     let timer: NodeJS.Timeout | undefined
+    const onAbort = (): void => fail(toolAbortError(name))
     /** Mark the run done once, clearing the timeout; false when already done. */
     const settle = (): boolean => {
       if (settled) return false
       settled = true
       if (timer !== undefined) clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onAbort)
       return true
     }
     const fail = (error: Error): void => {
@@ -304,6 +323,7 @@ function collectOutput(run: ToolRun): Promise<RunResult> {
       timer = setTimeout(() => fail(toolTimeoutError(name, timeoutMs)), timeoutMs)
       timer.unref()
     }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => onData(chunk, 'stdout'))

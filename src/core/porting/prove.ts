@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import type { Dirent } from 'node:fs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { z } from 'zod'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
@@ -11,55 +11,67 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from '../exec/exec.ts'
 import { JobStore } from '../jobs/store.ts'
+import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
 import { newPortingRunId } from './run-port.ts'
 
 /**
- * Machine-generated proof return (ticket #150): after a successful porting
- * run, run the target project's declared test command (an argv array, no
- * shell) inside the isolated porting worktree lineage, capture its output
- * to a log artifact under cache/runs/<proveRunId>/, and build the proof
- * record from that capture alone. No orchestrator-typed evidence: every
- * behaviour check records the run id, the argv, the exit code, a sha256
- * digest over (argv joined, exit code, output bytes, worktree HEAD), and
- * the log path relative to the cache.
+ * Machine-generated proof return (ticket #150, hardened by review): after
+ * a successful porting run, run the target project's declared test
+ * command (an argv array, no shell) inside the isolated porting worktree,
+ * capture its output under cache/runs/<proveRunId>/, and build the proof
+ * from that capture alone through the board return. No orchestrator-typed
+ * evidence, and no missing evidence ever reads as a pass.
+ *
+ * Outcome trust boundary: a porting outcome.json is untrusted input until
+ * validated. It must zod-parse against the writer shape in run-port.ts,
+ * its runId must equal its folder name, selection is by folder name (newest
+ * folder first), its worktreePath must resolve exactly to
+ * cacheDir/port-worktrees/<itemId>-<runId> (never the assignment target,
+ * never inside the assignment source), its baseCommit must verify and be
+ * an ancestor-or-equal of HEAD, a committed outcome must record headCommit
+ * equal to current HEAD, an uncommitted outcome must sit at HEAD ==
+ * baseCommit, and a recorded branch must match the worktree branch. Any
+ * malformed or mismatched outcome refuses coded writing nothing.
+ *
+ * Passed semantics, exact: a check passes only when exitCode === 0 AND a
+ * positive executed-test count parsed from the output AND the skipped
+ * count is known to be exactly 0. tests:unknown, skipped:unknown, or
+ * skipped > 0 records FAILED checks naming the reason, outcome failed.
+ * Parsers are anchored to runner summary lines only (see parseTestOutput):
+ * node:test `# pass`/`# fail`/`# skipped` lines, the Jest `Tests:` line
+ * (executed = passed + failed, never the total), TAP ok/not ok lines with
+ * `# SKIP` directives accounted, the pytest final summary line, and go
+ * test package lines (`ok`/`FAIL` packages executed, `--- SKIP` lines
+ * counted when present). TAP plans and Jest totals are never executed.
  *
  * Suite-level mapping, disclosed rather than fabricated: one test-suite
  * run covers every criterion in the item's current criteria entries (the
  * job sheet behaviours). The declared test command is a suite, not a
  * per-criterion probe, so each criterion check carries the same suite
- * evidence and passes only when the suite exit is 0. This service never
- * invents per-test names or mappings the target did not report.
+ * evidence and passes only under the passed semantics above. This service
+ * never invents per-test names or mappings the target did not report.
  *
  * Tiers and exceptions are preserved from the item's existing proof (the
  * accepted mapping wrote them); they are never invented here. When no
  * proof exists yet, tiers=[] and exceptions=[], so board derivation blocks
- * honestly until mapping acceptance fills them. Leanness is computed from
- * the target diff (see computeLeanness). No breachApprover is ever set:
- * breach judgement stays with the owner gate.
+ * honestly until mapping acceptance fills them. No breachApprover is ever
+ * set: breach judgement stays with the owner gate.
  *
- * Evidence integrity: each check evidence carries the exit code, the
- * skipped segment (a count parsed from an obvious generic summary such
- * as node:test `# skipped N`, TAP `# skip`, or a pytest/Jest `N skipped`
- * line, else skipped:unknown; 0 is never inferred from absence), a tests
- * segment (tests:executed(n) when a generic summary parses a positive
- * executed count, else tests:unknown, so a vacuous exit 0 over empty
- * output never reads as a genuine pass), the sha256 digest, and the log
- * path. The result outcome is passed (exit 0) or failed (exit != 0);
- * unavailable (spawn failure) and not-configured (no test command) are
- * coded refusals distinguishable by code and write no proof.
- *
- * Failure semantics: a missing or empty test command, a missing binary, a
- * non-holder, an unassigned item, no successful porting outcome, or a
- * worktree mismatch refuses coded writing no proof. A test run that
- * executes and exits non-zero is truthful failure evidence: the proof is
- * returned with failed checks and derivation blocks the item. A test run
- * stopped by timeout, output cap, or abort writes a log note under the
- * prove run folder, records a proofGenerated event with the error, and
- * refuses coded without a proof, so the holder can rerun with a longer
- * timeout instead of carrying a fabricated exit code.
+ * Leanness is computed BEFORE the test run (the tree snapshot at the
+ * proven HEAD) and the tree is verified unchanged after the run (same
+ * HEAD and same porcelain status); a test run that mutates the tree
+ * refuses coded (ATLAS_PROVING_TREE_CHANGED) with no proof. Any leanness
+ * git failure or bound hit refuses coded ATLAS_PROVING_LEANNESS_UNAVAILABLE
+ * naming the bound: an empty helper list means analysed-and-none, never
+ * not-analysed, and 0/0 is never presented as clean. A test run stopped
+ * by timeout, output cap, or abort (the signal kills the process tree in
+ * the exec helper) writes a stopped-note log, a job record, and a
+ * proofGenerated event, then refuses coded without a proof. A spawn
+ * failure other than a missing binary refuses as unavailable
+ * (ATLAS_PROVING_TEST_UNAVAILABLE), distinct from a stopped run.
  */
 
 export interface ProvePortedItemInput {
@@ -87,6 +99,7 @@ export interface ProvingPlan {
   holderAgentId: string
   worktreePath: string
   targetPath: string
+  branch: string
   baseCommit: string
   headCommit: string
   portingRunId: string
@@ -102,21 +115,25 @@ export interface ProvingResult {
   holderAgentId: string
   portingRunId: string
   worktreePath: string
+  branch: string
   baseCommit: string
   headCommit: string
   testCommand: string[]
   checkKind: BehaviourCheckKind
-  /** Distinct run outcome: passed (exit 0) or failed (exit != 0, proof returned with failed checks). */
+  /** Distinct run outcome: passed only on exit 0 + executed > 0 + skipped known 0; otherwise failed. */
   outcome: 'passed' | 'failed'
-  /** Parsed skipped count, or null when no generic summary named one (recorded as skipped:unknown). */
+  /** Why the checks failed (empty when passed): exit code, no executed tests, skipped unknown or positive. */
+  failReasons: string[]
+  /** Parsed skipped count, or null when no anchored summary named one (recorded as skipped:unknown). */
   skipped: number | null
-  /** False when no parseable test count shows any test actually ran (a vacuous exit 0 stays visible). */
+  /** False when no anchored summary parsed a positive executed count. */
   testsExecuted: boolean
   testsExecutedCount: number | null
   exitCode: number
   evidenceDigest: string
   evidence: string
   logPath: string
+  /** Log path relative to the workspace root (e.g. .atlas/runs/<id>/test-output.log). */
   logRelativePath: string
   checksCount: number
   passedChecks: number
@@ -124,14 +141,12 @@ export interface ProvingResult {
   /** The item as saved by the board return, for the derived column lookup. */
   item: PortItem
   card: ReturnType<typeof deriveBoardState>
-  error?: { code: string; message: string }
 }
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/
-/** Single-use helper walk bounds: over either cap the analysis returns [] (see computeLeanness). */
-const HELPER_WALK_MAX_FILES = 500
-const HELPER_WALK_MAX_BYTES = 8 * 1024 * 1024
-const SKIP_DIRS = new Set(['.git', 'node_modules'])
+/** Helper reference-search bounds: over either cap proving refuses naming the bound. */
+const HELPER_MAX_FILES = 500
+const HELPER_MAX_BYTES = 8 * 1024 * 1024
 
 interface GitResult {
   ok: boolean
@@ -166,12 +181,6 @@ function git(cwd: string, args: readonly string[], trim = true): GitResult {
     stdout: trim ? stdout.trim() : stdout,
     stderr: (result.stderr ?? '').trim(),
   }
-}
-
-function gitLines(cwd: string, args: readonly string[]): string[] {
-  const result = git(cwd, args)
-  if (!result.ok) return []
-  return result.stdout === '' ? [] : result.stdout.split('\n')
 }
 
 function registryDirOf(input: ProvePortedItemInput): string {
@@ -221,59 +230,136 @@ function assertTestCommand(testCommand: readonly string[]): string[] {
   return command
 }
 
-interface PortingOutcomeRecord {
-  runId: string
-  itemId: string
-  outcome: string
-  worktreePath: string
-  baseCommit: string
-  headCommit?: string
-  agentCommitted?: boolean
+function sanitize(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]+/g, '-') || 'item'
 }
 
-/** The newest successful porting outcome for this item, scanned from cache/runs. */
-function latestPortingOutcome(cacheDir: string, itemId: string): PortingOutcomeRecord | null {
+/**
+ * The porting outcome shape exactly as runPorting writes it
+ * (src/core/porting/run-port.ts PortingResult). An outcome.json that does
+ * not parse against this shape is forged or corrupt, never evidence.
+ */
+export const portingOutcomeSchema = z.object({
+  runId: z.string().min(1),
+  itemId: z.string().min(1),
+  agentId: z.string().min(1),
+  runnerName: z.string().min(1),
+  model: z.string().nullable(),
+  outcome: z.enum(['succeeded', 'failed', 'cancelled', 'timeout']),
+  worktreePath: z.string().min(1),
+  branch: z.string().min(1),
+  baseCommit: z.string().min(1),
+  sourceCommit: z.string().nullable(),
+  headCommit: z.string().min(1).optional(),
+  agentCommitted: z.boolean(),
+  changedFiles: z.array(z.string()),
+  diffStat: z.string(),
+  targetDirty: z.boolean(),
+  targetStatus: z.array(z.string()),
+  sourceFiles: z.array(z.string()),
+  transcriptPath: z.string().min(1),
+  runFolder: z.string().min(1),
+  skippedRelease: z.boolean().optional(),
+  sourceDelta: z.array(z.string()).optional(),
+  bundleCommitted: z.boolean().optional(),
+  error: z.object({ code: z.string(), message: z.string() }).optional(),
+})
+export type PortingOutcomeRecord = z.infer<typeof portingOutcomeSchema>
+
+function outcomeInvalid(path: string, why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.provingOutcomeInvalid,
+    message: `The porting outcome at ${path} is invalid and cannot be trusted as proof input`,
+    why,
+    fix: 'Re-run the porting execution for this item so a fresh outcome is recorded, then retry',
+    preserved: 'nothing was changed: no proof was recorded and no test ran',
+  })
+}
+
+interface OutcomeCandidate {
+  folder: string
+  record: PortingOutcomeRecord
+}
+
+/**
+ * Scan cache/runs for outcome.json files, newest folder first. Selection
+ * is by folder run id, never by a field inside the JSON. A malformed
+ * outcome anywhere refuses coded: run history that cannot be read cannot
+ * be trusted to steer a test run into a worktree.
+ */
+function scanOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null {
   const runsDir = join(cacheDir, 'runs')
   if (!existsSync(runsDir)) return null
-  const candidates: PortingOutcomeRecord[] = []
-  for (const entry of readdirSync(runsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const outcomePath = join(runsDir, entry.name, 'outcome.json')
+  const folders = readdirSync(runsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => b.localeCompare(a))
+  let selected: OutcomeCandidate | null = null
+  for (const folder of folders) {
+    const outcomePath = join(runsDir, folder, 'outcome.json')
     if (!existsSync(outcomePath)) continue
     let parsed: unknown
     try {
       parsed = JSON.parse(readFileSync(outcomePath, 'utf8'))
-    } catch {
-      continue
+    } catch (error) {
+      throw outcomeInvalid(
+        outcomePath,
+        `outcome.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      )
     }
-    if (parsed === null || typeof parsed !== 'object') continue
-    const record = parsed as PortingOutcomeRecord
-    if (record.itemId === itemId && record.outcome === 'succeeded') candidates.push(record)
+    const validated = portingOutcomeSchema.safeParse(parsed)
+    if (!validated.success) {
+      const issues = validated.error.issues
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; ')
+      throw outcomeInvalid(
+        outcomePath,
+        `outcome.json does not match the porting writer shape: ${issues}`,
+      )
+    }
+    const record = validated.data
+    if (record.runId !== folder) {
+      throw outcomeInvalid(
+        outcomePath,
+        `outcome runId "${record.runId}" does not equal its folder name "${folder}"`,
+      )
+    }
+    if (selected === null && record.itemId === itemId && record.outcome === 'succeeded') {
+      selected = { folder, record }
+    }
   }
-  if (candidates.length === 0) return null
-  candidates.sort((a, b) => b.runId.localeCompare(a.runId))
-  return candidates[0] ?? null
+  return selected
 }
 
 function gitCommonDir(cwd: string): string | null {
   const result = git(cwd, ['rev-parse', '--git-common-dir'])
   if (!result.ok || result.stdout === '') return null
-  const reported = result.stdout
-  return resolve(cwd, reported)
+  return resolve(cwd, result.stdout)
+}
+
+function worktreeMismatch(message: string, why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.provingWorktreeMismatch,
+    message,
+    why,
+    fix: 'Re-run the porting execution for this item, then retry',
+    preserved: 'nothing was changed: no proof was recorded and no test ran',
+  })
 }
 
 interface Resolved {
   plan: ProvingPlan
   registryDir: string
   cacheDir: string
+  workspaceRoot: string
   item: PortItem
   outcome: PortingOutcomeRecord
 }
 
 /**
- * Resolve a proving plan: holder check, latest successful porting outcome,
- * worktree exists and belongs to the assignment target, HEAD recomputed.
- * Reads only: no run folder, no event, no queue or item write.
+ * Resolve a proving plan: holder check, validated latest successful
+ * porting outcome (by folder), worktree path and HEAD/branch drift rules.
+ * Reads only: no run folder, no event, no job, no queue or item write.
  */
 export function planProving(input: ProvePortedItemInput): ProvingPlan {
   return resolveProving(input).plan
@@ -284,6 +370,7 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   const testCommand = assertTestCommand(input.testCommand)
   const registryDir = registryDirOf(input)
   const cacheDir = cacheDirOf(input, registryDir)
+  const workspaceRoot = input.workspace?.root ?? dirname(registryDir)
   const item = requirePortItem(registryDir, input.itemId)
 
   const entry = loadQueueRecord(registryDir).entries.find(
@@ -298,7 +385,8 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
       preserved: 'nothing was changed: no proof was recorded and no test ran',
     })
   }
-  const holder = entry.assignment.agentId
+  const assignment = entry.assignment
+  const holder = assignment.agentId
   const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
   if (agentId !== undefined && agentId !== holder) {
     throw new AtlasError({
@@ -310,8 +398,8 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     })
   }
 
-  const outcome = latestPortingOutcome(cacheDir, input.itemId)
-  if (outcome === null) {
+  const candidate = scanOutcomes(cacheDir, input.itemId)
+  if (candidate === null) {
     throw new AtlasError({
       code: ATLAS_CODES.provingNoPortingOutcome,
       message: `Item ${input.itemId} has no successful porting outcome to prove`,
@@ -320,18 +408,39 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
       preserved: 'nothing was changed: no proof was recorded and no test ran',
     })
   }
+  const outcome = candidate.record
+  const outcomePath = join(cacheDir, 'runs', candidate.folder, 'outcome.json')
 
+  const targetPath = resolve(assignment.targetPath)
+  const sourcePath = resolve(assignment.sourcePath)
   const worktreePath = resolve(outcome.worktreePath)
-  if (!existsSync(worktreePath)) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingWorktreeMismatch,
-      message: `The porting worktree for item ${input.itemId} is missing: ${worktreePath}`,
-      why: `porting run ${outcome.runId} recorded this worktree, but it no longer exists`,
-      fix: 'Re-run the porting execution for this item, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
+  const expectedWorktree = resolve(
+    join(cacheDir, 'port-worktrees', `${sanitize(input.itemId)}-${candidate.folder}`),
+  )
+  if (!samePath(worktreePath, expectedWorktree)) {
+    throw outcomeInvalid(
+      outcomePath,
+      `recorded worktreePath ${worktreePath} is not the canonical ${expectedWorktree} for run ${candidate.folder}`,
+    )
   }
-  const targetPath = resolve(entry.assignment.targetPath)
+  if (samePath(worktreePath, targetPath)) {
+    throw outcomeInvalid(
+      outcomePath,
+      'recorded worktreePath is the assigned target main checkout itself, not an isolated porting worktree',
+    )
+  }
+  if (isPathInsideOrEqual(worktreePath, sourcePath)) {
+    throw outcomeInvalid(
+      outcomePath,
+      `recorded worktreePath ${worktreePath} sits inside the assignment source ${sourcePath}`,
+    )
+  }
+  if (!existsSync(worktreePath)) {
+    throw worktreeMismatch(
+      `The porting worktree for item ${input.itemId} is missing: ${worktreePath}`,
+      `porting run ${outcome.runId} recorded this worktree, but it no longer exists`,
+    )
+  }
   const toplevel = git(worktreePath, ['rev-parse', '--show-toplevel'])
   const worktreeCommon = gitCommonDir(worktreePath)
   const targetCommon = existsSync(targetPath) ? gitCommonDir(targetPath) : null
@@ -342,42 +451,59 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     targetCommon === null ||
     !samePath(worktreeCommon, targetCommon)
   ) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingWorktreeMismatch,
-      message: `The recorded worktree ${worktreePath} is not a git worktree of the assigned target ${targetPath}`,
-      why: `worktree common dir ${worktreeCommon ?? '(none)'} does not match the target common dir ${targetCommon ?? '(none)'}, or the worktree root check failed`,
-      fix: 'Re-run the porting execution for this item, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
+    throw worktreeMismatch(
+      `The recorded worktree ${worktreePath} is not a git worktree of the assigned target ${targetPath}`,
+      `worktree common dir ${worktreeCommon ?? '(none)'} does not match the target common dir ${targetCommon ?? '(none)'}, or the worktree root check failed`,
+    )
   }
 
+  const baseVerify = git(worktreePath, ['rev-parse', '--verify', `${outcome.baseCommit}^{commit}`])
+  if (!baseVerify.ok) {
+    throw outcomeInvalid(
+      outcomePath,
+      `recorded baseCommit ${outcome.baseCommit} does not verify as a commit in the worktree`,
+    )
+  }
   const head = git(worktreePath, ['rev-parse', 'HEAD'])
   if (!head.ok || head.stdout === '') {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingWorktreeMismatch,
-      message: `The porting worktree ${worktreePath} has no HEAD commit`,
-      why: head.stderr === '' ? 'git rev-parse HEAD returned nothing' : head.stderr,
-      fix: 'Re-run the porting execution for this item, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
+    throw worktreeMismatch(
+      `The porting worktree ${worktreePath} has no HEAD commit`,
+      head.stderr === '' ? 'git rev-parse HEAD returned nothing' : head.stderr,
+    )
   }
   const headCommit = head.stdout
-  // A HEAD mismatch against a committed outcome means the proven tree moved
-  // after porting recorded it. An uncommitted outcome (agentCommitted
-  // false, no recorded head) is the normal edit-only adapter shape: the
-  // working tree as-is is what gets proved, at the current HEAD (the base).
-  if (
-    outcome.agentCommitted === true &&
-    outcome.headCommit !== undefined &&
-    outcome.headCommit !== headCommit
-  ) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingWorktreeMismatch,
-      message: `The worktree HEAD ${headCommit} no longer matches the committed porting outcome head ${outcome.headCommit}`,
-      why: `porting run ${outcome.runId} committed its result, so a moved HEAD is a different tree than the one that outcome recorded`,
-      fix: 'Re-run the porting execution for this item, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
+  const ancestor = git(worktreePath, ['merge-base', '--is-ancestor', outcome.baseCommit, 'HEAD'])
+  if (!ancestor.ok) {
+    throw outcomeInvalid(
+      outcomePath,
+      `recorded baseCommit ${outcome.baseCommit} is not an ancestor-or-equal of HEAD ${headCommit}`,
+    )
+  }
+  if (outcome.agentCommitted) {
+    if (outcome.headCommit === undefined) {
+      throw outcomeInvalid(
+        outcomePath,
+        'the outcome records a committed porting result but carries no headCommit to drift-check against',
+      )
+    }
+    if (outcome.headCommit !== headCommit) {
+      throw worktreeMismatch(
+        `The worktree HEAD ${headCommit} no longer matches the committed porting outcome head ${outcome.headCommit}`,
+        `porting run ${outcome.runId} committed its result, so a moved HEAD is a different tree than the one that outcome recorded`,
+      )
+    }
+  } else if (headCommit !== outcome.baseCommit) {
+    throw worktreeMismatch(
+      `The worktree HEAD ${headCommit} moved past the base ${outcome.baseCommit} of an uncommitted porting outcome`,
+      `porting run ${outcome.runId} recorded uncommitted work at the base commit, so a moved HEAD is not the tree that outcome recorded`,
+    )
+  }
+  const branchNow = git(worktreePath, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (!branchNow.ok || branchNow.stdout !== outcome.branch) {
+    throw worktreeMismatch(
+      `The worktree branch ${branchNow.ok ? branchNow.stdout : '(unreadable)'} does not match the recorded porting branch ${outcome.branch}`,
+      `porting run ${outcome.runId} recorded branch ${outcome.branch}, and proving must test that exact branch tip`,
+    )
   }
 
   const now = input.now ?? (() => new Date())
@@ -387,6 +513,7 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     holderAgentId: holder,
     worktreePath,
     targetPath,
+    branch: outcome.branch,
     baseCommit: outcome.baseCommit,
     headCommit,
     portingRunId: outcome.runId,
@@ -395,131 +522,225 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     criteriaCount: item.criteria?.entries.length ?? 0,
     criteriaRevision: item.criteria?.revision ?? 0,
   }
-  return { plan, registryDir, cacheDir, item, outcome }
+  return { plan, registryDir, cacheDir, workspaceRoot, item, outcome }
 }
 
 /**
  * Test-path heuristic for leanness classification: a path is a test path
- * when any path segment is `test`, `tests` or `__tests__`, or when the
- * file name carries a `.test.` or `.spec.` infix. Documented as a
- * heuristic: a production file under a `test` folder counts as test LOC,
- * and a test helper outside those shapes counts as production LOC.
+ * when any segment is `test`, `tests`, `__tests__`, `spec`, `e2e` or
+ * `__mocks__`, when the file name carries a `.test.` or `.spec.` infix,
+ * when it is a Python `test_*.py` file, or a Go `*_test.go` file.
+ * Documented as a heuristic: a production file under a `test` folder
+ * counts as test LOC, and a test helper outside those shapes counts as
+ * production LOC.
  */
 export function isTestPath(repoRelativePath: string): boolean {
   const parts = repoRelativePath.split('/').filter((part) => part !== '' && part !== '.')
-  if (parts.some((part) => part === 'test' || part === 'tests' || part === '__tests__')) {
+  if (
+    parts.some(
+      (part) =>
+        part === 'test' ||
+        part === 'tests' ||
+        part === '__tests__' ||
+        part === 'spec' ||
+        part === 'e2e' ||
+        part === '__mocks__',
+    )
+  ) {
     return true
   }
   const base = parts[parts.length - 1] ?? ''
-  return base.includes('.test.') || base.includes('.spec.')
+  if (base.includes('.test.') || base.includes('.spec.')) return true
+  if (base.startsWith('test_') && base.endsWith('.py')) return true
+  if (base.endsWith('_test.go')) return true
+  return false
 }
 
-const FUNCTION_DECLARATION = /^\+\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/
-const FUNCTION_DECLARATION_BARE =
-  /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/
+/**
+ * Added-declaration shapes recognised for single-use helper detection, in
+ * diff-added lines (leading `+` already stripped by the caller for patch
+ * lines; bare lines for untracked files): JS/TS `function name(` and
+ * const/let/var arrow assignments and `class Name`, Python `def name(`,
+ * Go `func name(` / `func (recv) Name(`. First capture group is the name.
+ * Heuristic limits: multi-line signatures, function expressions assigned
+ * without arrow form, and methods are not declared here; a helper
+ * declared in a shape not listed is missed (its absence from the list is
+ * not proof it is used well, only ease of detection is bounded).
+ */
+const DECLARATION_PATTERNS: RegExp[] = [
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*[(<]/,
+  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|<[^>]*>|[\w$]+)\s*(?::[^=]+)?=>/,
+  /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/,
+  /^\s*def\s+([A-Za-z_][\w]*)\s*\(/,
+  /^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*[(]/,
+]
+
+function declarationName(line: string): string | null {
+  for (const pattern of DECLARATION_PATTERNS) {
+    const match = pattern.exec(line)
+    if (match?.[1] !== undefined) return match[1]
+  }
+  return null
+}
 
 function countLines(text: string): number {
   if (text === '') return 0
   const lines = text.split('\n')
-  // A trailing newline terminates the last line; it is not an extra line.
   return text.endsWith('\n') ? lines.length - 1 : lines.length
+}
+
+function leannessUnavailable(why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.provingLeannessUnavailable,
+    message: 'Leanness for this item cannot be computed honestly',
+    why,
+    fix: 'Fix the worktree git state (or shrink it under the documented bounds), then retry',
+    preserved: 'nothing was changed: no test ran and no proof was recorded',
+  })
 }
 
 /**
  * Leanness from the target diff: `git diff <base>` against the working
  * tree covers committed and uncommitted tracked changes in one pass;
- * untracked files (the edit-only adapters leave new files untracked)
- * count every line as added. productionLoc/testLoc are added+deleted by
- * the isTestPath heuristic. singleUseHelpers are names declared by an
- * added `function name(` declaration in a production file whose name
- * occurs exactly once (the declaration itself) across production sources
- * in the worktree. The occurrence walk excludes .git and node_modules
- * and is bounded (HELPER_WALK_MAX_FILES files, HELPER_WALK_MAX_BYTES
- * bytes); when a bound is hit the result is [] rather than a partial
- * count presented as complete.
+ * untracked files count every line as added. productionLoc/testLoc are
+ * added+deleted by the isTestPath heuristic. singleUseHelpers are names
+ * declared by an added declaration (see DECLARATION_PATTERNS) in a
+ * production file whose name occurs exactly once across production
+ * sources: tracked files are searched with `git grep -w` through the exec
+ * helper, untracked production files are read directly. The search is
+ * bounded (HELPER_MAX_FILES files considered, HELPER_MAX_BYTES of
+ * untracked content read); over a bound the whole proving refuses coded
+ * rather than reporting a partial count as clean. Any git failure also
+ * refuses coded: 0/0 is never presented as an analysed-clean diff.
  */
-export function computeLeanness(
+export async function computeLeanness(
   worktreePath: string,
   baseCommit: string,
-): {
-  singleUseHelpers: string[]
-  productionLoc: number
-  testLoc: number
-} {
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ singleUseHelpers: string[]; productionLoc: number; testLoc: number }> {
   let productionLoc = 0
   let testLoc = 0
-  const addedFunctionNames = new Set<string>()
+  const addedNames = new Set<string>()
   const classify = (path: string, added: number, deleted: number): void => {
     if (isTestPath(path)) testLoc += added + deleted
     else productionLoc += added + deleted
   }
 
   const numstat = git(worktreePath, ['diff', '--numstat', baseCommit], false)
-  if (numstat.ok) {
-    for (const line of numstat.stdout.split('\n')) {
-      if (line.trim() === '') continue
-      const match = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line)
-      if (match === null) continue
-      const added = match[1] === '-' ? 0 : Number(match[1])
-      const deleted = match[2] === '-' ? 0 : Number(match[2])
-      classify(match[3] as string, added, deleted)
-    }
+  if (!numstat.ok) {
+    throw leannessUnavailable(
+      `git diff --numstat ${baseCommit} failed${numstat.stderr === '' ? '' : `: ${numstat.stderr}`}`,
+    )
+  }
+  for (const line of numstat.stdout.split('\n')) {
+    if (line.trim() === '') continue
+    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line)
+    if (match === null) continue
+    const added = match[1] === '-' ? 0 : Number(match[1])
+    const deleted = match[2] === '-' ? 0 : Number(match[2])
+    classify(match[3] as string, added, deleted)
   }
 
   const patch = git(worktreePath, ['diff', baseCommit], false)
-  if (patch.ok) {
-    let currentPath: string | null = null
-    for (const line of patch.stdout.split('\n')) {
-      if (line.startsWith('+++ b/')) {
-        currentPath = line.slice('+++ b/'.length)
-        continue
-      }
-      if (line.startsWith('+++ ')) {
-        currentPath = null
-        continue
-      }
-      if (currentPath === null || isTestPath(currentPath)) continue
-      const declaration = FUNCTION_DECLARATION.exec(line)
-      if (declaration !== null && declaration[1] !== undefined) {
-        addedFunctionNames.add(declaration[1])
-      }
-    }
+  if (!patch.ok) {
+    throw leannessUnavailable(
+      `git diff ${baseCommit} failed${patch.stderr === '' ? '' : `: ${patch.stderr}`}`,
+    )
   }
-
-  for (const path of gitLines(worktreePath, ['ls-files', '--others', '--exclude-standard'])) {
-    const absolute = join(worktreePath, path)
-    let content: string
-    try {
-      if (!statSync(absolute).isFile()) continue
-      content = readFileSync(absolute, 'utf8')
-    } catch {
+  let currentPath: string | null = null
+  for (const line of patch.stdout.split('\n')) {
+    if (line.startsWith('+++ b/')) {
+      currentPath = line.slice('+++ b/'.length)
       continue
     }
-    if (content.includes('\0')) continue
-    classify(path, countLines(content), 0)
-    if (isTestPath(path)) continue
-    for (const line of content.split('\n')) {
-      const declaration = FUNCTION_DECLARATION_BARE.exec(line)
-      if (declaration !== null && declaration[1] !== undefined) {
-        addedFunctionNames.add(declaration[1])
+    if (line.startsWith('+++ ')) {
+      currentPath = null
+      continue
+    }
+    if (!line.startsWith('+') || line.startsWith('+++')) continue
+    if (currentPath === null || isTestPath(currentPath)) continue
+    const name = declarationName(line.slice(1))
+    if (name !== null) addedNames.add(name)
+  }
+
+  const untrackedResult = git(worktreePath, ['ls-files', '--others', '--exclude-standard'])
+  if (!untrackedResult.ok) {
+    throw leannessUnavailable(
+      `git ls-files --others failed${untrackedResult.stderr === '' ? '' : `: ${untrackedResult.stderr}`}`,
+    )
+  }
+  const untrackedProd: Array<{ path: string; content: string }> = []
+  let untrackedBytes = 0
+  if (untrackedResult.stdout !== '') {
+    for (const path of untrackedResult.stdout.split('\n')) {
+      if (path === '') continue
+      const absolute = join(worktreePath, path)
+      let content: string
+      try {
+        if (!statSync(absolute).isFile()) continue
+        content = readFileSync(absolute, 'utf8')
+      } catch (error) {
+        throw leannessUnavailable(
+          `untracked file ${path} listed by git could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      if (content.includes('\0')) continue
+      classify(path, countLines(content), 0)
+      if (isTestPath(path)) continue
+      untrackedBytes += Buffer.byteLength(content, 'utf8')
+      if (untrackedBytes > HELPER_MAX_BYTES) {
+        throw leannessUnavailable(
+          `untracked production content exceeds the ${HELPER_MAX_BYTES} byte helper-analysis bound`,
+        )
+      }
+      untrackedProd.push({ path, content })
+      for (const line of content.split('\n')) {
+        const name = declarationName(line)
+        if (name !== null) addedNames.add(name)
       }
     }
   }
 
   let singleUseHelpers: string[] = []
-  if (addedFunctionNames.size > 0) {
-    const productionFiles = collectProductionFiles(worktreePath)
-    if (productionFiles !== null) {
-      const counts = new Map<string, number>()
-      for (const name of addedFunctionNames) counts.set(name, 0)
-      for (const file of productionFiles) {
-        for (const name of addedFunctionNames) {
-          const occurrences = file.content.match(new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g'))
-          if (occurrences !== null) counts.set(name, (counts.get(name) ?? 0) + occurrences.length)
-        }
-      }
-      singleUseHelpers = [...addedFunctionNames].filter((name) => counts.get(name) === 1).sort()
+  if (addedNames.size > 0) {
+    const trackedResult = git(worktreePath, ['ls-files'])
+    if (!trackedResult.ok) {
+      throw leannessUnavailable(
+        `git ls-files failed${trackedResult.stderr === '' ? '' : `: ${trackedResult.stderr}`}`,
+      )
     }
+    const trackedProd = (
+      trackedResult.stdout === '' ? [] : trackedResult.stdout.split('\n')
+    ).filter((path) => path !== '' && !isTestPath(path))
+    if (trackedProd.length + untrackedProd.length > HELPER_MAX_FILES) {
+      throw leannessUnavailable(
+        `production sources (${trackedProd.length} tracked + ${untrackedProd.length} untracked files) exceed the ${HELPER_MAX_FILES} file helper-analysis bound`,
+      )
+    }
+    const singles: string[] = []
+    for (const name of addedNames) {
+      let occurrences = 0
+      if (trackedProd.length > 0) {
+        const grep = await runCommand(
+          'git',
+          ['grep', '-w', '-I', '-o', '-F', '-e', name, '--', ...trackedProd],
+          { cwd: worktreePath, env },
+        )
+        if (grep.code !== 0 && grep.code !== 1) {
+          throw leannessUnavailable(
+            `git grep for helper ${name} exited ${grep.code}${grep.stderr === '' ? '' : `: ${grep.stderr.trim()}`}`,
+          )
+        }
+        occurrences += grep.stdout.split('\n').filter((line) => line.trim() !== '').length
+      }
+      const word = new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')
+      for (const file of untrackedProd) {
+        const matches = file.content.match(word)
+        if (matches !== null) occurrences += matches.length
+      }
+      if (occurrences === 1) singles.push(name)
+    }
+    singleUseHelpers = singles.sort()
   }
   return { singleUseHelpers, productionLoc, testLoc }
 }
@@ -528,90 +749,103 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** Production source contents under the walk bounds, or null when a bound is hit. */
-function collectProductionFiles(
-  worktreePath: string,
-): Array<{ path: string; content: string }> | null {
-  const files: Array<{ path: string; content: string }> = []
-  let bytes = 0
-  const walk = (dir: string): boolean => {
-    let entries: Dirent[]
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return true
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue
-        if (!walk(join(dir, entry.name))) return false
-        continue
-      }
-      if (!entry.isFile()) continue
-      const absolute = join(dir, entry.name)
-      const relativePath = absolute
-        .slice(worktreePath.length)
-        .split(sep)
-        .join('/')
-        .replace(/^\//, '')
-      if (isTestPath(relativePath)) continue
-      let content: string
-      try {
-        content = readFileSync(absolute, 'utf8')
-      } catch {
-        continue
-      }
-      if (content.includes('\0')) continue
-      bytes += Buffer.byteLength(content, 'utf8')
-      if (files.length >= HELPER_WALK_MAX_FILES || bytes > HELPER_WALK_MAX_BYTES) return false
-      files.push({ path: relativePath, content })
-    }
-    return true
-  }
-  return walk(worktreePath) ? files : null
-}
-
-/** Outcome states for a run that executed: the unavailable and not-configured states are coded refusals, never a result. */
+/** Outcome states for a run that executed: unavailable/not-configured are coded refusals, never a result. */
 export type ProvingOutcome = 'passed' | 'failed'
 
-/**
- * Skipped count parsed only from obvious generic summaries: node:test
- * `# skipped N`, a bare TAP `# skip` marker, a pytest/Jest style
- * `N skipped` summary. Returns null when nothing parseable is present,
- * recorded as skipped:unknown; 0 is never claimed from absence.
- */
-export function parseSkippedCount(output: string): number | null {
-  const nodeTest = /#\s*skipped\s+(\d+)/i.exec(output)
-  if (nodeTest !== null) return Number(nodeTest[1])
-  const summary = /(\d+)\s+skipped\b/i.exec(output)
-  if (summary !== null) return Number(summary[1])
-  const tapWithCount = /#\s*skip\s+(\d+)\b/i.exec(output)
-  if (tapWithCount !== null) return Number(tapWithCount[1])
-  return null
+export interface TestOutputCounts {
+  executed: number | null
+  skipped: number | null
+}
+
+function segmentCounts(line: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const match of line.matchAll(
+    /(\d+)\s+(passed|failed|skipped|todo|error|deselected|xfailed|xpassed)\b/g,
+  )) {
+    counts.set(match[2] as string, (counts.get(match[2] ?? '') ?? 0) + Number(match[1]))
+  }
+  return counts
 }
 
 /**
- * Executed test count parsed from generic summaries: node:test
- * `# pass N` / `# fail N` lines, a TAP `1..N` plan, or a pytest/Jest
- * `N passed` / `N failed` summary. Null when no count is parseable, so a
- * vacuous exit 0 over empty output records tests:unknown, never a pass
- * the output did not show.
+ * Executed/skipped counts parsed only from anchored runner summary lines:
+ * node:test `# pass`/`# fail`/`# cancelled`/`# skipped` lines; the Jest
+ * `Tests:` line (executed = passed + failed, skipped segment or 0 when
+ * the structural line omits it, the total never used); TAP ok/not ok
+ * lines (`# SKIP` directives count skipped, other lines executed; no
+ * skip lines means skipped unknown); the pytest final summary line
+ * (segments before `in <time>s`, skipped segment or structural 0);
+ * go test package lines (`ok`/`FAIL` package lines executed, `--- SKIP:`
+ * lines counted, else skipped unknown). First matching runner wins, in
+ * that order. Null means the summary did not state the count, never 0.
  */
+export function parseTestOutput(output: string): TestOutputCounts {
+  const nodePass = /^\s*#\s*pass\s+(\d+)\s*$/m.exec(output)
+  const nodeFail = /^\s*#\s*fail\s+(\d+)\s*$/m.exec(output)
+  const nodeCancelled = /^\s*#\s*cancelled\s+(\d+)\s*$/m.exec(output)
+  const nodeSkipped = /^\s*#\s*skipped\s+(\d+)\s*$/m.exec(output)
+  if (nodePass !== null || nodeFail !== null) {
+    const executed =
+      Number(nodePass?.[1] ?? 0) + Number(nodeFail?.[1] ?? 0) + Number(nodeCancelled?.[1] ?? 0)
+    return { executed, skipped: nodeSkipped === null ? null : Number(nodeSkipped[1]) }
+  }
+
+  const jestLine = /^\s*Tests:\s+(.+)$/m.exec(output)
+  if (jestLine !== null) {
+    const counts = segmentCounts(jestLine[1] as string)
+    const executed = (counts.get('passed') ?? 0) + (counts.get('failed') ?? 0)
+    return { executed, skipped: counts.get('skipped') ?? 0 }
+  }
+
+  const tapLines = [...output.matchAll(/^(ok|not ok)\s+\d+\b(.*)$/gm)]
+  if (tapLines.length > 0) {
+    let executed = 0
+    let skipped = 0
+    let sawSkip = false
+    for (const line of tapLines) {
+      if (/#\s*SKIP\b/i.test(line[2] ?? '')) {
+        skipped += 1
+        sawSkip = true
+      } else {
+        executed += 1
+      }
+    }
+    return { executed, skipped: sawSkip ? skipped : null }
+  }
+
+  for (const lineMatch of output.matchAll(/^.*\bin\s+\d+(?:\.\d+)?s\b.*$/gm)) {
+    const counts = segmentCounts(lineMatch[0])
+    if (counts.size === 0) continue
+    const executed =
+      (counts.get('passed') ?? 0) +
+      (counts.get('failed') ?? 0) +
+      (counts.get('error') ?? 0) +
+      (counts.get('xfailed') ?? 0) +
+      (counts.get('xpassed') ?? 0)
+    if (executed === 0 && !counts.has('skipped') && !counts.has('deselected')) continue
+    return { executed, skipped: counts.get('skipped') ?? 0 }
+  }
+
+  const goPackages = [...output.matchAll(/^(?:ok|FAIL)[ \t]+\S+/gm)]
+  const goSkips = [...output.matchAll(/^--- SKIP:/gm)]
+  if (goPackages.length > 0 || goSkips.length > 0) {
+    return {
+      executed: goPackages.length > 0 ? goPackages.length : null,
+      skipped: goSkips.length > 0 ? goSkips.length : null,
+    }
+  }
+
+  return { executed: null, skipped: nodeSkipped === null ? null : Number(nodeSkipped[1]) }
+}
+
+/** Skipped count from the anchored summary parse, or null when unknown (never inferred 0 from absence outside structural lines). */
+export function parseSkippedCount(output: string): number | null {
+  return parseTestOutput(output).skipped
+}
+
+/** Executed count from the anchored summary parse, or null when no summary stated one. TAP plans and Jest totals are never used. */
 export function parseExecutedCount(output: string): number | null {
-  const passFail = [...output.matchAll(/#\s*(?:pass|fail)\s+(\d+)/gi)]
-  if (passFail.length > 0) {
-    return passFail.reduce((sum, match) => sum + Number(match[1]), 0)
-  }
-  const tapPlan = /^1\.\.(\d+)\s*$/m.exec(output)
-  if (tapPlan !== null) return Number(tapPlan[1])
-  const summary = [...output.matchAll(/(\d+)\s+(?:passed|failed)\b/g)]
-  if (summary.length > 0) {
-    return summary.reduce((sum, match) => sum + Number(match[1]), 0)
-  }
-  const jestTotal = /Tests:\s+.*?(\d+)\s+total\b/.exec(output)
-  if (jestTotal !== null) return Number(jestTotal[1])
-  return null
+  return parseTestOutput(output).executed
 }
 
 function shortExpected(text: string): string {
@@ -619,43 +853,102 @@ function shortExpected(text: string): string {
   return collapsed.length > 60 ? `${collapsed.slice(0, 57)}...` : collapsed
 }
 
-async function runWithSignal(
-  promise: Promise<{ code: number; stdout: string; stderr: string }>,
-  signal: AbortSignal | undefined,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  if (signal === undefined) return promise
-  if (signal.aborted) throw new Error('aborted')
-  return Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-    }),
-  ]).finally(() => {})
+function treeSnapshot(worktreePath: string): { head: string; status: string[] } {
+  const head = git(worktreePath, ['rev-parse', 'HEAD'])
+  const status = git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])
+  if (!head.ok || head.stdout === '' || !status.ok) {
+    throw leannessUnavailable(
+      `the worktree tree snapshot failed${status.stderr === '' ? '' : `: ${status.stderr}`}`,
+    )
+  }
+  return {
+    head: head.stdout,
+    status: status.stdout === '' ? [] : status.stdout.split('\n'),
+  }
 }
 
-function stoppedRefusal(
-  plan: ProvingPlan,
-  logRelativePath: string,
-  code: string,
-  message: string,
+interface LandedRun {
+  eventLog: EventLog
+  cacheDir: string
+  plan: ProvingPlan
+  startedAt: string
+  logRelativePath: string
+}
+
+function landStoppedRun(
+  landed: LandedRun,
+  now: () => Date,
+  stopped: { code: string; message: string },
+  note: string,
+  logBytes: Buffer,
 ): AtlasError {
+  writeFileSync(join(landed.cacheDir, 'runs', landed.plan.proveRunId, 'test-output.log'), logBytes)
+  const jobs = new JobStore(join(landed.cacheDir, DB_FILE))
+  try {
+    const job = jobs.create({
+      name: `Proving run ${landed.plan.itemId}`,
+      type: 'prove',
+      startedBy: landed.plan.holderAgentId,
+      runner: null,
+      model: null,
+    })
+    jobs.update(job.id, {
+      state: stopped.code === ATLAS_CODES.runCancelled ? 'cancelled' : 'failed',
+      phase: 'Proving stopped',
+      done: 0,
+      total: 1,
+      startedAt: landed.startedAt,
+      endedAt: now().toISOString(),
+      error: {
+        code: stopped.code,
+        message: stopped.message,
+        preserved: `stopped run note kept at ${landed.logRelativePath}: ${note}`,
+      },
+      preserved: `stopped run note kept at ${landed.logRelativePath}`,
+    })
+  } catch {
+    // The coded refusal below is the record that matters.
+  } finally {
+    jobs.close()
+  }
+  try {
+    landed.eventLog.append({
+      kind: 'porting.proofGenerated',
+      subjectId: landed.plan.itemId,
+      actor: landed.plan.holderAgentId,
+      time: now().toISOString(),
+      after: {
+        proveRunId: landed.plan.proveRunId,
+        portingRunId: landed.plan.portingRunId,
+        testCommand: landed.plan.testCommand,
+        exitCode: null,
+        outcome: 'stopped',
+        logPath: landed.logRelativePath,
+        error: stopped.code,
+        failureMessage: stopped.message,
+      },
+    })
+  } catch {
+    // The coded refusal below is the record that matters.
+  }
   return new AtlasError({
-    code,
-    message,
-    why: `the test command did not finish cleanly, so no exit-code evidence exists for item ${plan.itemId}`,
-    fix: 'Retry with a longer --timeout, or fix the hanging test command, then retry',
-    preserved: `no proof was recorded; the stopped run note is at ${logRelativePath}`,
+    code: stopped.code,
+    message: stopped.message,
+    why: `the proving run for item ${landed.plan.itemId} did not finish cleanly, so no trustworthy test evidence exists`,
+    fix: 'Fix the cause (timeout, abort, or tree mutation by the test run), then retry',
+    preserved: `no proof was recorded; the stopped run note is at ${landed.logRelativePath}`,
   })
 }
 
 /**
  * Run the declared test command in the porting worktree and return the
  * resulting proof through the board return. See the module docstring for
- * the evidence, mapping, and failure semantics.
+ * the validation, passed semantics, and failure handling.
  */
 export async function provePortedItem(input: ProvePortedItemInput): Promise<ProvingResult> {
   const resolved = resolveProving(input)
-  const { plan, registryDir, cacheDir, item } = resolved
+  const { plan, registryDir, cacheDir, workspaceRoot, item } = resolved
+  const now = input.now ?? (() => new Date())
 
   if (input.signal?.aborted === true) {
     throw new AtlasError({
@@ -679,26 +972,40 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     })
   }
 
+  // Leanness and the tree snapshot come before any test execution: the
+  // proven tree is the tree as porting left it, and a leanness refusal
+  // writes nothing (no run folder, no test run).
+  const leanness = await computeLeanness(plan.worktreePath, plan.baseCommit, env)
+  const before = treeSnapshot(plan.worktreePath)
+
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
-  const startedAt = (input.now ?? (() => new Date()))().toISOString()
+  const startedAt = now().toISOString()
   const runFolder = join(cacheDir, 'runs', plan.proveRunId)
   mkdirSync(runFolder, { recursive: true })
   const logAbsolutePath = join(runFolder, 'test-output.log')
-  const logRelativePath = join('runs', plan.proveRunId, 'test-output.log').split(sep).join('/')
+  const relativeLog = relative(workspaceRoot, logAbsolutePath)
+  const logRelativePath = relativeLog.startsWith('..')
+    ? logAbsolutePath
+    : relativeLog.split(sep).join('/')
+  const landed: LandedRun = {
+    eventLog,
+    cacheDir,
+    plan,
+    startedAt,
+    logRelativePath,
+  }
 
   let exitCode: number
   let stdout = ''
   let stderr = ''
   let stopped: { code: string; message: string } | null = null
   try {
-    const ran = await runWithSignal(
-      runCommand(plan.testCommand[0] as string, plan.testCommand.slice(1), {
-        cwd: plan.worktreePath,
-        env,
-        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
-      }),
-      input.signal,
-    )
+    const ran = await runCommand(plan.testCommand[0] as string, plan.testCommand.slice(1), {
+      cwd: plan.worktreePath,
+      env,
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
     exitCode = ran.code
     stdout = ran.stdout
     stderr = ran.stderr
@@ -712,13 +1019,30 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         preserved: 'nothing was changed: no proof was recorded and no test ran',
       })
     }
-    stopped =
-      error instanceof Error && error.message === 'aborted'
-        ? { code: ATLAS_CODES.runCancelled, message: 'The proving run was cancelled' }
-        : {
-            code: error instanceof AtlasError ? error.code : ATLAS_CODES.provingTestStopped,
-            message: error instanceof Error ? error.message : String(error),
-          }
+    if (error instanceof AtlasError && error.code === ATLAS_CODES.runCancelled) {
+      stopped = { code: error.code, message: 'The proving run was cancelled' }
+    } else if (
+      error instanceof AtlasError &&
+      (error.code === ATLAS_CODES.toolTimeout || error.code === ATLAS_CODES.outputLimit)
+    ) {
+      stopped = { code: error.code, message: error.message }
+    } else if (error instanceof AtlasError && error.code === ATLAS_CODES.toolArgument) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingTestUnavailable,
+        message: `The test command ${plan.testCommand.join(' ')} could not be run safely`,
+        why: error.message,
+        fix: 'Correct the test command argv, then retry',
+        preserved: 'nothing was changed: no proof was recorded and no test ran',
+      })
+    } else {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingTestUnavailable,
+        message: `The test command ${plan.testCommand[0]} could not be spawned`,
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Check the named binary is executable on PATH, then retry',
+        preserved: 'nothing was changed: no proof was recorded and no test ran',
+      })
+    }
     exitCode = -1
   }
 
@@ -730,65 +1054,50 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       `head      ${plan.headCommit}`,
       '',
     ].join('\n')
-    writeFileSync(logAbsolutePath, note, 'utf8')
-    const jobs = new JobStore(join(cacheDir, DB_FILE))
-    try {
-      const job = jobs.create({
-        name: `Proving run ${plan.itemId}`,
-        type: 'prove',
-        startedBy: plan.holderAgentId,
-        runner: null,
-        model: null,
-      })
-      jobs.update(job.id, {
-        state: stopped.code === ATLAS_CODES.runCancelled ? 'cancelled' : 'failed',
-        phase: 'Proving stopped',
-        done: 0,
-        total: 1,
-        startedAt,
-        endedAt: (input.now ?? (() => new Date()))().toISOString(),
-        error: {
-          code: stopped.code,
-          message: stopped.message,
-          preserved: `stopped run note kept at ${logRelativePath}`,
-        },
-        preserved: `stopped run note kept at ${logRelativePath}`,
-      })
-    } catch {
-      // The coded refusal below is the record that matters.
-    } finally {
-      jobs.close()
-    }
-    try {
-      eventLog.append({
-        kind: 'porting.proofGenerated',
-        subjectId: plan.itemId,
-        actor: plan.holderAgentId,
-        time: (input.now ?? (() => new Date()))().toISOString(),
-        after: {
-          proveRunId: plan.proveRunId,
-          portingRunId: plan.portingRunId,
-          testCommand: plan.testCommand,
-          exitCode: null,
-          outcome: 'stopped',
-          logPath: logRelativePath,
-          error: stopped.code,
-          failureMessage: stopped.message,
-        },
-      })
-    } catch {
-      // The coded refusal below is the record that matters.
-    }
-    throw stoppedRefusal(plan, logRelativePath, stopped.code, stopped.message)
+    throw landStoppedRun(landed, now, stopped, 'stopped before completing', Buffer.from(note))
+  }
+
+  const after = treeSnapshot(plan.worktreePath)
+  if (after.head !== before.head || after.status.join('\n') !== before.status.join('\n')) {
+    const note = [
+      `$ ${plan.testCommand.join(' ')}`,
+      `exit      ${exitCode}`,
+      'tree-changed  the test run mutated the proven worktree (HEAD or status differs from the pre-test snapshot)',
+      `worktree  ${plan.worktreePath}`,
+      `head      ${before.head} -> ${after.head}`,
+      '--- stdout ---',
+      stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
+      '--- stderr ---',
+      stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
+    ].join('\n')
+    throw landStoppedRun(
+      landed,
+      now,
+      {
+        code: ATLAS_CODES.provingTreeChanged,
+        message: 'The test run changed the proven worktree tree',
+      },
+      'test run mutated the tree',
+      Buffer.from(note),
+    )
   }
 
   const combinedOutput = `${stdout}${stderr}`
-  const skipped = parseSkippedCount(combinedOutput)
-  const executedCount = parseExecutedCount(combinedOutput)
+  const counts = parseTestOutput(combinedOutput)
+  const executedCount = counts.executed
+  const skipped = counts.skipped
   const testsExecuted = executedCount !== null && executedCount > 0
   const skippedSegment = skipped === null ? 'skipped:unknown' : `skipped:${skipped}`
   const testsSegment = testsExecuted ? `tests:executed(${executedCount})` : 'tests:unknown'
-  const outcome: ProvingOutcome = exitCode === 0 ? 'passed' : 'failed'
+
+  const failReasons: string[] = []
+  if (exitCode !== 0) failReasons.push(`test exit ${exitCode}`)
+  if (!testsExecuted) failReasons.push('no executed tests parsed from the test output')
+  if (skipped === null) failReasons.push('skipped count unknown from the test output')
+  else if (skipped > 0) failReasons.push(`${skipped} test(s) skipped`)
+  const passed = failReasons.length === 0
+  const outcome: ProvingOutcome = passed ? 'passed' : 'failed'
+
   const logText = [
     `$ ${plan.testCommand.join(' ')}`,
     `exit      ${exitCode}`,
@@ -805,25 +1114,23 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   writeFileSync(logAbsolutePath, logBytes)
 
   const digest = createHash('sha256')
-  digest.update(`${plan.testCommand.join(' ')}\nexit ${exitCode}\nhead ${plan.headCommit}\n`)
+  digest.update(`${JSON.stringify(plan.testCommand)}\nexit ${exitCode}\nhead ${plan.headCommit}\n`)
   digest.update(logBytes)
   const evidenceDigest = digest.digest('hex')
-  const evidence =
+  const evidenceBase =
     `porting test run ${plan.proveRunId}: ${plan.testCommand.join(' ')} exit ${exitCode} ` +
     `${skippedSegment} ${testsSegment} sha256:${evidenceDigest} log:${logRelativePath}`
+  const evidence = passed ? evidenceBase : `${evidenceBase} FAILED: ${failReasons.join('; ')}`
 
-  const result: BehaviourCheckKind = plan.checkKind
-  const passed = exitCode === 0
   const behaviourChecks: ProofRecord['behaviourChecks'] = (item.criteria?.entries ?? []).map(
     (entry) => ({
-      kind: result,
+      kind: plan.checkKind,
       name: `${entry.id} ${shortExpected(entry.expectedBehaviour)}`.trim(),
       result: passed ? ('passed' as const) : ('failed' as const),
       evidence,
     }),
   )
 
-  const leanness = computeLeanness(plan.worktreePath, plan.baseCommit)
   const proof: ProofRecord = {
     behaviourChecks,
     tiers: item.proof?.tiers ?? [],
@@ -850,7 +1157,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     ...(input.now === undefined ? {} : { now: input.now }),
   })
 
-  const endedAt = (input.now ?? (() => new Date()))().toISOString()
+  const endedAt = now().toISOString()
   try {
     eventLog.append({
       kind: 'porting.proofGenerated',
@@ -864,6 +1171,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         checkKind: plan.checkKind,
         exitCode,
         outcome,
+        failReasons,
         skipped,
         testsExecuted,
         testsExecutedCount: executedCount,
@@ -872,6 +1180,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         checks: behaviourChecks.length,
         passedChecks: behaviourChecks.filter((check) => check.result === 'passed').length,
         worktreePath: plan.worktreePath,
+        branch: plan.branch,
         baseCommit: plan.baseCommit,
         headCommit: plan.headCommit,
         leanness,
@@ -901,7 +1210,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         ? null
         : {
             code: ATLAS_CODES.provingTestStopped,
-            message: `The test command exited ${exitCode}`,
+            message: `The proving run did not pass: ${failReasons.join('; ')}`,
             preserved: `test output kept at ${logRelativePath}`,
           },
       preserved: passed ? null : `test output kept at ${logRelativePath}`,
@@ -919,12 +1228,14 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     holderAgentId: plan.holderAgentId,
     portingRunId: plan.portingRunId,
     worktreePath: plan.worktreePath,
+    branch: plan.branch,
     baseCommit: plan.baseCommit,
     headCommit: plan.headCommit,
     testCommand: plan.testCommand,
     checkKind: plan.checkKind,
     exitCode,
     outcome,
+    failReasons,
     skipped,
     testsExecuted,
     testsExecutedCount: executedCount,

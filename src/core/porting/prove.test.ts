@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { deriveBoardState } from '../board/derive.ts'
+import { confirmItemDone } from '../board/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import {
   assignQueuedItem,
@@ -75,7 +76,19 @@ interface Setup {
   stubDir: string
 }
 
-function setup(options: { withOutcome?: boolean; assigned?: boolean } = {}): Setup {
+function setup(
+  options: {
+    withOutcome?: boolean
+    assigned?: boolean
+    withoutProof?: boolean
+    presetExceptions?: Array<{
+      tier: 'tier0' | 'tier1' | 'tier2' | 'tier3'
+      sourceBehaviour: string
+      targetDifference: string
+      reason: string
+    }>
+  } = {},
+): Setup {
   const root = mkdtempSync(join(tmpdir(), 'atlas-prove-'))
   roots.push(root)
   const registryDir = join(root, 'registry')
@@ -118,16 +131,40 @@ function setup(options: { withOutcome?: boolean; assigned?: boolean } = {}): Set
       advisorNotes: [],
       approval: { revision: 1, by: 'owner', at: ISO },
     },
-    proof: {
-      behaviourChecks: [],
-      tiers: [
-        { tier: 'tier0', outcome: 'matched', sourcePointer: 'src0', targetPointer: 'dst0' },
-        { tier: 'tier1', outcome: 'matched', sourcePointer: 'src1', targetPointer: 'dst1' },
-        { tier: 'tier2', outcome: 'matched', sourcePointer: 'src2', targetPointer: 'dst2' },
-        { tier: 'tier3', outcome: 'matched', sourcePointer: 'src3', targetPointer: 'dst3' },
-      ],
-      exceptions: [],
-    },
+    ...(options.withoutProof === true
+      ? {}
+      : {
+          proof: {
+            behaviourChecks: [],
+            tiers: [
+              {
+                tier: 'tier0' as const,
+                outcome: 'matched' as const,
+                sourcePointer: 'src0',
+                targetPointer: 'dst0',
+              },
+              {
+                tier: 'tier1' as const,
+                outcome: 'matched' as const,
+                sourcePointer: 'src1',
+                targetPointer: 'dst1',
+              },
+              {
+                tier: 'tier2' as const,
+                outcome: 'matched' as const,
+                sourcePointer: 'src2',
+                targetPointer: 'dst2',
+              },
+              {
+                tier: 'tier3' as const,
+                outcome: 'matched' as const,
+                sourcePointer: 'src3',
+                targetPointer: 'dst3',
+              },
+            ],
+            exceptions: options.presetExceptions ?? [],
+          },
+        }),
   })
   enqueueItem({ registryDir, itemId })
   if (options.assigned !== false) {
@@ -219,14 +256,41 @@ function entryOf(s: Setup) {
   return loadQueueRecord(s.registryDir).entries.find((entry) => entry.itemId === s.itemId)
 }
 
+const NODE_PASS_2 =
+  "console.log('# pass 2');\nconsole.log('# fail 0');\nconsole.log('# skipped 0')\n"
+
+function outcomePathOf(s: Setup): string {
+  return join(s.cacheDir, 'runs', s.portingRunId, 'outcome.json')
+}
+
+function rewriteOutcome(s: Setup, patch: Record<string, unknown>): void {
+  const parsed = JSON.parse(readFileSync(outcomePathOf(s), 'utf8')) as Record<string, unknown>
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete parsed[key]
+    else parsed[key] = value
+  }
+  writeFileSync(outcomePathOf(s), `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+}
+
+function commitWorktree(s: Setup, message: string): string {
+  git(s.worktreePath, 'add', '-A')
+  git(s.worktreePath, 'commit', '-q', '-m', message)
+  return git(s.worktreePath, 'rev-parse', 'HEAD')
+}
+
+function proveJobs(s: Setup) {
+  const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+  try {
+    return jobs.list().filter((job) => job.type === 'prove')
+  } finally {
+    jobs.close()
+  }
+}
+
 describe('machine-generated proof (provePortedItem)', () => {
   it('runs the test argv in the worktree and returns passed checks with verifiable evidence and hand-counted leanness', async () => {
     const s = setup()
-    const script = stubScript(
-      s,
-      'pass.cjs',
-      "console.log('2 passed in 0.01s');\nconsole.log('# skipped 1')\n",
-    )
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
     const argv = [process.execPath, script]
     const result = await provePortedItem({
       registryDir: s.registryDir,
@@ -238,7 +302,7 @@ describe('machine-generated proof (provePortedItem)', () => {
 
     expect(result.outcome).toBe('passed')
     expect(result.exitCode).toBe(0)
-    expect(result.skipped).toBe(1)
+    expect(result.skipped).toBe(0)
     expect(result.testsExecuted).toBe(true)
     expect(result.testsExecutedCount).toBe(2)
     expect(result.checksCount).toBe(2)
@@ -269,14 +333,14 @@ describe('machine-generated proof (provePortedItem)', () => {
     // Evidence: format, digest recomputed from the log bytes, log on disk.
     const evidence = item.proof?.behaviourChecks[0]?.evidence ?? ''
     expect(evidence).toContain(`porting test run run-prove-1: ${argv.join(' ')} exit 0`)
-    expect(evidence).toContain('skipped:1')
+    expect(evidence).toContain('skipped:0')
     expect(evidence).toContain('tests:executed(2)')
     expect(evidence).toContain(`sha256:${result.evidenceDigest}`)
-    expect(evidence).toContain('log:runs/run-prove-1/test-output.log')
+    expect(evidence).toContain('log:.atlas/runs/run-prove-1/test-output.log')
     const logBytes = readFileSync(join(s.cacheDir, 'runs', 'run-prove-1', 'test-output.log'))
-    expect(logBytes.toString('utf8')).toContain('2 passed')
+    expect(logBytes.toString('utf8')).toContain('# pass 2')
     const recomputed = createHash('sha256')
-      .update(`${argv.join(' ')}\nexit 0\nhead ${result.headCommit}\n`)
+      .update(`${JSON.stringify(argv)}\nexit 0\nhead ${result.headCommit}\n`)
       .update(logBytes)
       .digest('hex')
     expect(recomputed).toBe(result.evidenceDigest)
@@ -300,7 +364,7 @@ describe('machine-generated proof (provePortedItem)', () => {
 
   it('lands in being-checked once the single-use helper is actually used', async () => {
     const s = setup()
-    const script = stubScript(s, 'pass.cjs', "console.log('2 passed')\n")
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
     await provePortedItem({
       registryDir: s.registryDir,
       cacheDir: s.cacheDir,
@@ -331,7 +395,7 @@ describe('machine-generated proof (provePortedItem)', () => {
     const script = stubScript(
       s,
       'fail.cjs',
-      "console.log('1 failed, 1 passed');\nprocess.exit(3)\n",
+      "console.log('1 failed, 1 passed in 0.02s');\nprocess.exit(3)\n",
     )
     const result = await provePortedItem({
       registryDir: s.registryDir,
@@ -357,7 +421,7 @@ describe('machine-generated proof (provePortedItem)', () => {
     }
   })
 
-  it('flags a vacuous exit 0 (no output) as tests:unknown, never claiming skipped 0', async () => {
+  it('blocks a vacuous exit 0 (no output): checks FAILED, owner cannot confirm done', async () => {
     const s = setup()
     const script = stubScript(s, 'empty.cjs', '')
     const result = await provePortedItem({
@@ -367,14 +431,23 @@ describe('machine-generated proof (provePortedItem)', () => {
       testCommand: [process.execPath, script],
       runId: 'run-prove-empty',
     })
-    expect(result.outcome).toBe('passed')
+    expect(result.outcome).toBe('failed')
     expect(result.testsExecuted).toBe(false)
     expect(result.testsExecutedCount).toBeNull()
     expect(result.skipped).toBeNull()
-    const evidence = requirePortItem(s.registryDir, s.itemId).proof?.behaviourChecks[0]?.evidence
+    expect(result.failReasons.join(' ')).toContain('no executed tests parsed')
+    expect(result.failReasons.join(' ')).toContain('skipped count unknown')
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.behaviourChecks.every((check) => check.result === 'failed')).toBe(true)
+    const evidence = item.proof?.behaviourChecks[0]?.evidence
     expect(evidence).toContain('tests:unknown')
     expect(evidence).toContain('skipped:unknown')
+    expect(evidence).toContain('FAILED:')
     expect(evidence).not.toContain('skipped:0')
+    expect(result.card.column).toBe('blocked')
+    expect(() =>
+      confirmItemDone({ registryDir: s.registryDir, itemId: s.itemId, by: 'owner' }),
+    ).toThrow(expect.objectContaining({ code: 'ATLAS_BOARD_GATE_BLOCKED' }))
   })
 
   it('refuses an empty test command writing nothing (item byte-identical, no new run folder)', async () => {
@@ -474,21 +547,374 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(sha256Hex(itemBytes(s))).toBe(before)
     expect(existsSync(eventsPath) ? readFileSync(eventsPath, 'utf8') : '').toBe(eventsBefore)
     expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-dry'))).toBe(false)
+    expect(proveJobs(s)).toHaveLength(0)
   })
 
-  it('parses skipped and executed counts only from generic summaries', () => {
-    expect(parseSkippedCount('# pass 3\n# fail 0\n# skipped 2\n')).toBe(2)
+  it('parses skipped and executed counts only from anchored runner summaries', () => {
+    // node:test summary lines
+    expect(parseExecutedCount('# pass 3\n# fail 1\n# skipped 2\n')).toBe(4)
+    expect(parseSkippedCount('# pass 3\n# fail 1\n# skipped 2\n')).toBe(2)
+    expect(parseSkippedCount('# pass 3\n# fail 0\n')).toBeNull()
+    // Jest structural Tests: line; total never used as executed
+    expect(parseExecutedCount('Tests:       1 skipped, 4 passed, 5 total')).toBe(4)
+    expect(parseSkippedCount('Tests:       1 skipped, 4 passed, 5 total')).toBe(1)
+    expect(parseExecutedCount('Tests:       4 passed, 4 total')).toBe(4)
+    expect(parseSkippedCount('Tests:       4 passed, 4 total')).toBe(0)
+    expect(
+      parseExecutedCount('Test Suites: 2 passed, 2 total\nTests:       4 passed, 4 total'),
+    ).toBe(4)
+    // TAP ok/not ok lines; plans never used as executed
+    expect(parseExecutedCount('ok 1 a\nok 2 b # SKIP later\nnot ok 3 c\n')).toBe(2)
+    expect(parseSkippedCount('ok 1 a\nok 2 b # SKIP later\nnot ok 3 c\n')).toBe(1)
+    expect(parseExecutedCount('1..7\nok 1 only\n')).toBe(1)
+    expect(parseExecutedCount('1..7\n')).toBeNull()
+    expect(parseSkippedCount('ok 1 a\nok 2 b\n')).toBeNull()
+    // pytest final summary line
+    expect(parseExecutedCount('2 passed, 1 skipped in 0.1s')).toBe(2)
     expect(parseSkippedCount('2 passed, 1 skipped in 0.1s')).toBe(1)
-    expect(parseSkippedCount('Tests: 1 skipped, 4 passed, 5 total')).toBe(1)
-    expect(parseSkippedCount('1..3 # skip 1')).toBe(1)
+    expect(parseSkippedCount('3 passed in 0.2s')).toBe(0)
+    expect(parseExecutedCount('no summary line here')).toBeNull()
+    // go test package lines and SKIP lines
+    expect(
+      parseExecutedCount('ok  \tpkg/a\t0.1s\nFAIL\tpkg/b\t0.2s\n--- SKIP: TestX (0.00s)\n'),
+    ).toBe(2)
+    expect(parseSkippedCount('ok  \tpkg/a\t0.1s\n--- SKIP: TestX (0.00s)\n')).toBe(1)
+    expect(parseSkippedCount('ok  \tpkg/a\t0.1s\n')).toBeNull()
+    // nothing parseable is unknown, never 0
     expect(parseSkippedCount('all green, output with no summary')).toBeNull()
-    expect(parseSkippedCount('')).toBeNull()
-
-    expect(parseExecutedCount('# pass 3\n# fail 1\n')).toBe(4)
-    expect(parseExecutedCount('1..7\nok 1\n')).toBe(7)
-    expect(parseExecutedCount('3 passed, 1 skipped')).toBe(3)
-    expect(parseExecutedCount('Tests: 4 passed, 5 total')).toBe(4)
     expect(parseExecutedCount('')).toBeNull()
-    expect(parseExecutedCount('some prose with no counts')).toBeNull()
+    expect(parseSkippedCount('')).toBeNull()
+  })
+  it('fails an all-skipped Jest run even at exit 0', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'jest-skip.cjs',
+      "console.log('Tests:       4 skipped, 4 total')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-jestskip',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.exitCode).toBe(0)
+    expect(result.skipped).toBe(4)
+    expect(result.testsExecutedCount).toBe(0)
+    expect(result.failReasons.join(' ')).toContain('4 test(s) skipped')
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('fails an all-skipped TAP run even at exit 0', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'tap-skip.cjs',
+      "console.log('TAP version 13');\nconsole.log('ok 1 first # SKIP not today');\nconsole.log('ok 2 second # skip also not')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-tapskip',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.skipped).toBe(2)
+    expect(result.testsExecutedCount).toBe(0)
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('refuses a committed outcome whose HEAD moved after porting recorded it', async () => {
+    const s = setup()
+    const head = commitWorktree(s, 'feat(ask): ported')
+    rewriteOutcome(s, { agentCommitted: true, headCommit: head })
+    writeFileSync(join(s.worktreePath, 'src', 'later.ts'), 'export const later = 1\n')
+    commitWorktree(s, 'feat(ask): later work')
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_WORKTREE_MISMATCH' })
+  })
+
+  it('refuses a committed outcome with no recorded headCommit', async () => {
+    const s = setup()
+    rewriteOutcome(s, { agentCommitted: true, headCommit: undefined })
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_OUTCOME_INVALID' })
+  })
+
+  it('refuses an uncommitted outcome whose HEAD moved past the base', async () => {
+    const s = setup()
+    commitWorktree(s, 'feat(ask): someone committed')
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_WORKTREE_MISMATCH' })
+  })
+
+  it('refuses a forged outcome pointing at the target main checkout, writing nothing', async () => {
+    const s = setup()
+    const before = sha256Hex(itemBytes(s))
+    rewriteOutcome(s, { worktreePath: s.target })
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+        runId: 'run-prove-forged',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_OUTCOME_INVALID' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-forged'))).toBe(false)
+    expect(proveJobs(s)).toHaveLength(0)
+  })
+
+  it('refuses a malformed outcome.json coded, never a TypeError or SyntaxError', async () => {
+    const s = setup()
+    writeFileSync(outcomePathOf(s), '{not json at all\n')
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_OUTCOME_INVALID' })
+  })
+
+  it('refuses when the worktree branch no longer matches the recorded branch', async () => {
+    const s = setup()
+    rewriteOutcome(s, { branch: 'port/some-other-branch' })
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_WORKTREE_MISMATCH' })
+  })
+
+  it('selects the newest outcome by folder run id, not by JSON field order', async () => {
+    const s = setup()
+    const newerRunId = 'run-20261213T000002Z-zzz999'
+    const newerWorktree = join(s.cacheDir, 'port-worktrees', `F-001-${newerRunId}`)
+    git(s.target, 'worktree', 'add', '-b', `port/F-001-${newerRunId}`, newerWorktree, 'HEAD')
+    writeFileSync(join(newerWorktree, 'src', 'newer.ts'), 'export const newer = 1\n')
+    const newerFolder = join(s.cacheDir, 'runs', newerRunId)
+    mkdirSync(newerFolder, { recursive: true })
+    writeFileSync(
+      join(newerFolder, 'outcome.json'),
+      `${JSON.stringify(
+        {
+          runId: newerRunId,
+          itemId: s.itemId,
+          agentId: 'agent-1',
+          runnerName: 'claude',
+          model: null,
+          outcome: 'succeeded',
+          worktreePath: newerWorktree,
+          branch: `port/F-001-${newerRunId}`,
+          baseCommit: s.baseCommit,
+          sourceCommit: null,
+          agentCommitted: false,
+          changedFiles: ['src/newer.ts'],
+          diffStat: '',
+          targetDirty: false,
+          targetStatus: [],
+          sourceFiles: [],
+          transcriptPath: join(newerFolder, 'transcript.jsonl'),
+          runFolder: newerFolder,
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-order',
+    })
+    expect(result.portingRunId).toBe(newerRunId)
+    expect(result.worktreePath).toBe(newerWorktree)
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('stops on test timeout with a finalized job and no proof recorded', async () => {
+    const s = setup()
+    const script = stubScript(s, 'hang.cjs', 'setTimeout(() => {}, 60000)\n')
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+        runId: 'run-prove-timeout',
+        timeoutMs: 300,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_TOOL_TIMEOUT' })
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.behaviourChecks).toHaveLength(0)
+    const jobs = proveJobs(s)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]?.state).toBe('failed')
+    const events = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+    expect(events).toContain('porting.proofGenerated')
+    expect(events).toContain('ATLAS_TOOL_TIMEOUT')
+  })
+
+  it('kills the test process tree on abort: heartbeat stops, no proof, job cancelled', async () => {
+    const s = setup()
+    const heartbeat = join(s.stubDir, 'heartbeat.txt')
+    const script = stubScript(
+      s,
+      'heartbeat.cjs',
+      "const fs = require('node:fs')\nfs.writeFileSync(process.argv[2], 'x')\nsetInterval(() => fs.appendFileSync(process.argv[2], 'x'), 50)\n",
+    )
+    const controller = new AbortController()
+    const pending = provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script, heartbeat],
+      runId: 'run-prove-abort',
+      signal: controller.signal,
+    })
+    const deadline = Date.now() + 10000
+    while (!existsSync(heartbeat) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(existsSync(heartbeat)).toBe(true)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'ATLAS_RUN_CANCELLED' })
+    const sizeAtAbort = readFileSync(heartbeat, 'utf8').length
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(readFileSync(heartbeat, 'utf8').length).toBe(sizeAtAbort)
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.behaviourChecks).toHaveLength(0)
+    const jobs = proveJobs(s)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]?.state).toBe('cancelled')
+  })
+
+  it('refuses when the test run mutates the proven tree, recording no proof', async () => {
+    const s = setup()
+    const before = sha256Hex(itemBytes(s))
+    const script = stubScript(
+      s,
+      'mutate.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nfs.writeFileSync(path.join(process.cwd(), 'mutation.txt'), 'x')\nconsole.log('# pass 1');\nconsole.log('# fail 0');\nconsole.log('# skipped 0')\n",
+    )
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+        runId: 'run-prove-mutate',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_TREE_CHANGED' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(proveJobs(s)[0]?.state).toBe('failed')
+  })
+
+  it('refuses coded when leanness exceeds the helper-analysis bound, before running any test', async () => {
+    const s = setup()
+    const bloatDir = join(s.worktreePath, 'src', 'bloat')
+    mkdirSync(bloatDir, { recursive: true })
+    for (let index = 0; index < 501; index += 1) {
+      writeFileSync(join(bloatDir, `f${index}.ts`), `export const v${index} = ${index}\n`)
+    }
+    const sentinel = join(s.stubDir, 'sentinel.txt')
+    const script = stubScript(
+      s,
+      'sentinel.cjs',
+      "require('node:fs').writeFileSync(process.argv[2], 'ran')\nconsole.log('# pass 1')\n",
+    )
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script, sentinel],
+        runId: 'run-prove-bound',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_LEANNESS_UNAVAILABLE' })
+    expect(existsSync(sentinel)).toBe(false)
+  })
+
+  it('invents no tiers for a proof-less item: tiers and exceptions stay empty', async () => {
+    const s = setup({ withoutProof: true })
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-noproof',
+    })
+    expect(result.outcome).toBe('passed')
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.tiers).toEqual([])
+    expect(item.proof?.exceptions).toEqual([])
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('preserves existing exceptions through the prove return without approver', async () => {
+    const s = setup({
+      presetExceptions: [
+        {
+          tier: 'tier2',
+          sourceBehaviour: 'hello wording',
+          targetDifference: 'target greeting wording',
+          reason: 'target convention',
+        },
+      ],
+    })
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-exc',
+    })
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.exceptions).toEqual([
+      {
+        tier: 'tier2',
+        sourceBehaviour: 'hello wording',
+        targetDifference: 'target greeting wording',
+        reason: 'target convention',
+      },
+    ])
   })
 })
