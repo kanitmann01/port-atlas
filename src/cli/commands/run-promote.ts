@@ -77,6 +77,9 @@ function resultText(result: PromotionResult): string {
     `worktree    ${result.worktreePath}`,
     `changed     ${result.changedFiles.length} file(s)`,
     ...result.changedFiles.map((path) => `  ${path}`),
+    ...(result.skippedQueueRelease === true
+      ? ['assignment  release skipped: the item was reassigned or release failed']
+      : []),
     'next        atlas build pins the new target HEAD; the worktree and branch are left in place',
   ]
   return lines.join('\n')

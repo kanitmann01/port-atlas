@@ -7,6 +7,7 @@ import { JobStore } from '../jobs/store.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
+import { parseNulPaths, parsePorcelainZ, statusEntryLine } from './git-status.ts'
 import { type PortingOutcomeRecord, portingOutcomeSchema } from './prove.ts'
 import { portingBundleFileName } from './run-port.ts'
 
@@ -97,9 +98,9 @@ export interface PromotionPlan {
   baseCommit: string
   headCommit: string
   targetHead: string
-  /** Raw `git status --porcelain --untracked-files=all` lines in the worktree. */
+  /** Status lines from `git status --porcelain -z`, exact and unquoted (`old -> new` for renames). */
   status: string[]
-  /** Repo-relative paths parsed from the status lines. */
+  /** Exact repo-relative paths parsed from the status records (new path for renames). */
   changedFiles: string[]
   bundleFileName: string
   agentCommitted: boolean
@@ -125,6 +126,8 @@ export interface PromotionResult {
   changedFiles: string[]
   /** True when successful promotion released the holder's queue assignment. */
   queueReleased: boolean
+  /** Present and true when the landed promotion skipped queue release (reassigned holder or release failure). */
+  skippedQueueRelease?: boolean
 }
 
 const FALLBACK_NAME = 'kanitmann01'
@@ -165,15 +168,6 @@ function git(cwd: string, args: readonly string[], trim = true): GitResult {
     stdout: trim ? stdout.trim() : stdout,
     stderr: (result.stderr ?? '').trim(),
   }
-}
-
-function gitLines(cwd: string, args: readonly string[]): string[] {
-  const result = git(cwd, args, false)
-  if (!result.ok) return []
-  return result.stdout
-    .split('\n')
-    .map((line) => line.replace(/\r$/, ''))
-    .filter((line) => line !== '')
 }
 
 function registryDirOf(input: PromotePortedItemInput): string {
@@ -268,15 +262,6 @@ function gitCommonDir(cwd: string): string | null {
   const result = git(cwd, ['rev-parse', '--git-common-dir'])
   if (!result.ok || result.stdout === '') return null
   return resolve(cwd, result.stdout)
-}
-
-function statusPaths(lines: readonly string[]): string[] {
-  return lines.map((line) => {
-    const rest = line.length > 3 ? line.slice(3) : line
-    const arrow = rest.lastIndexOf(' -> ')
-    const path = arrow === -1 ? rest : rest.slice(arrow + 4)
-    return path.replace(/^"|"$/g, '')
-  })
 }
 
 interface Resolved {
@@ -413,7 +398,13 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
       targetHead.stderr === '' ? 'git rev-parse HEAD returned nothing' : targetHead.stderr,
     )
   }
-  const status = gitLines(worktreePath, ['status', '--porcelain', '--untracked-files=all'])
+  const statusResult = git(
+    worktreePath,
+    ['status', '--porcelain', '-z', '--untracked-files=all'],
+    false,
+  )
+  const statusEntries = statusResult.ok ? parsePorcelainZ(statusResult.stdout) : []
+  const status = statusEntries.map(statusEntryLine)
   const plan: PromotionPlan = {
     itemId: input.itemId,
     itemTitle: item.title,
@@ -426,7 +417,7 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
     headCommit: head.stdout,
     targetHead: targetHead.stdout,
     status,
-    changedFiles: statusPaths(status),
+    changedFiles: statusEntries.map((entry) => entry.path),
     bundleFileName: portingBundleFileName(outcome.runId),
     agentCommitted: outcome.agentCommitted,
   }
@@ -554,7 +545,12 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
     targetHeadAfterResult.ok && targetHeadAfterResult.stdout !== ''
       ? targetHeadAfterResult.stdout
       : commit
-  const changedFiles = gitLines(plan.worktreePath, ['diff', '--name-only', `${commit}^`, commit])
+  const changedFilesResult = git(
+    plan.worktreePath,
+    ['diff', '--name-only', '-z', `${commit}^`, commit],
+    false,
+  )
+  const changedFiles = changedFilesResult.ok ? parseNulPaths(changedFilesResult.stdout) : []
 
   const endedAt = now().toISOString()
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
@@ -650,5 +646,6 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
     targetHeadAfter,
     changedFiles,
     queueReleased,
+    ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
   }
 }

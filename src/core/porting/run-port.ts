@@ -12,7 +12,11 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
+import {
+  BUNDLE_STDIN_LIMIT_BYTES,
+  MAX_STREAM_WARNINGS,
+  WARNINGS_TRUNCATED_NAME,
+} from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent } from '../../swarm/runner.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import {
@@ -26,6 +30,7 @@ import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
+import { parseNulPaths, parsePorcelainZ, statusLinesFromPorcelainZ } from './git-status.ts'
 import { computeTreeHash } from './prove.ts'
 
 /**
@@ -300,9 +305,11 @@ function git(cwd: string, args: readonly string[], trim = true): GitResult {
  * Lines of git output with leading characters preserved (ticket #178).
  * Porcelain status lines are `XY <path>`: when the first line is an
  * unstaged modification (` M README.md`), trimming the whole output
- * strips that leading space, and the 3-char prefix slice in statusPaths
- * then eats the path's first character (`EADME.md` phantom). Line
- * splitting must therefore never trim the raw output.
+ * strips that leading space, and a 3-char prefix slice then eats the
+ * path's first character (`EADME.md` phantom). Line splitting therefore
+ * never trims the raw output. Path-bearing commands use `-z` with the
+ * exact parsers in git-status.ts (issue #186), so non-ASCII paths never
+ * arrive C-quoted.
  */
 function gitLines(cwd: string, args: readonly string[]): string[] {
   const result = git(cwd, args, false)
@@ -311,6 +318,13 @@ function gitLines(cwd: string, args: readonly string[]): string[] {
     .split('\n')
     .map((line) => line.replace(/\r$/, ''))
     .filter((line) => line !== '')
+}
+
+/** Line-shaped status from `git status --porcelain -z --untracked-files=all`. */
+function statusLines(cwd: string): string[] {
+  const result = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all'], false)
+  if (!result.ok) return []
+  return statusLinesFromPorcelainZ(result.stdout)
 }
 
 function registryDirOf(input: RunPortingInput): string {
@@ -758,11 +772,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
       preserved: 'nothing was changed: no worktree was created',
     })
   }
-  const targetStatus = gitLines(targetPath, [
-    'status',
-    '--porcelain',
-    '--untracked-files=all',
-  ]).slice(0, STATUS_LIMIT)
+  const targetStatus = statusLines(targetPath).slice(0, STATUS_LIMIT)
   const now = input.now ?? (() => new Date())
   const runId = input.runId ?? newPortingRunId(now())
   const suffix = `${sanitize(input.itemId)}-${runId}`
@@ -857,13 +867,29 @@ export function buildPortingBundle(
   return `${lines.join('\n')}\n`
 }
 
-function statusPaths(lines: readonly string[]): string[] {
-  return lines.map((line) => {
-    const rest = line.length > 3 ? line.slice(3) : line
-    const arrow = rest.lastIndexOf(' -> ')
-    const path = arrow === -1 ? rest : rest.slice(arrow + 4)
-    return path.replace(/^"|"$/g, '')
-  })
+/**
+ * Keep the outcome and finished-event warning list bounded (issue #186).
+ * A CLI runner already caps its own warning events, but an injected or
+ * custom Runner can emit any number; this cap keeps the recorded list
+ * bounded too, noting truncation once while preserving a truncation note
+ * the CLI runner emitted itself.
+ */
+function recordRunnerWarning(warnings: string[], warning: { name: string; message: string }): void {
+  if (warning.name === WARNINGS_TRUNCATED_NAME) {
+    if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
+      warnings.push(`${warning.name}: ${warning.message}`)
+    }
+    return
+  }
+  if (warnings.length < MAX_STREAM_WARNINGS) {
+    warnings.push(`${warning.name}: ${warning.message}`)
+    return
+  }
+  if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
+    warnings.push(
+      `${WARNINGS_TRUNCATED_NAME}: further runner warnings were not listed; more than ${MAX_STREAM_WARNINGS} warnings were recorded`,
+    )
+  }
 }
 
 interface SourceState {
@@ -878,7 +904,7 @@ function captureSourceState(sourcePath: string): SourceState {
   const head = git(sourcePath, ['rev-parse', 'HEAD'])
   return {
     head: head.ok && head.stdout !== '' ? head.stdout : null,
-    status: gitLines(sourcePath, ['status', '--porcelain', '--untracked-files=all']),
+    status: statusLines(sourcePath),
   }
 }
 
@@ -1182,7 +1208,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
             if (event.type === 'error') {
               failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
             } else if (event.type === 'warning') {
-              runnerWarnings.push(`${event.name}: ${event.message}`)
+              recordRunnerWarning(runnerWarnings, event)
             }
           }
         } catch (error) {
@@ -1247,15 +1273,25 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
         const headAfter = git(plan.worktreePath, ['rev-parse', 'HEAD'])
         const headCommit = headAfter.ok ? headAfter.stdout : plan.baseCommit
         const agentCommitted = headCommit !== plan.baseCommit
-        const porcelain = gitLines(plan.worktreePath, [
-          'status',
-          '--porcelain',
-          '--untracked-files=all',
-        ])
-        const diffNames = gitLines(plan.worktreePath, ['diff', '--name-only', plan.baseCommit])
-        const changedFiles = [...new Set([...statusPaths(porcelain), ...diffNames])].sort()
+        const statusResult = git(
+          plan.worktreePath,
+          ['status', '--porcelain', '-z', '--untracked-files=all'],
+          false,
+        )
+        const statusEntries = statusResult.ok ? parsePorcelainZ(statusResult.stdout) : []
+        const diffResult = git(
+          plan.worktreePath,
+          ['diff', '--name-only', '-z', plan.baseCommit],
+          false,
+        )
+        const diffNames = diffResult.ok ? parseNulPaths(diffResult.stdout) : []
+        const changedFiles = [
+          ...new Set([...statusEntries.map((entry) => entry.path), ...diffNames]),
+        ].sort()
         const trackedStat = git(plan.worktreePath, ['diff', '--stat', plan.baseCommit]).stdout
-        const untracked = statusPaths(porcelain.filter((line) => line.startsWith('??')))
+        const untracked = statusEntries
+          .filter((entry) => entry.code === '??')
+          .map((entry) => entry.path)
         const diffStat = [
           trackedStat,
           ...untracked.map((path) => `${path} (untracked, not committed)`),

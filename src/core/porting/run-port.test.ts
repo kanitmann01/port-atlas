@@ -3,8 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
+import {
+  BUNDLE_STDIN_LIMIT_BYTES,
+  MAX_STREAM_WARNINGS,
+  WARNINGS_TRUNCATED_NAME,
+} from '../../swarm/cli-runner.ts'
+import { OpenCodeRunner } from '../../swarm/opencode.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from '../../swarm/runner.ts'
+import { createRunnerStub } from '../../swarm/stub.test-utils.ts'
 import { AtlasError } from '../errors.ts'
 import { GraphStore } from '../graph/store.ts'
 import { JobStore } from '../jobs/store.ts'
@@ -1022,5 +1028,123 @@ describe('native porting execution', () => {
     expect(result.outcome).toBe('failed')
     expect(result.warnings).toEqual(['malformed-line: a line of output is not JSON: garbage only'])
     expect(entryOf(s)?.state).toBe('waiting')
+  })
+
+  it('captures non-ASCII changed and untracked paths exactly through the real git seam (issue #186)', async () => {
+    const s = setup({
+      targetFiles: {
+        'src/naïve.ts': 'export const naive = 1\n',
+        'src/café.ts': 'export const cafe = 1\n',
+      },
+    })
+    const { runner } = stubRunner((cwd) => {
+      writeFileSync(join(cwd, 'src', 'naïve.ts'), 'export const naive = 2\n')
+      writeFileSync(join(cwd, 'src', 'untracked-é.ts'), 'export const extra = 1\n')
+    })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(result.changedFiles).toEqual(['src/naïve.ts', 'src/untracked-é.ts'])
+    for (const path of result.changedFiles) {
+      expect(path).not.toContain('\\')
+      expect(path.startsWith('"')).toBe(false)
+    }
+    expect(result.diffStat).toContain('src/untracked-é.ts (untracked, not committed)')
+  })
+
+  it('surfaces malformed-line warnings from a real CLI adapter through result, outcome.json and finished event (issue #186)', async () => {
+    const s = setup()
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: `
+if (process.argv.includes('--help')) {
+  console.log('--standalone  Run with a private server instead of the background service')
+} else {
+  fs.writeFileSync('src/ported.ts', 'export const ported = true\\n')
+  console.log('not json at all')
+  console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 'ses_1', part: { id: 'prt_1', type: 'text', text: 'ported' } }))
+}
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(result.changedFiles).toContain('src/ported.ts')
+    expect(result.warnings).toEqual([
+      'malformed-line: a line of output is not JSON: not json at all',
+    ])
+    const outcome = JSON.parse(readFileSync(join(result.runFolder, 'outcome.json'), 'utf8')) as {
+      warnings?: string[]
+    }
+    expect(outcome.warnings).toEqual(result.warnings)
+    const records = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { kind?: string; after?: { warnings?: string[] } })
+    const finished = records.find((record) => record.kind === 'porting.finished')
+    expect(finished?.after?.warnings).toEqual(result.warnings)
+  })
+
+  it('bounds warnings from a flooding real CLI stream while the refusal reports the true malformed count (issue #186)', async () => {
+    const s = setup()
+    const totalMalformed = MAX_STREAM_WARNINGS + 40
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: `
+if (process.argv.includes('--help')) {
+  console.log('--standalone  Run with a private server instead of the background service')
+} else {
+  for (let index = 0; index < ${totalMalformed}; index += 1) {
+    console.log('garbage line ' + index)
+  }
+}
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+      runnerName: 'opencode',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.error?.code).toBe('ATLAS_RUNNER_OUTPUT_INVALID')
+    expect(result.error?.message).toContain(`${totalMalformed} malformed line(s)`)
+    const warnings = result.warnings ?? []
+    expect(warnings).toHaveLength(MAX_STREAM_WARNINGS + 1)
+    expect(
+      warnings.slice(0, MAX_STREAM_WARNINGS).every((entry) => entry.startsWith('malformed-line: ')),
+    ).toBe(true)
+    expect(warnings.at(-1)).toContain(`${WARNINGS_TRUNCATED_NAME}:`)
+    const outcome = JSON.parse(readFileSync(join(result.runFolder, 'outcome.json'), 'utf8')) as {
+      warnings?: string[]
+    }
+    expect(outcome.warnings).toHaveLength(MAX_STREAM_WARNINGS + 1)
+    const records = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { kind?: string; after?: { warnings?: string[] } })
+    const finished = records.find((record) => record.kind === 'porting.finished')
+    expect(finished?.after?.warnings).toHaveLength(MAX_STREAM_WARNINGS + 1)
+    const transcript = readFileSync(result.transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { type?: string })
+    expect(transcript.filter((event) => event.type === 'warning')).toHaveLength(
+      MAX_STREAM_WARNINGS + 1,
+    )
   })
 })

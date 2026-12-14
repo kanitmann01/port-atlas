@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { JobStore } from '../core/jobs/store.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
@@ -146,6 +146,32 @@ function promoteJobs(seam: Seam) {
   }
 }
 
+/** Reassign the item right after promotion's commit, before its release check (issue #186). */
+function reassignDuringCommit(seam: Seam): void {
+  const queuePath = join(seam.workspace, 'registry', 'queue.json').replace(/\\/g, '/')
+  const scriptPath = join(seam.root, 'reassign-during-commit.cjs').replace(/\\/g, '/')
+  writeFileSync(
+    scriptPath,
+    [
+      "const fs = require('node:fs')",
+      `const queuePath = ${JSON.stringify(queuePath)}`,
+      "const record = JSON.parse(fs.readFileSync(queuePath, 'utf8'))",
+      'for (const entry of record.entries) {',
+      "  if (entry.itemId === 'F-001' && entry.assignment) entry.assignment.agentId = 'agent-2'",
+      '}',
+      "fs.writeFileSync(queuePath, JSON.stringify(record, null, 2) + '\\n')",
+      '',
+    ].join('\n'),
+  )
+  const commonDir = resolve(seam.target, git(seam.target, 'rev-parse', '--git-common-dir'))
+  const hooksDir = join(commonDir, 'hooks')
+  mkdirSync(hooksDir, { recursive: true })
+  const hookPath = join(hooksDir, 'post-commit')
+  const nodePath = process.execPath.replace(/\\/g, '/')
+  writeFileSync(hookPath, `#!/bin/sh\n"${nodePath}" "${scriptPath}"\n`)
+  chmodSync(hookPath, 0o755)
+}
+
 describe('atlas run promote (seam)', () => {
   it('promotes a proven item: target HEAD fast-forwards to the promotion commit', async () => {
     const { seam, worktreePath, baseCommit } = await setupPromoteSeam()
@@ -159,11 +185,15 @@ describe('atlas run promote (seam)', () => {
       targetHeadAfter: string
       branch: string
       changedFiles: string[]
+      queueReleased: boolean
+      skippedQueueRelease?: boolean
     }>(result)
     expect(parsed.dryRun).toBe(false)
     expect(parsed.targetHeadBefore).toBe(baseCommit)
     expect(parsed.targetHeadAfter).toBe(parsed.commit)
     expect(parsed.changedFiles).toContain('src/ported.ts')
+    expect(parsed.queueReleased).toBe(true)
+    expect(parsed.skippedQueueRelease).toBeUndefined()
     // The target HEAD advanced (this is what atlas build will pin next).
     expect(git(seam.target, 'rev-parse', 'HEAD')).toBe(parsed.commit)
     expect(git(worktreePath, 'status', '--porcelain', '--untracked-files=all')).toBe('')
@@ -201,5 +231,39 @@ describe('atlas run promote (seam)', () => {
     const { seam } = await setupPromoteSeam()
     const result = await runInProcess(seam, ['run', 'promote'])
     expect(result.code).toBe(2)
+  })
+
+  it('prints the promotion result text without the release-skipped note when released (issue #186)', async () => {
+    const { seam } = await setupPromoteSeam()
+    const result = await runInProcess(seam, ['run', 'promote', '--item', 'F-001'])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('promote     F-001')
+    expect(result.stdout).toContain('changed     1 file(s)')
+    expect(result.stdout).not.toContain('release skipped')
+  })
+
+  it('prints and serializes skippedQueueRelease when the holder is reassigned during promotion (issue #186)', async () => {
+    const textSetup = await setupPromoteSeam()
+    reassignDuringCommit(textSetup.seam)
+    const textResult = await runInProcess(textSetup.seam, ['run', 'promote', '--item', 'F-001'])
+    expect(textResult.code, textResult.stderr).toBe(0)
+    expect(textResult.stdout).toContain('release skipped')
+
+    const jsonSetup = await setupPromoteSeam()
+    reassignDuringCommit(jsonSetup.seam)
+    const jsonResult = await runInProcess(jsonSetup.seam, [
+      'run',
+      'promote',
+      '--item',
+      'F-001',
+      '--json',
+    ])
+    expect(jsonResult.code, jsonResult.stderr).toBe(0)
+    const parsed = parseJson<{
+      queueReleased: boolean
+      skippedQueueRelease?: boolean
+    }>(jsonResult)
+    expect(parsed.queueReleased).toBe(false)
+    expect(parsed.skippedQueueRelease).toBe(true)
   })
 })

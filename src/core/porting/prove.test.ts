@@ -1203,4 +1203,20 @@ describe('machine-generated proof (provePortedItem)', () => {
       },
     ])
   })
+
+  it('handles a non-ASCII untracked file through tree snapshots and leanness (issue #186)', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, 'src', 'naïve.ts'), 'export const naive = 1\n')
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-non-ascii',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.treeHash).toBe(computeTreeHash(s.worktreePath, s.baseCommit))
+    expect(result.leanness.productionLoc).toBe(9)
+  })
 })

@@ -15,6 +15,7 @@ import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
+import { parseNulPaths, statusLinesFromPorcelainZ } from './git-status.ts'
 import { newPortingRunId } from './run-port.ts'
 
 /**
@@ -747,7 +748,11 @@ export async function computeLeanness(
     else productionLoc += added + deleted
   }
 
-  const numstat = git(worktreePath, ['diff', '--numstat', baseCommit], false)
+  const numstat = git(
+    worktreePath,
+    ['-c', 'core.quotePath=false', 'diff', '--numstat', baseCommit],
+    false,
+  )
   if (!numstat.ok) {
     throw leannessUnavailable(
       `git diff --numstat ${baseCommit} failed${numstat.stderr === '' ? '' : `: ${numstat.stderr}`}`,
@@ -762,7 +767,7 @@ export async function computeLeanness(
     classify(match[3] as string, added, deleted)
   }
 
-  const patch = git(worktreePath, ['diff', baseCommit], false)
+  const patch = git(worktreePath, ['-c', 'core.quotePath=false', 'diff', baseCommit], false)
   if (!patch.ok) {
     throw leannessUnavailable(
       `git diff ${baseCommit} failed${patch.stderr === '' ? '' : `: ${patch.stderr}`}`,
@@ -784,7 +789,11 @@ export async function computeLeanness(
     if (name !== null) addedNames.add(name)
   }
 
-  const untrackedResult = git(worktreePath, ['ls-files', '--others', '--exclude-standard'])
+  const untrackedResult = git(
+    worktreePath,
+    ['ls-files', '--others', '--exclude-standard', '-z'],
+    false,
+  )
   if (!untrackedResult.ok) {
     throw leannessUnavailable(
       `git ls-files --others failed${untrackedResult.stderr === '' ? '' : `: ${untrackedResult.stderr}`}`,
@@ -793,8 +802,7 @@ export async function computeLeanness(
   const untrackedProd: Array<{ path: string; content: string }> = []
   let untrackedBytes = 0
   if (untrackedResult.stdout !== '') {
-    for (const path of untrackedResult.stdout.split('\n')) {
-      if (path === '') continue
+    for (const path of parseNulPaths(untrackedResult.stdout)) {
       const absolute = join(worktreePath, path)
       let content: string
       try {
@@ -835,11 +843,15 @@ export async function computeLeanness(
       // direct read below, so new files are never missed.
       let grepStdout: string
       try {
-        const grep = await runCommand('git', ['grep', '-w', '-I', '-o', '-F', '-e', name], {
-          cwd: worktreePath,
-          env,
-          maxOutputBytes: HELPER_MAX_BYTES,
-        })
+        const grep = await runCommand(
+          'git',
+          ['-c', 'core.quotePath=false', 'grep', '-w', '-I', '-o', '-F', '-e', name],
+          {
+            cwd: worktreePath,
+            env,
+            maxOutputBytes: HELPER_MAX_BYTES,
+          },
+        )
         if (grep.code !== 0 && grep.code !== 1) {
           throw leannessUnavailable(
             `git grep for helper ${name} exited ${grep.code}${grep.stderr === '' ? '' : `: ${grep.stderr.trim()}`}`,
@@ -1112,7 +1124,7 @@ function shortExpected(text: string): string {
 
 function treeSnapshot(worktreePath: string): { head: string; status: string[] } {
   const head = git(worktreePath, ['rev-parse', 'HEAD'])
-  const status = git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])
+  const status = git(worktreePath, ['status', '--porcelain', '-z', '--untracked-files=all'], false)
   if (!head.ok || head.stdout === '' || !status.ok) {
     throw leannessUnavailable(
       `the worktree tree snapshot failed${status.stderr === '' ? '' : `: ${status.stderr}`}`,
@@ -1120,7 +1132,7 @@ function treeSnapshot(worktreePath: string): { head: string; status: string[] } 
   }
   return {
     head: head.stdout,
-    status: status.stdout === '' ? [] : status.stdout.split('\n'),
+    status: status.stdout === '' ? [] : statusLinesFromPorcelainZ(status.stdout),
   }
 }
 

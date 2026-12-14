@@ -1,7 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { JobStore } from '../jobs/store.ts'
@@ -207,6 +215,38 @@ function promoteJobs(s: Setup) {
   }
 }
 
+/**
+ * Reassign the item during promotion's commit (issue #186): a git hook
+ * rewrites the queue record right after the worktree commit, before the
+ * post-merge holder-scoped release check runs. The hook lives in the
+ * throwaway repository's common hooks folder and mutates only its own
+ * queue file.
+ */
+function reassignDuringCommit(s: Setup): void {
+  const queuePath = join(s.registryDir, 'queue.json').replace(/\\/g, '/')
+  const scriptPath = join(s.root, 'reassign-during-commit.cjs').replace(/\\/g, '/')
+  writeFileSync(
+    scriptPath,
+    [
+      "const fs = require('node:fs')",
+      `const queuePath = ${JSON.stringify(queuePath)}`,
+      "const record = JSON.parse(fs.readFileSync(queuePath, 'utf8'))",
+      'for (const entry of record.entries) {',
+      `  if (entry.itemId === ${JSON.stringify(s.itemId)} && entry.assignment) entry.assignment.agentId = 'agent-2'`,
+      '}',
+      "fs.writeFileSync(queuePath, JSON.stringify(record, null, 2) + '\\n')",
+      '',
+    ].join('\n'),
+  )
+  const commonDir = resolve(s.target, git(s.target, 'rev-parse', '--git-common-dir'))
+  const hooksDir = join(commonDir, 'hooks')
+  mkdirSync(hooksDir, { recursive: true })
+  const hookPath = join(hooksDir, 'post-commit')
+  const nodePath = process.execPath.replace(/\\/g, '/')
+  writeFileSync(hookPath, `#!/bin/sh\n"${nodePath}" "${scriptPath}"\n`)
+  chmodSync(hookPath, 0o755)
+}
+
 function eventsText(s: Setup): string {
   const path = join(s.registryDir, 'events.jsonl')
   return existsSync(path) ? readFileSync(path, 'utf8') : ''
@@ -261,6 +301,8 @@ describe('governed promotion (promotePortedItem)', () => {
     expect(eventsText(s)).toContain(result.commit)
     // Terminal transition releases the holder through the product (ticket #178).
     expect(result.queueReleased).toBe(true)
+    expect(result.skippedQueueRelease).toBeUndefined()
+    expect('skippedQueueRelease' in result).toBe(false)
     expect(entryOf(s)?.state).toBe('waiting')
     expect(entryOf(s)?.assignment).toBeUndefined()
     expect(eventsText(s)).toContain('queue.released')
@@ -474,5 +516,46 @@ describe('governed promotion (promotePortedItem)', () => {
     expect(result.committedByPromote).toBe(false)
     expect(result.commit).toBe(agentTip)
     expect(git(s.target, 'rev-parse', 'HEAD')).toBe(agentTip)
+  })
+
+  it('records skippedQueueRelease on the result when the holder changes during promotion (issue #186)', () => {
+    const s = setup()
+    reassignDuringCommit(s)
+    const result = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+    })
+    expect(result.queueReleased).toBe(false)
+    expect(result.skippedQueueRelease).toBe(true)
+    expect(entryOf(s)?.state).toBe('assigned')
+    expect(entryOf(s)?.assignment?.agentId).toBe('agent-2')
+    expect(eventsText(s)).toContain('"skippedQueueRelease":true')
+    expect(eventsText(s)).not.toContain('queue.released')
+  })
+
+  it('promotes non-ASCII changed and untracked paths exactly through the real git seam (issue #186)', () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, 'src', 'naïve.ts'), 'export const naive = 1\n')
+    const plan = planPromotion({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+    })
+    expect(plan.changedFiles).toEqual(
+      expect.arrayContaining(['src/app.ts', 'src/ported.ts', 'src/naïve.ts']),
+    )
+    expect(plan.status.some((line) => line.includes('src/naïve.ts'))).toBe(true)
+    expect(plan.status.some((line) => line.includes('\\303'))).toBe(false)
+    const result = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+    })
+    expect(result.changedFiles).toEqual(
+      expect.arrayContaining(['src/app.ts', 'src/ported.ts', 'src/naïve.ts']),
+    )
+    expect(result.changedFiles.every((path) => !path.startsWith('"'))).toBe(true)
+    expect(readFileSync(join(s.target, 'src', 'naïve.ts'), 'utf8')).toContain('naive')
   })
 })
