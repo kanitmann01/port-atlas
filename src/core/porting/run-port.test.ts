@@ -129,7 +129,7 @@ function setup(options: SetupOptions = {}): Setup {
 
 function seedGraph(
   cacheDir: string,
-  options: { content?: string; nodes?: boolean; exportDir?: boolean } = {},
+  options: { content?: string | undefined; nodes?: boolean; exportDir?: boolean } = {},
 ): void {
   const exportDir = join(cacheDir, 'repos', 'agent-desk', PIN)
   if (options.exportDir !== false) {
@@ -524,7 +524,7 @@ describe('native porting execution', () => {
   })
 
   it('refuses a target subdirectory, source-inside-target, and target-inside-source assignments', async () => {
-    const subdir = setup({ targetPath: undefined })
+    const subdir = setup()
     // Reassign by hand: queue the subdir target through the store after release.
     releaseQueuedItem({ registryDir: subdir.registryDir, itemId: subdir.itemId, by: 'agent-1' })
     assignQueuedItem({
