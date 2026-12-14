@@ -227,7 +227,7 @@ function runText(
   if (result.outcome === 'cancelled') lines.push('kept        completed slices and their proposals')
   if (prepared.task === 'mining') {
     lines.push(
-      'next        review the mined proposals in Review: accepting an entry creates its port item, and starts no porting (criteria drafting and the advisor gate follow mining)',
+      'next        review the mined proposals in Review: accepting an entry records a discovered feature and creates no port item, and starts no porting (units are derived on selection, then criteria drafting and the advisor gate)',
     )
   }
   if (prepared.task === 'mapping') {
@@ -277,7 +277,7 @@ function runJson(
       ...(result.error === undefined ? {} : { error: result.error }),
       ...(prepared.task === 'mining'
         ? {
-            note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+            note: 'Accepting a mined entry in Review records a discovered feature, creates no port item and starts no porting: a migration unit is derived when the owner selects it, then criteria drafting and the advisor gate follow',
           }
         : {}),
       ...(prepared.task === 'mapping'

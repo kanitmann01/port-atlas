@@ -29,6 +29,8 @@ export const VALUE_FLAGS = [
   'title',
   'area',
   'proof-digest',
+  'node',
+  'feature',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {

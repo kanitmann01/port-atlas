@@ -1,6 +1,10 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { confirmItemDone } from '../../core/board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { GraphStore } from '../../core/graph/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
+import { deriveMigrationUnit, graphForRepo } from '../../core/registry/derive-units.ts'
 import {
   editItemFields,
   recordItemSkip,
@@ -8,20 +12,90 @@ import {
   whoRepositoryLabel,
 } from '../../core/registry/item-writes.ts'
 import { findPortItem } from '../../core/registry/items.ts'
-import { loadWorkspace } from '../../core/workspace/config.ts'
+import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_OK } from './shared.ts'
 
 /**
  * The item work-queue seam (ticket #16): `atlas item skip|who|edit` and the
- * proof-gated `confirm-done`. A skip without a decision reference is refused
+ * proof-gated `confirm-done`, plus `atlas item select` (ticket #146), which
+ * derives a migration unit from an owner selection. A skip without a decision reference is refused
  * by the core writer and writes nothing; a confirm-done whose proof digest
  * no longer matches the stored proof is refused stale, also writing nothing.
  * There is no status-override action on this seam or anywhere else.
  */
+/**
+ * `atlas item select --node <id> [--node <id>...] [--feature <id>...]`:
+ * derive the migration unit for an owner selection (ticket #146) from the
+ * current build, or print the per-file candidates when the selection spans
+ * several files. Writes at most one item; refusals write nothing.
+ */
+async function selectCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  for (const name of parsed.flags.keys()) {
+    if (name === 'json' || name === 'help' || name === 'node' || name === 'feature') continue
+    throw new UsageError(`Unknown flag for item select: --${name}`)
+  }
+  const nodeIds = parsed.repeated.get('node') ?? []
+  const featureIds = parsed.repeated.get('feature') ?? []
+  if (nodeIds.length === 0 && featureIds.length === 0) {
+    throw new UsageError('Usage: atlas item select --node <node id> [--feature <feature id>]', {
+      why: 'a selection needs at least one --node or --feature',
+      fix: 'Run atlas item select --node <node id>, or see atlas --help',
+    })
+  }
+  const workspace = loadWorkspace(io.cwd)
+  const sourceRepo = repositoryByRole(workspace.config, 'source').name
+  const dbPath = join(workspace.cacheDir, DB_FILE)
+  const store = existsSync(dbPath) ? new GraphStore(dbPath) : null
+  let result: ReturnType<typeof deriveMigrationUnit>
+  try {
+    if (store === null || store.currentBuild() === null) {
+      throw new AtlasError({
+        code: ATLAS_CODES.noBuild,
+        message: 'No graph build to derive a migration unit from',
+        why: 'There is no current graph build, so there are no source nodes to select from',
+        fix: 'Build the graph first, then select what moves',
+        preserved: 'nothing was changed: no item was written',
+      })
+    }
+    const graph = graphForRepo(store, sourceRepo)
+    result = deriveMigrationUnit({
+      registryDir: workspace.registryDir,
+      sourceRepo,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      selectedNodeIds: nodeIds,
+      featureIds,
+    })
+  } finally {
+    store?.close()
+  }
+  if (parsed.json) {
+    io.stdout(JSON.stringify({ action: 'select', ...result }, null, 2))
+  } else if (result.kind === 'unit') {
+    io.stdout(
+      `item ${result.itemId} unit ${result.unitKey} (${result.sourceNodeIds.length} source nodes)`,
+    )
+  } else {
+    for (const unit of result.units) {
+      io.stdout(`candidate ${unit.unitKey} ${unit.file} ${unit.nodeCount}`)
+    }
+  }
+  return EXIT_OK
+}
+
 export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const action = parsed.positionals[0]
+  if (action === 'select') {
+    if (parsed.positionals.length !== 1) {
+      throw new UsageError('Usage: atlas item select --node <node id> [--feature <feature id>]', {
+        why: 'the select action names no item id',
+        fix: 'Run atlas item select --node <node id>, or see atlas --help',
+      })
+    }
+    return await selectCommand(parsed, io)
+  }
   const itemId = parsed.positionals[1]
   if (
     action === undefined ||
@@ -29,10 +103,13 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
     parsed.positionals.length !== 2 ||
     (action !== 'skip' && action !== 'who' && action !== 'edit' && action !== 'confirm-done')
   ) {
-    throw new UsageError('Usage: atlas item skip|who|edit|confirm-done <item id> [options]', {
-      why: 'the item command names one action and one item id',
-      fix: 'Run atlas item skip F-001 --decision <ref> --by <actor>, or see atlas --help',
-    })
+    throw new UsageError(
+      'Usage: atlas item skip|who|edit|confirm-done <item id> [options], or atlas item select --node <node id>',
+      {
+        why: 'the item command names one action and one item id',
+        fix: 'Run atlas item skip F-001 --decision <ref> --by <actor>, or see atlas --help',
+      },
+    )
   }
   for (const name of parsed.flags.keys()) {
     if (name === 'json' || name === 'help') continue

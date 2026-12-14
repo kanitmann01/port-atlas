@@ -47,7 +47,7 @@ export function preflightText(prepared: PreparedRun): string {
   if (prepared.task === 'mining') {
     lines.push(
       `rejected    ${prepared.excludedMinedEntries.size} mined entr${prepared.excludedMinedEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
-      'next        proposals land in Review; accepting a mined entry creates its port item and starts no porting (criteria drafting and the advisor gate follow mining)',
+      'next        proposals land in Review; accepting a mined entry records a discovered feature, creates no port item, and starts no porting (units are derived on selection, then criteria drafting and the advisor gate)',
     )
   }
   if (prepared.task === 'mapping') {
@@ -83,7 +83,7 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
     ...(prepared.task === 'mining'
       ? {
           excludedRejected: prepared.excludedMinedEntries.size,
-          note: 'Accepting a mined entry in Review creates its port item and starts no porting: criteria drafting and the advisor gate follow mining',
+          note: 'Accepting a mined entry in Review records a discovered feature, creates no port item and starts no porting: a migration unit is derived when the owner selects it, then criteria drafting and the advisor gate follow',
         }
       : {}),
     ...(prepared.task === 'mapping'

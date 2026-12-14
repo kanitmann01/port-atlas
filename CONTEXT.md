@@ -42,6 +42,14 @@ The next level of the map: the main parts of the system and how they connect to 
 
 The next level of the map: the pieces of code inside each part, and which piece uses, calls, or depends on which other piece. This level shows the internal connections that must survive the move.
 
+## Discovered feature
+
+A piece of the source the mining pass found and the owner accepted in Review. It is recorded as found, overlapping features included, and it moves nothing by itself: no port item, queue entry or board card is created. Features are the raw material the owner selects from.
+
+## Migration unit
+
+One executable piece of the move: a single source file's nodes grouped into one port item when the owner selects them. A discovered feature spanning several files becomes several units, one file at a time, and never pulls unselected files in. Two units never own the same source node.
+
 ## Tier 3 data points
 
 The finest level of the map: each individual piece of information inside a piece of code, where it comes from, how it changes, and where it goes. This level shows that the handling of information itself is preserved, not only what appears on the surface.

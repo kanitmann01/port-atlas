@@ -86,18 +86,19 @@ Exit codes: 0 on success, including before any build (the build line says none).
 
 ## atlas item
 
-The work-queue writes for one port item (`skip`, `who`, `edit`, `confirm-done`). Every write appends a timestamped entry to the append-only event log. There is no status-override action: a stored legacy override is display data only.
+The work-queue writes for one port item (`skip`, `who`, `edit`, `confirm-done`) and, with `select`, the derivation of a migration unit from an owner selection. Every write appends a timestamped entry to the append-only event log. There is no status-override action: a stored legacy override is display data only.
 
 Actions:
 
+- `atlas item select`: derive the executable migration unit for one source file from a selection (ticket #146), the mechanism behind selection becoming a tracked port item. Options: `--node <node id>` (repeatable) and `--feature <id>` (repeatable, a discovered feature id such as `DF-001`); at least one is required. The selected nodes resolve to their source files (rollup kinds such as Capability are never owned): one file derives a unit item keyed `file:<source repo>:<path>` owning every source node in that file, hung under the untouched seeded capability item for its ancestor when one exists. A selection spanning several files writes nothing and lists the per-file candidates to narrow by. Unknown ids, an overlap with a non-skipped item, and an overlap with a locked item (proof, criteria, links, tickets or a queue entry) are refused writing nothing; an exact unit-key match returns the existing item. The HTTP twin is `POST /api/items/select` with `{ nodeIds?, featureIds? }`.
 - `atlas item skip <item id>`: record a skip. Options: `--decision <ref>` names the decision the skip rests on (required; a skip without it is refused writing nothing) and `--by <actor>` records who acted (default: cli).
 - `atlas item who <item id>`: set who works the item. Options: `--who <owner|agent>` and `--by <actor>`. The answer offers the repository label for that who (`ready-for-human` for the owner, `ready-for-agent` for an agent); label apply is not available in this build, so the offer is named and nothing is applied.
 - `atlas item edit <item id>`: edit non-gate fields only. Options: `--title <text>`, `--area <area>`, `--who <owner|agent>`, and `--by <actor>`. Proof and criteria are gate fields and are never editable here.
 - `atlas item confirm-done <item id>`: the owner confirmation gate. Options: `--by <actor>` and `--proof-digest <hex>` (the current proof digest, as read from the item facts). A stale digest is refused writing nothing; a matching digest confirms done only when every proof blocker and the criteria gate pass.
 
-Output (text): one line naming the item and the recorded outcome. Output (JSON): the item id, the action, and the recorded fields (decision references, who and label offer, edited title and area, or the owner confirmation).
+Output (text): one line naming the item and the recorded outcome (for `select`, the derived item id, its unit key and source node count, or one candidate line per file). Output (JSON): the action and the recorded fields (decision references, who and label offer, edited title and area, the owner confirmation, or for `select` the unit result `{ kind: 'unit', itemId, unitKey, sourceNodeIds }` or the candidates result `{ kind: 'candidates', units: [{ unitKey, file, nodeCount }] }`).
 
-Exit codes: 0 on success. 1 when the item does not exist, a skip has no decision reference, who is invalid, the digest is stale, or the proof gates refuse. 2 on usage errors.
+Exit codes: 0 on success. 1 when the item does not exist, a skip has no decision reference, who is invalid, the digest is stale, the proof gates refuse, or a derivation is refused (no build, an unknown selection, or an overlap). 2 on usage errors.
 
 ## atlas issues
 

@@ -9,11 +9,11 @@ Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
-  item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]
+  item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one creates its port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach)
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping | advisor --item <id> (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach)
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -60,6 +60,8 @@ item options:
   --title <text>          New title (edit only, a non-gate field)
   --area <area>           New Tier 0 area (edit only, a non-gate field)
   --proof-digest <hex>    Current proof digest (required for confirm-done; a stale digest is refused)
+  --node <id>             Source node id in the selection (select only, repeatable)
+  --feature <id>          Discovered feature id in the selection (select only, repeatable)
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one
