@@ -6,8 +6,8 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  rmSync,
   rmdirSync,
+  rmSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
