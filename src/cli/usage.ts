@@ -79,7 +79,7 @@ run options:
   --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor, where --item selects its one slice)
   --item <id>           Port item an advisor run is scoped to, the assigned item a port run consumes, or the assigned item a prove run tests (required for advisor, port and prove, refused on the other tasks)
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
-  --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.testCommand in atlas.config.json)
+  --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.testCommand in atlas.config.json; a part starting with dashes needs the --test-command=<part> form, and an empty part is a usage error)
   --check-kind <kind>   Behaviour check kind a prove run records: unit, integration or manual-scenario (prove only; default: porting.checkKind in the config, else unit)
   --timeout <ms>        Runner timeout in milliseconds for a port run, test timeout for a prove run (port and prove only)
   --yes                 Start without asking

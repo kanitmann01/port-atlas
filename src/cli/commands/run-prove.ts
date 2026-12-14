@@ -48,6 +48,11 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
   const checkKind = parseCheckKind(stringFlag(parsed, 'check-kind'))
   const workspace = loadWorkspace(io.cwd)
   const repeated = parsed.repeated.get('test-command') ?? []
+  if (repeated.some((part) => part.trim() === '')) {
+    throw new UsageError(
+      '--test-command needs a non-empty argv part; use --test-command=<part> for a part that starts with dashes, for example --test-command=--run',
+    )
+  }
   const testCommand = repeated.length > 0 ? repeated : (workspace.config.porting?.testCommand ?? [])
   const kind = checkKind ?? workspace.config.porting?.checkKind
   const agentId = stringFlag(parsed, 'agent')
@@ -143,6 +148,9 @@ function resultText(result: ProvingResult): string {
     `leanness    production ${result.leanness.productionLoc} lines, test ${result.leanness.testLoc} lines, ${result.leanness.singleUseHelpers.length} single-use helper(s)`,
     `card        ${result.card.column}: ${result.card.reason}`,
   ]
+  if (result.failReasons.length > 0) {
+    lines.push(`failed      ${result.failReasons.join('; ')}`)
+  }
   if (result.outcome === 'passed') {
     lines.push(
       'next        owner gates remain: exception and breach approvals, then done confirmation',

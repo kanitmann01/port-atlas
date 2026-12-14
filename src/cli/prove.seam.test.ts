@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { JobStore } from '../core/jobs/store.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
 import { requirePortItem, savePortItem } from '../core/registry/items.ts'
 import { createSeam, git, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
@@ -16,6 +17,7 @@ interface ProveSetup {
   seam: Seam
   passScript: string
   failScript: string
+  emptyScript: string
   itemPath: string
 }
 
@@ -123,10 +125,21 @@ async function setupProveSeam(): Promise<ProveSetup> {
   )
 
   const passScript = join(seam.root, 'pass.cjs')
-  writeFileSync(passScript, "console.log('1 passed');\nconsole.log('# skipped 0')\n")
+  writeFileSync(
+    passScript,
+    "console.log('# pass 1');\nconsole.log('# fail 0');\nconsole.log('# skipped 0')\n",
+  )
+  const emptyScript = join(seam.root, 'empty.cjs')
+  writeFileSync(emptyScript, '')
   const failScript = join(seam.root, 'fail.cjs')
   writeFileSync(failScript, "console.log('1 failed');\nprocess.exit(2)\n")
-  return { seam, passScript, failScript, itemPath: join(registryDir, 'items', 'F-001.json') }
+  return {
+    seam,
+    passScript,
+    failScript,
+    emptyScript,
+    itemPath: join(registryDir, 'items', 'F-001.json'),
+  }
 }
 
 describe('atlas run prove (seam)', () => {
@@ -155,6 +168,12 @@ describe('atlas run prove (seam)', () => {
     expect(readFileSync(join(seam.workspace, 'registry', 'events.jsonl'), 'utf8')).toBe(
       eventsBefore,
     )
+    const jobs = new JobStore(join(seam.workspace, '.atlas', 'graph.db'))
+    try {
+      expect(jobs.list().filter((job) => job.type === 'prove')).toHaveLength(0)
+    } finally {
+      jobs.close()
+    }
   })
 
   it('proves through repeated --test-command argv parts and records passed machine evidence', async () => {
@@ -188,7 +207,8 @@ describe('atlas run prove (seam)', () => {
     expect(parsed.checksCount).toBe(1)
     expect(parsed.leanness).toEqual({ singleUseHelpers: [], productionLoc: 4, testLoc: 0 })
     expect(parsed.card.column).toBe('being-checked')
-    expect(existsSync(join(seam.workspace, '.atlas', parsed.logRelativePath))).toBe(true)
+    expect(existsSync(join(seam.workspace, parsed.logRelativePath))).toBe(true)
+    expect(parsed.logRelativePath.startsWith('.atlas/runs/')).toBe(true)
 
     const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
     expect(item.proof?.behaviourChecks[0]?.result).toBe('passed')
@@ -278,5 +298,63 @@ describe('atlas run prove (seam)', () => {
       passScript,
     ])
     expect(badKind.code).toBe(2)
+  })
+  it('blocks a vacuous exit-0 run through the CLI: failed checks, exit 1', async () => {
+    const { seam, emptyScript } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      emptyScript,
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stdout).toContain('outcome     failed (test exit 0)')
+    expect(result.stdout).toContain('tests       unknown')
+    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    expect(item.proof?.behaviourChecks[0]?.result).toBe('failed')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('FAILED:')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('tests:unknown')
+  })
+
+  it('accepts the --test-command=<part> equals form for dash-led argv parts', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      `--test-command=${process.execPath}`,
+      `--test-command=${passScript}`,
+      '--test-command=--run',
+      '--json',
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    const parsed = parseJson<{ outcome: string; testCommand: string[] }>(result)
+    expect(parsed.outcome).toBe('passed')
+    expect(parsed.testCommand).toEqual([process.execPath, passScript, '--run'])
+  })
+
+  it('refuses the space form for a dash-led argv part as a usage error', async () => {
+    const { seam } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      '--run',
+    ])
+    expect(result.code).toBe(2)
+  })
+
+  it('refuses an empty --test-command part as a usage error, not a coded refusal', async () => {
+    const { seam } = await setupProveSeam()
+    const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001', '--test-command='])
+    expect(result.code).toBe(2)
+    expect(result.stderr).not.toContain('ATLAS_PROVING_NO_TEST_COMMAND')
   })
 })
