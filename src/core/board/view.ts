@@ -74,6 +74,8 @@ export interface WorkRow {
   advisorPendingCount: number
   advisorConvertedCount: number
   advisorWaivedCount: number
+  /** The derived migration unit key (ticket #147); null on legacy items. */
+  unitKey: string | null
 }
 
 export interface BoardColumnView {
@@ -157,6 +159,7 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
         advisorWaivedCount: (item.criteria?.advisorNotes ?? []).filter(
           (note) => note.disposition?.kind === 'waived',
         ).length,
+        unitKey: item.unitKey ?? null,
       }
     })
 

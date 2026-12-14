@@ -4,6 +4,7 @@ import type { Hono } from 'hono'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
 import { loadFlows } from '../../core/registry/flows.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { effectiveDecision, recordedDecisions } from '../../core/review/queue.ts'
@@ -611,16 +612,102 @@ interface LinkedItemRef {
   status: string
 }
 
-/** Every node's linked port items from one registry read: node id to its items with lifecycle status. */
-function linkedItemsByNode(registryDir: string): Map<string, LinkedItemRef[]> {
+/** Every node's linked port items over already-loaded items: node id to its items with lifecycle status. */
+function linkedItemsFromItems(
+  items: readonly ReturnType<typeof loadPortItems>[number][],
+): Map<string, LinkedItemRef[]> {
   const result = new Map<string, LinkedItemRef[]>()
-  for (const item of loadPortItems(registryDir)) {
+  for (const item of items) {
     const ref: LinkedItemRef = { id: item.id, status: deriveStatus(item, []).status }
     for (const nodeId of item.sourceNodeIds) {
       const list = result.get(nodeId) ?? []
       list.push(ref)
       result.set(nodeId, list)
     }
+  }
+  return result
+}
+
+/** One discovered feature touching a node, with its coverage against the port items. */
+interface FeatureRef {
+  id: string
+  title: string
+  tier: string
+  coverage: 'covered' | 'partially-covered' | 'uncovered'
+  coveredNodeCount: number
+  sourceNodeCount: number
+}
+
+/** The most discovered-feature refs one node carries; `featuresTotal` names the rest. */
+const FEATURES_PER_NODE_CAP = 20
+
+/**
+ * The discovered features touching each page node (ticket #147), bounded by
+ * construction: the features file is read once per request, coverage comes
+ * from the already-loaded items, and only features intersecting the page
+ * nodes are returned (at most FEATURES_PER_NODE_CAP per node, with the
+ * exact total beside them). A feature touches a node when one of its
+ * source nodes is the node itself, or when one of its source nodes cites
+ * the node's file (resolved through one chunked lookup of the features'
+ * own nodes, never a scan of the build).
+ */
+function featuresByNode(
+  db: Db,
+  buildId: string,
+  registryDir: string,
+  items: readonly ReturnType<typeof loadPortItems>[number][],
+  nodes: readonly RowNode[],
+): Map<string, { features: FeatureRef[]; total: number }> {
+  const result = new Map<string, { features: FeatureRef[]; total: number }>()
+  if (nodes.length === 0) return result
+  const features = loadFeatures(registryDir)
+  if (features.length === 0) return result
+  const coverageById = new Map(
+    featureCoverage(features, items).map((entry) => [entry.featureId, entry]),
+  )
+  const filesByNodeId = new Map<string, string>()
+  const featureNodeIds = [...new Set(features.flatMap((feature) => feature.sourceNodeIds))]
+  for (let start = 0; start < featureNodeIds.length; start += SQL_CHUNK) {
+    const chunk = featureNodeIds.slice(start, start + SQL_CHUNK)
+    const placeholders = chunk.map(() => '?').join(', ')
+    const rows = db
+      .prepare(`SELECT id, file FROM nodes WHERE build_id = ? AND id IN (${placeholders})`)
+      .all(buildId, ...chunk) as Array<{ id: string; file: string | null }>
+    for (const row of rows) {
+      if (row.file !== null && row.file !== '') filesByNodeId.set(row.id, row.file)
+    }
+  }
+  const filesByFeatureId = new Map<string, ReadonlySet<string>>()
+  for (const feature of features) {
+    const files = new Set<string>()
+    for (const nodeId of feature.sourceNodeIds) {
+      const file = filesByNodeId.get(nodeId)
+      if (file !== undefined) files.add(file)
+    }
+    filesByFeatureId.set(feature.id, files)
+  }
+  const ordered = [...features].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const node of nodes) {
+    const matched = ordered.filter(
+      (feature) =>
+        feature.sourceNodeIds.includes(node.id) ||
+        (node.file !== undefined &&
+          node.file !== null &&
+          node.file !== '' &&
+          (filesByFeatureId.get(feature.id)?.has(node.file) ?? false)),
+    )
+    const refs = matched.slice(0, FEATURES_PER_NODE_CAP).map((feature) => {
+      const coverage = coverageById.get(feature.id)
+      return {
+        id: feature.id,
+        title: feature.title,
+        tier: feature.tier,
+        coverage: coverage?.status ?? 'uncovered',
+        coveredNodeCount: coverage?.coveredNodeIds.length ?? 0,
+        sourceNodeCount: feature.sourceNodeIds.length,
+      }
+    })
+    result.set(node.id, { features: refs, total: matched.length })
   }
   return result
 }
@@ -949,16 +1036,23 @@ function enrichRows(
 ): Array<Record<string, unknown>> {
   const tiers = tiersByNodeId(db, buildId, nodes)
   const counts = connectionCountsFor(db, buildId, nodes)
-  const linked = linkedItemsByNode(registryDir)
+  const items = loadPortItems(registryDir)
+  const linked = linkedItemsFromItems(items)
+  const features = featuresByNode(db, buildId, registryDir, items, nodes)
   const ancestors = ancestorCapabilityFor(db, buildId, nodes)
   const facts = capabilityFactsFor(db, buildId, nodes)
   return nodes.map((node) => {
     const capability = facts.get(node.id)
+    const touched = features.get(node.id)
     return {
       ...node,
       tiers: tiers.get(node.id) ?? [],
       connectionCounts: counts.get(node.id) ?? [],
       linkedItems: linked.get(node.id) ?? [],
+      features: touched?.features ?? [],
+      ...(touched !== undefined && touched.total > touched.features.length
+        ? { featuresTotal: touched.total }
+        : {}),
       ancestorCapability: ancestors.get(node.id) ?? null,
       ...(capability === undefined ? {} : { capability }),
     }
@@ -1102,6 +1196,7 @@ function registryFlowDetail(registryDir: string, id: string): Record<string, unk
       commit: null,
       linkedItemIds: [],
       linkedItems: [],
+      features: [],
       ancestorCapability: null,
       contextItem: null,
       edgeCount: edges.length,
@@ -1129,6 +1224,7 @@ function registryFlowDetail(registryDir: string, id: string): Record<string, unk
         commit: null,
         linkedItemIds: [],
         linkedItems: [],
+        features: [],
         ancestorCapability: null,
         contextItem: null,
         edgeCount: 0,
@@ -1312,6 +1408,7 @@ export function mapResource(app: Hono, context: ResourceContext): void {
             tiers: [] as string[],
             connectionCounts: [],
             linkedItems: [],
+            features: [],
             ancestorCapability: null,
           }))
         nodes = [...nodes, ...synthetic]
@@ -1407,8 +1504,12 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         return a.tier.localeCompare(b.tier)
       })
       const pins = buildPins(build.metadata)
-      const linked = linkedItemsByNode(context.workspace.registryDir)
+      const loadedItems = loadPortItems(context.workspace.registryDir)
+      const linked = linkedItemsFromItems(loadedItems)
       const linkedItems = linked.get(id) ?? []
+      const touched = featuresByNode(db, build.id, context.workspace.registryDir, loadedItems, [
+        node as RowNode,
+      ]).get(id)
       const ancestorCapability =
         ancestorCapabilityFor(db, build.id, [node as RowNode]).get(id) ?? null
       const contextItem =
@@ -1425,6 +1526,10 @@ export function mapResource(app: Hono, context: ResourceContext): void {
         commit: pins[node.repo] ?? null,
         linkedItemIds: linkedItems.map((item) => item.id),
         linkedItems,
+        features: touched?.features ?? [],
+        ...(touched !== undefined && touched.total > touched.features.length
+          ? { featuresTotal: touched.total }
+          : {}),
         ancestorCapability,
         contextItem,
         edgeCount: edges.length,

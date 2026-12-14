@@ -9,7 +9,8 @@ import {
 import { loadWorkView } from '../../core/board/view.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
-import { findPortItem } from '../../core/registry/items.ts'
+import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
+import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
 import { type PortItem, proofRecordSchema } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
@@ -19,7 +20,9 @@ import { failWithCode } from '../security.ts'
  * The board resources (ticket #72), the smallest operator surface for the
  * derived board and its checking gates:
  * - GET  /api/board                              { columns, cards, rows, areas }
- * - GET  /api/items                              { items } (same builder)
+ * - GET  /api/items                              { items, features } (same builder;
+ *     `features` is the discovered-feature coverage summary of ticket #147:
+ *     counts only, from featureCoverage over the one features read)
  * - POST /api/board/:itemId/return               { by, proof, expectedCriteriaRevision }
  * - POST /api/board/:itemId/approve-exception    { by, targetDifference, expectedProofDigest }
  * - POST /api/board/:itemId/approve-leanness     { by, expectedProofDigest }
@@ -128,7 +131,23 @@ export function boardResource(app: Hono, context: ResourceContext): void {
 
   app.get('/api/board', (c) => c.json(loadWorkView(registryDir)))
 
-  app.get('/api/items', (c) => c.json({ items: loadWorkView(registryDir).rows }))
+  app.get('/api/items', (c) => {
+    try {
+      const features = loadFeatures(registryDir)
+      const coverage = featureCoverage(features, loadPortItems(registryDir))
+      return c.json({
+        items: loadWorkView(registryDir).rows,
+        features: {
+          total: coverage.length,
+          covered: coverage.filter((entry) => entry.status === 'covered').length,
+          partiallyCovered: coverage.filter((entry) => entry.status === 'partially-covered').length,
+          uncovered: coverage.filter((entry) => entry.status === 'uncovered').length,
+        },
+      })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
 
   app.post('/api/board/:itemId/return', async (c) => {
     const itemId = c.req.param('itemId')
