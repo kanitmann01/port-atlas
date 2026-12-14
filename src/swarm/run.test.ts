@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { EventLog } from '../core/events/log.ts'
 import { SliceCache } from './cache.ts'
+import { MAX_STREAM_WARNINGS, WARNINGS_TRUNCATED_NAME } from './cli-runner.ts'
 import { OpenCodeRunner } from './opencode.ts'
 import type { PlannedSlice } from './planning.ts'
 import { MAX_CONCURRENCY, type RunProgress, startRun, workerCount } from './run.ts'
+import type { Runner, RunnerEvent } from './runner.ts'
 import { createRunnerStub } from './stub.test-utils.ts'
 
 const SLICE: PlannedSlice = testSlice({
@@ -400,6 +402,55 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
     expect(Math.max(...running.map((progress) => progress.percent))).toBeLessThanOrEqual(95)
     expect(snapshots.at(-1)?.percent).toBe(100)
     expect(snapshots.at(-1)?.phase).toBe('done')
+    cache.close()
+  })
+
+  it('bounds slice warnings from a flooding custom runner with the shared cap (issue #186)', async () => {
+    const dir = workspaceDir()
+    const cacheDir = join(dir, '.atlas')
+    const cache = new SliceCache(join(cacheDir, 'graph.db'))
+    const eventLog = new EventLog(join(dir, 'registry', 'events.jsonl'))
+    const runner: Runner = {
+      name: 'opencode',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        for (let index = 0; index < MAX_STREAM_WARNINGS + 25; index += 1) {
+          yield {
+            type: 'warning',
+            name: 'malformed-line',
+            message: `a line of output is not JSON: garbage ${index}`,
+          }
+        }
+        yield {
+          type: 'result',
+          text: JSON.stringify({
+            types: [{ name: 'Screen', definition: 'A product surface' }],
+            relations: [],
+          }),
+        }
+      },
+    }
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'ontology',
+      slices: [SLICE],
+      createRunner: () => runner,
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+    }).result
+
+    expect(result.outcome).toBe('succeeded')
+    const warnings = result.slices[0]?.warnings ?? []
+    expect(warnings).toHaveLength(MAX_STREAM_WARNINGS + 1)
+    expect(
+      warnings.slice(0, MAX_STREAM_WARNINGS).every((entry) => entry.startsWith('malformed-line: ')),
+    ).toBe(true)
+    expect(warnings.at(-1)).toContain(`${WARNINGS_TRUNCATED_NAME}:`)
     cache.close()
   })
 })

@@ -109,6 +109,35 @@ export function warnStream(state: CliStreamState, name: string, message: string)
   }
 }
 
+/**
+ * Append one runner warning to a collected `name: message` list with the
+ * shared cap (issue #186). Up to MAX_STREAM_WARNINGS named warnings are
+ * kept, then one truncation note is recorded once; a truncation note the
+ * CLI runner emitted itself is kept as-is instead of duplicated. Shared by
+ * porting outcome/event warnings and swarm run slices so every runner path
+ * stays bounded even for arbitrary Runner implementations.
+ */
+export function appendBoundedRunnerWarning(
+  warnings: string[],
+  warning: { name: string; message: string },
+): void {
+  if (warning.name === WARNINGS_TRUNCATED_NAME) {
+    if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
+      warnings.push(`${warning.name}: ${warning.message}`)
+    }
+    return
+  }
+  if (warnings.length < MAX_STREAM_WARNINGS) {
+    warnings.push(`${warning.name}: ${warning.message}`)
+    return
+  }
+  if (!warnings.some((entry) => entry.startsWith(`${WARNINGS_TRUNCATED_NAME}:`))) {
+    warnings.push(
+      `${WARNINGS_TRUNCATED_NAME}: further runner warnings were not listed; more than ${MAX_STREAM_WARNINGS} warnings were recorded`,
+    )
+  }
+}
+
 /** Record a known-kind shape failure as a named warning instead of failing the stream. */
 export function warnShape(
   state: CliStreamState,

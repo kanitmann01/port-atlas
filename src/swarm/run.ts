@@ -10,6 +10,7 @@ import {
 } from './advisor.ts'
 import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
+import { appendBoundedRunnerWarning } from './cli-runner.ts'
 import {
   buildMappingProposal,
   type MappingAnswer,
@@ -522,7 +523,7 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
       } else if (event.type === 'error') {
         failure ??= { code: event.code ?? ATLAS_CODES.runFailed, message: event.message }
       } else if (event.type === 'warning') {
-        warnings.push(`${event.name}: ${event.message}`)
+        appendBoundedRunnerWarning(warnings, event)
       }
     }
   } catch (error) {
