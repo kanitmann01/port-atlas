@@ -720,6 +720,7 @@ export function ItemsBrowser(props: ScreenProps) {
           {selected === null ? null : (
             <ItemSidePanel
               api={api}
+              preferredRunner={status?.runner}
               row={selected}
               itemRead={itemRead}
               itemReadError={itemReadError}
@@ -1254,8 +1255,12 @@ interface PreviewState {
   handOff: QueueHandOff
 }
 
+/** The runners that can run a porting execution in a confined worktree. */
+const PORTING_RUNNERS = ['claude', 'codex']
+
 function ItemSidePanel({
   api,
+  preferredRunner,
   row,
   itemRead,
   itemReadError,
@@ -1270,6 +1275,8 @@ function ItemSidePanel({
   onEditItem,
 }: {
   api: ScreenProps['api']
+  /** The workspace preferred runner from settings, when the status read carried it. */
+  preferredRunner?: string | undefined
   row: BoardCard
   itemRead: ItemReadView | null
   itemReadError: string | null
@@ -1574,6 +1581,18 @@ function ItemSidePanel({
           {row.assignee === null ? '' : `, assigned to ${row.assignee}`}. Preview writes nothing and
           shows exactly what a helper would receive.
         </p>
+        <p className="text-body-sm text-text-2">
+          Before you assign: assigning only records who holds the job sheet. Porting runs from the
+          command line with{' '}
+          <span className="font-mono text-caption">atlas run port --item {itemId}</span>, and only
+          the claude and codex runners can run it, because only they can be confined to the porting
+          worktree. opencode, hermes and pi refuse porting by name before anything is created.
+          {preferredRunner === undefined
+            ? ''
+            : PORTING_RUNNERS.includes(preferredRunner)
+              ? ` This workspace preferred runner is ${preferredRunner}, which can port: pass --runner ${preferredRunner} or rely on the preference, then prove with atlas run prove --item ${itemId} and promote with atlas run promote --item ${itemId}.`
+              : ` This workspace preferred runner is ${preferredRunner}, which cannot port, so a plain atlas run port would be refused after the assignment paperwork. Pass --runner claude or --runner codex to port, then prove and promote as above.`}
+        </p>
         {row.queueState === 'not-queued' ? (
           <div className="flex flex-wrap gap-1.5">
             <Button
@@ -1602,6 +1621,11 @@ function ItemSidePanel({
         />
         <span className="text-caption text-muted">Target path (optional)</span>
         <TextInput label="Target path (optional)" value={targetPath} onChange={setTargetPath} />
+        <p className="text-caption text-muted">
+          Leave blank to use the configured target repository. A path given here must not resolve
+          inside the source repository, and for porting it must be the target git worktree root
+          itself, never a folder inside it.
+        </p>
         <span className="text-caption text-muted">Concurrency limit (optional)</span>
         <TextInput
           label="Concurrency limit (optional)"

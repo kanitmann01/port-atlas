@@ -1,9 +1,10 @@
-/** The nine console destinations, in rail order. The id is stable. */
+/** The ten console destinations, in rail order. The id is stable. */
 export const DESTINATION_IDS = [
   'overview',
   'items',
   'board',
   'map',
+  'features',
   'flows',
   'checklist',
   'tickets',

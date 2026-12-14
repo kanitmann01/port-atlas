@@ -597,6 +597,17 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
             Proof digest issued by the item read route:{' '}
             <span className="font-mono text-text">{digest ?? 'none (no proof recorded)'}</span>
           </p>
+          <p className="max-w-[72ch] text-body-sm text-muted">
+            The proof digest is a fingerprint of this proof record: checks, tier conformance,
+            exceptions and leanness, without the owner approvals (approving an exception, a leanness
+            breach or done never changes it). It changes when new proof is returned for this item,
+            because the proof you are judging is no longer the proof on record. Every gate action
+            below carries the digest read here, and a stale digest is refused before anything is
+            written, so an approval can never land on proof you did not see. If a gate action is
+            refused as stale, re-read the proof above and act again; on the command line the same
+            fingerprint is the value `atlas item confirm-done --proof-digest` asks for, from `atlas
+            status --item {itemId}`.
+          </p>
           <div>
             <Button onClick={() => void load('reread')} pending={retrying}>
               <Icon name="refresh" />
@@ -635,12 +646,12 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
           {proof === null ? (
             <Blocker
               text="Blocker: no proof record is recorded for this item, so there are no behaviour checks to read."
-              next="Next step: an assigned agent returns proof for this item, then re-read this record."
+              next={`Next step: once the assigned agent has ported this item, run atlas run prove --item ${itemId} to generate the proof record from the target test run, then re-read this record.`}
             />
           ) : proof.behaviourChecks.length === 0 ? (
             <Blocker
               text="Blocker: no behaviour checks recorded on the returned proof."
-              next="Next step: the holding agent returns proof with behaviour checks and their evidence."
+              next={`Next step: check the ported code, then run atlas run prove --item ${itemId} again so the returned proof carries behaviour checks with their evidence.`}
             />
           ) : (
             <ul className="flex list-none flex-col gap-1.5 p-0">
@@ -1096,17 +1107,24 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
             )}
 
             <div className="flex flex-col gap-2 border-t border-rule pt-3">
-              <h4 className="text-body-sm font-semibold text-text">Attach an advisor note</h4>
+              <h4 className="text-body-sm font-semibold text-text">
+                Attach a note Review did not carry (manual fallback)
+              </h4>
               <p className="max-w-[72ch] text-body-sm text-muted">
-                Notes from an advisor proposal accepted in Review attach to these criteria
-                automatically when criteria already exist. Use this form for a note Review did not
-                carry.
+                The normal path needs no form: run the advisor for this item, accept its proposal in
+                Review, and its notes attach to these criteria automatically. Use this form only for
+                a note you are typing yourself (for example one an advisor gave you outside Review),
+                and give it a short id of your own, such as the note name the advisor used.
               </p>
               {attachRefusal === null ? null : (
                 <RefusalPanel refusal={attachRefusal} title="The advisor note was not attached" />
               )}
               <div className="flex flex-wrap items-start gap-2">
-                <TextInput label="Advisor note id" value={attachId} onChange={setAttachId} />
+                <TextInput
+                  label="Advisor note id (your own short name)"
+                  value={attachId}
+                  onChange={setAttachId}
+                />
               </div>
               <Textarea label="Advisor note text" value={attachText} onChange={setAttachText} />
               <Textarea

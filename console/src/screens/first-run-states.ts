@@ -49,6 +49,11 @@ export const FIRST_RUN: Record<DestinationId, EmptyConfig> = {
     body: 'Build the graph from both repositories, then browse every file and symbol here.',
     action: { label: 'Build the graph', kind: 'build' },
   },
+  features: {
+    title: 'No discovered features yet',
+    body: 'Features are what mining finds in the source. Build the graph, run mining, then accept what is right in Review and browse it here. Building needs the substrate tool named in the README Requirements (graphify by default) on PATH.',
+    action: { label: 'Build the graph', kind: 'build' },
+  },
   flows: {
     title: 'No flows recorded',
     body: 'Flows show how a feature is used, step by step across both repositories.',
@@ -101,6 +106,11 @@ export const BUILT_EMPTY: Record<DestinationId, EmptyConfig> = {
     title: 'The graph is empty',
     body: 'No nodes were loaded in this build. Rebuild the graph to read the repositories again.',
     action: { label: 'Rebuild the graph', kind: 'build' },
+  },
+  features: {
+    title: 'No discovered features yet',
+    body: 'No mined entry has been accepted yet. Accept one in Review and it is recorded here, ready to select as what moves.',
+    action: { label: 'Open Review', kind: 'navigate', to: 'review' },
   },
   flows: {
     title: 'Flows, step by step',

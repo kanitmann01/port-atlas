@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react'
 import { BoardScreen } from '../screens/BoardScreen.tsx'
 import { ChecklistScreen } from '../screens/ChecklistScreen.tsx'
+import { FeaturesScreen } from '../screens/FeaturesScreen.tsx'
 import { FlowsScreen } from '../screens/FlowsScreen.tsx'
 import { ItemsScreen } from '../screens/ItemsScreen.tsx'
 import { OverviewScreen } from '../screens/OverviewScreen.tsx'
@@ -26,7 +27,7 @@ export interface Destination extends DestinationMeta {
 }
 
 /**
- * The nine destinations in rail order. A later ticket registers its screen by
+ * The ten destinations in rail order. A later ticket registers its screen by
  * swapping the component here, in one line.
  */
 export const DESTINATIONS: readonly Destination[] = [
@@ -57,6 +58,13 @@ export const DESTINATIONS: readonly Destination[] = [
     chord: chordFor('map'),
     context: 'What ports to what',
     component: PortMapScreen,
+  },
+  {
+    id: 'features',
+    label: 'Features',
+    chord: chordFor('features'),
+    context: 'What mining discovered in the source, and what covers it',
+    component: FeaturesScreen,
   },
   {
     id: 'flows',

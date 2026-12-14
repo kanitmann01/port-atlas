@@ -485,6 +485,11 @@ function CapabilityRows(props: EntryListProps) {
       className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
     >
       <div>
+        <p role="note" className="border-b border-rule px-2 py-2 text-body-sm text-text-2">
+          How selection works: open a capability, then select one file inside it as its migration
+          unit. Capabilities are the browsing entry; the file is the unit that becomes a port item.
+          Discovered features can be selected the same way from the Features screen.
+        </p>
         {rows.map((node, index) => (
           <CapabilityRow
             key={node.id}
@@ -501,7 +506,12 @@ function CapabilityRows(props: EntryListProps) {
   )
 }
 
-/** One capability row: the only rows that carry a port item selection. */
+/**
+ * One capability row: a browsing entry, never the selection itself.
+ * Selection happens one level down, on a file inside the capability (or
+ * on a discovered feature), where the select-as-migration-unit action
+ * lives (ticket 147, surfaced by ticket 155).
+ */
 function CapabilityRow({
   node,
   index,
@@ -547,7 +557,11 @@ function CapabilityRow({
           {capabilityLabel(node)}
         </Button>
         {unknown ? (
-          <span className="text-caption text-muted">Screens whose address has no section</span>
+          <span className="text-caption text-muted">
+            Unknown section: screens whose address has no section name. This is expected for a
+            library or CLI, which has no screens: its files collect here instead of under a named
+            capability, and the screen and action counts below simply do not apply to it.
+          </span>
         ) : null}
         <span className="flex flex-none items-center gap-2">
           {facts?.counterpart === undefined || facts?.counterpart === null ? (

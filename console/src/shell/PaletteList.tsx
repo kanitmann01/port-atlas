@@ -27,7 +27,7 @@ const ROW_CLASS =
 /**
  * The palette list (ticket 21): contextual actions on the focused record
  * first (open, peek, go to its screen, copy its link, each with the
- * shortcut that does it on the page), then the nine destinations with the
+ * shortcut that does it on the page), then the ten destinations with the
  * current one first. Copying a link keeps the palette open and reports
  * the outcome inline; every other action closes it.
  */

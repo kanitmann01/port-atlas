@@ -85,11 +85,15 @@ export function SelectUnitAction({
   api,
   nodeId,
   nodeKind,
+  featureId,
   onOpenProof,
 }: {
   api: ApiClient
-  nodeId: string
-  nodeKind: string
+  /** The node selection form; omit when selecting by feature instead. */
+  nodeId?: string
+  nodeKind?: string
+  /** The discovered-feature selection form (ticket 155). */
+  featureId?: string
   onOpenProof(itemId: string): void
 }) {
   const [pending, setPending] = useState(false)
@@ -103,9 +107,11 @@ export function SelectUnitAction({
     setPendingUnitKey(null)
     setCandidates(null)
     setRefusal(null)
-  }, [nodeId])
+  }, [nodeId, featureId])
 
-  if (!isSelectableKind(nodeKind)) return null
+  if (featureId === undefined && (nodeId === undefined || !isSelectableKind(nodeKind ?? ''))) {
+    return null
+  }
 
   const applyResult = (result: Awaited<ReturnType<ApiClient['selectUnit']>>): void => {
     if (result.kind === 'unit') {
@@ -119,7 +125,11 @@ export function SelectUnitAction({
     setPending(true)
     setRefusal(null)
     try {
-      applyResult(await api.selectUnit([nodeId]))
+      applyResult(
+        featureId === undefined
+          ? await api.selectUnit([nodeId ?? ''])
+          : await api.selectUnit([], [featureId]),
+      )
     } catch (cause) {
       setCandidates(null)
       setRefusal(refusalOf(cause))
@@ -163,7 +173,9 @@ export function SelectUnitAction({
     <span className="flex flex-col gap-2">
       <span>
         <Button onClick={() => void selectNode()} pending={pending}>
-          Select this file as migration unit
+          {featureId === undefined
+            ? 'Select this file as migration unit'
+            : 'Select this feature as migration unit'}
         </Button>
       </span>
       {candidates === null ? null : (

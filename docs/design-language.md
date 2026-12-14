@@ -27,6 +27,7 @@ Each view commits to one archetype; mixing two in one view is a design failure. 
 | Review | Work queue | Which proposed mappings are right? |
 | Tickets | Ledger | What demand does this trace to? |
 | Port map | Explorer | How do source, target and ontology relate? The list view groups by tier from route-carried fields. |
+| Features | Explorer | What did mining discover, and what already covers it? |
 | Flows | Explorer | How is a feature used, step by step? |
 | Checklist | Editable tree | What remains, and what do agents consume? |
 | Runs | Job history | Can I trust the data on screen? |

@@ -5,6 +5,7 @@ export type IconName =
   | 'items'
   | 'board'
   | 'map'
+  | 'features'
   | 'flows'
   | 'checklist'
   | 'tickets'
@@ -57,6 +58,12 @@ const PATHS: Record<IconName, ReactNode> = {
       <rect x="2" y="2.5" width="4.6" height="4" rx="1" />
       <rect x="9.4" y="9.5" width="4.6" height="4" rx="1" />
       <path d="M6.6 4.5h2.2a1.5 1.5 0 0 1 1.5 1.5v2.3" />
+    </>
+  ),
+  features: (
+    <>
+      <path d="M3 8l3.5-4L10 8l-3.5 4z" />
+      <path d="M10 8l3-3.2M10 8l3 3.2" />
     </>
   ),
   flows: (

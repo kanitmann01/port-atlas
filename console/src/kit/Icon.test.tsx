@@ -14,13 +14,15 @@ afterEach(cleanup)
  * to issue 98 assign; pass, fail, waive and convert to issue 96; clock and
  * refresh to issue 98; treeToggle and filter to issue 101, filter also to
  * issue 98; diamond and unassessed to issue 5 (canvas conformance shapes).
- * The caret predates this set and is not the treeToggle glyph.
+ * The caret predates this set and is not the treeToggle glyph. The
+ * features glyph is the destination icon for ticket 155.
  */
 const NAMES_BY_NAME: Record<IconName, true> = {
   overview: true,
   items: true,
   board: true,
   map: true,
+  features: true,
   flows: true,
   checklist: true,
   tickets: true,

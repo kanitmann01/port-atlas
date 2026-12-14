@@ -381,6 +381,22 @@ describe('the items screen (real in-process handler)', () => {
     await waitFor(() => expect(rowFor('F-005').textContent).toContain('Queue state: Waiting'))
   }, 60000)
 
+  it('warns in the queue form when the preferred runner cannot port, and states the target path rules', async () => {
+    const { rowFor } = await renderItems(fixture, {
+      status: statusReport({ runner: 'hermes' }),
+    })
+    fireEvent.click(rowFor('F-005'))
+    const forms = await screen.findByRole('region', { name: /criteria summary for F-005/i })
+    void forms
+    const queueRegion = screen.getByRole('region', { name: /Queue forms for F-005/i })
+    expect(queueRegion.textContent).toMatch(/claude and codex runners can run it/i)
+    expect(queueRegion.textContent).toMatch(/preferred runner is hermes, which cannot port/i)
+    expect(queueRegion.textContent).toMatch(/--runner claude or --runner codex/i)
+    expect(queueRegion.textContent).toMatch(/atlas run port --item F-005/)
+    expect(queueRegion.textContent).toMatch(/target git worktree root itself/i)
+    expect(queueRegion.textContent).toMatch(/inside the source repository/i)
+  }, 60000)
+
   it('refuses limit-reached, not-ready (dependency named) and gate-blocked enqueue with full anatomy', async () => {
     const { rowFor } = await renderItems(fixture)
 

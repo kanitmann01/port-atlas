@@ -259,6 +259,8 @@ export interface StatusReport {
   shared: SharedStatus
   totals: { nodes: number; edges: number }
   job: Job | null
+  /** The workspace preferred runner from settings; absent on older answers. */
+  runner?: string
 }
 
 export interface Counts {
@@ -1027,6 +1029,44 @@ export interface JobListPage {
   limit: number
   hasMore: boolean
   states: CountOption[]
+}
+
+/**
+ * The discovered-features destination (ticket 155): one accepted mined
+ * entry in full, with its coverage against the port items. Mirrors the
+ * tracked record shape plus the coverage split GET /api/features adds.
+ */
+export interface DiscoveredFeatureView {
+  id: string
+  signature: string
+  tier: string
+  title: string
+  area: string
+  sourceNodeIds: string[]
+  evidence: string[]
+  confidence: number
+  rationale?: string
+  proposalKey: string
+  acceptedAt: string
+  acceptedBy: string
+  coverage: 'covered' | 'partially-covered' | 'uncovered'
+  coveredNodeIds: string[]
+  uncoveredNodeIds: string[]
+}
+
+/** One event-log record as the Runs surface reads it (ticket 155). */
+export interface EventView {
+  kind: string
+  subjectId: string
+  actor: string
+  time: string
+  tokensTotal?: number
+}
+
+/** The newest-first event window GET /api/events answers with. */
+export interface EventsPage {
+  events: EventView[]
+  total: number
 }
 
 /**

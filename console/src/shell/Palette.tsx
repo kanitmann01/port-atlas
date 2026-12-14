@@ -11,7 +11,7 @@ export interface PaletteProps extends Omit<PaletteListProps, 'onNavigate' | 'onC
 
 /**
  * The palette: Ctrl/Cmd+K anywhere. Contextual actions on the focused
- * record come first, then the nine destinations ordered by context, each
+ * record come first, then the ten destinations ordered by context, each
  * with its shortcut shown (ticket 21).
  */
 export function Palette(props: PaletteProps) {

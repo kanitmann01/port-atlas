@@ -6,6 +6,7 @@ export const CHORDS: Record<string, DestinationId> = {
   i: 'items',
   b: 'board',
   m: 'map',
+  e: 'features',
   f: 'flows',
   c: 'checklist',
   t: 'tickets',

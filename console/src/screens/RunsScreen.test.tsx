@@ -11,6 +11,7 @@ import {
   within,
 } from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
 import type { StatusReport } from '../api/types.ts'
@@ -263,9 +264,60 @@ describe('the runs screen (real in-process handler)', () => {
     expect(detail.textContent).toContain('Runner: hermes')
     expect(detail.textContent).toContain('Model: test-model')
     expect(detail.textContent).toContain('swarm-failed')
-    expect(detail.textContent).toMatch(/job runner ticket that owns swarm execution/i)
+    expect(detail.textContent).toMatch(/does not restart swarm runs/i)
+    expect(detail.textContent).toMatch(/slices that already finished are cached/i)
     expect(screen.queryByRole('button', { name: 'Retry build' })).toBeNull()
     expect(startBuild).not.toHaveBeenCalled()
+  }, 60000)
+
+  it('names the exact rerun command for a failed porting job and shows recent events', async () => {
+    const local = await bootConsole({
+      afterBuild: (workspace) => {
+        seedJobs(workspace, [
+          {
+            name: 'Porting run F-009',
+            type: 'porting',
+            startedBy: 'agent-a',
+            runner: 'claude',
+            state: 'failed',
+            startedAt: '2026-12-13T03:00:00.000Z',
+            endedAt: '2026-12-13T03:01:00.000Z',
+            error: FAILED_BUILD_ERROR,
+            preserved: 'the porting worktree is kept for inspection',
+          },
+        ])
+        const log = new EventLog(join(workspace.registryDir, 'events.jsonl'))
+        log.append({
+          kind: 'porting.started',
+          subjectId: 'F-009',
+          actor: 'agent-a',
+          time: '2026-12-13T03:00:00.000Z',
+        })
+        log.append({
+          kind: 'porting.finished',
+          subjectId: 'F-009',
+          actor: 'agent-a',
+          time: '2026-12-13T03:01:00.000Z',
+        })
+      },
+    })
+    try {
+      const { rowFor } = await renderRuns(local)
+      fireEvent.click(rowFor(/Porting run F-009/))
+      const detail = await screen.findByRole('region', {
+        name: /job detail for Porting run F-009/i,
+      })
+      expect(detail.textContent).toMatch(/does not restart porting runs/i)
+      expect(detail.textContent).toContain('atlas run port --item F-009 --runner claude')
+      expect(detail.textContent).not.toMatch(/ticket that owns/i)
+
+      const events = await screen.findByRole('region', { name: 'Recent events' })
+      expect(events.textContent).toContain('porting.finished')
+      expect(events.textContent).toContain('F-009')
+      expect(events.textContent).toContain('newest 2 of 2 events')
+    } finally {
+      local.cleanup()
+    }
   }, 60000)
 
   it('labels the active job from the last poll with a refresh action', async () => {

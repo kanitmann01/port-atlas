@@ -170,7 +170,7 @@ describe('palette, / search and URL state (ticket 21)', () => {
     // The current destination (Items) is the first destination row.
     const destinationOptions = options.slice(4)
     expect(destinationOptions[0]).toHaveAccessibleName(/Items/)
-    expect(destinationOptions).toHaveLength(9)
+    expect(destinationOptions).toHaveLength(10)
 
     const input = within(dialog).getByRole('combobox')
     fireEvent.keyDown(input, { key: 'Enter' })

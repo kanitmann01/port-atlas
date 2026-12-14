@@ -13,6 +13,8 @@ import { chartsResource } from './resources/charts.ts'
 import { checklistResource } from './resources/checklist.ts'
 import { countsResource } from './resources/counts.ts'
 import { criteriaResource } from './resources/criteria.ts'
+import { eventsResource } from './resources/events.ts'
+import { featuresResource } from './resources/features.ts'
 import { healthResource } from './resources/health.ts'
 import { itemResource } from './resources/item.ts'
 import { jobsResource } from './resources/jobs.ts'
@@ -90,6 +92,10 @@ export interface ServerApp {
  * - tickets:  GET /api/tickets, GET /api/tickets/:number, and the read-only
  *             GET /api/tickets/:number/link-preview dry run (ticket #27;
  *             ledger over the sync store; see resources/tickets.ts)
+ * - features: GET /api/features (discovered features with coverage;
+ *             read-only, ticket #155; see resources/features.ts)
+ * - events:   GET /api/events (newest event-log records; read-only,
+ *             ticket #155; see resources/events.ts)
  */
 export function createServerApp(options: ServerAppOptions): ServerApp {
   let port = options.port ?? 0
@@ -151,6 +157,8 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     reviewResource,
     ticketsResource,
     chartsResource,
+    featuresResource,
+    eventsResource,
   ]
   for (const register of resources) register(app, context)
 

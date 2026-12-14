@@ -20,13 +20,13 @@ The source project is pinned and read-only. It is never edited, never tested by 
 
 - Node.js 22.12 or newer, git on PATH (init reads each repository's origin remote with git).
 - pnpm (the package manager pinned in `package.json`) to install and run this checkout.
-- A substrate tool on PATH for `atlas build`: `graphify` (default) or `graphify-ts`. Pick with `--substrate` at init or in settings.
+- A substrate tool on PATH for `atlas build`: `graphify` (default) or `graphify-ts`. Pick with `--substrate` at init or in settings. Install the Python tool with `uv tool install graphifyy` (or `pipx install graphifyy`) so an executable named `graphify` lands on PATH, or install the MIT TypeScript alternative with `npm install -g graphify-ts` and choose it with `--substrate graphify-ts`. `atlas build` refuses with install instructions when the chosen tool is missing, and the console build action surfaces the same guidance; nothing is built until one of the two is on PATH.
 - The `gh` CLI, authenticated, for `atlas sync` (it reads the target repository's issues and pull requests).
-- A coding-agent CLI for `atlas run`. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order; when none is installed the error names every executable looked for.
+- A coding-agent CLI for `atlas run`. Adapters exist for OpenCode, Hermes, pi, Codex, and Claude Code, detected in that order; when none is installed the error names every executable looked for. Only Claude Code and Codex can run a porting execution (`atlas run port`), because only they can be confined to the porting worktree; the init default preference (hermes) and the first detected runner (opencode) both refuse porting by name, so pass `--runner claude` or `--runner codex` to port. The console queue form says this before you assign.
 
 ## Quick start (fresh workspace)
 
-This sequence was verified end to end on 2026-12-13 in a throwaway workspace holding two small throwaway git repositories, with a stub substrate tool on PATH standing in for `graphify` (the same stub contract the automated tests use). The automated version runs at the command-line seam in `src/cli/docs.test.ts` on every check, so the commands below cannot silently stop existing.
+This sequence was verified end to end on 2026-12-13 in a throwaway workspace holding two small throwaway git repositories. One honest caveat: that verification ran with a stub substrate tool on PATH standing in for `graphify` (the same stub contract the automated tests use), because no real substrate tool was installed on that machine. Install a real one first (see Requirements): the commands, pins, exports and graph loading are the real path, but extraction on your machine uses the tool you install. The automated version runs at the command-line seam in `src/cli/docs.test.ts` on every check, so the commands below cannot silently stop existing.
 
 Clone and install Port Atlas, then point a short alias at its entry point. The workspace is whichever directory `atlas` runs in, so the alias works from any folder:
 
@@ -71,6 +71,8 @@ atlas issues preview
 ```
 
 Then read the reference below for the remaining commands (`sync`, `run`, the checklist round trip, and `mcp`) and for how criteria, the queue, the board, and Done derivation work.
+
+From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner claude`, `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
 
 ## Documentation
 

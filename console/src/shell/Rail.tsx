@@ -24,7 +24,7 @@ function AtlasMark() {
 }
 
 /**
- * The left rail: the nine destinations and their count slots. A count shows
+ * The left rail: the ten destinations and their count slots. A count shows
  * only when the server has a real number; the narrow rail abbreviates it and
  * keeps the exact number in the button's accessible name.
  */

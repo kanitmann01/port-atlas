@@ -99,6 +99,10 @@ decoration on the engine:
   per-tier conformance, visible exceptions, leanness, queue state, and
   only then the gate actions (exception approval, done confirmation),
   guarded by a proof digest so stale approvals are refused.
+- **Features.** Every discovered feature (a mined entry accepted in
+  Review) browsable in full with its evidence and its coverage against
+  the port items: the discovery stage of the journey, and a selection
+  entry beside the Port Map file selection.
 - **Items, Review, Runs, Checklist, Tickets, Flows.** The work queue with
   filters and bulk selection; the proposal review queue where mined and
   mapped items are accepted or rejected with reasons; the run history

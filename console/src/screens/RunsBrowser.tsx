@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
-import type { Job, JobListPage, JobState } from '../api/types.ts'
+import type { EventsPage, Job, JobListPage, JobState } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { GridBody } from '../kit/GridBody.tsx'
@@ -112,8 +112,10 @@ function progressText(job: Job): string {
  * reachable instead of hidden by a truncation cap. The screen reads history
  * and starts nothing, with one exception: a failed BUILD job's detail offers
  * the shell's user-started build action as its retry, beside its error and
- * preserved content. Other job types state that their retry arrives with the
- * job runner ticket that owns their execution. A swarm job's record carries
+ * preserved content. Other job types name, in plain words, the exact
+ * command that reruns them (ticket 155). Below the job history, the
+ * newest event-log records show what happened between jobs (ticket 155).
+ * A swarm job's record carries
  * the runner and model that ran it, shown in the list and the detail; a job
  * with neither (a build) reads as not recorded, never guessed.
  */
@@ -142,6 +144,8 @@ export function RunsBrowser(props: ScreenProps) {
   const [linkedNote, setLinkedNote] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<Date | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
+  const [eventsPage, setEventsPage] = useState<EventsPage | null>(null)
+  const [eventsError, setEventsError] = useState<string | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -162,6 +166,22 @@ export function RunsBrowser(props: ScreenProps) {
   useEffect(() => {
     void load()
   }, [load, graphVersion, refreshTick])
+
+  const loadEvents = useCallback(async (): Promise<void> => {
+    try {
+      setEventsPage(await api.events(25))
+      setEventsError(null)
+    } catch (cause) {
+      setEventsError(
+        cause instanceof ApiErrorClass ? cause.message : 'The recent events did not load',
+      )
+    }
+  }, [api])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: events refetch with the jobs they explain.
+  useEffect(() => {
+    void loadEvents()
+  }, [loadEvents, graphVersion, refreshTick])
 
   const retry = useCallback(async (): Promise<void> => {
     setRetrying(true)
@@ -478,6 +498,7 @@ export function RunsBrowser(props: ScreenProps) {
           </div>
         </>
       )}
+      <RecentEvents page={eventsPage} error={eventsError} onRetry={() => void loadEvents()} />
       <p className="text-caption text-muted">
         Arrow keys, j and k, Home, End and PageUp and PageDown move between rows. Enter on a row
         opens its detail beside the table.
@@ -545,6 +566,99 @@ function toGridRow(job: Job) {
       </span>,
     ],
   }
+}
+
+/**
+ * The newest event-log records (ticket 155): what happened between the
+ * jobs above, newest first. Kind, subject, actor and time in words; the
+ * full before and after payloads stay in registry/events.jsonl.
+ */
+function RecentEvents({
+  page,
+  error,
+  onRetry,
+}: {
+  page: EventsPage | null
+  error: string | null
+  onRetry(): void
+}) {
+  return (
+    <section aria-label="Recent events" className="flex flex-col gap-2">
+      <h2 className="text-body font-semibold text-text">Recent events</h2>
+      {error !== null ? (
+        <p className="text-body-sm break-words text-bad">
+          The recent events did not load ({error}). The job history above is unaffected.
+          <span className="ml-2">
+            <Button onClick={onRetry}>Retry loading events</Button>
+          </span>
+        </p>
+      ) : page === null ? (
+        <Skeleton rows={3} label="Loading recent events" />
+      ) : page.total === 0 ? (
+        <p className="text-body-sm text-muted">
+          No events are recorded yet. Actions such as builds, reviews, queue assignments and porting
+          runs append one here as they happen.
+        </p>
+      ) : (
+        <>
+          <ul className="flex list-none flex-col gap-1 p-0">
+            {page.events.map((event) => (
+              <li
+                key={`${event.time}-${event.kind}-${event.subjectId}-${event.actor}`}
+                className="text-body-sm break-words text-text-2"
+              >
+                <span className="font-mono text-caption text-text">{event.kind}</span>{' '}
+                {event.subjectId} by {event.actor} at {event.time}
+                {event.tokensTotal === undefined
+                  ? ''
+                  : `, ${event.tokensTotal.toLocaleString()} tokens`}
+              </li>
+            ))}
+          </ul>
+          <p className="text-caption text-muted">
+            Showing the newest {page.events.length} of {page.total} events in the log.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
+/**
+ * What to do after a failed or partial job this screen cannot restart
+ * itself (ticket 155): the exact command that reruns it, in plain words.
+ * Porting and proving jobs name their item in the job name, so the rerun
+ * command names the same item.
+ */
+function retryGuidance(job: Job): string {
+  const portingItem = /^Porting run (.+)$/.exec(job.name)?.[1]
+  const provingItem = /^Proving run (.+)$/.exec(job.name)?.[1]
+  if (job.type === 'porting' && portingItem !== undefined) {
+    return (
+      `This screen does not restart porting runs. To try again, fix the cause above, ` +
+      `then run atlas run port --item ${portingItem} --runner claude (or --runner codex) from the ` +
+      `workspace. The failed run kept its porting worktree for inspection, and the assignment was ` +
+      `released while its holder still held it, so assigning again is part of the rerun.`
+    )
+  }
+  if (job.type === 'prove' && provingItem !== undefined) {
+    return (
+      `This screen does not restart proving runs. To try again, fix the ported code in its ` +
+      `porting worktree (see the preserved note and the error above), then run ` +
+      `atlas run prove --item ${provingItem}. A failed proving run records failed checks as ` +
+      `proof, so the item stays blocked on this record until a passing prove replaces it.`
+    )
+  }
+  if (job.type === 'swarm') {
+    return (
+      'This screen does not restart swarm runs. To try again, run the same atlas run command ' +
+      'from the workspace; slices that already finished are cached and skipped on the rerun.'
+    )
+  }
+  return (
+    `This screen does not restart ${job.type} jobs. To try again, run the same command that ` +
+    'started this job from the workspace, after fixing the cause named above.'
+  )
 }
 
 function JobDetail({
@@ -634,15 +748,12 @@ function JobDetail({
         </div>
       ) : null}
       {job.state === 'failed' && job.type !== 'build' ? (
-        <p className="text-body-sm break-words text-muted">
-          Retry is not offered for {job.type} jobs here. Retry arrives with the job runner ticket
-          that owns {job.type} execution; Runs starts nothing for this job type.
-        </p>
+        <p className="text-body-sm break-words text-text-2">{retryGuidance(job)}</p>
       ) : null}
       {job.state === 'partial' ? (
-        <p className="text-body-sm break-words text-muted">
-          Partial means part of this job succeeded and part did not. What was preserved is named
-          above; no retry is offered here.
+        <p className="text-body-sm break-words text-text-2">
+          Partial means part of this job succeeded and part did not, and what was preserved is named
+          above. {retryGuidance(job)}
         </p>
       ) : null}
     </section>

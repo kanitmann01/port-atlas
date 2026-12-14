@@ -874,7 +874,10 @@ describe('the Port map tiers', () => {
     const labels = rowsOf(list).map((row) => row.getAttribute('aria-label'))
     expect(labels[0]).toContain('Inbox')
     expect(labels[1]).toContain('Unknown section')
-    expect(within(list).getByText('Screens whose address has no section')).toBeVisible()
+    expect(
+      within(list).getByText(/Unknown section: screens whose address has no section name/),
+    ).toBeVisible()
+    expect(within(list).getByText(/How selection works: open a capability/)).toBeVisible()
     expect(within(list).getByText('No counterpart recorded')).toBeVisible()
     expect(within(list).getByText('No port item yet')).toBeVisible()
     expect(within(list).getAllByRole('button', { name: /^Open item/ })).toHaveLength(1)

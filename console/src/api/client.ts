@@ -18,7 +18,9 @@ import type {
   Counts,
   CriteriaView,
   DecideProposalInput,
+  DiscoveredFeatureView,
   EditProposalInput,
+  EventsPage,
   Health,
   ItemReadView,
   ItemsFeaturesSummary,
@@ -101,7 +103,11 @@ export interface ApiClient {
   /** Items plus the discovered-feature coverage summary (ticket 147). */
   itemsView(): Promise<{ items: BoardCard[]; features: ItemsFeaturesSummary }>
   /** Derive the migration unit for an owner node selection (ticket 146). */
-  selectUnit(nodeIds: readonly string[]): Promise<SelectUnitResult>
+  selectUnit(nodeIds: readonly string[], featureIds?: readonly string[]): Promise<SelectUnitResult>
+  /** Every discovered feature with coverage (ticket 155). */
+  features(): Promise<{ features: DiscoveredFeatureView[] }>
+  /** The newest event-log records (ticket 155). */
+  events(limit?: number): Promise<EventsPage>
   /** Record a skip with its decision reference (ticket #16). */
   skipItem(itemId: string, input: { by: string; decisionRef: string }): Promise<BoardCard | null>
   /** Set who an item is for (ticket #16). */
@@ -279,11 +285,16 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
         body: JSON.stringify({}),
       }),
     itemsView: () => request<{ items: BoardCard[]; features: ItemsFeaturesSummary }>('/api/items'),
-    selectUnit: (nodeIds) =>
+    selectUnit: (nodeIds, featureIds = []) =>
       request<SelectUnitResult>('/api/items/select', {
         method: 'POST',
-        body: JSON.stringify({ nodeIds: [...nodeIds] }),
+        body: JSON.stringify({
+          nodeIds: [...nodeIds],
+          ...(featureIds.length === 0 ? {} : { featureIds: [...featureIds] }),
+        }),
       }),
+    features: () => request<{ features: DiscoveredFeatureView[] }>('/api/features'),
+    events: (limit = 25) => request<EventsPage>(`/api/events?limit=${limit}`),
     skipItem: async (itemId, input) =>
       (
         await request<{ card: BoardCard | null }>(`/api/items/${encodeURIComponent(itemId)}/skip`, {

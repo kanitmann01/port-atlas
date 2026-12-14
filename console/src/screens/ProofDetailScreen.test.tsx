@@ -372,6 +372,19 @@ describe('the proof detail screen (real in-process handler)', () => {
     }
   }, 60000)
 
+  it('explains the proof digest in plain words beside its hex value', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-003')
+      expect(await screen.findByText(/fingerprint of this proof record/)).toBeVisible()
+      expect(screen.getByText(/changes when new proof is returned/)).toBeVisible()
+      expect(screen.getByText(/can never land on proof you did not see/)).toBeVisible()
+      expect(screen.getByText(/atlas run prove --item F-003/)).toBeVisible()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
   it('edits criteria only here: attach, waive, convert, save and approve, preserving typed text', async () => {
     const fixture = await boot()
     try {
@@ -380,7 +393,7 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(screen.getByText(/watch pan/)).toBeVisible()
 
       // Attach a new advisor note through this surface only.
-      fireEvent.change(screen.getByLabelText('Advisor note id'), {
+      fireEvent.change(screen.getByLabelText('Advisor note id (your own short name)'), {
         target: { value: 'note-9' },
       })
       fireEvent.change(screen.getByLabelText('Advisor note text'), {

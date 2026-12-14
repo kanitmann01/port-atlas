@@ -60,11 +60,11 @@ describe('the console shell', () => {
 
   afterAll(() => fixture.cleanup())
 
-  it('lists the nine destinations in the rail', () => {
+  it('lists the ten destinations in the rail', () => {
     renderConsole(fixture)
     const rail = screen.getByRole('navigation', { name: 'Port Atlas' })
     const buttons = within(rail).getAllByRole('button')
-    expect(buttons).toHaveLength(9)
+    expect(buttons).toHaveLength(10)
     for (const { label } of DESTINATIONS) {
       expect(within(rail).getByRole('button', { name: new RegExp(`^${label}`) }), label)
     }
@@ -168,12 +168,12 @@ describe('the console shell', () => {
     }
   })
 
-  it('opens the palette from its trigger and from Ctrl K, listing the nine destinations only', async () => {
+  it('opens the palette from its trigger and from Ctrl K, listing the ten destinations only', async () => {
     renderConsole(fixture)
     await screen.findByRole('heading', { level: 1, name: 'Overview' })
     fireEvent.click(screen.getByRole('button', { name: /Open palette/ }))
     let dialog = screen.getByRole('dialog', { name: 'Go to a destination' })
-    expect(within(dialog).getAllByRole('option')).toHaveLength(9)
+    expect(within(dialog).getAllByRole('option')).toHaveLength(10)
     fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'runs' } })
     await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(1))
     expect(within(dialog).getByRole('option')).toHaveAccessibleName(/Runs/)
@@ -182,7 +182,7 @@ describe('the console shell', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     dialog = screen.getByRole('dialog', { name: 'Go to a destination' })
-    expect(within(dialog).getAllByRole('option')).toHaveLength(9)
+    expect(within(dialog).getAllByRole('option')).toHaveLength(10)
     expect(within(dialog).queryByText(/Rebuild graph/)).toBeNull()
   })
 
