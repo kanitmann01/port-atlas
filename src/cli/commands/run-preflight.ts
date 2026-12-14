@@ -1,5 +1,32 @@
 import type { PreparedRun } from './run-plan.ts'
 
+/** One ambiguous auto-link candidate with the slice that carries it (ticket #148 review). */
+export interface AmbiguousCandidateNote {
+  slice: string
+  sourceNodeId: string
+  targetId: string
+  ambiguousReason?: string
+}
+
+/** The ambiguous auto-link candidates across the prepared slices, in slice order. */
+export function ambiguousCandidatesOf(slices: PreparedRun['slices']): AmbiguousCandidateNote[] {
+  const notes: AmbiguousCandidateNote[] = []
+  for (const slice of slices) {
+    for (const candidate of slice.autoLinkedCandidates ?? []) {
+      if (!candidate.ambiguous) continue
+      notes.push({
+        slice: slice.key,
+        sourceNodeId: candidate.sourceNodeId,
+        targetId: candidate.targetId,
+        ...(candidate.ambiguousReason === undefined
+          ? {}
+          : { ambiguousReason: candidate.ambiguousReason }),
+      })
+    }
+  }
+  return notes
+}
+
 /** The short form of a slice key: `Screen/main` instead of `ontology:<repository>:Screen/main`. */
 function shortSliceKey(key: string): string {
   return key.split(':').slice(2).join(':')
@@ -30,6 +57,10 @@ function sliceLines(prepared: PreparedRun): string[] {
     if (slice.aliases.length > 0) {
       parts.push(`serves ${slice.aliases.map(shortSliceKey).join(', ')}`)
     }
+    const ambiguousCount = (slice.autoLinkedCandidates ?? []).filter(
+      (candidate) => candidate.ambiguous,
+    ).length
+    if (ambiguousCount > 0) parts.push(`ambiguous-links ${ambiguousCount} (unconfirmed)`)
     return parts.join('  ')
   })
 }
@@ -55,6 +86,11 @@ export function preflightText(prepared: PreparedRun): string {
       `rejected    ${prepared.excludedMappingEntries.size} mapping entr${prepared.excludedMappingEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
       'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
     )
+    for (const note of ambiguousCandidatesOf(prepared.slices)) {
+      lines.push(
+        `ambiguous   ${shortSliceKey(note.slice)} ${note.sourceNodeId} -> ${note.targetId} (unconfirmed${note.ambiguousReason === undefined ? '' : `: ${note.ambiguousReason}`})`,
+      )
+    }
   }
   if (prepared.task === 'advisor') {
     lines.push(
@@ -89,6 +125,7 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
     ...(prepared.task === 'mapping'
       ? {
           excludedRejected: prepared.excludedMappingEntries.size,
+          ambiguousCandidates: ambiguousCandidatesOf(prepared.slices),
           note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
         }
       : {}),

@@ -156,6 +156,7 @@ export function prepareRun(
       ? planMappingSlices({
           store,
           sourceRepository: build.sourceName,
+          targetRepository: build.targetName,
           sourceExportDir: build.exportDir,
           targetExportDir: build.targetExportDir,
           items: loadPortItems(workspace.registryDir),
@@ -298,6 +299,8 @@ function chooseRunnerForRun(
 interface BuildContext {
   id: string
   sourceName: string
+  /** The configured target repository name, for target tier availability (ticket #148 review). */
+  targetName: string
   commit: string
   exportDir: string
   targetExportDir: string
@@ -332,7 +335,14 @@ function readBuild(workspace: ReturnType<typeof loadWorkspace>, store: GraphStor
   const targetCommit = pinnedCommit(build.metadata, target.name)
   const targetExportDir =
     targetCommit === null ? '' : (exportDirOf(workspace, target.name, targetCommit) ?? '')
-  return { id: build.id, sourceName: source.name, commit, exportDir, targetExportDir }
+  return {
+    id: build.id,
+    sourceName: source.name,
+    targetName: target.name,
+    commit,
+    exportDir,
+    targetExportDir,
+  }
 }
 
 /** Each slice's input digest: its excerpts plus the whole task definition. */

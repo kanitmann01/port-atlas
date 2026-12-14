@@ -79,6 +79,47 @@ describe('run preflight for a capped slice', () => {
     expect(slice?.report.charsCut).toBe(5000)
   })
 
+  it('surfaces ambiguous auto-link candidates in text and JSON (ticket #148 review)', () => {
+    const base = preparedWithCappedSlice()
+    const slice = base.slices[0]
+    if (slice === undefined) throw new Error('expected one slice')
+    const prepared = {
+      ...base,
+      task: 'mapping',
+      excludedMappingEntries: new Set<string>(),
+      slices: [
+        {
+          ...slice,
+          key: 'mapping:agent-desk:Item/F-001',
+          autoLinkedCandidates: [
+            {
+              sourceNodeId: 'agent-desk:DataPoint/text',
+              targetId: 'nexuus-bot:DataPoint/textA',
+              via: ['ports_to'] as const,
+              tier: 'tier3' as const,
+              ambiguous: true,
+              ambiguousReason: 'one source node derives several targets',
+            },
+          ],
+        },
+      ],
+    } as unknown as PreparedRun
+    const text = preflightText(prepared)
+    expect(text).toContain('ambiguous')
+    expect(text).toContain('one source node derives several targets')
+    const payload = JSON.parse(preflightJson(prepared, true)) as {
+      ambiguousCandidates: Array<{ targetId: string; ambiguousReason?: string }>
+    }
+    expect(payload.ambiguousCandidates).toEqual([
+      {
+        slice: 'mapping:agent-desk:Item/F-001',
+        sourceNodeId: 'agent-desk:DataPoint/text',
+        targetId: 'nexuus-bot:DataPoint/textA',
+        ambiguousReason: 'one source node derives several targets',
+      },
+    ])
+  })
+
   it('marks the slice truncated in JSON with exact counts', () => {
     const prepared = preparedWithCappedSlice()
     const payload = JSON.parse(preflightJson(prepared, true)) as {

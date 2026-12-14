@@ -13,7 +13,7 @@ import { type RunProgress, type RunResult, startRun } from '../../swarm/run.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
-import { preflightJson, preflightText } from './run-preflight.ts'
+import { ambiguousCandidatesOf, preflightJson, preflightText } from './run-preflight.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
 export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
@@ -243,6 +243,27 @@ function runText(
   if (result.error !== undefined)
     lines.push(`error       ${result.error.code}: ${result.error.message}`)
   if (proposals.length > 0) lines.push(`proposals   ${proposals.join(', ')}`)
+  // Unavailable-tier handling and ambiguous candidates stay visible in
+  // the final report (ticket #148 review), never silent.
+  for (const slice of result.slices) {
+    for (const note of slice.unavailableTiers ?? []) {
+      lines.push(
+        `unavailable ${slice.key} ${note.tier} ${note.fromOutcome}->${note.toOutcome} (tier not present in source/target extraction)`,
+      )
+    }
+    for (const fabricated of slice.fabricatedTargetPointers ?? []) {
+      lines.push(
+        `unavailable ${slice.key} ${fabricated.tier} fabricated target pointer dropped: ${fabricated.targetPointer}`,
+      )
+    }
+  }
+  if (prepared.task === 'mapping') {
+    for (const note of ambiguousCandidatesOf(prepared.slices)) {
+      lines.push(
+        `ambiguous   ${note.slice} ${note.sourceNodeId} -> ${note.targetId} (unconfirmed${note.ambiguousReason === undefined ? '' : `: ${note.ambiguousReason}`})`,
+      )
+    }
+  }
   return lines.join('\n')
 }
 
@@ -282,6 +303,16 @@ function runJson(
         : {}),
       ...(prepared.task === 'mapping'
         ? {
+            ambiguousCandidates: ambiguousCandidatesOf(prepared.slices),
+            unavailableTiers: result.slices.flatMap((slice) =>
+              (slice.unavailableTiers ?? []).map((note) => ({ slice: slice.key, ...note })),
+            ),
+            fabricatedTargetPointers: result.slices.flatMap((slice) =>
+              (slice.fabricatedTargetPointers ?? []).map((fabricated) => ({
+                slice: slice.key,
+                ...fabricated,
+              })),
+            ),
             note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
           }
         : {}),

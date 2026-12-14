@@ -15,6 +15,7 @@ import {
   type MappingAnswer,
   mappingAnswerSchema,
   mappingTaskDefinition,
+  type UnavailableTierNote,
 } from './mapping.ts'
 import {
   buildMiningProposal,
@@ -75,6 +76,14 @@ export interface SliceResult {
   /** Why it failed, or why it was cancelled. */
   reason?: string
   proposalId?: string
+  /**
+   * Mapping entries downgraded or dropped for unextracted tiers
+   * (ticket #148 review): carried on the result and the swarm.call event
+   * so a dropped entry is traceable in the run report, never silent.
+   */
+  unavailableTiers?: UnavailableTierNote[]
+  /** Fabricated target pointers dropped with their unavailable-tier entries. */
+  fabricatedTargetPointers?: Array<{ tier: UnavailableTierNote['tier']; targetPointer: string }>
 }
 
 export interface RunProgress {
@@ -554,6 +563,13 @@ function succeedSlice(
       writeMappingProposal(context.input.cacheDir, context.input.runId, built.proposal)
       entry.proposalId = built.proposal.id
     }
+    // Unavailable-tier handling rides on the slice result and the
+    // swarm.call event below (ticket #148 review), so dropped entries
+    // stay traceable in the run report and the event log.
+    if (built.unavailableTiers.length > 0) entry.unavailableTiers = built.unavailableTiers
+    if (built.fabricatedTargetPointers.length > 0) {
+      entry.fabricatedTargetPointers = built.fabricatedTargetPointers
+    }
   } else if (context.input.task === 'mining') {
     const built = buildMiningProposal({
       id: proposalId(index),
@@ -587,7 +603,13 @@ function succeedSlice(
     entry.attempts,
     'succeeded',
     tokens,
-    entry.proposalId === undefined ? {} : { proposal: entry.proposalId },
+    {
+      ...(entry.proposalId === undefined ? {} : { proposal: entry.proposalId }),
+      ...(entry.unavailableTiers === undefined ? {} : { unavailableTiers: entry.unavailableTiers }),
+      ...(entry.fabricatedTargetPointers === undefined
+        ? {}
+        : { fabricatedTargetPointers: entry.fabricatedTargetPointers }),
+    },
     time,
   )
 }

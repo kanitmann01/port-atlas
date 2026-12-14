@@ -71,6 +71,35 @@ describe('bundle node index (ticket #143)', () => {
     expect(payload.targetNodeIndex).toBeUndefined()
   })
 
+  it('sends auto-linked candidates and tier availability only on a mapping bundle (ticket #148 review)', () => {
+    const slice = plannedSlice({
+      key: 'mapping:alpha:Item/F-001',
+      targetFiles: [{ path: 'src/ask.ts', text: 'export const text = ask()\n' }],
+      autoLinkedCandidates: [
+        {
+          sourceNodeId: 'alpha:DataPoint/text',
+          targetId: 'beta:DataPoint/text',
+          via: ['counterpart'],
+          tier: 'tier3',
+          confidence: 1,
+          ambiguous: false,
+        },
+      ],
+      tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+    })
+    const mapping = payloadOf(buildBundle({ runId: 'run-1', task: 'mapping', slice }))
+    expect(mapping.autoLinkedCandidates).toEqual(slice.autoLinkedCandidates)
+    expect(mapping.tierAvailability).toEqual({
+      source: ['tier2', 'tier3'],
+      target: ['tier2', 'tier3'],
+    })
+    for (const task of ['mining', 'ontology'] as const) {
+      const payload = payloadOf(buildBundle({ runId: 'run-1', task, slice }))
+      expect(payload.autoLinkedCandidates).toBeUndefined()
+      expect(payload.tierAvailability).toBeUndefined()
+    }
+  })
+
   it('carries the planned slice real ids into a mining bundle end to end', () => {
     const node = (id: string, kind: string, file?: string, line?: number): Node => ({
       id,
