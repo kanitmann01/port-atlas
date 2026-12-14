@@ -25,9 +25,13 @@ import { isQueueReady, orderQueuedItems, type QueueBlocker, queueBlockers } from
  * sheet snapshot (revisioned: a criteria change while waiting generates
  * the next revision; a sheet already handed out never changes under its
  * holder) and, while assigned, the assignment record. Assignment here is
- * a claim and hand-off record only: no coding agent is launched by this
- * module, and the hand-off (job sheet, agent, target) is exactly what a
- * preview returns without writing anything.
+ * a claim and hand-off record: this module launches no coding agent, and
+ * the hand-off (job sheet, agent, target) is exactly what a preview
+ * returns without writing anything. The D24 hand-off boundary (ticket
+ * #149) is extended in one place only: the porting service
+ * (`src/core/porting/run-port.ts`) may launch native porting execution for
+ * the assignment holder, in an isolated target worktree, consuming this
+ * record; claim semantics here are otherwise unchanged.
  */
 
 /** The tracked queue file inside the registry folder. */

@@ -74,6 +74,8 @@ export const KNOWN_EVENT_KINDS = [
   'queue.assigned',
   'queue.released',
   'queue.removed',
+  'porting.started',
+  'porting.finished',
   'board.returned',
   'board.exceptionApproved',
   'board.leannessApproved',
