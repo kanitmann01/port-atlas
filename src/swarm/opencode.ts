@@ -33,13 +33,37 @@ export const OPENCODE_PERMISSIONS_DENIED = [
   { action: 'shell', resource: '*', effect: 'deny' },
 ] as const
 
-/** Variables the adapter itself sets, on top of the inherited allowlist. */
-export function openCodeEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/**
+ * Worktree permissions (ticket #149): edits are allowed only under the
+ * working directory, which the porting service sets to the isolated target
+ * worktree, and shell commands are allowed for that invocation (whose
+ * working directory is the same worktree). Project config discovery stays
+ * off, so no configuration from the surrounding checkout can widen this.
+ */
+export function openCodeWorktreePermissions(cwd: string) {
+  const scoped = `${cwd.replace(/\\/g, '/')}/**`
+  return [
+    { action: 'edit', resource: scoped, effect: 'allow' },
+    { action: 'shell', resource: '*', effect: 'allow' },
+  ] as const
+}
+
+/**
+ * Variables the adapter itself sets, on top of the inherited allowlist.
+ * The mode decides the permission config: read-only (default) denies edit
+ * and shell; worktree allows them scoped as above.
+ */
+export function openCodeEnvironment(
+  base: NodeJS.ProcessEnv = process.env,
+  options?: RunnerOptions,
+): NodeJS.ProcessEnv {
+  const permissions =
+    options?.mode === 'worktree'
+      ? openCodeWorktreePermissions(options.cwd)
+      : OPENCODE_PERMISSIONS_DENIED
   return {
     ...swarmEnvironment(base),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      permissions: OPENCODE_PERMISSIONS_DENIED,
-    }),
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions }),
     OPENCODE_CONFIG_PROJECT_DISABLE: '1',
   }
 }
@@ -99,6 +123,11 @@ export type OpenCodeRunnerOptions = CliRunnerOptions
  * - `--file <path>`: "File to attach to the message", used above
  *   BUNDLE_STDIN_LIMIT_BYTES with a path relative to the run folder.
  * - `--model <provider/model#variant>`: only when a model is configured.
+ *
+ * Mode (ticket #149): read-only (default) denies edit and shell through the
+ * OPENCODE_CONFIG_CONTENT permissions above; worktree allows edit only under
+ * the working directory and shell for that invocation, because the porting
+ * service runs this CLI inside an isolated target worktree as its cwd.
  *
  * The bundle is never an argument. Below the threshold it is piped on stdin,
  * which `opencode run` reads when stdin is not a terminal and no message

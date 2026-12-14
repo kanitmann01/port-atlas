@@ -145,8 +145,12 @@ export interface CliRunnerSpec {
   display: string
   /** The executable looked for on PATH. */
   executable: string
-  /** The environment the CLI runs with, on top of the inherited allowlist. */
-  environment?: ((base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv) | undefined
+  /**
+   * The environment the CLI runs with, on top of the inherited allowlist.
+   * Receives the run options so an adapter can scope its permission config
+   * to the mode and working directory (worktree porting, ticket #149).
+   */
+  environment?: ((base: NodeJS.ProcessEnv, options: RunnerOptions) => NodeJS.ProcessEnv) | undefined
   /** Build the command line and the stdin payload for one bundle. */
   prepare(bundle: RunnerBundle, options: RunnerOptions): CliInvocation
   /** Validate and translate one stdout line into a runner event. */
@@ -191,7 +195,7 @@ export class CliRunner implements Runner {
     const env =
       this.spec.environment === undefined
         ? swarmEnvironment(this.baseEnv)
-        : this.spec.environment(this.baseEnv)
+        : this.spec.environment(this.baseEnv, options)
     const executable = resolveCliExecutable(this.spec.executable, this.baseEnv)
     if (executable === null) {
       yield {

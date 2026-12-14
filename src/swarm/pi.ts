@@ -24,6 +24,14 @@ export const PI_PROMPT_MESSAGE = 'Follow the bundle given on stdin and answer wi
 /** Pi's documented read-only review toolset (pi.dev/docs: `--tools read,grep,find,ls`). */
 export const PI_READ_ONLY_TOOLS = 'read,grep,find,ls'
 
+/**
+ * Pi's worktree toolset (ticket #149): the read-only tools plus pi's built-in
+ * write, edit and bash tools (pi.dev/docs names read, bash, edit and write
+ * among its built-in tools), so a porting agent can implement and test inside
+ * the isolated target worktree it is run in. Read-only runs never select these.
+ */
+export const PI_WORKTREE_TOOLS = 'read,grep,find,ls,write,edit,bash'
+
 export type PiRunnerOptions = CliRunnerOptions
 
 const envelopeSchema = z.object({ type: z.string() }).passthrough()
@@ -110,7 +118,8 @@ export class PiRunner implements Runner {
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  const args = ['--mode', 'json', '--tools', PI_READ_ONLY_TOOLS]
+  const tools = options.mode === 'worktree' ? PI_WORKTREE_TOOLS : PI_READ_ONLY_TOOLS
+  const args = ['--mode', 'json', '--tools', tools]
   if (options.model !== undefined) args.push('--model', options.model)
   args.push(PI_PROMPT_MESSAGE)
   return { args, input: bundle.content }

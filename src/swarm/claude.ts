@@ -99,7 +99,18 @@ export class ClaudeRunner implements Runner {
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'plan']
+  // Worktree mode (ticket #149) uses Claude Code's documented acceptEdits
+  // permission mode instead of plan: edits (and the shell the agent needs to
+  // test) run inside the isolated target worktree that is the cwd.
+  const permissionMode = options.mode === 'worktree' ? 'acceptEdits' : 'plan'
+  const args = [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--permission-mode',
+    permissionMode,
+  ]
   if (options.model !== undefined) args.push('--model', options.model)
   const byFile = Buffer.byteLength(bundle.content, 'utf8') > BUNDLE_STDIN_LIMIT_BYTES
   if (!byFile) return { args, input: bundle.content }

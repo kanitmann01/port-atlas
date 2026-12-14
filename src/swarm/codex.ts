@@ -93,7 +93,11 @@ export class CodexRunner implements Runner {
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  const args = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check']
+  // Worktree mode (ticket #149) uses Codex's documented workspace-write
+  // sandbox instead of read-only: writes are confined to the workspace,
+  // which the porting service sets to the isolated target worktree (cwd).
+  const sandbox = options.mode === 'worktree' ? 'workspace-write' : 'read-only'
+  const args = ['exec', '--json', '--sandbox', sandbox, '--skip-git-repo-check']
   if (options.model !== undefined) args.push('--model', options.model)
   args.push('-')
   return { args, input: bundle.content }

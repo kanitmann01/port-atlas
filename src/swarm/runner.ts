@@ -32,9 +32,27 @@ export interface RunnerBundle {
   fileName: string
 }
 
+/**
+ * How much a runner may write. `read-only` (the default) is the swarm
+ * proposal behaviour: the CLI may inspect but never edit, wherever it runs.
+ * `worktree` is native porting execution (ticket #149): the CLI may edit and
+ * run shell commands, constrained by the adapter to the working directory,
+ * which the porting service sets to an isolated target worktree (never the
+ * source, never a sibling checkout in place). An adapter with no documented
+ * way to confine writes to that directory refuses `worktree` before spawning
+ * rather than faking safety.
+ */
+export type RunnerMode = 'read-only' | 'worktree'
+
 export interface RunnerOptions {
-  /** The run folder: every swarm process runs here, never in a repository. */
+  /**
+   * The working directory. For read-only swarm runs this is the run folder,
+   * never a repository; for a worktree porting run it is the isolated target
+   * worktree the agent may write in.
+   */
   cwd: string
+  /** Write confinement mode; defaults to `read-only` (see {@link RunnerMode}). */
+  mode?: RunnerMode | undefined
   model?: string | undefined
   timeoutMs?: number | undefined
   /** Cancel, like `Runner.cancel()`: cooperative, keeps what completed. */

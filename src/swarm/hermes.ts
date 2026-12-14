@@ -17,6 +17,10 @@ export const HERMES_EXECUTABLE = 'hermes'
 
 export type HermesRunnerOptions = CliRunnerOptions
 
+/** Why worktree mode is refused for Hermes (ticket #149), named in the error. */
+export const HERMES_WORKTREE_REFUSAL =
+  'Hermes cannot run in worktree mode: it has no documented tool gating, so its writes cannot be confined to the target worktree'
+
 const envelopeSchema = z.object({ type: z.string() }).passthrough()
 const textLineSchema = z.object({ text: z.string() }).passthrough()
 const resultLineSchema = z
@@ -86,8 +90,20 @@ export class HermesRunner implements Runner {
     this.inner.cancel()
   }
 
-  run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
-    return this.inner.run(bundle, options)
+  async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+    // Worktree mode (ticket #149) is refused before spawning: Hermes chat has
+    // no documented tool gating (see the class comment), so there is no way to
+    // confine its writes to the target worktree, and this adapter does not
+    // fake that safety. Read-only runs are unchanged.
+    if (options.mode === 'worktree') {
+      yield {
+        type: 'error',
+        code: ATLAS_CODES.runnerModeUnsupported,
+        message: HERMES_WORKTREE_REFUSAL,
+      }
+      return
+    }
+    yield* this.inner.run(bundle, options)
   }
 }
 
