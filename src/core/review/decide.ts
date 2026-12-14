@@ -93,11 +93,12 @@ export interface DecisionResult {
   /** The ontology written by accepting an ontology proposal. */
   ontology: Ontology | null
   /**
-   * Registry items created by accepting a mined feature proposal (ticket
-   * #14), in allocation order; empty for every other decision. Accepting a
-   * mined entry creates items only: no criteria, no porting starts.
+   * Discovered features recorded by accepting a mined feature proposal
+   * (tickets #14, #146), in allocation order; empty for every other
+   * decision. Accepting records features only: no port items, no queue or
+   * board entries, and no porting starts.
    */
-  createdItemIds: string[]
+  createdFeatureIds: string[]
   /** Mined entries skipped on acceptance (already covered, or the unknown bucket). */
   skippedMinedEntries: MinedSkip[]
   /**
@@ -331,8 +332,8 @@ export interface CompletionResult {
   /** What this call wrote, in repair order; empty when nothing was missing. */
   completed: MissingPart[]
   ontology: Ontology | null
-  /** Mined items this completion created (none when they already existed). */
-  createdItemIds: string[]
+  /** Discovered features this completion recorded (none when already there). */
+  createdFeatureIds: string[]
   /** Mined entries skipped on completion (already covered, or the unknown bucket). */
   skippedMinedEntries: MinedSkip[]
   /** Items this completion recorded mapping conformance on (ticket #18). */
@@ -352,7 +353,7 @@ function completeRecorded(
   const before = stored.proposal
   const completed: MissingPart[] = []
   let ontology: Ontology | null = null
-  let createdItemIds: string[] = []
+  let createdFeatureIds: string[] = []
   let skippedMinedEntries: MinedSkip[] = []
   let conformanceItemIds: string[] = []
   let acceptedFlowIds: string[] = []
@@ -365,9 +366,14 @@ function completeRecorded(
     }
   }
   if (recorded.decision === 'accepted' && before.kind === 'feature') {
-    // Idempotent: entries already carrying an item are skipped as covered.
-    const mined = acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
-    createdItemIds = mined.createdIds
+    // Idempotent: entries whose signature is already recorded are skipped.
+    const mined = acceptMinedProposal({
+      registryDir: options.registryDir,
+      proposal: before,
+      acceptedBy: recorded.decidedBy,
+      now: () => new Date(recorded.decidedAt),
+    })
+    createdFeatureIds = mined.createdFeatureIds
     skippedMinedEntries = mined.skipped
   }
   if (recorded.decision === 'accepted' && before.kind === 'ports_to') {
@@ -398,7 +404,7 @@ function completeRecorded(
     decision: recorded.decision,
     completed,
     ontology,
-    createdItemIds,
+    createdFeatureIds,
     skippedMinedEntries,
     conformanceItemIds,
     acceptedFlowIds,
@@ -439,7 +445,7 @@ function resultOfCompletion(
     duplicateOf: recorded.duplicateOf ?? null,
     event: null,
     ontology: done.ontology,
-    createdItemIds: done.createdItemIds,
+    createdFeatureIds: done.createdFeatureIds,
     skippedMinedEntries: done.skippedMinedEntries,
     conformanceItemIds: done.conformanceItemIds,
     acceptedFlowIds: done.acceptedFlowIds,
@@ -509,18 +515,23 @@ function recordDecision(
     request.action === 'accept' && before.kind === 'ontology'
       ? writeApprovedOntology(options.registryDir, before, time)
       : null
-  // Accepting a mined feature proposal creates its registry items (ticket
-  // #14); a generic feature proposal creates nothing. Items are written
-  // before the proposal file, like the ontology, so a repeat decision
-  // completes whichever write a crash lost.
+  // Accepting a mined feature proposal records its discovered features
+  // (tickets #14, #146); a generic feature proposal records nothing. The
+  // features file is written before the proposal file, like the ontology,
+  // so a repeat decision completes whichever write a crash lost.
   const mined =
     request.action === 'accept' && before.kind === 'feature'
-      ? acceptMinedProposal({ registryDir: options.registryDir, proposal: before })
+      ? acceptMinedProposal({
+          registryDir: options.registryDir,
+          proposal: before,
+          acceptedBy: REVIEW_ACTOR,
+          now: () => new Date(time),
+        })
       : null
   // Accepting a cross-mapping proposal records conformance, tracked_by hints
   // and confirmed flows on the named item (ticket #18); a generic ports_to
   // proposal applies nothing. Written before the proposal file, like the
-  // mined items, so a repeat decision completes a lost write.
+  // mined features, so a repeat decision completes a lost write.
   const mapped =
     request.action === 'accept' && before.kind === 'ports_to'
       ? acceptMappingProposal({ registryDir: options.registryDir, proposal: before })
@@ -534,7 +545,7 @@ function recordDecision(
     duplicateOf: duplicateOf ?? null,
     event,
     ontology,
-    createdItemIds: mined?.createdIds ?? [],
+    createdFeatureIds: mined?.createdFeatureIds ?? [],
     skippedMinedEntries: mined?.skipped ?? [],
     conformanceItemIds: mapped?.conformanceItemIds ?? [],
     acceptedFlowIds: mapped?.acceptedFlowIds ?? [],

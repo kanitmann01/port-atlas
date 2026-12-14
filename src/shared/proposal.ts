@@ -171,7 +171,9 @@ export type AdvisorProposal = z.infer<typeof advisorProposalSchema>
  * Tier 2 code-connection, or Tier 3 data-point read from one pinned source
  * slice. `evidence` pointers are a file and line or a document section.
  * `confidence` is triage colour only: it confers no acceptance and no Done.
- * `sourceNodeIds` trace the entry one-to-one to its source graph nodes.
+ * `sourceNodeIds` name the source graph nodes the entry was read from; on
+ * acceptance they are recorded on a discovered feature (ticket #146), and
+ * several accepted features may name the same node.
  */
 export const minedEntrySchema = z.strictObject({
   tier: proofTierSchema,
@@ -201,6 +203,65 @@ export function minedEntrySignature(entry: MinedEntry): string {
   const nodes = [...entry.sourceNodeIds].sort().join(',')
   return `${entry.tier}|${entry.title.trim().toLowerCase()}|${nodes}`
 }
+
+/**
+ * One discovered feature (ticket #146): a mined entry the owner accepted in
+ * Review, kept losslessly in `registry/features.json`. Acceptance records
+ * the feature and creates no port item: executable migration units are
+ * derived later, deterministically, from an owner selection. `signature` is
+ * the mined entry signature at acceptance, the only dedupe key: overlapping
+ * features are always preserved. `sourceNodeIds` are unique-ified in entry
+ * order. `proposalKey` names the proposal whose acceptance recorded it.
+ */
+export const discoveredFeatureSchema = z.strictObject({
+  id: z.string().regex(/^DF-\d{3,}$/, 'Discovered feature ids look like DF-001'),
+  signature: z.string().min(1),
+  tier: proofTierSchema,
+  title: z.string().min(1),
+  area: z.string().min(1),
+  sourceNodeIds: z.array(nodeIdSchema).min(1),
+  evidence: z.array(z.string().min(1)).min(1),
+  confidence: z.number().min(0).max(1),
+  rationale: z.string().optional(),
+  proposalKey: z.string().min(1),
+  acceptedAt: z.iso.datetime({ offset: true }),
+  acceptedBy: z.string().min(1),
+})
+export type DiscoveredFeature = z.infer<typeof discoveredFeatureSchema>
+
+/**
+ * The tracked discovered-features record (`registry/features.json`, ticket
+ * #146): every accepted mined entry, with ids and signatures unique, so a
+ * corrupt file is refused by name instead of silently dropping features.
+ */
+export const featuresRecordSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    entries: z.array(discoveredFeatureSchema),
+  })
+  .superRefine((record, ctx) => {
+    const ids = new Set<string>()
+    const signatures = new Set<string>()
+    record.entries.forEach((entry, index) => {
+      if (ids.has(entry.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate discovered feature id ${entry.id}`,
+          path: ['entries', index, 'id'],
+        })
+      }
+      ids.add(entry.id)
+      if (signatures.has(entry.signature)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate discovered feature signature ${entry.signature}`,
+          path: ['entries', index, 'signature'],
+        })
+      }
+      signatures.add(entry.signature)
+    })
+  })
+export type FeaturesRecord = z.infer<typeof featuresRecordSchema>
 
 /**
  * One proposed per-tier conformance entry (ticket #18): the new item stands

@@ -911,8 +911,11 @@ export interface ReviewDecisionResult {
   duplicateOf: string | null
   event: unknown
   ontology: unknown
-  /** Items created by accepting a mined proposal (ticket #14); empty otherwise. */
-  createdItemIds?: string[]
+  /**
+   * Discovered features recorded by accepting a mined proposal, never port
+   * items; empty otherwise.
+   */
+  createdFeatureIds?: string[]
   /** Items an accepted mapping recorded conformance on (ticket #18); empty otherwise. */
   conformanceItemIds?: string[]
   /** Flow ids an accepted mapping wrote as confirmed flows (ticket #18). */
@@ -939,6 +942,8 @@ export interface ReviewCompletionResult {
   decision: string
   completed: string[]
   ontology: unknown
+  /** Discovered features a mined completion recorded; empty otherwise. */
+  createdFeatureIds?: string[]
 }
 
 /**

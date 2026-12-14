@@ -7,6 +7,7 @@ import type { PlannedSlice } from '../../swarm/planning.ts'
 import { writeMiningProposal } from '../../swarm/proposals.ts'
 import { EventLog } from '../events/log.ts'
 import { decideProposal, type ReviewDecisionOptions } from '../review/decide.ts'
+import { loadFeatures } from './features.ts'
 import { loadPortItems, savePortItem } from './items.ts'
 import { acceptMinedProposal, rejectedMiningSignatures } from './mining.ts'
 
@@ -88,7 +89,7 @@ function seededCapability(registryDir: string, id: string, nodeId: string): void
 }
 
 describe('mining acceptance', () => {
-  it('accepting a mined proposal creates one item file per entry with stable never-reused ids', () => {
+  it('accepting a mined proposal records one discovered feature per entry, with stable never-reused ids and zero items (ticket #146)', () => {
     const workspace = throwaway()
     seededCapability(workspace.registryDir, 'F-007', 'agent-desk:Capability/other')
     minedProposal(workspace, [
@@ -104,65 +105,54 @@ describe('mining acceptance', () => {
     const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
 
     expect(result.decision).toBe('accepted')
-    expect(result.createdItemIds).toEqual(['F-008', 'F-009'])
+    expect(result.createdFeatureIds).toEqual(['DF-001', 'DF-002'])
     expect(result.skippedMinedEntries).toEqual([])
-    expect(readdirSync(join(workspace.registryDir, 'items'))).toEqual([
-      'F-007.json',
-      'F-008.json',
-      'F-009.json',
+    // No port items are created: only the seeded F-007 stands.
+    expect(readdirSync(join(workspace.registryDir, 'items'))).toEqual(['F-007.json'])
+    const features = loadFeatures(workspace.registryDir)
+    expect(features.map((feature) => [feature.id, feature.title, feature.tier])).toEqual([
+      ['DF-001', 'Ask questions', 'tier0'],
+      ['DF-002', 'Composer calls send', 'tier2'],
     ])
-    const raw = readFileSync(join(workspace.registryDir, 'items', 'F-008.json'), 'utf8')
-    const keys = [...raw.matchAll(/^ {2}"([^"]+)":/gm)].map((match) => match[1])
-    expect(keys).toEqual([...keys].sort())
-    const item = JSON.parse(raw) as {
-      id: string
-      parity: string
-      sourceNodeIds: string[]
-      tierPointers: Array<{ tier: string; pointer: string }>
-      evidence: string[]
-      proof?: unknown
-    }
-    expect(item).toMatchObject({
-      id: 'F-008',
-      parity: 'none',
+    expect(features[0]).toMatchObject({
+      signature: minedEntrySignature(entry({})),
       sourceNodeIds: ['agent-desk:Capability/ask'],
       evidence: ['docs/ask.md:3'],
+      confidence: 0.9,
+      proposalKey: `${RUN}/P-001`,
+      acceptedAt: AT,
+      acceptedBy: 'owner',
     })
-    expect(item.tierPointers).toEqual([
-      { tier: 'tier0', pointer: 'docs/ask.md:3', sourceNodeId: 'agent-desk:Capability/ask' },
-    ])
-    // Acceptance creates a plain item: no proof, so confidence confers no Done.
-    expect(item.proof).toBeUndefined()
+    // Confidence is triage colour on the feature: no item, no proof, no Done.
+    expect(loadPortItems(workspace.registryDir).map((loaded) => loaded.id)).toEqual(['F-007'])
 
-    // A repeat accept completes without creating a second item for the entry.
+    // A repeat accept completes without recording a second feature.
     const repeat = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
-    expect(repeat.createdItemIds).toEqual([])
-    expect(loadPortItems(workspace.registryDir).map((loaded) => loaded.id)).toEqual([
-      'F-007',
-      'F-008',
-      'F-009',
+    expect(repeat.createdFeatureIds).toEqual([])
+    expect(repeat.skippedMinedEntries.map((skip) => skip.reason)).toEqual([
+      'already-covered',
+      'already-covered',
+    ])
+    expect(loadFeatures(workspace.registryDir).map((feature) => feature.id)).toEqual([
+      'DF-001',
+      'DF-002',
     ])
   })
 
-  it('does not duplicate a capability already seeded deterministically, and reports the skip', () => {
+  it('records a feature even when a seeded item already traces the same capability, and seeding never blocks mining (ticket #146)', () => {
     const workspace = throwaway()
     seededCapability(workspace.registryDir, 'F-001', 'agent-desk:Capability/ask')
     minedProposal(workspace, [entry({})])
 
     const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
 
-    expect(result.createdItemIds).toEqual([])
-    expect(result.skippedMinedEntries).toEqual([
-      {
-        title: 'Ask questions',
-        sourceNodeIds: ['agent-desk:Capability/ask'],
-        reason: 'already-covered',
-      },
-    ])
+    expect(result.createdFeatureIds).toEqual(['DF-001'])
+    expect(result.skippedMinedEntries).toEqual([])
+    expect(loadFeatures(workspace.registryDir).map((feature) => feature.id)).toEqual(['DF-001'])
     expect(loadPortItems(workspace.registryDir).map((item) => item.id)).toEqual(['F-001'])
   })
 
-  it('creates a cross-tier entry sharing nodes with an earlier tier entry, but still skips a fully covered same-tier duplicate (ticket #146)', () => {
+  it('preserves a cross-tier entry sharing nodes with an earlier entry, and skips only an exact signature repeat (ticket #146)', () => {
     const workspace = throwaway()
     const pipeline = entry({
       tier: 'tier2',
@@ -180,10 +170,10 @@ describe('mining acceptance', () => {
 
     const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
 
-    expect(result.createdItemIds).toEqual(['F-001', 'F-002'])
+    expect(result.createdFeatureIds).toEqual(['DF-001', 'DF-002'])
     expect(result.skippedMinedEntries).toEqual([])
-    const created = loadPortItems(workspace.registryDir)
-    expect(created.map((item) => item.title)).toEqual([
+    const created = loadFeatures(workspace.registryDir)
+    expect(created.map((feature) => feature.title)).toEqual([
       'Parse things broadly',
       'Parser stream pipeline',
     ])
@@ -191,12 +181,13 @@ describe('mining acceptance', () => {
       'agent-desk:Symbol/shared',
       'agent-desk:Symbol/pipeline',
     ])
+    expect(loadPortItems(workspace.registryDir)).toEqual([])
 
-    // The same tier2 entry arriving again in a later proposal is fully
-    // covered at its own tier, so legitimate dedupe still skips it.
+    // The same entry arriving again in a later proposal has an exact
+    // signature already recorded, so only it is skipped.
     minedProposal(workspace, [pipeline], 'P-002')
     const repeat = decideProposal(workspace.options(), `${RUN}/P-002`, { action: 'accept' })
-    expect(repeat.createdItemIds).toEqual([])
+    expect(repeat.createdFeatureIds).toEqual([])
     expect(repeat.skippedMinedEntries).toEqual([
       {
         title: 'Parser stream pipeline',
@@ -206,45 +197,111 @@ describe('mining acceptance', () => {
     ])
   })
 
-  it('creates a partially overlapping same-tier entry, and skips only the fully covered one (ticket #146)', () => {
+  it('preserves partially overlapping same-tier entries forward and in reverse, recording every distinct signature (ticket #146)', () => {
+    const entries = [
+      entry({
+        tier: 'tier2',
+        title: 'Nodes a and b',
+        sourceNodeIds: ['agent-desk:Symbol/a', 'agent-desk:Symbol/b'],
+      }),
+      entry({
+        tier: 'tier2',
+        title: 'Nodes b and c',
+        sourceNodeIds: ['agent-desk:Symbol/b', 'agent-desk:Symbol/c'],
+      }),
+      entry({
+        tier: 'tier2',
+        title: 'Nodes a and c',
+        sourceNodeIds: ['agent-desk:Symbol/a', 'agent-desk:Symbol/c'],
+      }),
+      entry({
+        tier: 'tier2',
+        title: 'Node b alone',
+        sourceNodeIds: ['agent-desk:Symbol/b'],
+      }),
+      entry({
+        tier: 'tier1',
+        title: 'Node b at tier 1',
+        sourceNodeIds: ['agent-desk:Symbol/b'],
+      }),
+    ]
+    const expectedSignatures = entries.map((item) => minedEntrySignature(item)).sort()
+
+    for (const ordered of [entries, [...entries].reverse()]) {
+      const workspace = throwaway()
+      minedProposal(workspace, ordered)
+      const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
+      expect(result.createdFeatureIds).toEqual(['DF-001', 'DF-002', 'DF-003', 'DF-004', 'DF-005'])
+      expect(result.skippedMinedEntries).toEqual([])
+      const recorded = loadFeatures(workspace.registryDir)
+      expect(recorded.map((feature) => feature.signature).sort()).toEqual(expectedSignatures)
+      expect(loadPortItems(workspace.registryDir)).toEqual([])
+
+      // Idempotent repeat: no new features, same signatures stand.
+      const repeat = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
+      expect(repeat.createdFeatureIds).toEqual([])
+      expect(loadFeatures(workspace.registryDir)).toHaveLength(5)
+    }
+  })
+
+  it('dedupes an exact signature repeated within one proposal and normalizes repeated node ids', () => {
     const workspace = throwaway()
-    minedProposal(workspace, [
-      entry({
-        tier: 'tier2',
-        title: 'First pipeline half',
-        sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
-      }),
-      entry({
-        tier: 'tier2',
-        title: 'Second pipeline half',
-        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
-      }),
-      entry({
-        tier: 'tier2',
-        title: 'Second pipeline half again',
-        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
-      }),
-    ])
+    const repeated = entry({
+      tier: 'tier2',
+      title: 'Repeated nodes',
+      sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
+    })
+    // Built directly: the mining proposal builder already drops repeats.
+    const result = acceptMinedProposal({
+      registryDir: workspace.registryDir,
+      proposal: {
+        schemaVersion: 1,
+        id: 'P-001',
+        kind: 'feature',
+        runId: RUN,
+        title: 'Repeated nodes',
+        sourceEvidence: [],
+        targetEvidence: [],
+        rationale: '',
+        content: {
+          entries: [repeated, repeated].map((item) => ({
+            tier: item.tier,
+            title: item.title,
+            area: item.area,
+            sourceNodeIds: item.sourceNodeIds,
+            evidence: item.evidence,
+            confidence: item.confidence,
+          })),
+        },
+        quotedExcerpts: [],
+        decision: 'pending',
+        createdAt: AT,
+      },
+      acceptedBy: 'owner',
+      now: () => new Date(AT),
+    })
 
-    const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
-
-    expect(result.createdItemIds).toEqual(['F-001', 'F-002'])
-    expect(result.skippedMinedEntries).toEqual([
+    expect(result.createdFeatureIds).toEqual(['DF-001'])
+    expect(result.skipped).toEqual([
       {
-        title: 'Second pipeline half again',
-        sourceNodeIds: ['agent-desk:Symbol/y', 'agent-desk:Symbol/z'],
+        title: 'Repeated nodes',
+        sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
         reason: 'already-covered',
       },
     ])
+    expect(loadFeatures(workspace.registryDir)[0]?.sourceNodeIds).toEqual([
+      'agent-desk:Symbol/x',
+      'agent-desk:Symbol/y',
+    ])
   })
 
-  it('excludes the unknown-fallback bucket like seeding does', () => {
+  it('excludes the unknown-fallback bucket like seeding does, without consuming its other nodes', () => {
     const workspace = throwaway()
-    const proposalPath = minedProposal(workspace, [
+    minedProposal(workspace, [
       entry({
         title: 'Unknown section',
         area: 'unknown',
-        sourceNodeIds: ['agent-desk:Capability/unknown'],
+        sourceNodeIds: ['agent-desk:Capability/unknown', 'agent-desk:Symbol/shared'],
       }),
       entry({
         tier: 'tier1',
@@ -252,18 +309,28 @@ describe('mining acceptance', () => {
         sourceNodeIds: ['agent-desk:Screen/main'],
         evidence: ['src/ask.py:1'],
       }),
+      entry({
+        tier: 'tier2',
+        title: 'Shared symbol entry',
+        sourceNodeIds: ['agent-desk:Symbol/shared'],
+        evidence: ['src/ask.py:9'],
+      }),
     ])
-    void proposalPath
 
     const result = decideProposal(workspace.options(), `${RUN}/P-001`, { action: 'accept' })
 
-    expect(result.createdItemIds).toEqual(['F-001'])
+    // The valid entry sharing the bucket entry's non-unknown node is recorded.
+    expect(result.createdFeatureIds).toEqual(['DF-001', 'DF-002'])
     expect(result.skippedMinedEntries).toEqual([
       {
         title: 'Unknown section',
-        sourceNodeIds: ['agent-desk:Capability/unknown'],
+        sourceNodeIds: ['agent-desk:Capability/unknown', 'agent-desk:Symbol/shared'],
         reason: 'unknown-bucket',
       },
+    ])
+    expect(loadFeatures(workspace.registryDir).map((feature) => feature.title)).toEqual([
+      'Ask screen component',
+      'Shared symbol entry',
     ])
   })
 
@@ -286,8 +353,9 @@ describe('mining acceptance', () => {
         createdAt: AT,
       },
     })
-    expect(result).toEqual({ mined: false, createdIds: [], skipped: [] })
+    expect(result).toEqual({ mined: false, createdFeatureIds: [], skipped: [] })
     expect(existsSync(join(workspace.registryDir, 'items'))).toBe(false)
+    expect(existsSync(join(workspace.registryDir, 'features.json'))).toBe(false)
   })
 
   it('keeps a rejected proposal with its reason and never re-proposes its entries', () => {

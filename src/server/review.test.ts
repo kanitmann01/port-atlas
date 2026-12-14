@@ -246,7 +246,7 @@ describe('the review resource (real builder, real handler)', () => {
     expect(queue.decidedCount).toBe(4)
   })
 
-  it('accepting a mined proposal creates its item, and a rejection keeps its reason (ticket #14)', async () => {
+  it('accepting a mined proposal records a discovered feature and no item, and a rejection keeps its reason (tickets #14, #146)', async () => {
     const { workspace, server, cookie } = await boot()
     const minedEntry = {
       tier: 'tier0',
@@ -285,18 +285,11 @@ describe('the review resource (real builder, real handler)', () => {
       action: 'accept',
     })
     expect(accepted.status).toBe(200)
-    expect(accepted.json).toMatchObject({ decision: 'accepted', createdItemIds: ['F-002'] })
+    expect(accepted.json).toMatchObject({ decision: 'accepted', createdFeatureIds: ['DF-001'] })
 
+    // Acceptance records a discovered feature only: no port item exists.
     const item = await call(server, cookie, '/api/items/F-002')
-    expect(item.status).toBe(200)
-    expect((item.json as unknown as { item: unknown }).item).toMatchObject({
-      id: 'F-002',
-      title: 'Ask questions',
-      area: 'ask',
-      sourceNodeIds: ['agent-desk:Capability/ask'],
-      evidence: ['docs/ask.md:3'],
-      tierPointers: [{ tier: 'tier0', pointer: 'docs/ask.md:3' }],
-    })
+    expect(item.status).toBe(404)
 
     const rejected = await call(server, cookie, `/api/review/${RUN}/P-002/decide`, {
       action: 'reject',

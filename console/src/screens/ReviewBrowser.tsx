@@ -359,8 +359,8 @@ export function ReviewBrowser(props: ScreenProps) {
       setSessionDecided((count) => count + 1)
       setNotice(
         `${DECISION_LABELS[result.decision] ?? result.decision} recorded for ${proposal.key} as ${result.decidedBy} at ${result.decidedAt}. The decision is in the proposal cache and the event log.` +
-          (result.createdItemIds !== undefined && result.createdItemIds.length > 0
-            ? ` Created port item${result.createdItemIds.length === 1 ? '' : 's'} ${result.createdItemIds.join(', ')} in Items.`
+          (result.createdFeatureIds !== undefined && result.createdFeatureIds.length > 0
+            ? ` Recorded discovered feature${result.createdFeatureIds.length === 1 ? '' : 's'} ${result.createdFeatureIds.join(', ')}. Accepting features creates no port items and no board entries; migration units are derived when you select what moves.`
             : '') +
           (result.conformanceItemIds !== undefined && result.conformanceItemIds.length > 0
             ? ` Recorded conformance on ${result.conformanceItemIds.join(', ')}: no parity was set, no exception was approved, and nothing was marked Done.`

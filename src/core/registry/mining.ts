@@ -4,40 +4,41 @@ import {
   type MinedEntry,
   minedContentSchema,
   minedEntrySignature,
+  proposalKey,
 } from '../../shared/proposal.ts'
 import type { EventLog } from '../events/log.ts'
 import { effectiveDecision, loadProposals, recordedDecisions } from '../review/queue.ts'
-import { loadPortItems, savePortItem } from './items.ts'
-import { nextItemNumber } from './seed.ts'
+import { loadFeatures, nextFeatureNumber, saveFeatures } from './features.ts'
 
 /**
- * Mining acceptance (ticket #14): accepting a mined feature proposal in
- * Review creates one registry item per entry, through the same loader and
- * saver Tier 0 seeding uses. Ids come from the maximum existing suffix plus
- * one, padded to at least three digits, so an id is never reused. Each item
- * is one file with sorted keys, carrying its tier pointer, its evidence
- * pointers and its source node ids, so each source node traces one-to-one
- * to exactly one new item within its tier (ticket #146): the tiers are
- * separate ontologies, so a Tier 0 feature claiming a symbol does not
- * consume that symbol for a Tier 2 code-connection entry about it.
+ * Mining acceptance (tickets #14 and #146): accepting a mined feature
+ * proposal in Review records one discovered feature per entry in
+ * `registry/features.json` (see features.ts). It creates no port items, no
+ * queue entries and no board cards: mining is discovery, and executable
+ * migration units are derived later, deterministically, from an owner
+ * selection (see derive-units.ts).
  *
- * Two skips are reported, never duplicated:
- * - `already-covered`: every source node id of the entry already traces to
- *   an existing item at the entry's own tier (including a deterministic
- *   Tier 0 seeded capability from ticket #120), so the entry is not created
- *   again. A partial overlap, or an overlap at a different tier, still
- *   creates the item: nodes naturally participate in several features.
- * - `unknown-bucket`: the no-section unknown fallback bucket, excluded the
- *   way seeding excludes it (the `unknown` capability, an `unknown` area,
- *   or an `Unknown section` title).
+ * The two-layer model replaces the earlier one-to-one claim. Several
+ * discovered features may name the same source nodes (a broad pipeline and
+ * a module entry about it both survive), at any tier, in any order: the
+ * only dedupe is an exact mined entry signature already in the store or
+ * earlier in the same proposal, reported as `already-covered`. Partial,
+ * subset, superset and cross-tier overlaps are always preserved, so
+ * acceptance is lossless and order-independent. The one other skip is
+ * `unknown-bucket`: the no-section unknown fallback bucket, excluded the
+ * way seeding excludes it (the `unknown` capability, an `unknown` area, or
+ * an `Unknown section` title); a skipped bucket entry consumes nothing, so
+ * a later valid entry sharing its non-unknown nodes is still recorded.
  *
- * Confidence stays on the proposal as triage colour: accepting an entry
- * creates a plain item with parity `none` and no proof, so it confers no
- * acceptance of behaviour and no Done. Criteria drafting and the advisor
- * gate follow mining; mining acceptance alone starts no porting.
+ * Feature ids come from the maximum existing suffix plus one, padded to at
+ * least three digits, so an id is never reused. Repeating an acceptance
+ * (a crash-completed decision, say) creates no new features and reports
+ * the same skips. Confidence stays on the feature as triage colour:
+ * acceptance confers no acceptance of behaviour and no Done, and starts no
+ * porting.
  *
  * A `feature` proposal whose content is not mined entries (the generic
- * fixtures other callers write) is not mined content: it creates nothing
+ * fixtures other callers write) is not mined content: it records nothing
  * and reports `mined: false`, so its Review behaviour is unchanged.
  */
 export type MinedSkipReason = 'already-covered' | 'unknown-bucket'
@@ -50,9 +51,9 @@ export interface MinedSkip {
 
 export interface MinedAcceptanceResult {
   mined: boolean
-  /** Ids of the items this call created, in allocation order. */
-  createdIds: string[]
-  /** Entries this call did not create, each with its reason. */
+  /** Ids of the discovered features this call recorded, in allocation order. */
+  createdFeatureIds: string[]
+  /** Entries this call did not record, each with its reason. */
   skipped: MinedSkip[]
 }
 
@@ -75,83 +76,66 @@ function isUnknownBucketEntry(entry: MinedEntry): boolean {
 export interface AcceptMinedInput {
   registryDir: string
   proposal: GenericProposal
+  /** Who accepted, recorded on every feature created; defaults to `owner`. */
+  acceptedBy?: string | undefined
+  /** When acceptance happened, recorded on every feature created. */
+  now?: (() => Date) | undefined
 }
 
-const ALL_TIERS = ['tier0', 'tier1', 'tier2', 'tier3'] as const
+/** Unique-ify node ids keeping first-seen order (an entry may repeat one). */
+function uniqueNodeIds(nodeIds: readonly string[]): string[] {
+  return [...new Set(nodeIds)]
+}
 
 /**
- * Coverage keys for existing items, one per (tier, node id) pair the item
- * already traces at. An item's tiers come from its tier pointers; an item
- * without pointers (written by older paths) conservatively covers its
- * nodes at every tier, preserving the pre-#146 dedupe for it.
+ * Record one discovered feature per mined entry, skipping only exact
+ * signature duplicates and unknown-bucket entries. Writes the features
+ * file once, and only when at least one feature was recorded.
  */
-function coveredKeysOf(items: ReturnType<typeof loadPortItems>): Set<string> {
-  const covered = new Set<string>()
-  for (const item of items) {
-    const tiers =
-      item.tierPointers !== undefined && item.tierPointers.length > 0
-        ? [...new Set(item.tierPointers.map((pointer) => pointer.tier))]
-        : ALL_TIERS
-    for (const tier of tiers) {
-      for (const nodeId of item.sourceNodeIds) covered.add(`${tier}:${nodeId}`)
-    }
-  }
-  return covered
-}
-
-/** Create one registry item per mined entry, skipping covered and bucket ones. */
 export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceResult {
   const content = minedEntriesOf(input.proposal)
-  if (content === null) return { mined: false, createdIds: [], skipped: [] }
-  const existing = loadPortItems(input.registryDir)
-  const covered = coveredKeysOf(existing)
-  let next = nextItemNumber(existing)
-  const createdIds: string[] = []
+  if (content === null) return { mined: false, createdFeatureIds: [], skipped: [] }
+  const existing = loadFeatures(input.registryDir)
+  const signatures = new Set(existing.map((feature) => feature.signature))
+  let next = nextFeatureNumber(existing)
+  const acceptedAt = (input.now ?? (() => new Date()))().toISOString()
+  const acceptedBy = input.acceptedBy ?? 'owner'
+  const key = proposalKey(input.proposal.runId, input.proposal.id)
+  const created: typeof existing = []
+  const createdFeatureIds: string[] = []
   const skipped: MinedSkip[] = []
   for (const entry of content.entries) {
-    if (isUnknownBucketEntry(entry)) {
-      skipped.push({
-        title: entry.title,
-        sourceNodeIds: [...entry.sourceNodeIds],
-        reason: 'unknown-bucket',
-      })
+    const sourceNodeIds = uniqueNodeIds(entry.sourceNodeIds)
+    if (isUnknownBucketEntry({ ...entry, sourceNodeIds })) {
+      skipped.push({ title: entry.title, sourceNodeIds, reason: 'unknown-bucket' })
       continue
     }
-    if (
-      entry.sourceNodeIds.length > 0 &&
-      entry.sourceNodeIds.every((nodeId) => covered.has(`${entry.tier}:${nodeId}`))
-    ) {
-      skipped.push({
-        title: entry.title,
-        sourceNodeIds: [...entry.sourceNodeIds],
-        reason: 'already-covered',
-      })
+    const signature = minedEntrySignature({ ...entry, sourceNodeIds })
+    if (signatures.has(signature)) {
+      skipped.push({ title: entry.title, sourceNodeIds, reason: 'already-covered' })
       continue
     }
-    const id = `F-${String(next).padStart(3, '0')}`
+    const id = `DF-${String(next).padStart(3, '0')}`
     next += 1
-    savePortItem(input.registryDir, {
-      schemaVersion: 1,
+    created.push({
       id,
+      signature,
+      tier: entry.tier,
       title: entry.title,
       area: entry.area,
-      parity: 'none',
-      sourceNodeIds: [...entry.sourceNodeIds],
-      tierPointers: [
-        {
-          tier: entry.tier,
-          pointer: entry.evidence[0] as string,
-          sourceNodeId: entry.sourceNodeIds[0],
-        },
-      ],
+      sourceNodeIds,
       evidence: [...entry.evidence],
-      links: [],
-      tickets: [],
+      confidence: entry.confidence,
+      ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+      proposalKey: key,
+      acceptedAt,
+      acceptedBy,
     })
-    for (const nodeId of entry.sourceNodeIds) covered.add(`${entry.tier}:${nodeId}`)
-    createdIds.push(id)
+    signatures.add(signature)
+    createdFeatureIds.push(id)
   }
-  return { mined: true, createdIds, skipped }
+  if (created.length > 0) saveFeatures(input.registryDir, [...existing, ...created])
+  return { mined: true, createdFeatureIds, skipped }
 }
 
 export interface RejectedMiningOptions {
