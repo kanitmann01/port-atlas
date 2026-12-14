@@ -527,9 +527,9 @@ describe('native porting execution', () => {
     expectNothingCreated(s)
   })
 
-  it('refuses hermes, pi and opencode before creating anything', async () => {
+  it('refuses hermes and pi before creating anything (opencode is supported since #166)', async () => {
     const s = setup()
-    for (const name of ['hermes', 'pi', 'opencode']) {
+    for (const name of ['hermes', 'pi']) {
       await expect(
         runPorting({
           registryDir: s.registryDir,

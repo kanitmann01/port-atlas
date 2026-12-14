@@ -237,11 +237,23 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
     expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
   })
 
-  it('refuses opencode by name before creating a worktree (live smoke: env config did not confine)', async () => {
+  it('ports end to end through a stub opencode confined to the worktree (ticket #166)', async () => {
     const seam = createSeam()
     seams.push(seam)
     await setupAssigned(seam)
-    const stub = createRunnerStub({ names: ['opencode'] })
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: `
+if (process.argv.includes('--help')) {
+  console.log('--standalone  Run with a private server instead of the background service')
+} else {
+  const { writeFileSync } = require('node:fs')
+  const { join } = require('node:path')
+  writeFileSync(join(process.cwd(), 'src', 'ported-by-stub.ts'), 'export const stubbed = true\\n')
+  console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 'ses_1', part: { id: 'prt_1', type: 'text', text: 'done' } }))
+}
+`,
+    })
     const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
 
     const result = await runInProcess(
@@ -250,11 +262,36 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
       env,
     )
 
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain('ATLAS_RUNNER_MODE_UNSUPPORTED')
-    expect(result.stderr).toContain('did not confine')
-    expect(() => stub.calls()).toThrow()
-    expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('outcome     succeeded')
+    expect(result.stdout).toContain('src/ported-by-stub.ts')
+    const worktreesDir = join(seam.workspace, '.atlas', 'port-worktrees')
+    expect(existsSync(worktreesDir)).toBe(true)
+    // The stub ran in the worktree in worktree mode: --standalone plus the
+    // validated confinement env (recipe B), never a plain shared-service run.
+    const calls = stub.calls()
+    const runCalls = calls.filter((call) => call.argv.includes('--format'))
+    expect(runCalls).toHaveLength(1)
+    expect(runCalls[0]?.argv).toEqual(['run', '--standalone', '--format', 'json'])
+    expect(runCalls[0]?.cwd).toContain('port-worktrees')
+    const payload = JSON.parse(runCalls[0]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
+      permissions: Array<{ action: string; resource: string; effect: string }>
+    }
+    expect(payload.permissions).toEqual([
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'edit', resource: '../**', effect: 'deny' },
+    ])
+    // The bundle carries pinned contents, never the live source path, and
+    // tells the agent its shell is off (opencode capability row).
+    expect(runCalls[0]?.stdin).toContain('pinned seam ')
+    expect(runCalls[0]?.stdin).not.toContain(seam.source)
+    expect(runCalls[0]?.stdin).toContain('Leave your changes UNCOMMITTED')
+    expect(existsSync(join(seam.target, 'src', 'ported-by-stub.ts'))).toBe(false)
+    const entry = loadQueueRecord(join(seam.workspace, 'registry')).entries.find(
+      (candidate) => candidate.itemId === 'F-001',
+    )
+    expect(entry?.state).toBe('assigned')
   })
 
   it('rejects a missing item and a bad timeout as usage errors', async () => {

@@ -53,16 +53,22 @@ import { computeTreeHash } from './prove.ts'
  *   checkout path. The live source HEAD and status are captured before and
  *   after the runner; any delta fails the run coded and is never repaired
  *   by this service.
- * - Supported porting adapters are claude and codex only, both edit-only
- *   in practice (see PORTING_AGENT_CAPABILITIES): claude (acceptEdits
- *   approves edits, not general bash) and codex (workspace-write keeps
- *   .git read-only) leave an uncommitted diff; no porting adapter is told
- *   to run shell, git, tests, or commit. Opencode, hermes and pi are
- *   refused before spawn: opencode's env permission config was live-tested
- *   (2026-12-13, v2.5.1) in both formats and did not confine writes to the
- *   worktree, and the other two cannot confine their tools at all. Claude
- *   and codex are stub-verified only; their live confinement smoke is a
- *   recorded pre-second-migration gate.
+ * - Supported porting adapters are claude, codex and opencode, all
+ *   edit-only in practice (see PORTING_AGENT_CAPABILITIES): claude
+ *   (acceptEdits approves edits, not general bash) and codex
+ *   (workspace-write keeps .git read-only) leave an uncommitted diff;
+ *   opencode runs with `--standalone` against a private server whose env
+ *   carries the validated v2 deny rules (`external_directory`, `shell`
+ *   and `edit ../**`, tickets #166): the shell tool is fully off, so the
+ *   agent writes through the edit tools inside the worktree only. The
+ *   `edit ../**` deny matters because `external_directory` is scoped to
+ *   the git project, not the cwd, and absolute outside paths
+ *   canonicalize to `../...` for edit matching. No porting adapter is
+ *   told to run shell, git, tests, or commit: Atlas captures the diff,
+ *   the service runs tests (prove) and commits (promote). Hermes and pi
+ *   are refused before spawn: they cannot confine their tools at all.
+ *   Claude and codex are stub-verified only; their live confinement
+ *   smoke is a recorded pre-second-migration gate.
  * - Success leaves the assignment assigned (returning proof is the
  *   holder's next step, ticket #150 territory); failure, cancel and
  *   timeout release the assignment only while the original holder still
@@ -86,6 +92,7 @@ export interface PortingAgentCapabilities {
 export const PORTING_AGENT_CAPABILITIES: Record<string, PortingAgentCapabilities> = {
   claude: { runner: 'claude', canEditFiles: true, canRunShell: false, canCommit: false },
   codex: { runner: 'codex', canEditFiles: true, canRunShell: false, canCommit: false },
+  opencode: { runner: 'opencode', canEditFiles: true, canRunShell: false, canCommit: false },
 }
 
 export function portingCapabilities(runnerName: string): PortingAgentCapabilities {
@@ -316,8 +323,6 @@ function runnerNameOf(input: RunPortingInput): string | undefined {
 
 /** Runners that cannot confine worktree writes, refused before anything is written. */
 const WORKTREE_REFUSAL_REASONS: Record<string, string> = {
-  opencode:
-    'opencode cannot run a porting execution: its env permission config was live-tested on v2.5.1 in both list and nested formats and did not confine writes to the target worktree',
   hermes:
     'Hermes cannot run a porting execution: it has no documented tool gating, so its writes cannot be confined to the target worktree',
   pi: 'pi cannot run a porting execution: its tool selection does not confine write, edit or bash tools to the target worktree',
@@ -330,7 +335,7 @@ function assertWorktreeRunnerAllowed(runnerName: string): void {
     code: ATLAS_CODES.runnerModeUnsupported,
     message: reason,
     why: 'faking confinement would risk edits outside the isolated worktree',
-    fix: 'Retry with --runner claude or codex',
+    fix: 'Retry with --runner claude, codex or opencode',
     preserved: 'nothing was changed: no worktree was created and the assignment is unchanged',
   })
 }
