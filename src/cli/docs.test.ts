@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { workspaceConfigSchema } from '../core/workspace/config.ts'
+import { consoleSourceHash, writeConsoleStamp } from '../server/console-freshness.ts'
 import { CLI_PATH, createSeam, runAsProcess, type Seam } from './seam.test-utils.ts'
 import { usageText } from './usage.ts'
 
@@ -98,6 +100,32 @@ describe('documentation drift guard', () => {
     expect(readme).toContain('](docs/reference.md)')
   })
 
+  it('names the port-capable runner set in the usage text (ticket #169)', () => {
+    const usage = usageText()
+    expect(usage).toContain(
+      'porting runners: opencode, claude, codex; hermes and pi are refused for porting',
+    )
+    expect(usage).not.toContain('opencode, pi and hermes are refused')
+  })
+
+  it('shows a porting.testCommand example in README and reference that the workspace schema accepts (ticket #169)', () => {
+    for (const [name, text] of [
+      ['README', readme],
+      ['reference', reference],
+    ] as const) {
+      const examples = [...text.matchAll(/```json\n([\s\S]*?)```/g)]
+        .map((match) => match[1] ?? '')
+        .filter((block) => block.includes('"testCommand"'))
+      expect(examples, `${name} testCommand example`).toHaveLength(1)
+      const parsed = JSON.parse(examples[0] as string) as {
+        porting?: { testCommand?: unknown }
+      }
+      const result = workspaceConfigSchema.safeParse(parsed)
+      expect(result.success, `${name} example: ${JSON.stringify(result.error?.issues)}`).toBe(true)
+      expect(parsed.porting?.testCommand).toEqual(['node', '--test', '--test-reporter=tap'])
+    }
+  })
+
   it('carries no em dashes in the README or the reference', () => {
     expect(readme).not.toContain('\u2014')
     expect(reference).not.toContain('\u2014')
@@ -109,9 +137,18 @@ let createdConsole = false
 
 /** A built console must exist for serve; make a stand-in when none was built. */
 function ensureConsole(): void {
-  if (existsSync(join(consoleDist, 'index.html'))) return
+  // Stamp the dist as built from the current console sources, or serve
+  // rightly refuses it as stale (ticket 169). Refreshing the stamp of a
+  // pre-existing dist keeps this handshake test about serving.
+  const hash = consoleSourceHash(resolve('console'))
+  if (hash === null) throw new Error('console sources missing for the test stamp')
+  if (existsSync(join(consoleDist, 'index.html'))) {
+    writeConsoleStamp(consoleDist, hash)
+    return
+  }
   mkdirSync(consoleDist, { recursive: true })
   writeFileSync(join(consoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
+  writeConsoleStamp(consoleDist, hash)
   createdConsole = true
 }
 

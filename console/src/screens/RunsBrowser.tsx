@@ -360,7 +360,7 @@ export function RunsBrowser(props: ScreenProps) {
 
   if (page.total === 0 && stateFilter === 'all') {
     return (
-      <div className="px-6 py-5 max-[1000px]:px-4">
+      <div className="flex flex-col gap-6 px-6 py-5 max-[1000px]:px-4">
         <FirstRunScreen
           screen="runs"
           status={status}
@@ -368,6 +368,11 @@ export function RunsBrowser(props: ScreenProps) {
           startBuild={startBuild}
           onNavigate={onNavigate}
         />
+        {/* Events can exist before any job does (ticket 169): a build or a
+            review appends one without starting a job, so the zero-jobs
+            first run still shows what happened. With no events either,
+            RecentEvents says so plainly instead of hiding. */}
+        <RecentEvents page={eventsPage} error={eventsError} onRetry={() => void loadEvents()} />
       </div>
     )
   }

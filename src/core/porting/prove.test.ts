@@ -564,6 +564,25 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(parseSkippedCount('# pass 3\n# fail 0\n')).toBeNull()
     expect(parseSkippedCount('# pass 3\n# fail 0\n# todo 1\n')).toBe(1)
     expect(parseSkippedCount('# pass 3\n# fail 0\n# skipped 1\n# todo 2\n')).toBe(3)
+    // Node spec reporter summary (default node --test output, ticket #169):
+    // the complete anchored set, cross-checked against the tests total.
+    const specAllPass =
+      '✔ a test (1.2ms)\nℹ tests 25\nℹ suites 12\nℹ pass 25\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 205.1288\n'
+    expect(parseExecutedCount(specAllPass)).toBe(25)
+    expect(parseSkippedCount(specAllPass)).toBe(0)
+    // Spec summary with failures: executed counts pass + fail.
+    const specFailures = 'ℹ tests 4\nℹ pass 3\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n'
+    expect(parseExecutedCount(specFailures)).toBe(4)
+    expect(parseSkippedCount(specFailures)).toBe(0)
+    // Spec summary with skips (and a todo, which counts skipped).
+    const specSkips = 'ℹ tests 5\nℹ pass 3\nℹ fail 0\nℹ skipped 1\nℹ todo 1\n'
+    expect(parseExecutedCount(specSkips)).toBe(3)
+    expect(parseSkippedCount(specSkips)).toBe(2)
+    // Truncated or inconsistent spec summaries stay unknown, never manufactured.
+    expect(parseExecutedCount('ℹ tests 25\nℹ pass 25\n')).toBeNull()
+    expect(parseSkippedCount('ℹ tests 25\nℹ pass 25\n')).toBeNull()
+    expect(parseExecutedCount('ℹ tests 9\nℹ pass 3\nℹ fail 0\nℹ skipped 0\n')).toBeNull()
+    expect(parseSkippedCount('ℹ tests 9\nℹ pass 3\nℹ fail 0\nℹ skipped 0\n')).toBeNull()
     // Vitest Tests line (no colon); total in parens never used as executed
     expect(parseExecutedCount('Tests  3 passed (3)')).toBe(3)
     expect(parseSkippedCount('Tests  3 passed (3)')).toBe(0)

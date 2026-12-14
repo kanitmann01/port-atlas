@@ -7,6 +7,7 @@ export const SERVER_CODES = {
   unauthenticated: 'CONSOLE_UNAUTHENTICATED',
   notFound: 'CONSOLE_NOT_FOUND',
   consoleMissing: 'CONSOLE_ASSETS_MISSING',
+  consoleStale: 'CONSOLE_ASSETS_STALE',
   jobNotFound: 'CONSOLE_JOB_NOT_FOUND',
   itemNotFound: 'CONSOLE_ITEM_NOT_FOUND',
   nodeNotFound: 'CONSOLE_NODE_NOT_FOUND',

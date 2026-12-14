@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vite'
+import { consoleSourceHash, writeConsoleStamp } from '../src/server/console-freshness.ts'
 
 const consoleRoot = fileURLToPath(new URL('.', import.meta.url))
 
@@ -36,9 +37,21 @@ const contentSecurityPolicy = (): Plugin => {
   }
 }
 
+// Stamp the build with a hash of the console sources (ticket #169): serve
+// compares it against the sources in the tree and refuses a stale bundle
+// coded instead of silently presenting an old console as current.
+const buildStamp = (): Plugin => ({
+  name: 'port-atlas:build-stamp',
+  closeBundle() {
+    const outDir = fileURLToPath(new URL('dist', import.meta.url))
+    const hash = consoleSourceHash(consoleRoot)
+    if (hash !== null) writeConsoleStamp(outDir, hash)
+  },
+})
+
 export default defineConfig({
   root: consoleRoot,
-  plugins: [react(), tailwindcss(), contentSecurityPolicy()],
+  plugins: [react(), tailwindcss(), contentSecurityPolicy(), buildStamp()],
   build: {
     outDir: fileURLToPath(new URL('dist', import.meta.url)),
     emptyOutDir: true,

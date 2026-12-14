@@ -4,16 +4,36 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import {
+  CONSOLE_STAMP_FILE,
+  consoleSourceHash,
+  writeConsoleStamp,
+} from '../server/console-freshness.ts'
 import { CLI_PATH, createSeam, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const consoleDist = resolve('console/dist')
+const consoleRoot = resolve('console')
 let createdConsole = false
+
+/** Stamp a stand-in dist as built from the current console sources (ticket #169). */
+function stampConsole(): void {
+  const hash = consoleSourceHash(consoleRoot)
+  if (hash === null) throw new Error('console sources missing for the test stamp')
+  writeConsoleStamp(consoleDist, hash)
+}
 
 /** A built console must exist for serve; make a stand-in when none was built. */
 function ensureConsole(): void {
-  if (existsSync(join(consoleDist, 'index.html'))) return
+  if (existsSync(join(consoleDist, 'index.html'))) {
+    // A dist built before the latest console edits carries a stale stamp
+    // serve rightly refuses; refresh it so these handshake tests exercise
+    // serving, not staleness (the stale path has its own fixture test).
+    stampConsole()
+    return
+  }
   mkdirSync(consoleDist, { recursive: true })
   writeFileSync(join(consoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
+  stampConsole()
   createdConsole = true
 }
 
@@ -316,4 +336,80 @@ describe('atlas serve as a process', () => {
       expect(stderr).toMatch(/pnpm build/)
     },
   )
+
+  it('refuses a stale built console coded, telling the user to rebuild (ticket #169)', {
+    timeout: 60000,
+  }, async () => {
+    const seam = await prepareWorkspace()
+    // A fixture bundle in its own folder (via the console-dir override), so
+    // corrupting its stamp cannot poison the shared real dist other suites
+    // serve in parallel.
+    const root = mkdtempSync(join(tmpdir(), 'port-atlas-stale-console-'))
+    const fixtureRoot = join(root, 'console')
+    const fixtureDist = join(fixtureRoot, 'dist')
+    mkdirSync(join(fixtureRoot, 'src'), { recursive: true })
+    mkdirSync(fixtureDist, { recursive: true })
+    writeFileSync(join(fixtureRoot, 'index.html'), '<!doctype html><div id="root"></div>')
+    writeFileSync(join(fixtureRoot, 'src', 'app.ts'), 'export const a = 1\n')
+    writeFileSync(join(fixtureDist, 'index.html'), '<!doctype html><div id="root"></div>')
+    const env = { ...seam.env, PORT_ATLAS_CONSOLE_DIR: fixtureDist }
+    const stampPath = join(fixtureDist, CONSOLE_STAMP_FILE)
+    try {
+      const runServe = async (): Promise<{ code: number | null; stderr: string }> => {
+        const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
+          cwd: seam.workspace,
+          env,
+        })
+        let stderr = ''
+        child.stderr?.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8')
+        })
+        const code = await new Promise<number | null>((resolveCode) =>
+          child.on('exit', resolveCode),
+        )
+        return { code, stderr }
+      }
+      // A stamp that does not match the current sources: the bundle predates them.
+      writeFileSync(stampPath, `${JSON.stringify({ version: 1, sha256: '0'.repeat(64) })}\n`)
+      const mismatched = await runServe()
+      expect(mismatched.code).toBe(1)
+      expect(mismatched.stderr).toContain('CONSOLE_ASSETS_STALE')
+      expect(mismatched.stderr).toMatch(/pnpm build/)
+
+      // No stamp at all beside present sources is unverifiable, so it refuses too.
+      rmSync(stampPath, { force: true })
+      const unstamped = await runServe()
+      expect(unstamped.code).toBe(1)
+      expect(unstamped.stderr).toContain('CONSOLE_ASSETS_STALE')
+
+      // A stamp matching the sources serves again.
+      const hash = consoleSourceHash(fixtureRoot)
+      if (hash === null) throw new Error('fixture sources missing for the stamp')
+      writeConsoleStamp(fixtureDist, hash)
+      const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
+        cwd: seam.workspace,
+        env,
+      })
+      try {
+        const url = await new Promise<string>((resolveUrl, reject) => {
+          let stdout = ''
+          const timer = setTimeout(() => reject(new Error(`serve no URL: ${stdout}`)), 30000)
+          child.stdout?.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString('utf8')
+            if (stdout.includes('http://127.0.0.1:')) {
+              clearTimeout(timer)
+              resolveUrl(stdout)
+            }
+          })
+          child.on('exit', (code) => reject(new Error(`serve exited ${code}: ${stdout}`)))
+        })
+        expect(url).toMatch(/http:\/\/127\.0\.0\.1:\d+\/#token=/)
+      } finally {
+        child.kill()
+        await new Promise((done) => child.once('exit', done))
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

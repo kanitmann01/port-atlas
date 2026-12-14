@@ -515,7 +515,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
       code: ATLAS_CODES.usage,
       message: 'A porting run needs a runner',
       why: 'no runner instance, factory or runnerName was given',
-      fix: 'Choose a runner (claude or codex) and retry',
+      fix: 'Choose a runner (opencode, claude or codex) and retry',
       preserved: 'nothing was changed',
     })
   }

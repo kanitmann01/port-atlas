@@ -683,10 +683,18 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
             Tier conformance
           </h2>
           {proof === null ? (
-            <Blocker
-              text="Blocker: no proof record, so no tier conformance is recorded at any tier (Tier 0 capability, Tier 1 component, Tier 2 code connections, Tier 3 data points)."
-              next="Next step: an assigned agent returns proof with a conformance entry per tier."
-            />
+            <>
+              <Blocker
+                text="Blocker: no proof record, so no tier conformance is recorded at any tier (Tier 0 capability, Tier 1 component, Tier 2 code connections, Tier 3 data points)."
+                next="Next step: an assigned agent returns proof with a conformance entry per tier."
+              />
+              <p className="max-w-[72ch] text-body-sm text-muted">
+                Each tier entry is judged matched, missing or excepted: matched means the new code
+                shows the same behaviour as the old at that tier and passes; missing means no entry
+                (or a missing new counterpart) and blocks; excepted means a deliberate difference
+                recorded with its reason, and passes only once the owner approves that exception.
+              </p>
+            </>
           ) : (
             <ul className="flex list-none flex-col gap-1.5 p-0">
               {TIER_IDS.map((tier) => {

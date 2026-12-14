@@ -569,8 +569,10 @@ export function ReviewBrowser(props: ScreenProps) {
         </h2>
         <p className="max-w-[72ch] text-body-sm text-muted">
           Pending advisor notes the criteria gate blocks on, in board order, enriched through the
-          item read route. Review takes no criteria action: each entry routes to the proof detail
-          criteria section, where the note is converted or waived.
+          item read route. Accepting an advisor proposal here attaches its notes to the item
+          criteria when criteria already exist (and the accept notice says when nothing attached);
+          each entry routes to the proof detail criteria section, where the note is converted or
+          waived.
         </p>
         {advisorError !== null ? (
           <div role="alert" className="rounded-card border border-bad bg-surface px-3 py-2">

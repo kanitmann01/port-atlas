@@ -19,6 +19,7 @@ const TABLE: Array<[string, number]> = [
   [SERVER_CODES.ticketNotFound, 404],
   [SERVER_CODES.itemNotFound, 404],
   [SERVER_CODES.consoleMissing, 503],
+  [SERVER_CODES.consoleStale, 503],
   [SERVER_CODES.internal, 500],
   [ATLAS_CODES.usage, 400],
   [ATLAS_CODES.commitUnknown, 400],

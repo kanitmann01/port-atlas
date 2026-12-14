@@ -199,6 +199,10 @@ describe('the review screen (real in-process handler)', () => {
       expect(screen.getByText(/Ontology 1/)).toBeVisible()
 
       // The advisor index enriches the gate-blocking note and routes to proof detail.
+      // Its copy names the attach-on-accept Review does since ticket 162 (ticket 169).
+      expect(screen.getByText(/attaches its notes to the item/)).toBeVisible()
+      expect(screen.getByText(/criteria when criteria already exist/)).toBeVisible()
+      expect(screen.queryByText(/takes no criteria action/)).toBeNull()
       expect(screen.getByText(/watch pan/)).toBeVisible()
       expect(screen.getByText(/Disposition: pending/)).toBeVisible()
       expect(screen.queryByText(/watch resize/)).toBeNull()

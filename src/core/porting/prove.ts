@@ -44,6 +44,9 @@ import { newPortingRunId } from './run-port.ts'
  * outcome failed (a truthful failed proof, never a refusal). Parsers are
  * anchored to runner summary lines only (see parseTestOutput): node:test
  * `# pass`/`# fail`/`# skipped`/`# todo` lines (todo counts as skipped),
+ * the node:test spec reporter summary lines (the complete `ℹ tests` /
+ * `ℹ pass` / `ℹ fail` / `ℹ skipped` set, cross-checked against the tests
+ * total; a partial set parses as unknown, never manufactured),
  * the Vitest `Tests` line and the Jest `Tests:` line (executed = passed
  * + failed, never the total; skipped and todo segments count skipped),
  * TAP ok/not ok lines with `# SKIP` directives accounted (absence of a
@@ -896,6 +899,10 @@ function segmentCounts(line: string): Map<string, number> {
  * Executed/skipped counts parsed only from anchored runner summary lines:
  * node:test `# pass`/`# fail`/`# cancelled`/`# skipped`/`# todo` lines
  * (todo counts as skipped; neither line means skipped unknown); the
+ * node:test spec reporter summary (`ℹ tests`/`ℹ pass`/`ℹ fail`/
+ * `ℹ skipped` lines, todo counting skipped and cancelled executed;
+ * the full set must be present and pass + fail + cancelled + skipped +
+ * todo must equal the tests total, else both counts stay unknown); the
  * Vitest `Tests` line (no colon; executed = passed + failed, skipped
  * and todo segments count skipped, absent segments are structural 0,
  * the parenthesised total never used); the Jest `Tests:` line (same
@@ -927,6 +934,30 @@ export function parseTestOutput(output: string): TestOutputCounts {
       nodeSkipped === null && nodeTodo === null
         ? null
         : Number(nodeSkipped?.[1] ?? 0) + Number(nodeTodo?.[1] ?? 0)
+    return { executed, skipped }
+  }
+
+  // Node spec reporter summary (the default `node --test` output, ticket
+  // #169): anchored `\u2139 <name> <n>` lines. Only the complete set counts,
+  // and it must cross-check against the tests total; a truncated or
+  // inconsistent summary stays unknown rather than manufacturing counts.
+  const specLine = (name: string): number | null => {
+    const match = new RegExp(`^\\s*\\u2139\\s*${name}\\s+(\\d+)\\s*$`, 'm').exec(output)
+    return match === null ? null : Number(match[1])
+  }
+  const specTests = specLine('tests')
+  if (specTests !== null) {
+    const specPass = specLine('pass')
+    const specFail = specLine('fail')
+    const specSkipped = specLine('skipped')
+    if (specPass === null || specFail === null || specSkipped === null) {
+      return { executed: null, skipped: null }
+    }
+    const cancelled = specLine('cancelled') ?? 0
+    const todo = specLine('todo') ?? 0
+    const executed = specPass + specFail + cancelled
+    const skipped = specSkipped + todo
+    if (executed + skipped !== specTests) return { executed: null, skipped: null }
     return { executed, skipped }
   }
 

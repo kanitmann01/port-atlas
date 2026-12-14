@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   cleanup,
@@ -465,6 +466,47 @@ describe('the runs screen (real in-process handler)', () => {
       render(<RunsBrowser {...screenProps(own, { status: statusReport({ build: null }) })} />)
       expect(await screen.findByRole('heading', { name: 'No runs yet' })).toBeVisible()
       expect(screen.getByRole('button', { name: 'Build the graph' })).toBeEnabled()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('shows recent events in the zero-jobs first run when events exist (ticket 169)', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) => {
+        const log = new EventLog(join(workspace.registryDir, 'events.jsonl'))
+        log.append({
+          kind: 'build.finished',
+          subjectId: 'build-1',
+          actor: 'console',
+          time: '2026-12-13T03:00:00.000Z',
+        })
+      },
+    })
+    try {
+      render(<RunsBrowser {...screenProps(own, { status: statusReport({ build: null }) })} />)
+      expect(await screen.findByRole('heading', { name: 'No runs yet' })).toBeVisible()
+      const events = await screen.findByRole('region', { name: 'Recent events' })
+      expect(events.textContent).toContain('build.finished')
+      expect(events.textContent).toContain('build-1')
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('says plainly that no events are recorded in the zero-jobs first run when none exist (ticket 169)', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) => {
+        // Empty the log the boot build may have appended to: zero jobs and
+        // zero events is the honest fresh-workspace state.
+        writeFileSync(join(workspace.registryDir, 'events.jsonl'), '')
+      },
+    })
+    try {
+      render(<RunsBrowser {...screenProps(own, { status: statusReport({ build: null }) })} />)
+      expect(await screen.findByRole('heading', { name: 'No runs yet' })).toBeVisible()
+      const events = await screen.findByRole('region', { name: 'Recent events' })
+      expect(events.textContent).toContain('No events are recorded yet')
     } finally {
       own.cleanup()
     }

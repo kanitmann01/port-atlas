@@ -385,7 +385,7 @@ function EntryList(props: EntryListProps) {
         sentence={
           view.rootMode === 'all-files'
             ? 'No files are recorded in this folder.'
-            : 'No capabilities are recorded in the source repository.'
+            : 'No capabilities are recorded in this repository. Capabilities group screens, so a source with no screens (a library, CLI or service) has none by design: that is expected, not missing data. Select files from All files instead.'
         }
       />
     )
@@ -558,9 +558,8 @@ function CapabilityRow({
         </Button>
         {unknown ? (
           <span className="text-caption text-muted">
-            Unknown section: screens whose address has no section name. This is expected for a
-            library or CLI, which has no screens: its files collect here instead of under a named
-            capability, and the screen and action counts below simply do not apply to it.
+            Unknown section: screens whose address has no section name, so no named capability could
+            be derived for them.
           </span>
         ) : null}
         <span className="flex flex-none items-center gap-2">

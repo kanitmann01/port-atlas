@@ -5,6 +5,7 @@ import { loadWorkspace } from '../../core/workspace/config.ts'
 import { buildGraph } from '../../extract/build.ts'
 import { statusReport } from '../../extract/status.ts'
 import { SERVER_CODES } from '../../server/codes.ts'
+import { consoleFreshness } from '../../server/console-freshness.ts'
 import { defaultConsoleDir, packageVersion } from '../../server/paths.ts'
 import { type RunningServer, type StartServerOptions, startServer } from '../../server/serve.ts'
 import { assertFlags, type ParsedArgs, stringFlag, UsageError } from '../args.ts'
@@ -44,6 +45,14 @@ export async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
       code: SERVER_CODES.consoleMissing,
       message: 'The console is not built',
       why: `${consoleDir} has no index.html`,
+      fix: 'Run pnpm build in the Port Atlas folder, then run atlas serve again',
+    })
+  }
+  if (consoleFreshness(consoleDir, join(consoleDir, '..')) === 'stale') {
+    throw new AtlasError({
+      code: SERVER_CODES.consoleStale,
+      message: 'The built console is out of date',
+      why: `${consoleDir} does not match the console sources in this tree (its build stamp is missing or stale), so serving it would show an old console`,
       fix: 'Run pnpm build in the Port Atlas folder, then run atlas serve again',
     })
   }

@@ -34,6 +34,7 @@ Clone and install Port Atlas, then point a short alias at its entry point. The w
 git clone https://github.com/kanitmann01/port-atlas.git
 cd port-atlas
 pnpm install --frozen-lockfile
+pnpm build
 alias atlas='node /path/to/port-atlas/src/cli/main.ts'
 ```
 
@@ -56,7 +57,7 @@ atlas status
 
 Status prints the workspace, the build id, each repository's pinned commit beside its live head (so staleness is visible), node and edge counts, the last sync, item lines, queue lines, and checklist progress when those records exist. Add `--json` to any command for machine-readable output.
 
-Serve the console. The console must be built once in the Port Atlas checkout (`pnpm build` there); serve refuses with a coded error until it is. Serve binds 127.0.0.1 only, on an ephemeral port unless `--port` says otherwise, and prints a URL carrying a one-time token:
+Serve the console. Build it in the Port Atlas checkout first (`pnpm build` there, as in the clone sequence above) and rebuild after every update that touches `console/`; serve refuses with a coded error while the built console is missing or older than the console sources in the tree, instead of silently showing an out-of-date console. Serve binds 127.0.0.1 only, on an ephemeral port unless `--port` says otherwise, and prints a URL carrying a one-time token:
 
 ```bash
 atlas serve
@@ -73,6 +74,21 @@ atlas issues preview
 Then read the reference below for the remaining commands (`sync`, `run`, the checklist round trip, and `mcp`) and for how criteria, the queue, the board, and Done derivation work.
 
 From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner opencode` (or claude or codex), `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
+
+One step needs declaring before prove can run: the target project's test command. `atlas run prove` runs it inside the porting worktree and refuses coded (`ATLAS_PROVING_NO_TEST_COMMAND`) when none is declared, so add the `porting` object to the workspace `atlas.config.json` (an argv array, never a shell string; for `node --test` include the tap reporter part `--test-reporter=tap` so the executed and skipped counts parse):
+
+```json
+{
+  "schemaVersion": 1,
+  "repositories": [
+    { "path": "../old-project", "github": { "owner": "acme", "name": "old-project" }, "role": "source", "name": "old-project" },
+    { "path": "../new-project", "github": { "owner": "acme", "name": "new-project" }, "role": "target", "name": "new-project" }
+  ],
+  "adapters": { "substrate": "graphify" },
+  "runner": "hermes",
+  "porting": { "testCommand": ["node", "--test", "--test-reporter=tap"] }
+}
+```
 
 ## Documentation
 

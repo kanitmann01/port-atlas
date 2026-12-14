@@ -69,6 +69,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [SERVER_CODES.nodeNotFound]: 404,
   [SERVER_CODES.ticketNotFound]: 404,
   [SERVER_CODES.consoleMissing]: 503,
+  [SERVER_CODES.consoleStale]: 503,
   [SERVER_CODES.internal]: 500,
 
   [ATLAS_CODES.usage]: 400,

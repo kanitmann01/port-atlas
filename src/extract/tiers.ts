@@ -94,7 +94,10 @@ function titleOf(section: string): string {
  * Tier 0 groups every Screen under Capability nodes keyed by the first href
  * segment (or the target view key): a section per first segment, a subsection
  * per second segment, and an `unknown` section for a screen with no segment
- * at all. A source section traces to the target section of the same name
+ * at all. A repository with no screens at all (a library, CLI or service)
+ * therefore gets no Capability nodes: there is nothing to group, and the
+ * Port map capabilities entry explains that expected state (ticket 169).
+ * A source section traces to the target section of the same name
  * with `ports_to`; every other capability records `counterpart: unknown`
  * instead of a guessed link.
  *

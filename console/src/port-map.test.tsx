@@ -625,6 +625,25 @@ describe('the Port map list', () => {
     }
   }, 60000)
 
+  it('explains the screenless landing in plain words when the source has no capabilities (ticket 169)', async () => {
+    const own = await bootConsole({ build: true })
+    try {
+      renderConsole(own)
+      fireEvent.keyDown(window, { key: 'g' })
+      fireEvent.keyDown(window, { key: 'm' })
+      // The seam fixture graph has no screens, hence no capabilities: the
+      // entry names that as expected and points at All files.
+      expect(await screen.findByText(/has none by design/)).toBeVisible()
+      expect(screen.getByText(/Select files from All files instead/)).toBeVisible()
+      expect(
+        screen.queryByText('No capabilities are recorded in the source repository.'),
+      ).toBeNull()
+    } finally {
+      cleanup()
+      own.cleanup()
+    }
+  }, 60000)
+
   it('shows the error panel with its code and Retry loading while the toolbar stays usable', async () => {
     const flaky = await bootConsole({ build: true })
     try {
