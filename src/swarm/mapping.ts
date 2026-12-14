@@ -122,6 +122,20 @@ export interface BuildMappingProposalInput {
  * excepted for that reason, never claimed matched or missing. The exact
  * phrase rides on the synthesized exception so Review and proof readers
  * meet the same words everywhere.
+ *
+ * Not-present tiers stay `excepted` (ticket #170 decision, no semantic
+ * change): the conformance vocabulary has no unavailable outcome, and
+ * `excepted` is the only outcome with a human waiver path. `matched`
+ * would claim a position that was never extracted, and `missing` would
+ * block Done forever with no approval route, since missing entries need
+ * no target pointer and carry no exception to approve. Board consequence,
+ * stated plainly: an excepted not-present tier blocks Done (status engine
+ * `proofBlockers`, and board derive rule 2) until the owner approves the
+ * recorded exception for that tier on the proof detail, where the reason
+ * above says the tier was not extracted. A dedicated unavailable outcome
+ * would instead let absent tiers pass with no human decision at all.
+ * Agent-authored excepted entries carrying this reason on an unavailable
+ * tier are normalized to the exact phrase in the builder loop below.
  */
 export const UNAVAILABLE_TIER_REASON = 'tier not present in source/target extraction'
 

@@ -26,14 +26,57 @@ import { findPortItem, savePortItem } from './items.ts'
  * ownerConfirmation (ticket #158): confirmation of the old conformance
  * must not ride forward onto the newly accepted tiers.
  *
+ * Exception replacement (ticket #170) is a per-tier set operation applied
+ * once per acceptance, never exception-by-exception splicing inside one
+ * acceptance: tiers this proposal names (in conformance or in exceptions)
+ * have their prior exception set replaced wholesale by this proposal's
+ * deduped exception set for that tier, so every proposal exception,
+ * including several for one tier, persists. Prior exceptions on tiers
+ * this proposal does not name ride forward untouched. An owner approval
+ * carries only onto an identical exception (the identity rule above),
+ * and every exception this call does not persist (a repeated identical
+ * proposal exception, or a prior exception its tier's replacement
+ * removes) is named in `skipped`, never dropped silently.
+ *
  * A `ports_to` proposal whose content is not mapping content (the generic
  * fixtures other callers write) applies nothing and reports `mapped: false`,
  * so its Review behaviour is unchanged.
  */
 export interface MappingSkip {
   label: string
-  reason: 'unknown-item' | 'invalid-flow'
+  reason: 'unknown-item' | 'invalid-flow' | 'duplicate-exception' | 'replaced-exception'
   detail?: string
+}
+
+/**
+ * The identity of one exception (ticket #170): tier, sourceBehaviour,
+ * targetDifference and reason, every field the exception schemas carry
+ * apart from `approver`. Neither schema carries a pointer on an exception
+ * (pointers live on the conformance entry), so there is no pointer in the
+ * identity. Two exceptions identical on all four fields are the same
+ * exception; differing in any field makes them distinct exceptions, and
+ * both persist.
+ */
+function exceptionIdentity(exception: {
+  tier: ProofException['tier']
+  sourceBehaviour: string
+  targetDifference: string
+  reason: string
+}): string {
+  return [
+    exception.tier,
+    exception.sourceBehaviour,
+    exception.targetDifference,
+    exception.reason,
+  ].join('\u0000')
+}
+
+/** The label naming one exception in a skip record (ticket #170). */
+function exceptionLabel(exception: {
+  tier: ProofException['tier']
+  targetDifference: string
+}): string {
+  return `${exception.tier} ${exception.targetDifference}`
 }
 
 export interface MappingAcceptanceResult {
@@ -105,6 +148,7 @@ function confirmedFlow(content: MappingContent, flow: MappingFlow): DocumentedFl
 
 /**
  * Apply one accepted mapping proposal. Idempotent: tiers upsert by tier,
+ * exceptions replace as a per-tier set (ticket #170, see the file header),
  * ticket hints dedupe, and flow records overwrite their own id, so completing
  * a recorded acceptance writes the same state again and no more.
  */
@@ -138,30 +182,56 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
     if (at >= 0) tiers[at] = tier
     else tiers.push(tier)
   }
-  const exceptions: ProofException[] = [...proof.exceptions]
+  // Exception set replacement (ticket #170): dedupe this proposal's
+  // exceptions by identity first (first occurrence wins, repeats are named
+  // duplicate-exception skips), then replace the prior exception set of
+  // every tier this proposal names, as one set, applied once. Prior
+  // exceptions on unnamed tiers ride forward untouched; removing one on a
+  // named tier is a named replaced-exception skip, never a silent drop.
+  const proposalExceptions: ProofException[] = []
+  const proposalIdentities = new Set<string>()
   for (const exception of content.exceptions ?? []) {
-    const record: ProofException = {
-      tier: exception.tier,
-      sourceBehaviour: exception.sourceBehaviour,
-      targetDifference: exception.targetDifference,
-      reason: exception.reason,
+    const identity = exceptionIdentity(exception)
+    if (proposalIdentities.has(identity)) {
+      skipped.push({
+        label: exceptionLabel(exception),
+        reason: 'duplicate-exception',
+        detail: exception.reason,
+      })
+      continue
     }
-    const at = exceptions.findIndex(
-      (candidate) =>
-        candidate.tier === exception.tier &&
-        candidate.targetDifference === exception.targetDifference &&
-        candidate.sourceBehaviour === exception.sourceBehaviour,
-    )
-    if (at >= 0) {
-      // Keep an existing approval only for the identical recorded difference.
-      const existing = exceptions[at] as ProofException
-      exceptions[at] =
-        existing.approver !== undefined && existing.reason === exception.reason ? existing : record
-    } else {
-      const staleAt = exceptions.findIndex((candidate) => candidate.tier === exception.tier)
-      if (staleAt >= 0) exceptions.splice(staleAt, 1)
-      exceptions.push(record)
+    proposalIdentities.add(identity)
+    proposalExceptions.push({ ...exception })
+  }
+  const replacedTiers = new Set<ProofException['tier']>([
+    ...content.conformance.map((entry) => entry.tier),
+    ...proposalExceptions.map((exception) => exception.tier),
+  ])
+  const priorByIdentity = new Map<string, ProofException>()
+  for (const prior of proof.exceptions) {
+    const identity = exceptionIdentity(prior)
+    const known = priorByIdentity.get(identity)
+    if (known === undefined || (known.approver === undefined && prior.approver !== undefined)) {
+      priorByIdentity.set(identity, prior)
     }
+  }
+  const exceptions: ProofException[] = []
+  for (const prior of proof.exceptions) {
+    if (!replacedTiers.has(prior.tier)) {
+      exceptions.push(prior)
+    } else if (!proposalIdentities.has(exceptionIdentity(prior))) {
+      skipped.push({
+        label: exceptionLabel(prior),
+        reason: 'replaced-exception',
+        detail: prior.reason,
+      })
+    }
+  }
+  for (const exception of proposalExceptions) {
+    const prior = priorByIdentity.get(exceptionIdentity(exception))
+    // Keep an existing approval only for the identical exception (identity
+    // rule above: same tier, sourceBehaviour, targetDifference and reason).
+    exceptions.push(prior?.approver !== undefined ? prior : exception)
   }
   const tickets = [...item.tickets]
   const trackedByRefs: TicketRef[] = []

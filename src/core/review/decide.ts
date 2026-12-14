@@ -111,7 +111,11 @@ export interface DecisionResult {
   conformanceItemIds: string[]
   /** Flow node ids an accepted mapping wrote as confirmed registry flows. */
   acceptedFlowIds: string[]
-  /** Mapping entries skipped on acceptance (unknown item, or an invalid flow). */
+  /**
+   * Mapping entries skipped on acceptance (unknown item, an invalid flow, a
+   * duplicate exception, or a prior exception replaced by this acceptance,
+   * ticket #170).
+   */
   skippedMappingEntries: MappingSkip[]
   /**
    * Advisor note ids an accepted advisor proposal attached to the item
@@ -356,7 +360,11 @@ export interface CompletionResult {
   conformanceItemIds: string[]
   /** Flow node ids this completion wrote as confirmed registry flows. */
   acceptedFlowIds: string[]
-  /** Mapping entries skipped on completion (unknown item, or an invalid flow). */
+  /**
+   * Mapping entries skipped on completion (unknown item, an invalid flow, a
+   * duplicate exception, or a prior exception replaced by this acceptance,
+   * ticket #170).
+   */
   skippedMappingEntries: MappingSkip[]
   /** Advisor note ids this completion attached to criteria (ticket #162). */
   advisorNotesAttached: string[]
@@ -441,7 +449,8 @@ function completeRecorded(
     skippedMinedEntries = mined.skipped
   }
   if (recorded.decision === 'accepted' && before.kind === 'ports_to') {
-    // Idempotent: tiers upsert, hints dedupe, flow records overwrite by id.
+    // Idempotent: tiers upsert, exceptions replace per tier as a set
+    // (ticket #170), hints dedupe, flow records overwrite by id.
     const mapped: MappingAcceptanceResult = acceptMappingProposal({
       registryDir: options.registryDir,
       proposal: before,

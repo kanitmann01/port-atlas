@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { MappingContent } from '../../shared/proposal.ts'
 import { buildMappingProposal } from '../../swarm/mapping.ts'
 import type { PlannedSlice } from '../../swarm/planning.ts'
+import { deriveBoardState } from '../board/derive.ts'
 import { decideProposal } from '../review/decide.ts'
 import { reviewWorkspace, writeProposalFixture } from '../review/fixture.test-utils.ts'
 import { loadFlows } from './flows.ts'
@@ -73,6 +74,97 @@ function mappingProposal(cacheDir: string, runId = 'run-1', id = 'P-001') {
     content: JSON.parse(JSON.stringify(CONTENT)),
   })
   return path
+}
+
+function writeMappingContent(
+  cacheDir: string,
+  content: MappingContent,
+  runId = 'run-1',
+  id = 'P-001',
+): string {
+  return writeProposalFixture(cacheDir, {
+    runId,
+    id,
+    kind: 'ports_to',
+    createdAt: '2026-12-13T10:00:00.000Z',
+    item: 'F-001',
+    content: JSON.parse(JSON.stringify(content)),
+  })
+}
+
+function proposalFromFile(path: string): never {
+  return JSON.parse(readFileSync(path, 'utf8')) as never
+}
+
+/**
+ * The live #166 shape (ticket #170): three distinct tier3 exceptions plus
+ * excepted tier0 and tier1, whose reasons say those tiers are not present
+ * in extraction (the not-present rule documented in src/swarm/mapping.ts).
+ */
+const MULTI_CONTENT: MappingContent = {
+  itemId: 'F-001',
+  conformance: [
+    {
+      tier: 'tier0',
+      outcome: 'excepted',
+      sourcePointer: 'agent-desk:File/parser.py',
+      targetPointer: 'nexuus-bot:File/parser.ts',
+      evidence: ['agent-desk:File/parser.py'],
+    },
+    {
+      tier: 'tier1',
+      outcome: 'excepted',
+      sourcePointer: 'agent-desk:File/parser.py',
+      targetPointer: 'nexuus-bot:File/parser.ts',
+      evidence: ['agent-desk:File/parser.py'],
+    },
+    {
+      tier: 'tier2',
+      outcome: 'matched',
+      sourcePointer: 'agent-desk:Symbol/parse',
+      targetPointer: 'nexuus-bot:Symbol/parse',
+      evidence: ['agent-desk:Symbol/parse'],
+    },
+    {
+      tier: 'tier3',
+      outcome: 'excepted',
+      sourcePointer: 'agent-desk:DataPoint/zoom',
+      targetPointer: 'nexuus-bot:DataPoint/zoom',
+      evidence: ['agent-desk:DataPoint/zoom'],
+    },
+  ],
+  exceptions: [
+    {
+      tier: 'tier3',
+      sourceBehaviour: 'NamedTuple and IO types',
+      targetDifference: 'plain object and string',
+      reason: 'TypeScript has no NamedTuple or IO type',
+    },
+    {
+      tier: 'tier3',
+      sourceBehaviour: 'Python re and unicode escapes',
+      targetDifference: 'sticky RegExp flags',
+      reason: 'the target regex dialect differs',
+    },
+    {
+      tier: 'tier3',
+      sourceBehaviour: 'snake_case field names',
+      targetDifference: 'camelCase field names',
+      reason: 'target naming convention',
+    },
+    {
+      tier: 'tier0',
+      sourceBehaviour: 'source tier not extracted',
+      targetDifference: 'target tier not extracted',
+      reason: 'tier not present in source/target extraction',
+    },
+    {
+      tier: 'tier1',
+      sourceBehaviour: 'source tier not extracted',
+      targetDifference: 'target tier not extracted',
+      reason: 'tier not present in source/target extraction',
+    },
+  ],
 }
 
 describe('cross-mapping acceptance', () => {
@@ -234,5 +326,260 @@ describe('cross-mapping acceptance', () => {
     })
     expect(rebuilt.proposal).toBeNull()
     expect(rebuilt.excluded).toBe(4)
+  })
+})
+
+describe('mapping exception sets (ticket #170)', () => {
+  it('persists every same-tier exception one acceptance carries', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    const path = writeMappingContent(cacheDir, MULTI_CONTENT)
+
+    const result = acceptMappingProposal({ registryDir, proposal: proposalFromFile(path) })
+
+    expect(result.skipped).toEqual([])
+    const item = findPortItem(registryDir, 'F-001')
+    expect(item?.proof?.exceptions).toEqual(MULTI_CONTENT.exceptions)
+    expect(item?.proof?.exceptions?.filter((exception) => exception.tier === 'tier3')).toHaveLength(
+      3,
+    )
+  })
+
+  it('dedupes an identical exception once and names the repeat as a skip', () => {
+    const { cacheDir, registryDir, eventLog } = reviewWorkspace()
+    seedItem(registryDir)
+    const repeated = MULTI_CONTENT.exceptions?.[2]
+    if (repeated === undefined) throw new Error('expected a tier3 exception fixture')
+    const content: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier3',
+          outcome: 'excepted',
+          sourcePointer: 'agent-desk:DataPoint/zoom',
+          targetPointer: 'nexuus-bot:DataPoint/zoom',
+          evidence: ['agent-desk:DataPoint/zoom'],
+        },
+      ],
+      exceptions: [
+        repeated,
+        { ...repeated },
+        {
+          tier: 'tier3',
+          sourceBehaviour: 'snake_case field names',
+          targetDifference: 'camelCase field names',
+          reason: 'a different reason makes a distinct exception',
+        },
+      ],
+    }
+    writeMappingContent(cacheDir, content)
+
+    const result = decideProposal({ cacheDir, registryDir, eventLog }, 'run-1/P-001', {
+      action: 'accept',
+    })
+
+    expect(result.skippedMappingEntries).toEqual([
+      {
+        label: 'tier3 camelCase field names',
+        reason: 'duplicate-exception',
+        detail: 'target naming convention',
+      },
+    ])
+    expect(findPortItem(registryDir, 'F-001')?.proof?.exceptions).toEqual([
+      repeated,
+      {
+        tier: 'tier3',
+        sourceBehaviour: 'snake_case field names',
+        targetDifference: 'camelCase field names',
+        reason: 'a different reason makes a distinct exception',
+      },
+    ])
+  })
+
+  it('replaces a named tier exception set atomically on re-mapping and names removals', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    const first = writeMappingContent(cacheDir, MULTI_CONTENT, 'run-1', 'P-001')
+    acceptMappingProposal({ registryDir, proposal: proposalFromFile(first) })
+
+    const replacement: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:Symbol/parse',
+          targetPointer: 'nexuus-bot:Symbol/parse',
+          evidence: ['agent-desk:Symbol/parse'],
+        },
+        {
+          tier: 'tier3',
+          outcome: 'excepted',
+          sourcePointer: 'agent-desk:DataPoint/zoom',
+          targetPointer: 'nexuus-bot:DataPoint/zoom',
+          evidence: ['agent-desk:DataPoint/zoom'],
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier3',
+          sourceBehaviour: 'snake_case field names',
+          targetDifference: 'PascalCase type names',
+          reason: 're-mapped naming difference',
+        },
+      ],
+    }
+    const second = writeMappingContent(cacheDir, replacement, 'run-2', 'P-001')
+    const result = acceptMappingProposal({ registryDir, proposal: proposalFromFile(second) })
+
+    // Prior tier3 exceptions are replaced as one set and each is named;
+    // tier0 and tier1 exceptions ride forward because this proposal does
+    // not name those tiers.
+    expect(result.skipped).toEqual([
+      {
+        label: 'tier3 plain object and string',
+        reason: 'replaced-exception',
+        detail: 'TypeScript has no NamedTuple or IO type',
+      },
+      {
+        label: 'tier3 sticky RegExp flags',
+        reason: 'replaced-exception',
+        detail: 'the target regex dialect differs',
+      },
+      {
+        label: 'tier3 camelCase field names',
+        reason: 'replaced-exception',
+        detail: 'target naming convention',
+      },
+    ])
+    const item = findPortItem(registryDir, 'F-001')
+    expect(item?.proof?.exceptions?.map((exception) => exception.targetDifference)).toEqual([
+      'target tier not extracted',
+      'target tier not extracted',
+      'PascalCase type names',
+    ])
+    expect(item?.proof?.exceptions?.map((exception) => exception.tier)).toEqual([
+      'tier0',
+      'tier1',
+      'tier3',
+    ])
+
+    // Re-accepting the same replacement writes the same state and removes
+    // nothing further: dropped entries are not resurrected or re-reported.
+    const again = acceptMappingProposal({ registryDir, proposal: proposalFromFile(second) })
+    expect(again.skipped).toEqual([])
+    expect(findPortItem(registryDir, 'F-001')?.proof?.exceptions).toEqual(item?.proof?.exceptions)
+  })
+
+  it('keeps an approval only for the identical exception, never for a changed reason', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    savePortItem(registryDir, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Ask panel',
+      area: 'ask',
+      parity: 'partial',
+      sourceNodeIds: ['agent-desk:Screen/main'],
+      links: [],
+      tickets: [],
+      proof: {
+        behaviourChecks: [],
+        tiers: [
+          {
+            tier: 'tier3',
+            outcome: 'excepted',
+            sourcePointer: 'agent-desk:DataPoint/zoom',
+            targetPointer: 'nexuus-bot:DataPoint/zoom',
+          },
+        ],
+        exceptions: [
+          {
+            tier: 'tier3',
+            sourceBehaviour: 'old opens a modal dialog',
+            targetDifference: 'new opens a panel',
+            reason: 'the shell has no dialog host',
+            approver: 'owner',
+          },
+          {
+            tier: 'tier3',
+            sourceBehaviour: 'snake_case field names',
+            targetDifference: 'camelCase field names',
+            reason: 'original reason',
+            approver: 'owner',
+          },
+        ],
+      },
+    })
+    const content: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier3',
+          outcome: 'excepted',
+          sourcePointer: 'agent-desk:DataPoint/zoom',
+          targetPointer: 'nexuus-bot:DataPoint/zoom',
+          evidence: ['agent-desk:DataPoint/zoom'],
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier3',
+          sourceBehaviour: 'old opens a modal dialog',
+          targetDifference: 'new opens a panel',
+          reason: 'the shell has no dialog host',
+        },
+        {
+          tier: 'tier3',
+          sourceBehaviour: 'snake_case field names',
+          targetDifference: 'camelCase field names',
+          reason: 'revised reason',
+        },
+      ],
+    }
+    const path = writeMappingContent(cacheDir, content)
+
+    const result = acceptMappingProposal({ registryDir, proposal: proposalFromFile(path) })
+
+    expect(result.skipped).toEqual([
+      {
+        label: 'tier3 camelCase field names',
+        reason: 'replaced-exception',
+        detail: 'original reason',
+      },
+    ])
+    expect(findPortItem(registryDir, 'F-001')?.proof?.exceptions).toEqual([
+      {
+        tier: 'tier3',
+        sourceBehaviour: 'old opens a modal dialog',
+        targetDifference: 'new opens a panel',
+        reason: 'the shell has no dialog host',
+        approver: 'owner',
+      },
+      {
+        tier: 'tier3',
+        sourceBehaviour: 'snake_case field names',
+        targetDifference: 'camelCase field names',
+        reason: 'revised reason',
+      },
+    ])
+  })
+
+  it('still blocks the board for excepted tiers without an approved exception', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    const path = writeMappingContent(cacheDir, MULTI_CONTENT)
+    acceptMappingProposal({ registryDir, proposal: proposalFromFile(path) })
+
+    const item = findPortItem(registryDir, 'F-001')
+    if (item === null) throw new Error('expected the seeded item')
+    const board = deriveBoardState(item, undefined)
+    expect(board.column).toBe('blocked')
+    expect(board.blockers.join('; ')).toContain(
+      'Tier 3 data points (tier3) is excepted without an approved exception for tier3',
+    )
+    expect(board.blockers.join('; ')).toContain(
+      'Tier 0 capability (tier0) is excepted without an approved exception for tier0',
+    )
+    expect(board.blockers.join('; ')).toContain('is not approved by the owner')
   })
 })
