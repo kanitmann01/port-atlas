@@ -38,14 +38,32 @@ import { newPortingRunId } from './run-port.ts'
  *
  * Passed semantics, exact: a check passes only when exitCode === 0 AND a
  * positive executed-test count parsed from the output AND the skipped
- * count is known to be exactly 0. tests:unknown, skipped:unknown, or
- * skipped > 0 records FAILED checks naming the reason, outcome failed.
- * Parsers are anchored to runner summary lines only (see parseTestOutput):
- * node:test `# pass`/`# fail`/`# skipped` lines, the Jest `Tests:` line
- * (executed = passed + failed, never the total), TAP ok/not ok lines with
- * `# SKIP` directives accounted, the pytest final summary line, and go
- * test package lines (`ok`/`FAIL` packages executed, `--- SKIP` lines
- * counted when present). TAP plans and Jest totals are never executed.
+ * count is known to be exactly 0 AND the port diff is not empty.
+ * tests:unknown, skipped:unknown, skipped > 0, a pytest deselected or
+ * xfailed count, or a zero diff records FAILED checks naming the reason,
+ * outcome failed (a truthful failed proof, never a refusal). Parsers are
+ * anchored to runner summary lines only (see parseTestOutput): node:test
+ * `# pass`/`# fail`/`# skipped`/`# todo` lines (todo counts as skipped),
+ * the Vitest `Tests` line and the Jest `Tests:` line (executed = passed
+ * + failed, never the total; skipped and todo segments count skipped),
+ * TAP ok/not ok lines with `# SKIP` directives accounted (absence of a
+ * skip directive means zero skipped: every TAP test line is accounted),
+ * the pytest `===` summary line (deselected and xfailed block a clean
+ * pass), and go test package lines plus `--- PASS`/`--- FAIL`/`--- SKIP`
+ * test lines. Known go limitation: non-verbose go test does not print
+ * skipped tests, so a package `ok` line with no `--- SKIP` line parses
+ * skipped as 0 by the reviewer rule for clean go runs, which cannot
+ * prove no test was skipped. TAP plans and Jest totals are never executed.
+ *
+ * Tree binding (ticket #158): run-port records treeHash, a sha256 over
+ * the binary tracked diff against the base plus untracked file contents
+ * in sorted path order (see computeTreeHash), at capture time. Proving
+ * recomputes it at the start and a mismatch against a recorded hash
+ * refuses coded ATLAS_PROVING_TREE_CHANGED writing nothing, so proof
+ * cannot bind to a tree other than the one porting captured. Legacy
+ * outcomes without treeHash proceed, and the computed hash is recorded
+ * in the evidence with a legacy note: the binding is then unverified,
+ * a stated limitation until those outcomes are re-ported.
  *
  * Suite-level mapping, disclosed rather than fabricated: one test-suite
  * run covers every criterion in the item's current criteria entries (the
@@ -66,7 +84,11 @@ import { newPortingRunId } from './run-port.ts'
  * refuses coded (ATLAS_PROVING_TREE_CHANGED) with no proof. Any leanness
  * git failure or bound hit refuses coded ATLAS_PROVING_LEANNESS_UNAVAILABLE
  * naming the bound: an empty helper list means analysed-and-none, never
- * not-analysed, and 0/0 is never presented as clean. A test run stopped
+ * not-analysed, and 0/0 records FAILED checks (zero diff), never a clean
+ * pass. Helper reference counting runs `git grep` over tracked files, so
+ * repository size alone never refuses proving; the only bounds are byte
+ * caps on untracked content read and on grep output, each refusing coded
+ * naming the bound. A test run stopped
  * by timeout, output cap, or abort (the signal kills the process tree in
  * the exec helper) writes a stopped-note log, a job record, and a
  * proofGenerated event, then refuses coded without a proof. A spawn
@@ -137,6 +159,8 @@ export interface ProvingResult {
   logRelativePath: string
   checksCount: number
   passedChecks: number
+  /** Worktree tree hash recomputed at proving start (see computeTreeHash); recorded in evidence. */
+  treeHash: string
   leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
   /** The item as saved by the board return, for the derived column lookup. */
   item: PortItem
@@ -144,8 +168,13 @@ export interface ProvingResult {
 }
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/
-/** Helper reference-search bounds: over either cap proving refuses naming the bound. */
-const HELPER_MAX_FILES = 500
+/**
+ * Helper-analysis byte bounds (ticket #158): untracked production content
+ * read directly, and `git grep` output bytes for one helper name. Over
+ * either cap proving refuses coded naming the bound. There is no file
+ * count bound: tracked reference counting is `git grep` over tracked
+ * files, so larger repositories prove without enumerating files here.
+ */
 const HELPER_MAX_BYTES = 8 * 1024 * 1024
 
 interface GitResult {
@@ -181,6 +210,83 @@ function git(cwd: string, args: readonly string[], trim = true): GitResult {
     stdout: trim ? stdout.trim() : stdout,
     stderr: (result.stderr ?? '').trim(),
   }
+}
+
+/**
+ * Run git and return raw stdout bytes. A spawn failure is a coded
+ * ATLAS_PROVING_TREE_CHANGED refusal (the tree cannot be bound), and a
+ * non-zero exit is the same refusal naming the git stderr.
+ */
+function gitBuffer(cwd: string, args: readonly string[]): Buffer {
+  const result = spawnSync('git', args, { cwd })
+  if (result.error !== undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingTreeChanged,
+      message: `The worktree tree hash could not be computed in ${cwd}`,
+      why: result.error.message,
+      fix: 'Check the porting worktree git state, then retry',
+      preserved: 'nothing was changed: no proof was recorded and no test ran',
+    })
+  }
+  if (result.status !== 0) {
+    const stderr = (result.stderr ?? Buffer.alloc(0)).toString('utf8').trim()
+    throw new AtlasError({
+      code: ATLAS_CODES.provingTreeChanged,
+      message: `The worktree tree hash could not be computed in ${cwd}`,
+      why: `git ${args[0] ?? ''} exited ${result.status}${stderr === '' ? '' : `: ${stderr}`}`,
+      fix: 'Check the porting worktree git state, then retry',
+      preserved: 'nothing was changed: no proof was recorded and no test ran',
+    })
+  }
+  return result.stdout ?? Buffer.alloc(0)
+}
+
+/**
+ * Deterministic worktree tree hash (ticket #158), sha256 over exactly:
+ * (1) the raw bytes of `git diff --no-ext-diff --no-textconv --binary
+ * <baseCommit>` in the worktree, which covers committed and uncommitted
+ * tracked changes against the base with binary patches verbatim, then
+ * (2) for each untracked file listed by `git ls-files --others
+ * --exclude-standard -z` in the sorted order git returns: the path bytes,
+ * one NUL byte, the file content bytes, one NUL byte. Ignored files are
+ * excluded by --exclude-standard. The same unchanged tree hashes equally
+ * across the port-time capture in run-port and the proving recomputation;
+ * any content, mode, or untracked-file change changes the hash.
+ */
+export function computeTreeHash(worktreePath: string, baseCommit: string): string {
+  const hash = createHash('sha256')
+  hash.update(
+    gitBuffer(worktreePath, ['diff', '--no-ext-diff', '--no-textconv', '--binary', baseCommit]),
+  )
+  const untrackedRaw = gitBuffer(worktreePath, [
+    'ls-files',
+    '--others',
+    '--exclude-standard',
+    '-z',
+  ]).toString('utf8')
+  const untracked = untrackedRaw
+    .split('\0')
+    .filter((path) => path !== '')
+    .sort()
+  for (const path of untracked) {
+    let content: Buffer
+    try {
+      content = readFileSync(join(worktreePath, path))
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingTreeChanged,
+        message: `The worktree tree hash could not be computed in ${worktreePath}`,
+        why: `untracked file ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        fix: 'Check the porting worktree, then retry',
+        preserved: 'nothing was changed: no proof was recorded and no test ran',
+      })
+    }
+    hash.update(path, 'utf8')
+    hash.update(Buffer.from([0]))
+    hash.update(content)
+    hash.update(Buffer.from([0]))
+  }
+  return hash.digest('hex')
 }
 
 function registryDirOf(input: ProvePortedItemInput): string {
@@ -251,6 +357,7 @@ export const portingOutcomeSchema = z.object({
   baseCommit: z.string().min(1),
   sourceCommit: z.string().nullable(),
   headCommit: z.string().min(1).optional(),
+  treeHash: z.string().min(1).optional(),
   agentCommitted: z.boolean(),
   changedFiles: z.array(z.string()),
   diffStat: z.string(),
@@ -605,13 +712,16 @@ function leannessUnavailable(why: string): AtlasError {
  * untracked files count every line as added. productionLoc/testLoc are
  * added+deleted by the isTestPath heuristic. singleUseHelpers are names
  * declared by an added declaration (see DECLARATION_PATTERNS) in a
- * production file whose name occurs exactly once across production
- * sources: tracked files are searched with `git grep -w` through the exec
- * helper, untracked production files are read directly. The search is
- * bounded (HELPER_MAX_FILES files considered, HELPER_MAX_BYTES of
- * untracked content read); over a bound the whole proving refuses coded
- * rather than reporting a partial count as clean. Any git failure also
- * refuses coded: 0/0 is never presented as an analysed-clean diff.
+ * production file whose total occurrences across production sources are
+ * at most two (the declaration plus at most one call site: unused or
+ * single-use, matching the engine breach rule that any non-empty list
+ * is a breach): tracked files are counted with `git grep -w -I -o -F`
+ * through the exec helper over all tracked files (test-path hits
+ * filtered out), untracked production files are read directly and
+ * counted by word match. The only bounds are HELPER_MAX_BYTES of
+ * untracked content read and of grep output per helper name; over a
+ * bound, or on any grep failure, the whole proving refuses coded rather
+ * than reporting a partial count as clean.
  */
 export async function computeLeanness(
   worktreePath: string,
@@ -703,42 +813,50 @@ export async function computeLeanness(
 
   let singleUseHelpers: string[] = []
   if (addedNames.size > 0) {
-    const trackedResult = git(worktreePath, ['ls-files'])
-    if (!trackedResult.ok) {
-      throw leannessUnavailable(
-        `git ls-files failed${trackedResult.stderr === '' ? '' : `: ${trackedResult.stderr}`}`,
-      )
-    }
-    const trackedProd = (
-      trackedResult.stdout === '' ? [] : trackedResult.stdout.split('\n')
-    ).filter((path) => path !== '' && !isTestPath(path))
-    if (trackedProd.length + untrackedProd.length > HELPER_MAX_FILES) {
-      throw leannessUnavailable(
-        `production sources (${trackedProd.length} tracked + ${untrackedProd.length} untracked files) exceed the ${HELPER_MAX_FILES} file helper-analysis bound`,
-      )
-    }
     const singles: string[] = []
     for (const name of addedNames) {
       let occurrences = 0
-      if (trackedProd.length > 0) {
-        const grep = await runCommand(
-          'git',
-          ['grep', '-w', '-I', '-o', '-F', '-e', name, '--', ...trackedProd],
-          { cwd: worktreePath, env },
-        )
+      // Tracked reference counting (ticket #158): git grep over all
+      // tracked files through the exec helper, output capped at
+      // HELPER_MAX_BYTES. Each output line is `<path>:<name>`; hits on
+      // test paths are filtered out so only production references count.
+      // Untracked files are not searched by git grep and are counted by
+      // direct read below, so new files are never missed.
+      let grepStdout: string
+      try {
+        const grep = await runCommand('git', ['grep', '-w', '-I', '-o', '-F', '-e', name], {
+          cwd: worktreePath,
+          env,
+          maxOutputBytes: HELPER_MAX_BYTES,
+        })
         if (grep.code !== 0 && grep.code !== 1) {
           throw leannessUnavailable(
             `git grep for helper ${name} exited ${grep.code}${grep.stderr === '' ? '' : `: ${grep.stderr.trim()}`}`,
           )
         }
-        occurrences += grep.stdout.split('\n').filter((line) => line.trim() !== '').length
+        grepStdout = grep.stdout
+      } catch (error) {
+        if (error instanceof AtlasError && error.code === ATLAS_CODES.provingLeannessUnavailable) {
+          throw error
+        }
+        throw leannessUnavailable(
+          error instanceof AtlasError && error.code === ATLAS_CODES.outputLimit
+            ? `git grep output for helper ${name} exceeds the ${HELPER_MAX_BYTES} byte helper-analysis bound`
+            : `git grep for helper ${name} could not run: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+      for (const line of grepStdout.split('\n')) {
+        if (line.trim() === '') continue
+        const suffix = `:${name}`
+        const path = line.endsWith(suffix) ? line.slice(0, line.length - suffix.length) : line
+        if (!isTestPath(path)) occurrences += 1
       }
       const word = new RegExp(`\\b${escapeRegExp(name)}\\b`, 'g')
       for (const file of untrackedProd) {
         const matches = file.content.match(word)
         if (matches !== null) occurrences += matches.length
       }
-      if (occurrences === 1) singles.push(name)
+      if (occurrences <= 2) singles.push(name)
     }
     singleUseHelpers = singles.sort()
   }
@@ -755,6 +873,10 @@ export type ProvingOutcome = 'passed' | 'failed'
 export interface TestOutputCounts {
   executed: number | null
   skipped: number | null
+  /** Pytest deselected count from the anchored `===` summary line; null outside pytest output. */
+  deselected?: number | null
+  /** Pytest xfailed count from the anchored `===` summary line; null outside pytest output. */
+  xfailed?: number | null
 }
 
 function segmentCounts(line: string): Map<string, number> {
@@ -769,51 +891,79 @@ function segmentCounts(line: string): Map<string, number> {
 
 /**
  * Executed/skipped counts parsed only from anchored runner summary lines:
- * node:test `# pass`/`# fail`/`# cancelled`/`# skipped` lines; the Jest
- * `Tests:` line (executed = passed + failed, skipped segment or 0 when
- * the structural line omits it, the total never used); TAP ok/not ok
- * lines (`# SKIP` directives count skipped, other lines executed; no
- * skip lines means skipped unknown); the pytest final summary line
- * (segments before `in <time>s`, skipped segment or structural 0);
- * go test package lines (`ok`/`FAIL` package lines executed, `--- SKIP:`
- * lines counted, else skipped unknown). First matching runner wins, in
- * that order. Null means the summary did not state the count, never 0.
+ * node:test `# pass`/`# fail`/`# cancelled`/`# skipped`/`# todo` lines
+ * (todo counts as skipped; neither line means skipped unknown); the
+ * Vitest `Tests` line (no colon; executed = passed + failed, skipped
+ * and todo segments count skipped, absent segments are structural 0,
+ * the parenthesised total never used); the Jest `Tests:` line (same
+ * segment rule, total never used); TAP ok/not ok lines (`# SKIP`
+ * directives count skipped, other lines executed; no skip directive
+ * means skipped 0, sound for TAP because every test line is accounted
+ * and a skip is signalled only by that directive); the pytest summary
+ * line anchored to a full `=== ... in <time>s ... ===` line (segments
+ * named there; deselected and xfailed are returned for the pass gate,
+ * xfailed tests count as executed but block a clean pass); go test
+ * `ok`/`FAIL` package lines plus `--- PASS:`/`--- FAIL:` test lines
+ * (verbose) count executed and `--- SKIP:` lines count skipped, with
+ * skipped defaulting to 0 when a package or test line is present.
+ * Known go limitation: non-verbose go test hides skipped tests, so
+ * that default cannot prove zero skips for a quiet run. First matching
+ * runner wins, in that order. Null means the summary did not state the
+ * count, never 0.
  */
 export function parseTestOutput(output: string): TestOutputCounts {
   const nodePass = /^\s*#\s*pass\s+(\d+)\s*$/m.exec(output)
   const nodeFail = /^\s*#\s*fail\s+(\d+)\s*$/m.exec(output)
   const nodeCancelled = /^\s*#\s*cancelled\s+(\d+)\s*$/m.exec(output)
   const nodeSkipped = /^\s*#\s*skipped\s+(\d+)\s*$/m.exec(output)
+  const nodeTodo = /^\s*#\s*todo\s+(\d+)\s*$/m.exec(output)
   if (nodePass !== null || nodeFail !== null) {
     const executed =
       Number(nodePass?.[1] ?? 0) + Number(nodeFail?.[1] ?? 0) + Number(nodeCancelled?.[1] ?? 0)
-    return { executed, skipped: nodeSkipped === null ? null : Number(nodeSkipped[1]) }
+    const skipped =
+      nodeSkipped === null && nodeTodo === null
+        ? null
+        : Number(nodeSkipped?.[1] ?? 0) + Number(nodeTodo?.[1] ?? 0)
+    return { executed, skipped }
+  }
+
+  const vitestLine = /^Tests[ \t]+(.+)$/m.exec(output)
+  if (vitestLine !== null) {
+    const counts = segmentCounts(vitestLine[1] as string)
+    if (counts.size > 0) {
+      const executed = (counts.get('passed') ?? 0) + (counts.get('failed') ?? 0)
+      return {
+        executed,
+        skipped: (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0),
+      }
+    }
   }
 
   const jestLine = /^\s*Tests:\s+(.+)$/m.exec(output)
   if (jestLine !== null) {
     const counts = segmentCounts(jestLine[1] as string)
     const executed = (counts.get('passed') ?? 0) + (counts.get('failed') ?? 0)
-    return { executed, skipped: counts.get('skipped') ?? 0 }
+    return {
+      executed,
+      skipped: (counts.get('skipped') ?? 0) + (counts.get('todo') ?? 0),
+    }
   }
 
   const tapLines = [...output.matchAll(/^(ok|not ok)\s+\d+\b(.*)$/gm)]
   if (tapLines.length > 0) {
     let executed = 0
     let skipped = 0
-    let sawSkip = false
     for (const line of tapLines) {
       if (/#\s*SKIP\b/i.test(line[2] ?? '')) {
         skipped += 1
-        sawSkip = true
       } else {
         executed += 1
       }
     }
-    return { executed, skipped: sawSkip ? skipped : null }
+    return { executed, skipped }
   }
 
-  for (const lineMatch of output.matchAll(/^.*\bin\s+\d+(?:\.\d+)?s\b.*$/gm)) {
+  for (const lineMatch of output.matchAll(/^=+.+\bin\s+\d+(?:\.\d+)?s\b.*=+$/gm)) {
     const counts = segmentCounts(lineMatch[0])
     if (counts.size === 0) continue
     const executed =
@@ -822,16 +972,30 @@ export function parseTestOutput(output: string): TestOutputCounts {
       (counts.get('error') ?? 0) +
       (counts.get('xfailed') ?? 0) +
       (counts.get('xpassed') ?? 0)
-    if (executed === 0 && !counts.has('skipped') && !counts.has('deselected')) continue
-    return { executed, skipped: counts.get('skipped') ?? 0 }
+    if (
+      executed === 0 &&
+      !counts.has('skipped') &&
+      !counts.has('deselected') &&
+      !counts.has('xfailed')
+    ) {
+      continue
+    }
+    return {
+      executed,
+      skipped: counts.get('skipped') ?? 0,
+      deselected: counts.get('deselected') ?? 0,
+      xfailed: counts.get('xfailed') ?? 0,
+    }
   }
 
   const goPackages = [...output.matchAll(/^(?:ok|FAIL)[ \t]+\S+/gm)]
-  const goSkips = [...output.matchAll(/^--- SKIP:/gm)]
-  if (goPackages.length > 0 || goSkips.length > 0) {
+  const goTestLines = [...output.matchAll(/^\s*--- (?:PASS|FAIL):/gm)]
+  const goSkips = [...output.matchAll(/^\s*--- SKIP:/gm)]
+  if (goPackages.length > 0 || goTestLines.length > 0 || goSkips.length > 0) {
+    const goExecuted = goPackages.length + goTestLines.length
     return {
-      executed: goPackages.length > 0 ? goPackages.length : null,
-      skipped: goSkips.length > 0 ? goSkips.length : null,
+      executed: goExecuted > 0 ? goExecuted : null,
+      skipped: goSkips.length,
     }
   }
 
@@ -947,8 +1111,23 @@ function landStoppedRun(
  */
 export async function provePortedItem(input: ProvePortedItemInput): Promise<ProvingResult> {
   const resolved = resolveProving(input)
-  const { plan, registryDir, cacheDir, workspaceRoot, item } = resolved
+  const { plan, registryDir, cacheDir, workspaceRoot, item, outcome: portingOutcome } = resolved
   const now = input.now ?? (() => new Date())
+
+  // Tree binding (ticket #158): recompute at the start, before any run
+  // folder, test run, or proof write. A recorded treeHash that no longer
+  // matches refuses coded writing nothing. A legacy outcome without one
+  // proceeds and the computed hash is recorded in the evidence instead.
+  const treeHash = computeTreeHash(plan.worktreePath, plan.baseCommit)
+  if (portingOutcome.treeHash !== undefined && portingOutcome.treeHash !== treeHash) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingTreeChanged,
+      message: `The porting worktree tree no longer matches the tree recorded by porting run ${plan.portingRunId}`,
+      why: `recorded treeHash ${portingOutcome.treeHash} differs from the recomputed ${treeHash} for worktree ${plan.worktreePath} against base ${plan.baseCommit}`,
+      fix: 'Re-run the porting execution for this item so a fresh outcome binds the current tree, then retry',
+      preserved: 'nothing was changed: no proof was recorded and no test ran',
+    })
+  }
 
   if (input.signal?.aborted === true) {
     throw new AtlasError({
@@ -1091,10 +1270,15 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   const testsSegment = testsExecuted ? `tests:executed(${executedCount})` : 'tests:unknown'
 
   const failReasons: string[] = []
+  if (leanness.productionLoc + leanness.testLoc === 0) {
+    failReasons.push('no changes ported (zero diff)')
+  }
   if (exitCode !== 0) failReasons.push(`test exit ${exitCode}`)
   if (!testsExecuted) failReasons.push('no executed tests parsed from the test output')
   if (skipped === null) failReasons.push('skipped count unknown from the test output')
   else if (skipped > 0) failReasons.push(`${skipped} test(s) skipped`)
+  if ((counts.deselected ?? 0) > 0) failReasons.push(`${counts.deselected} test(s) deselected`)
+  if ((counts.xfailed ?? 0) > 0) failReasons.push(`${counts.xfailed} test(s) xfailed`)
   const passed = failReasons.length === 0
   const outcome: ProvingOutcome = passed ? 'passed' : 'failed'
 
@@ -1117,9 +1301,13 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   digest.update(`${JSON.stringify(plan.testCommand)}\nexit ${exitCode}\nhead ${plan.headCommit}\n`)
   digest.update(logBytes)
   const evidenceDigest = digest.digest('hex')
+  const treeSegment =
+    portingOutcome.treeHash === undefined
+      ? `tree:${treeHash} (legacy outcome without recorded treeHash, binding unverified)`
+      : `tree:${treeHash}`
   const evidenceBase =
     `porting test run ${plan.proveRunId}: ${plan.testCommand.join(' ')} exit ${exitCode} ` +
-    `${skippedSegment} ${testsSegment} sha256:${evidenceDigest} log:${logRelativePath}`
+    `${skippedSegment} ${testsSegment} ${treeSegment} sha256:${evidenceDigest} log:${logRelativePath}`
   const evidence = passed ? evidenceBase : `${evidenceBase} FAILED: ${failReasons.join('; ')}`
 
   const behaviourChecks: ProofRecord['behaviourChecks'] = (item.criteria?.entries ?? []).map(
@@ -1183,6 +1371,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         branch: plan.branch,
         baseCommit: plan.baseCommit,
         headCommit: plan.headCommit,
+        treeHash,
         leanness,
       },
     })
@@ -1245,6 +1434,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     logRelativePath,
     checksCount: behaviourChecks.length,
     passedChecks: behaviourChecks.filter((check) => check.result === 'passed').length,
+    treeHash,
     leanness,
     item: saved,
     card,

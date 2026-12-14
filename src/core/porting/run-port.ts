@@ -21,6 +21,7 @@ import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
+import { computeTreeHash } from './prove.ts'
 
 /**
  * Native porting execution (ticket #149, hardened by its review): consume
@@ -134,6 +135,8 @@ export interface PortingResult {
   baseCommit: string
   sourceCommit: string | null
   headCommit?: string
+  /** Worktree tree hash at capture time (ticket #158, see computeTreeHash in prove.ts); proving recomputes and compares it. */
+  treeHash?: string
   /** True when HEAD moved past the base commit (some adapters cannot commit; then false). */
   agentCommitted: boolean
   changedFiles: string[]
@@ -1047,6 +1050,16 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           .filter((line) => line !== '')
           .join('\n')
           .slice(0, DIFF_STAT_LIMIT)
+        // Tree binding (ticket #158): hash the captured tree now so proving
+        // can refuse if the worktree changed between port and prove. A
+        // hash failure omits the field (legacy-shape outcome) instead of
+        // failing an otherwise truthful capture.
+        let treeHash: string | undefined
+        try {
+          treeHash = computeTreeHash(plan.worktreePath, plan.baseCommit)
+        } catch {
+          treeHash = undefined
+        }
 
         // Holder-scoped release (review C8): only the original holder's
         // assignment is released; a reassignment mid-run is left alone.
@@ -1084,6 +1097,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           baseCommit: plan.baseCommit,
           sourceCommit: plan.sourceCommit,
           ...(agentCommitted ? { headCommit } : {}),
+          ...(treeHash === undefined ? {} : { treeHash }),
           agentCommitted,
           changedFiles,
           diffStat,

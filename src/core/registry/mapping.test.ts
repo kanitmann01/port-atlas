@@ -123,6 +123,33 @@ describe('cross-mapping acceptance', () => {
     expect(flows[0]?.steps[0]?.itemId).toBe('F-001')
   })
 
+  it('strips a prior ownerConfirmation when re-accepting mapping onto existing proof', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    savePortItem(registryDir, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Ask panel',
+      area: 'ask',
+      parity: 'partial',
+      sourceNodeIds: ['agent-desk:Screen/main'],
+      links: [],
+      tickets: [],
+      proof: {
+        behaviourChecks: [],
+        tiers: [],
+        exceptions: [],
+        ownerConfirmation: { by: 'owner', at: '2026-12-13T10:00:00.000Z' },
+      },
+    })
+    const path = mappingProposal(cacheDir)
+    const proposal = JSON.parse(readFileSync(path, 'utf8')) as never
+    const result = acceptMappingProposal({ registryDir, proposal })
+    expect(result.conformanceItemIds).toEqual(['F-001'])
+    const item = findPortItem(registryDir, 'F-001')
+    expect(item?.proof?.ownerConfirmation).toBeUndefined()
+    expect(item?.proof?.tiers).toHaveLength(2)
+  })
+
   it('is idempotent on a repeated accept completed from the log', () => {
     const { cacheDir, registryDir, eventLog } = reviewWorkspace()
     seedItem(registryDir)

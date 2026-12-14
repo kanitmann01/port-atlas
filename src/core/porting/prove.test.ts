@@ -14,7 +14,14 @@ import {
   releaseQueuedItem,
 } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
-import { parseExecutedCount, parseSkippedCount, planProving, provePortedItem } from './prove.ts'
+import {
+  computeTreeHash,
+  parseExecutedCount,
+  parseSkippedCount,
+  parseTestOutput,
+  planProving,
+  provePortedItem,
+} from './prove.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const roots: string[] = []
@@ -59,7 +66,7 @@ const PORTED_TS = [
   'export function lonelyHelper() {',
   '  return 2',
   '}',
-  'export const main = usedHelper() + 1',
+  'export const main = usedHelper() + usedHelper()',
   '',
 ].join('\n')
 
@@ -395,7 +402,7 @@ describe('machine-generated proof (provePortedItem)', () => {
     const script = stubScript(
       s,
       'fail.cjs',
-      "console.log('1 failed, 1 passed in 0.02s');\nprocess.exit(3)\n",
+      "console.log('===== 1 failed, 1 passed in 0.02s =====');\nprocess.exit(3)\n",
     )
     const result = await provePortedItem({
       registryDir: s.registryDir,
@@ -551,35 +558,49 @@ describe('machine-generated proof (provePortedItem)', () => {
   })
 
   it('parses skipped and executed counts only from anchored runner summaries', () => {
-    // node:test summary lines
+    // node:test summary lines; todo counts as skipped
     expect(parseExecutedCount('# pass 3\n# fail 1\n# skipped 2\n')).toBe(4)
     expect(parseSkippedCount('# pass 3\n# fail 1\n# skipped 2\n')).toBe(2)
     expect(parseSkippedCount('# pass 3\n# fail 0\n')).toBeNull()
-    // Jest structural Tests: line; total never used as executed
+    expect(parseSkippedCount('# pass 3\n# fail 0\n# todo 1\n')).toBe(1)
+    expect(parseSkippedCount('# pass 3\n# fail 0\n# skipped 1\n# todo 2\n')).toBe(3)
+    // Vitest Tests line (no colon); total in parens never used as executed
+    expect(parseExecutedCount('Tests  3 passed (3)')).toBe(3)
+    expect(parseSkippedCount('Tests  3 passed (3)')).toBe(0)
+    expect(parseExecutedCount('Tests  1 failed | 2 passed (3)')).toBe(3)
+    expect(parseSkippedCount('Tests  1 skipped | 2 passed (3)')).toBe(1)
+    expect(parseSkippedCount('Tests  1 todo | 2 passed (3)')).toBe(1)
+    // Jest structural Tests: line; total never used as executed, todo counts as skipped
     expect(parseExecutedCount('Tests:       1 skipped, 4 passed, 5 total')).toBe(4)
     expect(parseSkippedCount('Tests:       1 skipped, 4 passed, 5 total')).toBe(1)
     expect(parseExecutedCount('Tests:       4 passed, 4 total')).toBe(4)
     expect(parseSkippedCount('Tests:       4 passed, 4 total')).toBe(0)
+    expect(parseSkippedCount('Tests:       2 passed, 1 todo, 3 total')).toBe(1)
     expect(
       parseExecutedCount('Test Suites: 2 passed, 2 total\nTests:       4 passed, 4 total'),
     ).toBe(4)
-    // TAP ok/not ok lines; plans never used as executed
+    // TAP ok/not ok lines; plans never used as executed; no SKIP directive means skipped 0
     expect(parseExecutedCount('ok 1 a\nok 2 b # SKIP later\nnot ok 3 c\n')).toBe(2)
     expect(parseSkippedCount('ok 1 a\nok 2 b # SKIP later\nnot ok 3 c\n')).toBe(1)
     expect(parseExecutedCount('1..7\nok 1 only\n')).toBe(1)
     expect(parseExecutedCount('1..7\n')).toBeNull()
-    expect(parseSkippedCount('ok 1 a\nok 2 b\n')).toBeNull()
-    // pytest final summary line
-    expect(parseExecutedCount('2 passed, 1 skipped in 0.1s')).toBe(2)
-    expect(parseSkippedCount('2 passed, 1 skipped in 0.1s')).toBe(1)
-    expect(parseSkippedCount('3 passed in 0.2s')).toBe(0)
+    expect(parseSkippedCount('ok 1 a\nok 2 b\n')).toBe(0)
+    // pytest summary anchored to the === line; unanchored timing text is not a summary
+    expect(parseExecutedCount('===== 2 passed, 1 skipped in 0.1s =====')).toBe(2)
+    expect(parseSkippedCount('===== 2 passed, 1 skipped in 0.1s =====')).toBe(1)
+    expect(parseSkippedCount('===== 3 passed in 0.2s =====')).toBe(0)
+    expect(parseExecutedCount('3 passed in 0.2s')).toBeNull()
+    expect(parseTestOutput('===== 2 passed, 1 deselected in 0.1s =====').deselected).toBe(1)
+    expect(parseTestOutput('===== 2 passed, 1 xfailed in 0.1s =====').xfailed).toBe(1)
     expect(parseExecutedCount('no summary line here')).toBeNull()
-    // go test package lines and SKIP lines
+    // go test package lines, verbose test lines and SKIP lines; no SKIP line means skipped 0
     expect(
       parseExecutedCount('ok  \tpkg/a\t0.1s\nFAIL\tpkg/b\t0.2s\n--- SKIP: TestX (0.00s)\n'),
     ).toBe(2)
     expect(parseSkippedCount('ok  \tpkg/a\t0.1s\n--- SKIP: TestX (0.00s)\n')).toBe(1)
-    expect(parseSkippedCount('ok  \tpkg/a\t0.1s\n')).toBeNull()
+    expect(parseSkippedCount('ok  \tpkg/a\t0.1s\n')).toBe(0)
+    expect(parseExecutedCount('--- PASS: TestA (0.00s)\nok  \tpkg/a\t0.1s\n')).toBe(2)
+    expect(parseSkippedCount('--- PASS: TestA (0.00s)\nok  \tpkg/a\t0.1s\n')).toBe(0)
     // nothing parseable is unknown, never 0
     expect(parseSkippedCount('all green, output with no summary')).toBeNull()
     expect(parseExecutedCount('')).toBeNull()
@@ -846,29 +867,233 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(proveJobs(s)[0]?.state).toBe('failed')
   })
 
-  it('refuses coded when leanness exceeds the helper-analysis bound, before running any test', async () => {
+  it('proves a 600-file worktree without a file-count refusal (git grep counting, ticket #158)', async () => {
     const s = setup()
     const bloatDir = join(s.worktreePath, 'src', 'bloat')
     mkdirSync(bloatDir, { recursive: true })
-    for (let index = 0; index < 501; index += 1) {
+    for (let index = 0; index < 600; index += 1) {
       writeFileSync(join(bloatDir, `f${index}.ts`), `export const v${index} = ${index}\n`)
     }
     const sentinel = join(s.stubDir, 'sentinel.txt')
     const script = stubScript(
       s,
       'sentinel.cjs',
-      "require('node:fs').writeFileSync(process.argv[2], 'ran')\nconsole.log('# pass 1')\n",
+      "require('node:fs').writeFileSync(process.argv[2], 'ran')\nconsole.log('# pass 1');\nconsole.log('# fail 0');\nconsole.log('# skipped 0')\n",
     )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script, sentinel],
+      runId: 'run-prove-bound',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(existsSync(sentinel)).toBe(true)
+    expect(result.leanness.productionLoc).toBeGreaterThan(600)
+  })
+
+  it('flags a helper used exactly once (declaration plus one call) and never a well-used one', async () => {
+    const s = setup()
+    const portedPath = join(s.worktreePath, 'src', 'ported.ts')
+    writeFileSync(
+      portedPath,
+      `${readFileSync(portedPath, 'utf8')}export function oneCallHelper() {\n  return 3\n}\nexport const extra = oneCallHelper()\n`,
+    )
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-one-call',
+    })
+    expect(result.leanness.singleUseHelpers).toContain('oneCallHelper')
+    expect(result.leanness.singleUseHelpers).toContain('lonelyHelper')
+    expect(result.leanness.singleUseHelpers).not.toContain('usedHelper')
+  })
+
+  it('records FAILED checks on a zero diff, naming no changes ported (ticket #158)', async () => {
+    const s = setup()
+    rmSync(join(s.worktreePath, 'src', 'ported.ts'))
+    rmSync(join(s.worktreePath, 'src', 'ported.test.ts'))
+    writeFileSync(join(s.worktreePath, 'src', 'app.ts'), 'export const x = 1\n')
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-zero-diff',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.leanness).toEqual({ singleUseHelpers: [], productionLoc: 0, testLoc: 0 })
+    expect(result.failReasons.join(' ')).toContain('no changes ported (zero diff)')
+    expect(result.passedChecks).toBe(0)
+    const item = requirePortItem(s.registryDir, s.itemId)
+    expect(item.proof?.behaviourChecks.every((check) => check.result === 'failed')).toBe(true)
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain('no changes ported (zero diff)')
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('refuses coded when the tree changed after porting recorded its hash, writing nothing', async () => {
+    const s = setup()
+    const recorded = computeTreeHash(s.worktreePath, s.baseCommit)
+    expect(computeTreeHash(s.worktreePath, s.baseCommit)).toBe(recorded)
+    rewriteOutcome(s, { treeHash: recorded })
+    writeFileSync(
+      join(s.worktreePath, 'src', 'app.ts'),
+      'export const x = 1\nexport const y = 2\nexport const mutated = 3\n',
+    )
+    const before = sha256Hex(itemBytes(s))
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
     await expect(
       provePortedItem({
         registryDir: s.registryDir,
         cacheDir: s.cacheDir,
         itemId: s.itemId,
-        testCommand: [process.execPath, script, sentinel],
-        runId: 'run-prove-bound',
+        testCommand: [process.execPath, script],
+        runId: 'run-prove-tree-mismatch',
       }),
-    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_LEANNESS_UNAVAILABLE' })
-    expect(existsSync(sentinel)).toBe(false)
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_TREE_CHANGED' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-tree-mismatch'))).toBe(false)
+    expect(proveJobs(s)).toHaveLength(0)
+  })
+
+  it('proceeds on a legacy outcome without treeHash, recording the computed hash in evidence', async () => {
+    const s = setup()
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-legacy-tree',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.treeHash).toBe(computeTreeHash(s.worktreePath, s.baseCommit))
+    const item = requirePortItem(s.registryDir, s.itemId)
+    const evidence = item.proof?.behaviourChecks[0]?.evidence ?? ''
+    expect(evidence).toContain(`tree:${result.treeHash}`)
+    expect(evidence).toContain('legacy outcome without recorded treeHash')
+    // Once recorded, the same hash binds the next proving run.
+    rewriteOutcome(s, { treeHash: result.treeHash })
+    const second = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-bound-tree',
+    })
+    expect(second.outcome).toBe('passed')
+    expect(second.treeHash).toBe(result.treeHash)
+  })
+
+  it('passes a clean Vitest run (Tests line, no colon)', async () => {
+    const s = setup()
+    const script = stubScript(s, 'vitest.cjs', "console.log('Tests  2 passed (2)')\n")
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-vitest',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.testsExecutedCount).toBe(2)
+    expect(result.skipped).toBe(0)
+  })
+
+  it('passes a clean TAP run with no SKIP directives', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'tap.cjs',
+      "console.log('TAP version 13');\nconsole.log('ok 1 first');\nconsole.log('ok 2 second')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-tap-clean',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.testsExecutedCount).toBe(2)
+    expect(result.skipped).toBe(0)
+  })
+
+  it('passes a clean go test run (package ok line, no SKIP line)', async () => {
+    const s = setup()
+    const script = stubScript(s, 'go.cjs', "console.log('ok  pkg/a 0.1s')\n")
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-go-clean',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.testsExecutedCount).toBe(1)
+    expect(result.skipped).toBe(0)
+  })
+
+  it('blocks a Jest run with a todo test even at exit 0', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'jest-todo.cjs',
+      "console.log('Tests:       2 passed, 1 todo, 3 total')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-jest-todo',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.skipped).toBe(1)
+    expect(result.failReasons.join(' ')).toContain('1 test(s) skipped')
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('blocks a pytest run with deselected tests even at exit 0', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'pytest-desel.cjs',
+      "console.log('===== 2 passed, 1 deselected in 0.10s =====')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-pytest-desel',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.failReasons.join(' ')).toContain('1 test(s) deselected')
+    expect(result.card.column).toBe('blocked')
+  })
+
+  it('blocks a pytest run with xfailed tests even at exit 0', async () => {
+    const s = setup()
+    const script = stubScript(
+      s,
+      'pytest-xfail.cjs',
+      "console.log('===== 2 passed, 1 xfailed in 0.10s =====')\n",
+    )
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, script],
+      runId: 'run-prove-pytest-xfail',
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.failReasons.join(' ')).toContain('1 test(s) xfailed')
+    expect(result.card.column).toBe('blocked')
   })
 
   it('invents no tiers for a proof-less item: tiers and exceptions stay empty', async () => {

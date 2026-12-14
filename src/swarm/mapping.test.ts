@@ -456,6 +456,109 @@ describe('unavailable tiers (ticket #148)', () => {
   })
 })
 
+describe('pointer validation on every tier (ticket #158)', () => {
+  it('drops fabricated source and target pointers on available tiers, keeping valid entries', () => {
+    const slice: PlannedSlice = {
+      ...SLICE,
+      nodeIndex: { ids: ['alpha:Screen/main', 'alpha:Symbol/Ask'], omitted: 0 },
+      targetNodeIndex: { ids: ['beta:Screen/main'], omitted: 0 },
+    }
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier1',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Screen/main',
+          targetPointer: 'beta:Screen/main',
+          evidence: ['src/ask.py:1'],
+        },
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'alpha:Symbol/Ask',
+          targetPointer: 'beta:Symbol/Ghost',
+          evidence: ['src/ask.py:2'],
+        },
+        {
+          tier: 'tier3',
+          outcome: 'matched',
+          sourcePointer: 'alpha:DataPoint/ghost',
+          targetPointer: 'beta:Screen/main',
+          evidence: ['src/ask.py:3'],
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([])
+    expect(built.droppedPointers).toEqual([
+      { tier: 'tier2', side: 'target', pointer: 'beta:Symbol/Ghost' },
+      { tier: 'tier3', side: 'source', pointer: 'alpha:DataPoint/ghost' },
+    ])
+    expect(built.fabricatedTargetPointers).toEqual([
+      { tier: 'tier2', targetPointer: 'beta:Symbol/Ghost' },
+    ])
+    expect(built.fabricatedSourcePointers).toEqual([
+      { tier: 'tier3', sourcePointer: 'alpha:DataPoint/ghost' },
+    ])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier1'])
+    expect(built.proposal?.rationale).toContain('fabricated target pointer dropped')
+    expect(built.proposal?.rationale).toContain('fabricated source pointer dropped')
+  })
+
+  it('drops a direct-excepted entry on an unavailable tier when its target pointer is fabricated', () => {
+    const slice: PlannedSlice = {
+      ...SLICE,
+      tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+      targetNodeIndex: { ids: ['beta:File/src/ask.ts'], omitted: 0 },
+    }
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'excepted',
+          sourcePointer: 'alpha:Capability/ask',
+          targetPointer: 'beta:Capability/ask',
+          evidence: ['src/ask.py:1'],
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier0',
+          sourceBehaviour: 'old capability',
+          targetDifference: 'none extracted',
+          reason: 'the library has no capability layer',
+        },
+      ],
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.unavailableTiers).toEqual([
+      { tier: 'tier0', fromOutcome: 'excepted', toOutcome: 'dropped' },
+    ])
+    expect(built.fabricatedTargetPointers).toEqual([
+      { tier: 'tier0', targetPointer: 'beta:Capability/ask' },
+    ])
+    expect(built.droppedPointers).toEqual([
+      { tier: 'tier0', side: 'target', pointer: 'beta:Capability/ask' },
+    ])
+  })
+})
+
 describe('a mapping run', () => {
   it('sends source and target slices and writes a ports_to proposal', async () => {
     const { cacheDir, cache, eventLog } = setup()

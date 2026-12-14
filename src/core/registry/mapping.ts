@@ -21,7 +21,10 @@ import { findPortItem, savePortItem } from './items.ts'
  * confirmed registry flow records. It never sets a parity value, never
  * approves an exception (an excepted tier's exception lands unapproved for
  * the owner approval gate on the proof detail), and never confers Done:
- * acceptance alone proves no behaviour checks and confirms nothing.
+ * acceptance alone proves no behaviour checks and confirms nothing. When
+ * it upserts tiers or exceptions onto an existing proof it strips any
+ * ownerConfirmation (ticket #158): confirmation of the old conformance
+ * must not ride forward onto the newly accepted tiers.
  *
  * A `ports_to` proposal whose content is not mapping content (the generic
  * fixtures other callers write) applies nothing and reports `mapped: false`,
@@ -169,10 +172,16 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       trackedByRefs.push(ref)
     }
   }
+  // A later mapping acceptance mutates the proof tiers and exceptions, so
+  // any prior owner confirmation no longer confirms this proof record:
+  // strip it (ticket #158) instead of carrying Done confirmation forward
+  // onto conformance the owner never confirmed.
+  const proofWithoutConfirmation = { ...proof }
+  delete proofWithoutConfirmation.ownerConfirmation
   savePortItem(input.registryDir, {
     ...item,
     tickets,
-    proof: { ...proof, tiers, exceptions },
+    proof: { ...proofWithoutConfirmation, tiers, exceptions },
   })
   const acceptedFlowIds: string[] = []
   for (const flow of content.flows ?? []) {

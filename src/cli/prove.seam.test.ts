@@ -91,7 +91,7 @@ async function setupProveSeam(): Promise<ProveSetup> {
   git(seam.target, 'worktree', 'add', '-b', `port/F-001-${portingRunId}`, worktreePath, 'HEAD')
   writeFileSync(
     join(worktreePath, 'src', 'ported.ts'),
-    "export function greet(name: string): string {\n  return 'hi ' + name\n}\nexport const greeting = greet('x')\n",
+    "export function greet(name: string): string {\n  return 'hi ' + name\n}\nexport const greeting = greet('x') + greet('y')\n",
   )
   const runFolder = join(cacheDir, 'runs', portingRunId)
   mkdirSync(runFolder, { recursive: true })

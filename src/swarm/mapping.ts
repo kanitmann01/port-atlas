@@ -137,6 +137,13 @@ export interface UnavailableTierNote {
   toOutcome: 'excepted' | 'dropped'
 }
 
+/** One pointer dropped because it names no node in its side's slice index (ticket #158). */
+export interface DroppedPointerNote {
+  tier: MappingConformanceEntry['tier']
+  side: 'source' | 'target'
+  pointer: string
+}
+
 export interface BuiltMappingProposal {
   /** Null when every entry was already rejected: nothing is left to review. */
   proposal: GenericProposal | null
@@ -145,11 +152,20 @@ export interface BuiltMappingProposal {
   /** Entries coerced or dropped because their tier was not extracted on a side. */
   unavailableTiers: UnavailableTierNote[]
   /**
-   * Target pointers on unavailable tiers that name no node in the slice's
-   * target index (ticket #148 review): dropped with their entry, never
-   * kept as matched or excepted evidence.
+   * Target pointers that name no node in the slice's target index:
+   * dropped with their entry on every tier (ticket #158, previously
+   * unavailable tiers only per ticket #148), never kept as matched or
+   * excepted evidence.
    */
   fabricatedTargetPointers: Array<{ tier: MappingConformanceEntry['tier']; targetPointer: string }>
+  /** Source pointers that name no node in the slice's source index, dropped with their entry. */
+  fabricatedSourcePointers: Array<{ tier: MappingConformanceEntry['tier']; sourcePointer: string }>
+  /**
+   * Unified pointer-validation notes (ticket #158): every source or
+   * target pointer absent from its complete slice index, with its tier.
+   * Entries carrying one are dropped and reported here, never fabricated.
+   */
+  droppedPointers: DroppedPointerNote[]
 }
 
 /**
@@ -170,27 +186,56 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     if (!availability.source.includes(tier)) return true
     return availability.target !== undefined && !availability.target.includes(tier)
   }
-  // A target pointer is fabricated on an unavailable tier when it parses
-  // as a node id but the slice's (complete) target index and node cover do
-  // not contain it (ticket #148 review). Pointers that are not node ids,
-  // and indexes the cap truncated, are not judged here.
+  // Pointer validation (ticket #158, extending ticket #148): a pointer
+  // is fabricated when it parses as a node id but its side's (complete)
+  // slice index and node cover do not contain it. This judges every tier,
+  // including direct-excepted entries on unavailable tiers. Pointers that
+  // are not node ids, and indexes the cap truncated (omitted > 0), are not
+  // judged here: absence from a partial index proves nothing.
   const targetIndex = input.slice.targetNodeIndex
-  const pointerFabricated = (pointer: string | undefined): boolean => {
-    if (pointer === undefined || targetIndex === undefined || targetIndex.omitted > 0) return false
+  const sourceIndex = input.slice.nodeIndex
+  const pointerFabricated = (pointer: string | undefined, index: typeof targetIndex): boolean => {
+    if (pointer === undefined || index === undefined || index.omitted > 0) return false
     const parsed = parseNodeId(pointer)
     if (parsed === null || parsed.repo === 'item') return false
-    return !targetIndex.ids.includes(pointer) && !input.slice.nodeIds.includes(pointer)
+    return !index.ids.includes(pointer) && !input.slice.nodeIds.includes(pointer)
   }
   let excluded = 0
   const conformance: MappingConformanceEntry[] = []
   const unavailableTiers: UnavailableTierNote[] = []
   const fabricatedTargetPointers: BuiltMappingProposal['fabricatedTargetPointers'] = []
+  const fabricatedSourcePointers: BuiltMappingProposal['fabricatedSourcePointers'] = []
+  const droppedPointers: DroppedPointerNote[] = []
   type ExceptionRecord = NonNullable<MappingContent['exceptions']>[number]
   const synthesizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
   const normalizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
   for (const entry of input.answer.conformance) {
     if (excludedSet.has(mappingConformanceSignature(itemId, entry))) {
       excluded += 1
+      continue
+    }
+    // Pointer validation on every tier (ticket #158): a fabricated source
+    // or target pointer drops the whole entry, reported in droppedPointers
+    // (and the legacy fabricated arrays), never silently kept as evidence.
+    // On an unavailable tier the drop is also an unavailableTiers note.
+    const absentSource = pointerFabricated(entry.sourcePointer, sourceIndex)
+    const absentTarget = pointerFabricated(entry.targetPointer, targetIndex)
+    if (absentSource || absentTarget) {
+      if (absentSource) {
+        droppedPointers.push({ tier: entry.tier, side: 'source', pointer: entry.sourcePointer })
+        fabricatedSourcePointers.push({ tier: entry.tier, sourcePointer: entry.sourcePointer })
+      }
+      if (absentTarget && entry.targetPointer !== undefined) {
+        droppedPointers.push({ tier: entry.tier, side: 'target', pointer: entry.targetPointer })
+        fabricatedTargetPointers.push({ tier: entry.tier, targetPointer: entry.targetPointer })
+      }
+      if (tierUnavailable(entry.tier)) {
+        unavailableTiers.push({
+          tier: entry.tier,
+          fromOutcome: entry.outcome,
+          toOutcome: 'dropped',
+        })
+      }
       continue
     }
     // Unavailable tiers (ticket #148): a matched or missing claim for a
@@ -224,18 +269,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
         continue
       }
       if (entry.outcome === 'matched' || entry.targetPointer !== undefined) {
-        if (pointerFabricated(entry.targetPointer)) {
-          unavailableTiers.push({
-            tier: entry.tier,
-            fromOutcome: entry.outcome,
-            toOutcome: 'dropped',
-          })
-          fabricatedTargetPointers.push({
-            tier: entry.tier,
-            targetPointer: entry.targetPointer as string,
-          })
-          continue
-        }
         unavailableTiers.push({
           tier: entry.tier,
           fromOutcome: entry.outcome,
@@ -286,7 +319,14 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     })
   }
   if (conformance.length === 0) {
-    return { proposal: null, excluded, unavailableTiers, fabricatedTargetPointers }
+    return {
+      proposal: null,
+      excluded,
+      unavailableTiers,
+      fabricatedTargetPointers,
+      fabricatedSourcePointers,
+      droppedPointers,
+    }
   }
   // An excepted tier whose entry was dropped by the rejection memory must not
   // leave a dangling exception behind; the content schema re-validates the rest.
@@ -331,6 +371,10 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       (fabricated) =>
         `${fabricated.tier} fabricated target pointer dropped: ${fabricated.targetPointer}`,
     ),
+    ...fabricatedSourcePointers.map(
+      (fabricated) =>
+        `${fabricated.tier} fabricated source pointer dropped: ${fabricated.sourcePointer}`,
+    ),
   ]
   const rationale =
     traceParts.length === 0
@@ -360,5 +404,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     excluded,
     unavailableTiers,
     fabricatedTargetPointers,
+    fabricatedSourcePointers,
+    droppedPointers,
   }
 }
