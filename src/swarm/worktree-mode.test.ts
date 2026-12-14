@@ -7,6 +7,7 @@ import { CodexRunner } from './codex.ts'
 import { HermesRunner } from './hermes.ts'
 import {
   buildOpenCodeConfigContent,
+  buildWorktreeConfinementContent,
   hasStandaloneSupport,
   OPENCODE_WORKTREE_PERMISSIONS,
   OpenCodeRunner,
@@ -120,6 +121,70 @@ describe('runner worktree mode (tickets #149 and #166)', () => {
     expect(runCall?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
     // The parent payload is replaced by the adapter's confinement payload.
     expect(permissionsOf(runCall?.env)).toEqual(CONFINEMENT_RULES)
+  })
+
+  it('probes --standalone with the allowlisted env only: no parent secret or config reaches the probe spawn', async () => {
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: STANDALONE_HELP_BEHAVIOUR,
+    })
+    const runner = new OpenCodeRunner({
+      env: {
+        ...stub.env,
+        ATLAS_SECRET_TOKEN: 'shh-probe',
+        OPENCODE_CONFIG_CONTENT: '{"permissions":[]}',
+      },
+    })
+    await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    const probeCall = stub.calls().find((call) => call.argv.includes('--help'))
+    expect(probeCall?.argv).toEqual(['run', '--help'])
+    // The probe runs with swarmEnvironment output: secret and parent config gone.
+    expect(probeCall?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
+    expect(probeCall?.env.OPENCODE_CONFIG_CONTENT).toBeUndefined()
+    // Allowlisted basics survive, so the CLI can still be found and run.
+    expect(probeCall?.env.PATH).toContain(stub.dir)
+  })
+
+  it('refuses worktree mode coded and spawns nothing when the confinement payload is tampered (effect allow)', async () => {
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: STANDALONE_HELP_BEHAVIOUR,
+    })
+    const tampered: PermissionRule[] = [
+      { action: 'external_directory', resource: '*', effect: 'allow' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'edit', resource: '../**', effect: 'deny' },
+    ]
+    const runner = new OpenCodeRunner({ env: stub.env, worktreePermissions: tampered })
+    const refused = await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    expect(refused).toHaveLength(1)
+    expect(refused[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' })
+    if (refused[0]?.type === 'error') {
+      expect(refused[0].message).toContain('exactly match the required deny rules')
+    }
+    // Validation precedes even the help probe: nothing was spawned at all.
+    expect(() => stub.calls()).toThrow()
+  })
+
+  it('builds the worktree payload only on an exact semantic match with the required deny rules', () => {
+    const text = buildWorktreeConfinementContent(OPENCODE_WORKTREE_PERMISSIONS)
+    expect(JSON.parse(text) as { permissions: PermissionRule[] }).toEqual({
+      permissions: CONFINEMENT_RULES,
+    })
+    const tampered: PermissionRule[][] = [
+      [
+        { action: 'external_directory', resource: '*', effect: 'allow' },
+        ...CONFINEMENT_RULES.slice(1),
+      ],
+      [...CONFINEMENT_RULES.slice(0, 2), { action: 'edit', resource: '../*', effect: 'deny' }],
+      CONFINEMENT_RULES.slice(0, 2),
+      [...CONFINEMENT_RULES, { action: 'read', resource: '*', effect: 'allow' }],
+    ]
+    for (const rules of tampered) {
+      expect(() => buildWorktreeConfinementContent(rules)).toThrowError(
+        expect.objectContaining({ code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' }),
+      )
+    }
   })
 
   it('builds a JSON-valid confinement payload and refuses a malformed one coded', () => {

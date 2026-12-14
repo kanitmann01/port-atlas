@@ -66,6 +66,10 @@ export const OPENCODE_PERMISSIONS_DENIED = [
  * `external_directory` never fires). The agent writes only through the
  * write and edit tools inside the worktree; Atlas captures the diff and
  * the service, not the agent, runs tests (prove) and commits (promote).
+ * Residual risk: with the shell off the agent cannot create symlinks, so
+ * the remaining vector is a pre-existing tracked symlink in the target
+ * tree pointing outside; writes through such a link resolve inside by
+ * path and are not backstopped by these rules.
  */
 export const OPENCODE_WORKTREE_PERMISSIONS: readonly OpenCodePermissionRule[] = [
   { action: 'external_directory', resource: '*', effect: 'deny' },
@@ -120,6 +124,38 @@ export function buildOpenCodeConfigContent(permissions: readonly OpenCodePermiss
   return text
 }
 
+/**
+ * Build the worktree confinement payload with semantic enforcement: the
+ * rules must match `OPENCODE_WORKTREE_PERMISSIONS` exactly (same actions,
+ * resources and effects, in order). Shape validation alone would pass an
+ * `allow` rule; exact match refuses it coded before anything is spawned.
+ */
+export function buildWorktreeConfinementContent(
+  permissions: readonly OpenCodePermissionRule[],
+): string {
+  const exact =
+    permissions.length === OPENCODE_WORKTREE_PERMISSIONS.length &&
+    permissions.every((rule, index) => {
+      const expected = OPENCODE_WORKTREE_PERMISSIONS[index]
+      return (
+        expected !== undefined &&
+        rule.action === expected.action &&
+        rule.resource === expected.resource &&
+        rule.effect === expected.effect
+      )
+    })
+  if (!exact) {
+    throw new AtlasError({
+      code: ATLAS_CODES.runnerModeUnsupported,
+      message:
+        'opencode worktree confinement payload does not exactly match the required deny rules, so worktree mode is refused',
+      why: 'a payload that allows any denied action, resource or effect would run unconfined',
+      preserved: 'nothing was spawned',
+    })
+  }
+  return buildOpenCodeConfigContent(permissions)
+}
+
 /** Does this `opencode run --help` text offer the `--standalone` flag? */
 export function hasStandaloneSupport(helpText: string): boolean {
   return helpText.includes('--standalone')
@@ -127,9 +163,11 @@ export function hasStandaloneSupport(helpText: string): boolean {
 
 /**
  * Probe a resolved OpenCode executable for `--standalone` support by
- * reading its run help. Any failure to run or read the help counts as
- * unsupported: without a private server the confinement env would be
- * delivered to a shared service started without it.
+ * reading its run help (exit status must be 0). Any failure to run or
+ * read the help counts as unsupported: without a private server the
+ * confinement env would be delivered to a shared service started without
+ * it. Callers pass the allowlisted `swarmEnvironment`, never raw parent
+ * env.
  */
 export function probeStandaloneSupport(executable: string, env: NodeJS.ProcessEnv): boolean {
   try {
@@ -143,7 +181,7 @@ export function probeStandaloneSupport(executable: string, env: NodeJS.ProcessEn
       timeout: 15_000,
       windowsVerbatimArguments: tool.viaCmd,
     })
-    if (result.error !== undefined) return false
+    if (result.error !== undefined || result.status !== 0) return false
     return hasStandaloneSupport(`${result.stdout ?? ''}\n${result.stderr ?? ''}`)
   } catch {
     return false
@@ -160,12 +198,14 @@ export function probeStandaloneSupport(executable: string, env: NodeJS.ProcessEn
 export function openCodeEnvironment(
   base: NodeJS.ProcessEnv = process.env,
   options?: RunnerOptions,
+  worktreePermissions: readonly OpenCodePermissionRule[] = OPENCODE_WORKTREE_PERMISSIONS,
 ): NodeJS.ProcessEnv {
-  const permissions =
-    options?.mode === 'worktree' ? OPENCODE_WORKTREE_PERMISSIONS : OPENCODE_PERMISSIONS_DENIED
   return {
     ...swarmEnvironment(base),
-    OPENCODE_CONFIG_CONTENT: buildOpenCodeConfigContent(permissions),
+    OPENCODE_CONFIG_CONTENT:
+      options?.mode === 'worktree'
+        ? buildWorktreeConfinementContent(worktreePermissions)
+        : buildOpenCodeConfigContent(OPENCODE_PERMISSIONS_DENIED),
     OPENCODE_CONFIG_PROJECT_DISABLE: '1',
   }
 }
@@ -214,7 +254,14 @@ const errorLineSchema = z
   })
   .passthrough()
 
-export type OpenCodeRunnerOptions = CliRunnerOptions
+export interface OpenCodeRunnerOptions extends CliRunnerOptions {
+  /**
+   * Worktree confinement rules; defaults to `OPENCODE_WORKTREE_PERMISSIONS`.
+   * Exists so tests can prove the tampered-payload refusal path; the
+   * production caller (`createRunner`) never sets it.
+   */
+  worktreePermissions?: readonly OpenCodePermissionRule[] | undefined
+}
 
 /**
  * The OpenCode adapter, the first in the detection order.
@@ -255,16 +302,20 @@ export class OpenCodeRunner implements Runner {
   readonly name = 'opencode'
   private readonly inner: CliRunner
   private readonly baseEnv: NodeJS.ProcessEnv
+  private readonly worktreePermissions: readonly OpenCodePermissionRule[]
   private standaloneSupported: boolean | undefined
 
   constructor(options: OpenCodeRunnerOptions = {}) {
     this.baseEnv = options.env ?? process.env
+    const worktreePermissions = options.worktreePermissions ?? OPENCODE_WORKTREE_PERMISSIONS
+    this.worktreePermissions = worktreePermissions
     this.inner = new CliRunner(
       {
         name: 'opencode',
         display: 'OpenCode',
         executable: OPENCODE_EXECUTABLE,
-        environment: openCodeEnvironment,
+        environment: (base, runOptions) =>
+          openCodeEnvironment(base, runOptions, worktreePermissions),
         prepare: prepareInvocation,
         parseLine: consumeLine,
       },
@@ -288,7 +339,7 @@ export class OpenCodeRunner implements Runner {
       // server. A missing CLI falls through: the inner runner yields the
       // missing error without spawning.
       try {
-        buildOpenCodeConfigContent(OPENCODE_WORKTREE_PERMISSIONS)
+        buildWorktreeConfinementContent(this.worktreePermissions)
       } catch (error) {
         yield {
           type: 'error',
@@ -302,7 +353,10 @@ export class OpenCodeRunner implements Runner {
       }
       const executable = resolveCliExecutable(OPENCODE_EXECUTABLE, this.baseEnv)
       if (executable !== null) {
-        this.standaloneSupported ??= probeStandaloneSupport(executable, this.baseEnv)
+        this.standaloneSupported ??= probeStandaloneSupport(
+          executable,
+          swarmEnvironment(this.baseEnv),
+        )
         if (!this.standaloneSupported) {
           yield {
             type: 'error',
