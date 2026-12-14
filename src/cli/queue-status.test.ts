@@ -30,7 +30,7 @@ function writeItem(s: Seam, id: string, dependsOn?: string[]): void {
       title: `Item ${id}`,
       area: 'Ask',
       parity: 'none',
-      sourceNodeIds: ['agent-desk:File/zoom.py'],
+      sourceNodeIds: [`agent-desk:File/${id}.py`],
       links: [],
       tickets: [],
       criteria: {

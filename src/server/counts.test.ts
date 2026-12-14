@@ -71,7 +71,7 @@ function item(fields: Partial<PortItem> & { id: string }): PortItem {
     title: `Item ${fields.id}`,
     area: 'Ask',
     parity: 'partial',
-    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    sourceNodeIds: [`agent-desk:File/${fields.id}.py`],
     links: [],
     tickets: [],
     ...fields,

@@ -95,7 +95,10 @@ function item(fields: Partial<PortItem> & { id: string }): PortItem {
     title: `Item ${fields.id}`,
     area: 'Ask',
     parity: 'none',
-    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    // Distinct per item by default: the queue refuses overlapping source
+    // nodes (ticket #146), so fixtures queue disjoint items unless a test
+    // names an overlap on purpose.
+    sourceNodeIds: [`agent-desk:File/${fields.id}.py`],
     links: [],
     tickets: [],
     ...fields,
@@ -141,7 +144,7 @@ describe('job sheet builder', () => {
     expect(sheet.itemId).toBe('F-012')
     expect(sheet.revision).toBe(2)
     expect(sheet.criteriaRevision).toBe(1)
-    expect(sheet.sourcePointers).toEqual(['agent-desk:File/zoom.py'])
+    expect(sheet.sourcePointers).toEqual(['agent-desk:File/F-012.py'])
     expect(sheet.behaviourToPreserve).toEqual([
       expect.objectContaining({ criterionId: 'zoom-follows-pointer', tier: 'tier2' }),
     ])

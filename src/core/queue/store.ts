@@ -9,11 +9,13 @@ import type {
 } from '../../shared/contracts.ts'
 import { queueRecordSchema } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
+import { isProofVerifiedDone } from '../board/derive.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
 import { loadPortItems, requirePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
+import { isSkippedByEngineRules } from '../status/engine.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { isQueueReady, orderQueuedItems, type QueueBlocker, queueBlockers } from './ordering.ts'
 
@@ -129,6 +131,67 @@ function requireEntry(recordValue: QueueRecord, itemId: string): QueueEntry {
   return entry
 }
 
+/** The ancestor item ids of one item, walking parentId links (cycle-safe). */
+function ancestorIdsOf(item: PortItem, byId: ReadonlyMap<string, PortItem>): Set<string> {
+  const ancestors = new Set<string>()
+  let current = item.parentId
+  while (current !== undefined && !ancestors.has(current)) {
+    ancestors.add(current)
+    current = byId.get(current)?.parentId
+  }
+  return ancestors
+}
+
+function overlapText(nodeIds: readonly string[]): string {
+  const shown = nodeIds.slice(0, 10).join(', ')
+  return nodeIds.length > 10 ? `${shown}, and ${nodeIds.length - 10} more` : shown
+}
+
+/**
+ * Source-node exclusivity (ticket #146): refuse to queue or assign an item
+ * whose source nodes overlap another item that is already on the board
+ * (queued waiting or assigned) or proof-verified done, or that stands in
+ * an ancestor/descendant relation (via parentId) to such an item. Skipped
+ * items (by the status engine's rules) release their nodes and block
+ * nothing. The refusal names the conflicting items and the overlapping
+ * nodes. Applied at enqueue and again at assign, because the board may
+ * have changed between the two.
+ */
+function assertNoSourceOverlap(
+  candidate: PortItem,
+  byId: ReadonlyMap<string, PortItem>,
+  recordValue: QueueRecord,
+): void {
+  if (isSkippedByEngineRules(candidate, [])) return
+  const queuedIds = new Set(recordValue.entries.map((entry) => entry.itemId))
+  const candidateNodes = new Set(candidate.sourceNodeIds)
+  const candidateAncestors = ancestorIdsOf(candidate, byId)
+  const conflicts: string[] = []
+  const sorted = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  for (const other of sorted) {
+    if (other.id === candidate.id) continue
+    if (isSkippedByEngineRules(other, [])) continue
+    if (!queuedIds.has(other.id) && !isProofVerifiedDone(other)) continue
+    const overlap = other.sourceNodeIds.filter((nodeId) => candidateNodes.has(nodeId)).sort()
+    const related = candidateAncestors.has(other.id) || ancestorIdsOf(other, byId).has(candidate.id)
+    if (overlap.length === 0 && !related) continue
+    conflicts.push(
+      overlap.length > 0
+        ? `${other.id} shares source node${overlap.length === 1 ? '' : 's'} ${overlapText(overlap)}`
+        : `${other.id} is in a parent/child relation with ${candidate.id}`,
+    )
+  }
+  if (conflicts.length === 0) return
+  const why = conflicts.join('; ')
+  throw new AtlasError({
+    code: ATLAS_CODES.queueSourceOverlap,
+    message: `Item ${candidate.id} cannot enter the queue: it would duplicate work (${why})`,
+    why,
+    fix: 'Remove the conflicting item from the queue (or skip it with a decision reference so it releases its nodes), then retry',
+    preserved: 'the queue is unchanged',
+  })
+}
+
 export interface EnqueueItemInput extends QueueWriteOptions {
   itemId: string
   targetName?: string | undefined
@@ -137,10 +200,12 @@ export interface EnqueueItemInput extends QueueWriteOptions {
 
 /**
  * Queue one gate-approved item with a fresh job sheet snapshot. Refused
- * while the criteria gate does not pass (the reason names every blocker)
- * and while an assigned sheet is outstanding (release it first, so a
- * handed-out sheet never changes). Re-enqueueing with unchanged criteria
- * keeps the existing snapshot untouched.
+ * while the criteria gate does not pass (the reason names every blocker),
+ * while an assigned sheet is outstanding (release it first, so a
+ * handed-out sheet never changes), and while its source nodes duplicate
+ * work already queued or proof-verified done (`ATLAS_QUEUE_SOURCE_OVERLAP`,
+ * ticket #146). Re-enqueueing with unchanged criteria keeps the existing
+ * snapshot untouched.
  */
 export function enqueueItem(input: EnqueueItemInput): QueueEntry {
   const item = requirePortItem(input.registryDir, input.itemId)
@@ -165,6 +230,7 @@ export function enqueueItem(input: EnqueueItemInput): QueueEntry {
       preserved: 'the queue and the handed-out job sheet are unchanged',
     })
   }
+  assertNoSourceOverlap(item, itemsById(input.registryDir), recordValue)
   const criteriaRevision = item.criteria?.revision ?? 0
   if (existing !== undefined && existing.jobSheet.criteriaRevision === criteriaRevision) {
     return existing
@@ -367,6 +433,7 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
       preserved: 'the queue is unchanged',
     })
   }
+  assertNoSourceOverlap(item, byId, recordValue)
   const active = recordValue.entries.filter((candidate) => candidate.state === 'assigned')
   if (active.length >= limit) {
     const holders = active

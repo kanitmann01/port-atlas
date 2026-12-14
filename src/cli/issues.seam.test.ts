@@ -121,7 +121,14 @@ function registryDir(s: Seam): string {
 async function seedQueued(s: Seam): Promise<void> {
   await init(s)
   writeItem(s, baseItem('F-001', { criteria: approvedCriteria() }))
-  writeItem(s, baseItem('F-002', { criteria: approvedCriteria(), dependsOn: ['F-001'] }))
+  writeItem(
+    s,
+    baseItem('F-002', {
+      criteria: approvedCriteria(),
+      dependsOn: ['F-001'],
+      sourceNodeIds: ['agent-desk:File/pan.py'],
+    }),
+  )
   enqueueItem({ registryDir: registryDir(s), itemId: 'F-002', targetName: 'nexuus-bot' })
   enqueueItem({ registryDir: registryDir(s), itemId: 'F-001', targetName: 'nexuus-bot' })
 }
