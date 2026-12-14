@@ -260,7 +260,7 @@ function runText(
   for (const slice of result.slices) {
     for (const note of slice.unavailableTiers ?? []) {
       lines.push(
-        `unavailable ${slice.key} ${note.tier} ${note.fromOutcome}->${note.toOutcome} (tier not present in source/target extraction)`,
+        `unavailable ${slice.key} ${note.tier} ${note.fromOutcome}->${note.toOutcome} (${note.reason ?? 'tier not present in source/target extraction'})`,
       )
     }
     for (const fabricated of slice.fabricatedTargetPointers ?? []) {

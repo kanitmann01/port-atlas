@@ -16,6 +16,7 @@ import {
   planOntologySlices,
   selectOnly,
   sliceChars,
+  TARGET_EVIDENCE_UNAVAILABLE_REASON,
 } from './planning.ts'
 
 function node(id: string, kind: string, file?: string, line?: number): Node {
@@ -1021,6 +1022,151 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     const content = mappingAnswerSchema.parse(built.proposal?.content)
     expect(content.conformance.find((entry) => entry.tier === 'tier0')).toBeUndefined()
     expect(content.conformance.find((entry) => entry.tier === 'tier3')?.outcome).toBe('matched')
+    store.close()
+  })
+
+  it('gives a rebuilt target item real target evidence by path pairing (ticket #177)', () => {
+    const sourceFile = withProps(
+      node(
+        'agent-desk:File/internal/platform/identifier/id.go',
+        'File',
+        'internal/platform/identifier/id.go',
+      ),
+      { counterpart: 'unknown' },
+    )
+    const store = storeWith([
+      sourceFile,
+      node(
+        'agent-desk:Module/identifier_id_parseid',
+        'Module',
+        'internal/platform/identifier/id.go',
+        26,
+      ),
+      withProps(
+        nodeIn(
+          'nexuus-bot',
+          'nexuus-bot:File/src/internal/platform/identifier/id.js',
+          'File',
+          'src/internal/platform/identifier/id.js',
+        ),
+        { counterpart: 'unknown' },
+      ),
+      withProps(
+        nodeIn(
+          'nexuus-bot',
+          'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+          'File',
+          'src/internal/platform/identifier/id.ts',
+        ),
+        { counterpart: 'unknown' },
+      ),
+      nodeIn(
+        'nexuus-bot',
+        'nexuus-bot:Symbol/parseId',
+        'Symbol',
+        'src/internal/platform/identifier/id.ts',
+        12,
+      ),
+    ])
+    const item = linkedItem({
+      sourceNodeIds: [sourceFile.id, 'agent-desk:Module/identifier_id_parseid'],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'internal/platform/identifier/id.go': 'package identifier\n' }),
+      targetExportDir: exportWith({
+        'src/internal/platform/identifier/id.js': 'export function parseId() {}\n',
+        'src/internal/platform/identifier/id.ts': 'export function parseId(): void {}\n',
+      }),
+      items: [item],
+    })
+    const slice = slices[0]
+    if (slice === undefined) throw new Error('expected one mapping slice')
+    expect(slice.targetFiles?.map((file) => file.path)).toEqual([
+      'src/internal/platform/identifier/id.js',
+      'src/internal/platform/identifier/id.ts',
+    ])
+    expect(slice.targetEvidenceUnavailable).toBeUndefined()
+    expect(slice.targetNodeIndex?.ids).toEqual([
+      'nexuus-bot:File/src/internal/platform/identifier/id.js',
+      'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+      'nexuus-bot:Symbol/parseId',
+    ])
+    expect(slice.autoLinkedCandidates?.map((candidate) => candidate.targetId)).toEqual([
+      'nexuus-bot:File/src/internal/platform/identifier/id.js',
+      'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+    ])
+    expect(slice.autoLinkedCandidates?.every((candidate) => candidate.ambiguous)).toBe(true)
+    const payload = JSON.parse(
+      buildBundle({
+        runId: 'run-1',
+        task: 'mapping',
+        slice,
+        pair: { sourceName: 'agent-desk', targetName: 'nexuus-bot' },
+      }).content,
+    ) as BundlePayload
+    expect(payload.targetContent?.map((file) => file.path)).toEqual([
+      'src/internal/platform/identifier/id.js',
+      'src/internal/platform/identifier/id.ts',
+    ])
+    expect(payload.targetNodeIndex?.ids).toContain(
+      'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+    )
+    expect(payload.targetEvidenceUnavailable).toBeUndefined()
+    // A schema-shaped answer can now copy a real target id verbatim for
+    // every tier it claims matched or excepted (ticket #177).
+    const answer = mappingAnswerSchema.parse({
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:Module/identifier_id_parseid',
+          targetPointer: payload.targetNodeIndex?.ids.find((id) => id.endsWith('/parseId')),
+          evidence: ['internal/platform/identifier/id.go:26'],
+        },
+      ],
+    })
+    expect(answer.conformance[0]?.targetPointer).toBe('nexuus-bot:Symbol/parseId')
+    store.close()
+  })
+
+  it('names the absence when no target node reaches a mapping slice (ticket #177)', () => {
+    const store = storeWith([
+      node(
+        'agent-desk:File/internal/platform/identifier/id.go',
+        'File',
+        'internal/platform/identifier/id.go',
+      ),
+      nodeIn('nexuus-bot', 'nexuus-bot:File/src/other.ts', 'File', 'src/other.ts'),
+    ])
+    const item = linkedItem({
+      sourceNodeIds: ['agent-desk:File/internal/platform/identifier/id.go'],
+    })
+    const slices = planMappingSlices({
+      store,
+      sourceRepository: 'agent-desk',
+      targetRepository: 'nexuus-bot',
+      sourceExportDir: exportWith({ 'internal/platform/identifier/id.go': 'package identifier\n' }),
+      targetExportDir: exportWith({ 'src/other.ts': 'export const other = 1\n' }),
+      items: [item],
+    })
+    const slice = slices[0]
+    if (slice === undefined) throw new Error('expected one mapping slice')
+    expect(slice.targetFiles).toEqual([])
+    expect(slice.targetNodeIndex).toEqual({ ids: [], omitted: 0 })
+    expect(slice.targetEvidenceUnavailable).toBe(TARGET_EVIDENCE_UNAVAILABLE_REASON)
+    const payload = JSON.parse(
+      buildBundle({
+        runId: 'run-1',
+        task: 'mapping',
+        slice,
+        pair: { sourceName: 'agent-desk', targetName: 'nexuus-bot' },
+      }).content,
+    ) as BundlePayload
+    expect(payload.targetEvidenceUnavailable).toBe(TARGET_EVIDENCE_UNAVAILABLE_REASON)
     store.close()
   })
 })

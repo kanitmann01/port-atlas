@@ -61,6 +61,7 @@ function sliceLines(prepared: PreparedRun): string[] {
       (candidate) => candidate.ambiguous,
     ).length
     if (ambiguousCount > 0) parts.push(`ambiguous-links ${ambiguousCount} (unconfirmed)`)
+    if (slice.targetEvidenceUnavailable !== undefined) parts.push('no-target-evidence')
     return parts.join('  ')
   })
 }
@@ -82,6 +83,7 @@ export function preflightText(prepared: PreparedRun): string {
     )
   }
   if (prepared.task === 'mapping') {
+    if (prepared.itemId !== undefined) lines.push(`item        ${prepared.itemId}`)
     lines.push(
       `rejected    ${prepared.excludedMappingEntries.size} mapping entr${prepared.excludedMappingEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
       'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
@@ -124,6 +126,7 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       : {}),
     ...(prepared.task === 'mapping'
       ? {
+          ...(prepared.itemId === undefined ? {} : { item: prepared.itemId }),
           excludedRejected: prepared.excludedMappingEntries.size,
           ambiguousCandidates: ambiguousCandidatesOf(prepared.slices),
           note: 'Accepting a mapping proposal in Review records per-tier conformance on its item: no parity value is set, no exception is approved, and nothing is marked Done',
@@ -148,6 +151,9 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
       truncated: slice.report.truncated,
       missingPaths: slice.report.missingPaths,
       pastEndCitations: slice.report.pastEndCitations,
+      ...(slice.targetEvidenceUnavailable === undefined
+        ? {}
+        : { targetEvidenceUnavailable: slice.targetEvidenceUnavailable }),
     })),
     dryRun,
   })

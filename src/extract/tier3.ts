@@ -117,8 +117,59 @@ const TYPESCRIPT_KEYWORDS = new Set([
   'yield',
 ])
 
+const GO_KEYWORDS = new Set([
+  'append',
+  'break',
+  'cap',
+  'case',
+  'chan',
+  'clear',
+  'close',
+  'complex',
+  'const',
+  'continue',
+  'copy',
+  'default',
+  'defer',
+  'delete',
+  'else',
+  'fallthrough',
+  'false',
+  'for',
+  'func',
+  'go',
+  'goto',
+  'if',
+  'imag',
+  'import',
+  'interface',
+  'iota',
+  'len',
+  'make',
+  'map',
+  'max',
+  'min',
+  'new',
+  'nil',
+  'package',
+  'panic',
+  'print',
+  'println',
+  'range',
+  'real',
+  'recover',
+  'return',
+  'select',
+  'struct',
+  'switch',
+  'true',
+  'type',
+  'var',
+])
+
 const PYTHON_EXTENSION = /\.py$/i
 const SCRIPT_EXTENSION = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i
+const GO_EXTENSION = /\.go$/i
 
 /**
  * A plausible data point name: one identifier, or a dotted member chain of
@@ -207,6 +258,15 @@ function stripPythonLine(line: string): string {
 function stripScriptLine(line: string): string {
   return line
     .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g, '""')
+    .replace(/\/\/.*$/, '')
+}
+
+function stripGoLine(line: string): string {
+  return line
+    .replace(/\/\*.*?\*\//g, ' ')
+    .replace(/`[^`]*`/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])'/g, "''")
     .replace(/\/\/.*$/, '')
 }
 
@@ -698,6 +758,166 @@ function scriptFunction(
   return { accs, skippedDataPoints: skipped.count }
 }
 
+function goParameters(
+  signature: string,
+  accs: Map<string, Accumulator>,
+  line: number,
+  repo: string,
+  file: string,
+): void {
+  const addParameter = (name: string): void => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '_') return
+    const acc = accs.get(name) ?? newAccumulator(name, line)
+    accs.set(name, acc)
+    acc.isParameter = true
+    addEvidence(acc, citation(repo, file, line))
+  }
+  // Go writes `a, b int` for a shared type: single-name parts are held
+  // until a typed part names them, and a trailing run of single names
+  // with no type after them is an unnamed parameter list (`int, string`),
+  // which names no data point.
+  const pending: string[] = []
+  for (const raw of splitTopLevel(signature)) {
+    const part = raw.trim()
+    if (part === '') continue
+    const tokens = part.split(/\s+/)
+    const first = tokens[0] ?? ''
+    if (tokens.length === 1) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(first)) pending.push(first)
+      continue
+    }
+    for (const name of pending) addParameter(name)
+    pending.length = 0
+    addParameter(first)
+  }
+}
+
+function goLinePreprocess(line: string): string {
+  return line.replace(/^(\s*var\s+[A-Za-z_][A-Za-z0-9_]*)\s+[^=\n]+?=/, '$1 =').replace(':=', '=')
+}
+
+function goBodyLine(
+  original: string,
+  stripped: string,
+  repo: string,
+  file: string,
+  line: number,
+  accs: Map<string, Accumulator>,
+  skipped: SkippedCounter,
+): void {
+  const trimmed = stripped.trim()
+  if (trimmed === '') return
+  const rangeMatch = /^for\s+(.+?)\s*:=\s*range\s+(.+)$/.exec(trimmed)
+  if (rangeMatch?.[1] !== undefined && rangeMatch[2] !== undefined) {
+    for (const part of splitTopLevel(rangeMatch[1])) {
+      const target = part.trim()
+      if (target === '_' || !isPlausibleDataPointName(target)) {
+        if (target !== '_') skipped.count += 1
+        continue
+      }
+      assignedAcc(accs, target, repo, file, line)
+    }
+    const expr = rangeMatch[2].replace(/\s*\{\s*$/, '')
+    recordReads(accs, expr, 'read', GO_KEYWORDS, repo, file, line)
+    return
+  }
+  if (/^for\b/.test(trimmed) && trimmed.includes(';') && trimmed.includes(':=')) {
+    const head = trimmed.slice(0, trimmed.indexOf(':='))
+    const targets = head.replace(/^for\s+/, '')
+    for (const part of splitTopLevel(targets)) {
+      const target = part.trim()
+      if (target === '_' || !isPlausibleDataPointName(target)) continue
+      assignedAcc(accs, target, repo, file, line)
+    }
+    recordReads(accs, trimmed, 'read', GO_KEYWORDS, repo, file, line)
+    return
+  }
+  processBodyLine(
+    goLinePreprocess(original),
+    goLinePreprocess(stripped),
+    GO_KEYWORDS,
+    repo,
+    file,
+    line,
+    accs,
+    skipped,
+  )
+}
+
+function goFunction(
+  text: string,
+  name: string,
+  startLine: number,
+  repo: string,
+  file: string,
+): FunctionScan | null {
+  const lines = text.split(/\r?\n/)
+  const strippedLines = lines.map(stripGoLine)
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const signaturePattern = new RegExp(
+    `^\\s*func\\s+(?:\\([^)]*\\)\\s*)?${escaped}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(`,
+  )
+  const matches = (index: number): boolean =>
+    strippedLines[index] !== undefined && signaturePattern.test(strippedLines[index] ?? '')
+  let sigIndex = startLine - 1
+  if (!matches(sigIndex)) {
+    let found = -1
+    for (let index = Math.max(0, sigIndex); index < strippedLines.length; index += 1) {
+      if (matches(index)) {
+        found = index
+        break
+      }
+    }
+    if (found === -1) found = strippedLines.findIndex((_, index) => matches(index))
+    sigIndex = found
+  }
+  if (sigIndex === -1) return null
+
+  const accs = new Map<string, Accumulator>()
+  const skipped: SkippedCounter = { count: 0 }
+  const joined = strippedLines.slice(sigIndex).join('\n')
+  const signatureMatch = signaturePattern.exec(joined)
+  if (signatureMatch === null) return null
+  const openIndex = (signatureMatch.index ?? 0) + signatureMatch[0].length - 1
+  const closeIndex = matchingClose(joined, openIndex)
+  if (closeIndex === -1) return null
+  goParameters(joined.slice(openIndex + 1, closeIndex), accs, sigIndex + 1, repo, file)
+
+  let depth = 0
+  let opened = false
+  for (let index = sigIndex; index < lines.length; index += 1) {
+    const stripped = strippedLines[index] ?? ''
+    const original = lines[index] ?? ''
+    if (!opened) {
+      const braceAt = stripped.indexOf('{')
+      if (braceAt === -1) {
+        if (index > sigIndex + 40) break
+        continue
+      }
+      opened = true
+      depth = 1
+      const bodyStripped = stripped.slice(braceAt + 1)
+      const bodyOriginal = original.slice(original.indexOf('{') + 1)
+      goBodyLine(
+        bodyOriginal,
+        bodyStripped.replace(/[{}]/g, ' '),
+        repo,
+        file,
+        index + 1,
+        accs,
+        skipped,
+      )
+      depth += countBraces(bodyStripped)
+      if (depth <= 0) break
+      continue
+    }
+    depth += countBraces(stripped)
+    goBodyLine(original, stripped.replace(/[{}]/g, ' '), repo, file, index + 1, accs, skipped)
+    if (depth <= 0) break
+  }
+  return { accs, skippedDataPoints: skipped.count }
+}
+
 function countBraces(line: string): number {
   let delta = 0
   for (const char of line) {
@@ -730,9 +950,13 @@ function originOf(acc: Accumulator): Origin {
  * the origin of a parameter data point, single-line assignments (including
  * augmented assignments, destructure targets, loop targets and field writes)
  * are its transformation, and reads record where the value goes (assignment,
- * call argument, return, field write, or a plain read). Python (`.py`) and
+ * call argument, return, field write, or a plain read). Python (`.py`),
  * the script family the proving pair uses (`.ts`, `.tsx`, `.js`, `.jsx`,
- * `.mjs`, `.cjs`, `.mts`, `.cts`) are covered; every other file is skipped
+ * `.mjs`, `.cjs`, `.mts`, `.cts`) and Go (`.go`, ticket #177: named
+ * parameters with the receiver skipped, `:=` and `=` assignments, range
+ * and classic loop targets, returns and reads, with multi-line block
+ * comments and raw strings covered only within one line) are covered;
+ * every other file is skipped
  * and counted. Strings and comments are stripped before reads are scanned,
  * nested functions are not separated from their enclosing body, multi-line
  * expressions contribute their reads but only a single-line right-hand side
@@ -789,7 +1013,9 @@ export function applyTier3Maps(input: Tier3Input): Tier3Result {
       ? pythonFunction(text, name, line, fn.repo, fn.file)
       : SCRIPT_EXTENSION.test(fn.file)
         ? scriptFunction(text, name, line, fn.repo, fn.file)
-        : null
+        : GO_EXTENSION.test(fn.file)
+          ? goFunction(text, name, line, fn.repo, fn.file)
+          : null
     if (scan === null) {
       skippedFunctions += 1
       continue

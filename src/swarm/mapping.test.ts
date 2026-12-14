@@ -17,7 +17,7 @@ import {
   UNAVAILABLE_TIER_REASON,
 } from './mapping.ts'
 import { OpenCodeRunner } from './opencode.ts'
-import type { PlannedSlice } from './planning.ts'
+import { type PlannedSlice, TARGET_EVIDENCE_UNAVAILABLE_REASON } from './planning.ts'
 import { startRun } from './run.ts'
 import { createRunnerStub } from './stub.test-utils.ts'
 
@@ -233,6 +233,14 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(instruction).toContain(UNAVAILABLE_TIER_REASON)
     expect(instruction).toContain('unavailable, not matched and not missing')
     expect(instruction).toContain('navigation candidates only')
+  })
+
+  it('tells the agent an excepted unavailable tier still copies a real target pointer (ticket #177)', () => {
+    const instruction = mappingInstruction({ sourceName: 'alpha', targetName: 'beta' })
+    expect(instruction).toContain('copies its target pointer verbatim')
+    expect(instruction).toContain('the item File node')
+    expect(instruction).toContain(TARGET_EVIDENCE_UNAVAILABLE_REASON)
+    expect(instruction).toContain('targetNodeIndex section is empty')
   })
 
   it('downgrades a matched claim on an unextracted tier to excepted with the recorded reason', () => {
@@ -653,5 +661,133 @@ describe('a mapping run', () => {
     expect(events).toContain('unavailableTiers')
     expect(events).toContain('tier1')
     cache.close()
+  })
+})
+
+describe('empty target evidence (ticket #177)', () => {
+  const emptySlice: PlannedSlice = {
+    ...SLICE,
+    targetFiles: [],
+    targetNodeIndex: { ids: [], omitted: 0 },
+    targetEvidenceUnavailable: TARGET_EVIDENCE_UNAVAILABLE_REASON,
+    tierAvailability: { source: ['tier2', 'tier3'], target: ['tier2', 'tier3'] },
+  }
+
+  it('drops missing claims against an empty target side with the named reason, never recording missing', () => {
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: emptySlice,
+      answer: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier2',
+            outcome: 'missing',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+          {
+            tier: 'tier3',
+            outcome: 'missing',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+        ],
+        rationale: 'the bundle carries no target nodes for this item',
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.unavailableTiers).toEqual([
+      {
+        tier: 'tier2',
+        fromOutcome: 'missing',
+        toOutcome: 'dropped',
+        reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
+      },
+      {
+        tier: 'tier3',
+        fromOutcome: 'missing',
+        toOutcome: 'dropped',
+        reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
+      },
+    ])
+  })
+
+  it('names the empty target side in the rationale trace beside a kept entry', () => {
+    const slice: PlannedSlice = {
+      ...emptySlice,
+      nodeIds: [...emptySlice.nodeIds, 'beta:File/src/ask.ts'],
+      tierAvailability: {
+        source: ['tier1', 'tier2', 'tier3'],
+        target: ['tier1', 'tier2', 'tier3'],
+      },
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier2',
+            outcome: 'missing',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'alpha:Screen/main',
+            targetPointer: 'beta:File/src/ask.ts',
+            evidence: ['src/ask.py:42'],
+          },
+        ],
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([
+      {
+        tier: 'tier2',
+        fromOutcome: 'missing',
+        toOutcome: 'dropped',
+        reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
+      },
+    ])
+    expect(built.proposal?.rationale).toContain(
+      `tier2 missing->dropped (${TARGET_EVIDENCE_UNAVAILABLE_REASON})`,
+    )
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier1'])
+  })
+
+  it('keeps a genuine missing claim when the target index names real nodes', () => {
+    const slice: PlannedSlice = {
+      ...SLICE,
+      targetNodeIndex: { ids: ['beta:File/src/ask.ts'], omitted: 0 },
+      tierAvailability: { source: ['tier2'], target: ['tier2'] },
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier2',
+            outcome: 'missing',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+        ],
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([])
+    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    expect(content.conformance[0]?.outcome).toBe('missing')
   })
 })

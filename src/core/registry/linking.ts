@@ -18,6 +18,18 @@ import { PROOF_TIERS, type ProofTier } from '../../shared/vocab.ts'
  * with the equally folded label in the paired target file, only when the
  * folded label is unique on both sides across the whole loaded graph, so
  * generic names (`index`, `main`) defined in several files never pair.
+ * A path-pairing fallback (ticket #177) covers source files no written
+ * fact covers at all: a source file pairs with every cross-repository
+ * file whose normalized repo-relative path matches (leading `src/`
+ * segment dropped, basename extension dropped), represented by its File
+ * node when the graph has one and otherwise its smallest node id. The
+ * extractor's own file pairing (equal path, else unique stem) misses a
+ * rebuilt target whose layout adds a `src/` prefix and whose every stem
+ * exists twice (`.ts` source beside compiled `.js`), leaving the slice
+ * with no target evidence at all; the fallback is deterministic,
+ * reports every matching target file (twins stay ambiguous, never a
+ * picked winner), and carries no confidence, because a path match is
+ * navigation evidence, not an extractor-confirmed pair.
  *
  * Semantics, chosen for #148 and pinned by the planning, derivation and
  * mapping tests:
@@ -59,7 +71,7 @@ export interface AutoLinkCandidate {
   /** The cross-repository target node the facts name. */
   targetId: string
   /** Which deterministic facts support the pair, in read order. */
-  via: readonly ('counterpart' | 'ports_to' | 'tier2-pairing')[]
+  via: readonly ('counterpart' | 'ports_to' | 'tier2-pairing' | 'path-pairing')[]
   /** The tier the supporting facts name, when they name a valid one. */
   tier?: ProofTier
   /** The matching edge confidence, when a supporting fact carries one. */
@@ -76,7 +88,29 @@ function proofTierOf(value: unknown): ProofTier | undefined {
     : undefined
 }
 
-type FactVia = 'counterpart' | 'ports_to' | 'tier2-pairing'
+type FactVia = AutoLinkCandidate['via'][number]
+
+/**
+ * The normalized repo-relative path a cross-language file pair compares
+ * by (ticket #177): backslashes become slashes, a leading `./` and one
+ * leading `src/` segment drop, and the basename extension drops, so
+ * `internal/platform/identifier/id.go` and
+ * `src/internal/platform/identifier/id.ts` compare equal while an
+ * `index` file in two directories never does.
+ */
+export function normalizedPortPath(file: string): string {
+  const parts = file
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+  if (parts[0] === 'src' && parts.length > 1) parts.shift()
+  const lastIndex = parts.length - 1
+  const last = parts[lastIndex] ?? ''
+  const dot = last.lastIndexOf('.')
+  if (dot > 0 && lastIndex >= 0) parts[lastIndex] = last.slice(0, dot)
+  return parts.join('/')
+}
 
 interface CandidateFacts {
   via: Set<FactVia>
@@ -115,6 +149,8 @@ interface SymbolIndex {
   byRepoFolded: Map<string, Map<string, Node[]>>
   /** The File node for a repository-relative path, per repository. */
   fileByRepoPath: Map<string, Node>
+  /** Every node carrying a file, per repository then normalized path (ticket #177). */
+  byRepoNormPath: Map<string, Map<string, Node[]>>
 }
 
 const symbolIndexCache = new WeakMap<object, SymbolIndex>()
@@ -124,7 +160,14 @@ function symbolIndexFor(nodesById: ReadonlyMap<string, Node>): SymbolIndex {
   if (cached !== undefined) return cached
   const byRepoFolded = new Map<string, Map<string, Node[]>>()
   const fileByRepoPath = new Map<string, Node>()
+  const byRepoNormPath = new Map<string, Map<string, Node[]>>()
   for (const node of nodesById.values()) {
+    if (node.file !== undefined) {
+      const byNorm = byRepoNormPath.get(node.repo) ?? new Map<string, Node[]>()
+      const normKey = normalizedPortPath(node.file)
+      byNorm.set(normKey, [...(byNorm.get(normKey) ?? []), node])
+      byRepoNormPath.set(node.repo, byNorm)
+    }
     if (node.kind === 'File' && node.file !== undefined) {
       const key = `${node.repo} ${node.file}`
       const existing = fileByRepoPath.get(key)
@@ -137,7 +180,7 @@ function symbolIndexFor(nodesById: ReadonlyMap<string, Node>): SymbolIndex {
     byFolded.set(folded, [...(byFolded.get(folded) ?? []), node])
     byRepoFolded.set(node.repo, byFolded)
   }
-  const index = { byRepoFolded, fileByRepoPath }
+  const index = { byRepoFolded, fileByRepoPath, byRepoNormPath }
   symbolIndexCache.set(nodesById, index)
   return index
 }
@@ -256,6 +299,58 @@ export function deriveAutoLinkCandidates(
     if (targets.length !== 1 || allTargets.length !== 1) continue
     const target = targets[0] as Node
     addFact(source.id, target.id, 'tier2-pairing', 'tier2', 1)
+  }
+
+  // Path pairing (ticket #177): a cited source file no written fact and
+  // no Tier 2 symbol pairing covers still pairs with every
+  // cross-repository file at the same normalized path. The anchor is
+  // the file's File node when the graph has one (smallest id otherwise,
+  // so several cited symbols in one file claim the file once), and each
+  // matching target file is represented by its File node when present,
+  // else its smallest node id by (File kind first, then id). A file a
+  // fact already covers is skipped: the fallback repairs an empty
+  // target side, it never second-guesses a written pairing.
+  const coveredFiles = new Set<string>()
+  for (const pair of factsByPair.values()) {
+    const coveredNode = nodesById.get(pair.sourceId)
+    if (coveredNode?.file !== undefined) {
+      coveredFiles.add(`${coveredNode.repo} ${coveredNode.file}`)
+    }
+  }
+  const anchorByFile = new Map<string, { anchorId: string; repo: string; file: string }>()
+  for (const sourceId of sourceIds) {
+    const source = nodesById.get(sourceId)
+    if (source === undefined || source.file === undefined) continue
+    const key = `${source.repo} ${source.file}`
+    if (coveredFiles.has(key)) continue
+    const fileNode = symbolIndex.fileByRepoPath.get(key)
+    const anchorId = fileNode?.id ?? sourceId
+    const prior = anchorByFile.get(key)
+    if (prior === undefined || anchorId < prior.anchorId) {
+      anchorByFile.set(key, { anchorId, repo: source.repo, file: source.file })
+    }
+  }
+  for (const { anchorId, repo, file } of anchorByFile.values()) {
+    const normKey = normalizedPortPath(file)
+    for (const [targetRepo, byNorm] of symbolIndex.byRepoNormPath) {
+      if (targetRepo === repo) continue
+      const repByFile = new Map<string, Node>()
+      for (const node of byNorm.get(normKey) ?? []) {
+        if (node.file === undefined) continue
+        const current = repByFile.get(node.file)
+        const rank = (candidate: Node): number => (candidate.kind === 'File' ? 0 : 1)
+        if (
+          current === undefined ||
+          rank(node) < rank(current) ||
+          (rank(node) === rank(current) && node.id < current.id)
+        ) {
+          repByFile.set(node.file, node)
+        }
+      }
+      for (const rep of repByFile.values()) {
+        addFact(anchorId, rep.id, 'path-pairing', 'tier2', undefined)
+      }
+    }
   }
 
   const targetsBySource = new Map<string, Set<string>>()

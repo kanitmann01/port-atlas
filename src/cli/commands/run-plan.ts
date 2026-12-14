@@ -36,7 +36,8 @@ import type { CliIo } from '../render.ts'
 /**
  * The tasks `atlas run` knows. Mining (ticket #14) reuses the ontology
  * slices over the pinned source export; mapping (ticket #18) slices per
- * port item over both pinned exports; advisor (ticket #142) plans the one
+ * port item over both pinned exports, optionally scoped to one item
+ * with `--item` (ticket #177); advisor (ticket #142) plans the one
  * slice scoped to a single item; `all` is not built yet.
  */
 const RUN_TASKS = ['ontology', 'mining', 'mapping', 'advisor', 'all'] as const
@@ -73,6 +74,13 @@ export interface PreparedRun {
    */
   advisorScope?: AdvisorScope | undefined
   criteriaRevision?: number | undefined
+  /**
+   * The one port item a mapping run is scoped to (ticket #177):
+   * `atlas run mapping --item <id>` plans the same single-item slice
+   * the whole-graph mapping run plans for that item. Absent on a
+   * whole-graph mapping run and on other tasks.
+   */
+  itemId?: string | undefined
 }
 
 function parseConcurrency(parsed: ParsedArgs): number {
@@ -107,32 +115,46 @@ function runTask(parsed: ParsedArgs): RunTask {
 }
 
 /**
- * The item an advisor run is scoped to. An advisor pass reads one item's one
- * module, so `--item` is required there and refused on every other task (a
- * silent ignore would pretend a broader run was scoped). `--only` is refused
- * for advisor for the same reason: `--item` already selects its one slice.
+ * The item a run is scoped to. An advisor pass reads one item's one
+ * module, so `--item` is required there; a mapping run accepts it to
+ * plan that one item's slice through the same whole-graph planning
+ * path (ticket #177), and it is refused on every other task (a silent
+ * ignore would pretend a broader run was scoped). `--only` is refused
+ * alongside `--item` on both tasks for the same reason: `--item`
+ * already selects the one slice.
  */
-function advisorItemId(parsed: ParsedArgs, task: RunTask): string | undefined {
+function scopedItemId(parsed: ParsedArgs, task: RunTask): string | undefined {
   const itemId = stringFlag(parsed, 'item')
-  if (task !== 'advisor') {
-    if (itemId !== undefined) {
+  if (task === 'advisor') {
+    if (parsed.flags.has('only')) {
       throw new UsageError(
-        '--item applies only to atlas run advisor: it scopes that one slice to one item',
+        '--only does not apply to atlas run advisor: --item already selects its one slice',
       )
     }
-    return undefined
+    if (itemId === undefined || itemId === '') {
+      throw new UsageError(
+        'atlas run advisor needs --item <id>: an advisor pass reads only the module of the item it is scoped to',
+      )
+    }
+    return itemId
   }
-  if (parsed.flags.has('only')) {
+  if (task === 'mapping') {
+    if (itemId !== undefined && parsed.flags.has('only')) {
+      throw new UsageError(
+        '--only does not apply to atlas run mapping --item: --item already selects its one slice',
+      )
+    }
+    if (itemId === '') {
+      throw new UsageError('atlas run mapping --item needs an item id: pass --item <id>')
+    }
+    return itemId
+  }
+  if (itemId !== undefined) {
     throw new UsageError(
-      '--only does not apply to atlas run advisor: --item already selects its one slice',
+      '--item applies only to atlas run advisor and atlas run mapping: it scopes that one slice to one item',
     )
   }
-  if (itemId === undefined || itemId === '') {
-    throw new UsageError(
-      'atlas run advisor needs --item <id>: an advisor pass reads only the module of the item it is scoped to',
-    )
-  }
-  return itemId
+  return undefined
 }
 
 /** Read the build, plan the slices and compute the preflight, touching nothing. */
@@ -144,7 +166,7 @@ export function prepareRun(
   dryRun: boolean,
 ): PreparedRun {
   const task = runTask(parsed)
-  const itemId = advisorItemId(parsed, task)
+  const itemId = scopedItemId(parsed, task)
   const concurrency = parseConcurrency(parsed)
   const runner = chooseRunnerForRun(parsed, io, workspace)
   const build = readBuild(workspace, store)
@@ -159,7 +181,13 @@ export function prepareRun(
           targetRepository: build.targetName,
           sourceExportDir: build.exportDir,
           targetExportDir: build.targetExportDir,
-          items: loadPortItems(workspace.registryDir),
+          // Per-item parity (ticket #177): the same planning path over
+          // the one named item, so digest, cache and accept flow match
+          // the slice the whole-graph run would plan for it.
+          items:
+            itemId === undefined
+              ? loadPortItems(workspace.registryDir)
+              : [mappingItem(workspace, itemId)],
         })
       : task === 'advisor'
         ? advisorPlan?.slice === undefined
@@ -225,7 +253,19 @@ export function prepareRun(
     sourceLine: `${build.sourceName}@${build.commit.slice(0, 7)}`,
     advisorScope: advisorPlan?.scope,
     criteriaRevision: advisorPlan?.criteriaRevision,
+    itemId: task === 'mapping' ? itemId : undefined,
   }
+}
+
+/** The one registry item a per-item mapping run plans, named in the refusal. */
+function mappingItem(workspace: ReturnType<typeof loadWorkspace>, itemId: string) {
+  const item = findPortItem(workspace.registryDir, itemId)
+  if (item === null) {
+    throw new UsageError(
+      `No port item ${itemId}: atlas run mapping --item needs the id of an item in the registry items folder`,
+    )
+  }
+  return item
 }
 
 interface AdvisorRunPlan {

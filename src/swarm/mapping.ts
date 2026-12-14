@@ -13,7 +13,7 @@ import {
   mappingTrackedBySignature,
 } from '../shared/proposal.ts'
 import { MAX_QUOTE_CHARS, type OntologyPair } from './ontology.ts'
-import type { PlannedSlice } from './planning.ts'
+import { type PlannedSlice, TARGET_EVIDENCE_UNAVAILABLE_REASON } from './planning.ts'
 
 export {
   type MappingConformanceEntry,
@@ -65,13 +65,25 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     `and target pointers use the target token, for example ${targetToken}:File/<path in this bundle> and ${targetToken}:Symbol/<symbol name>, copied from the targetNodeIndex section.`,
     'Copy node ids verbatim from those index sections, never invent one, and',
     'never use a bare file path as a node id.',
+    'Every matched or excepted entry copies its target pointer verbatim',
+    'from the targetNodeIndex section: the schema refuses a matched or',
+    'excepted entry with no target pointer, so claim matched or excepted',
+    'only for a target node the index actually names.',
     'A tier whose layer was not extracted on either side (no nodes of that',
     'tier on the source side or on the target side, for example Tier 0 and',
     'Tier 1 on a library repository with no screens) is unavailable, not',
     'matched and not missing: record it excepted with the reason',
     '"tier not present in source/target extraction", naming its source',
-    'pointer and, when the bundle names a target node for it, its target',
-    'pointer. Never fabricate a matched or missing entry for an absent tier.',
+    'pointer and a real target node copied verbatim from the',
+    'targetNodeIndex section as its target pointer (the item File node',
+    'when the index names one), or claim it matched with such a pointer',
+    'and let the builder record the excepted handling. Never fabricate',
+    'a matched or missing entry for an absent tier.',
+    'When the targetNodeIndex section is empty, no entry may claim',
+    'matched or excepted, because no real target pointer exists to',
+    'copy: record every tier missing with no target pointer, and say',
+    'in your rationale that the bundle carries no target nodes for',
+    `this item (${TARGET_EVIDENCE_UNAVAILABLE_REASON}).`,
     'Target nodes linked automatically from deterministic counterpart facts',
     'are navigation candidates only: they are not conformance, not parity',
     'and not proof.',
@@ -149,6 +161,14 @@ export interface UnavailableTierNote {
   fromOutcome: MappingConformanceEntry['outcome']
   /** `excepted` when downgraded in place, `dropped` when no target pointer existed to except against. */
   toOutcome: 'excepted' | 'dropped'
+  /**
+   * Why the tier was unavailable, when it is not the extraction absence
+   * above: a slice whose target side carries no nodes for the item
+   * (ticket #177) records TARGET_EVIDENCE_UNAVAILABLE_REASON here, so
+   * the dropped missing claim names the empty target side instead of
+   * reading as an unextracted tier.
+   */
+  reason?: string
 }
 
 /** One pointer dropped because it names no node in its side's slice index (ticket #158). */
@@ -208,6 +228,16 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   // judged here: absence from a partial index proves nothing.
   const targetIndex = input.slice.targetNodeIndex
   const sourceIndex = input.slice.nodeIndex
+  // An empty target side (ticket #177): the slice names the absence
+  // itself, or its complete target index is empty. A `missing` claim
+  // recorded against it proves nothing about the tier (no target node
+  // was ever offered to copy), so it is dropped below with this named
+  // reason instead of being recorded as missing.
+  const targetEvidenceUnavailable =
+    input.slice.targetEvidenceUnavailable ??
+    (targetIndex !== undefined && targetIndex.ids.length === 0 && targetIndex.omitted === 0
+      ? TARGET_EVIDENCE_UNAVAILABLE_REASON
+      : undefined)
   const pointerFabricated = (pointer: string | undefined, index: typeof targetIndex): boolean => {
     if (pointer === undefined || index === undefined || index.omitted > 0) return false
     const parsed = parseNodeId(pointer)
@@ -300,6 +330,21 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       unavailableTiers.push({ tier: entry.tier, fromOutcome: entry.outcome, toOutcome: 'dropped' })
       continue
     }
+    // Empty target side (ticket #177): a missing claim against a slice
+    // that offered no target node is dropped with the named reason, so
+    // an empty bundle never lands as recorded tier missing. Matched
+    // and excepted entries cannot carry a real pointer on such a slice
+    // either; pointer validation above already dropped any invented
+    // one, and the schema refuses pointer-less ones before this point.
+    if (entry.outcome === 'missing' && targetEvidenceUnavailable !== undefined) {
+      unavailableTiers.push({
+        tier: entry.tier,
+        fromOutcome: entry.outcome,
+        toOutcome: 'dropped',
+        reason: targetEvidenceUnavailable,
+      })
+      continue
+    }
     conformance.push({ ...entry, evidence: [...entry.evidence] })
   }
   const keptTiers = new Set(conformance.map((entry) => entry.tier))
@@ -379,7 +424,8 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   // dropped, so a dropped entry is never silent in Review.
   const traceParts = [
     ...unavailableTiers.map(
-      (note) => `${note.tier} ${note.fromOutcome}->${note.toOutcome} (${UNAVAILABLE_TIER_REASON})`,
+      (note) =>
+        `${note.tier} ${note.fromOutcome}->${note.toOutcome} (${note.reason ?? UNAVAILABLE_TIER_REASON})`,
     ),
     ...fabricatedTargetPointers.map(
       (fabricated) =>

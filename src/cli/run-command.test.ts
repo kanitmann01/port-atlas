@@ -521,6 +521,95 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(proposal.item).toBe('F-001')
   })
 
+  it('scopes mapping to one item with --item, through the same planning and accept flow (ticket #177)', async () => {
+    const s = seam()
+    prepare(s)
+    const base = {
+      schemaVersion: 1 as const,
+      title: 'Hello capability',
+      area: 'greeting',
+      parity: 'none' as const,
+      sourceNodeIds: ['agent-desk:File/src/app.py'],
+      tickets: [],
+    }
+    savePortItem(join(s.workspace, 'registry'), {
+      ...base,
+      id: 'F-001',
+      links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
+    })
+    savePortItem(join(s.workspace, 'registry'), { ...base, id: 'F-002', links: [] })
+    const mappingAnswer = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:File/src/app.py',
+          targetPointer: 'nexuus-bot:File/src/app.ts',
+          evidence: ['src/app.py:1'],
+        },
+      ],
+    }
+    const behaviour = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(mappingAnswer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const env = withRunner(s, createRunnerStub({ behaviour }))
+
+    const dry = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-002', '--dry-run', '--json'],
+      env,
+    )
+    expect(dry.code, dry.stderr).toBe(0)
+    const plan = JSON.parse(dry.stdout) as {
+      task: string
+      item?: string
+      slices: number
+      sliceReports: Array<{ key: string }>
+    }
+    expect(plan.task).toBe('mapping')
+    expect(plan.item).toBe('F-002')
+    expect(plan.slices).toBe(1)
+    expect(plan.sliceReports.map((report) => report.key)).toEqual(['mapping:agent-desk:Item/F-002'])
+
+    const result = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(result.code, result.stderr).toBe(0)
+    const payload = jsonDocuments(result.stdout).at(-1) as {
+      task: string
+      slices: number
+      proposals: string[]
+    }
+    expect(payload.slices).toBe(1)
+    expect(payload.proposals).toEqual(['P-001'])
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'ports_to')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as { kind: string; item: string }
+    expect(proposal.kind).toBe('ports_to')
+    expect(proposal.item).toBe('F-001')
+
+    const unknown = await runInProcess(s, ['run', 'mapping', '--item', 'F-999', '--dry-run'], env)
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain('F-999')
+    expect(unknown.stderr).toContain('ATLAS_USAGE')
+
+    const onlyToo = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--only', 'Item/F-001', '--dry-run'],
+      env,
+    )
+    expect(onlyToo.code).toBe(2)
+    expect(onlyToo.stderr).toContain('--only')
+    expect(onlyToo.stderr).toContain('--item')
+  })
+
   it('prints the advisor preflight naming task, item, module and criteria revision, and writes nothing on a dry run (ticket #142)', async () => {
     const s = seam()
     prepare(s)

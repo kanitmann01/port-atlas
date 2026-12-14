@@ -29,6 +29,18 @@ export const MAX_SLICE_CHARS = 30_000
  */
 export const MAX_NODE_INDEX_ENTRIES = 200
 
+/**
+ * The recorded reason a mapping slice carries no target nodes for its
+ * item (ticket #177): the current build has no persisted link and no
+ * derived candidate naming a target file for the item, so there is no
+ * real target node id for the runner to copy. The bundle names it, the
+ * instruction forbids matched or excepted claims against it, and the
+ * mapping builder drops a `missing` claim recorded against it with
+ * this reason instead of recording a silent empty as missing.
+ */
+export const TARGET_EVIDENCE_UNAVAILABLE_REASON =
+  'no target nodes for this item in the current build'
+
 export interface SliceFile {
   /** Relative to the export root: no repository or workspace path ever appears. */
   path: string
@@ -114,6 +126,15 @@ export interface PlannedSlice {
   nodeIndex?: SliceNodeIndex
   /** The target side's node index on a mapping slice; absent elsewhere. */
   targetNodeIndex?: SliceNodeIndex
+  /**
+   * Why this mapping slice carries no target evidence at all (ticket
+   * #177), set only when its target node index is present and empty:
+   * no persisted link and no derived candidate (counterpart, `ports_to`,
+   * Tier 2 pairing or path pairing) named a target node for the item in
+   * the current build. Absent when any real target node reached the
+   * slice, and on non-mapping slices.
+   */
+  targetEvidenceUnavailable?: string
   /**
    * Deterministic auto-link candidates this mapping slice used beyond the
    * item's persisted links (ticket #148): counterpart props and outgoing
@@ -445,14 +466,19 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
         return parsed === null || parsed.repo === 'item' ? [] : [parsed.repo]
       })
       const targetRepos = new Set([targetRepo, ...inferredTargetRepos])
+      const sliceNodeIndex = buildNodeIndex(allNodes, source.files, new Set([repo]))
+      const sliceTargetNodeIndex = buildNodeIndex(allNodes, target.files, targetRepos)
       return {
         key: sliceKey({ task: 'mapping', repo, kind: 'Item', name: item.id }),
         title: item.title,
         nodeIds: [...new Set([...item.sourceNodeIds, ...orderedTargetIds])].sort(),
         files: source.files,
         targetFiles: target.files,
-        nodeIndex: buildNodeIndex(allNodes, source.files, new Set([repo])),
-        targetNodeIndex: buildNodeIndex(allNodes, target.files, targetRepos),
+        nodeIndex: sliceNodeIndex,
+        targetNodeIndex: sliceTargetNodeIndex,
+        ...(sliceTargetNodeIndex.ids.length === 0 && sliceTargetNodeIndex.omitted === 0
+          ? { targetEvidenceUnavailable: TARGET_EVIDENCE_UNAVAILABLE_REASON }
+          : {}),
         autoLinkedCandidates,
         tierAvailability: {
           source: sourceTiers,
@@ -682,6 +708,7 @@ export function sliceContent(slice: {
   targetFiles?: readonly SliceFile[]
   nodeIndex?: SliceNodeIndex
   targetNodeIndex?: SliceNodeIndex
+  targetEvidenceUnavailable?: string
   autoLinkedCandidates?: readonly AutoLinkCandidate[]
   tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
 }): string {
@@ -690,6 +717,9 @@ export function sliceContent(slice: {
     ...(slice.targetFiles === undefined ? {} : { targetFiles: slice.targetFiles }),
     ...(slice.nodeIndex === undefined ? {} : { nodeIndex: slice.nodeIndex }),
     ...(slice.targetNodeIndex === undefined ? {} : { targetNodeIndex: slice.targetNodeIndex }),
+    ...(slice.targetEvidenceUnavailable === undefined
+      ? {}
+      : { targetEvidenceUnavailable: slice.targetEvidenceUnavailable }),
     ...(slice.autoLinkedCandidates === undefined
       ? {}
       : { autoLinkedCandidates: slice.autoLinkedCandidates }),

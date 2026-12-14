@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { applyTier3Maps } from '../../extract/tier3.ts'
 import { applyTierMaps } from '../../extract/tiers.ts'
 import type { Edge, Node } from '../../shared/contracts.ts'
-import { deriveAutoLinkCandidates, tiersPresentForRepos } from './linking.ts'
+import { deriveAutoLinkCandidates, normalizedPortPath, tiersPresentForRepos } from './linking.ts'
 
 const SRC = 'alpha'
 const TGT = 'beta'
@@ -171,6 +171,121 @@ describe('Tier 2 symbol pairing (ticket #148 review)', () => {
       (candidate) => candidate.via.includes('tier2-pairing'),
     )
     expect(candidates).toEqual([])
+  })
+})
+
+describe('path pairing fallback (ticket #177)', () => {
+  it('normalizes away a leading src segment and the basename extension', () => {
+    expect(normalizedPortPath('internal/platform/identifier/id.go')).toBe(
+      'internal/platform/identifier/id',
+    )
+    expect(normalizedPortPath('src/internal/platform/identifier/id.ts')).toBe(
+      'internal/platform/identifier/id',
+    )
+    expect(normalizedPortPath('./src/ask.py')).toBe('ask')
+    expect(normalizedPortPath('src/a/index.py')).toBe('a/index')
+    expect(normalizedPortPath('src/b/index.ts')).toBe('b/index')
+  })
+
+  it('pairs a rebuilt target file by normalized path when no fact covers it', () => {
+    const sourceFile = node(
+      `${SRC}:File/internal/platform/identifier/id.go`,
+      'File',
+      'internal/platform/identifier/id.go',
+      {
+        counterpart: 'unknown',
+      },
+    )
+    const sourceSymbol = node(
+      `${SRC}:Module/identifier_id_parseid`,
+      'Module',
+      'internal/platform/identifier/id.go',
+      {},
+      'ParseID()',
+    )
+    const targetJs = node(
+      `${TGT}:File/src/internal/platform/identifier/id.js`,
+      'File',
+      'src/internal/platform/identifier/id.js',
+      {
+        counterpart: 'unknown',
+      },
+    )
+    const targetTs = node(
+      `${TGT}:File/src/internal/platform/identifier/id.ts`,
+      'File',
+      'src/internal/platform/identifier/id.ts',
+      {
+        counterpart: 'unknown',
+      },
+    )
+    const candidates = candidatesFor(
+      [sourceFile.id, sourceSymbol.id],
+      [sourceFile, sourceSymbol, targetJs, targetTs],
+    )
+    expect(candidates).toHaveLength(2)
+    expect(candidates.map((candidate) => candidate.targetId)).toEqual([targetJs.id, targetTs.id])
+    expect(candidates.every((candidate) => candidate.via.includes('path-pairing'))).toBe(true)
+    expect(candidates.every((candidate) => candidate.sourceNodeId === sourceFile.id)).toBe(true)
+    expect(candidates.every((candidate) => candidate.ambiguous)).toBe(true)
+    expect(candidates[0]?.ambiguousReason).toContain('several targets')
+    expect(candidates.every((candidate) => candidate.confidence === undefined)).toBe(true)
+    expect(candidates.every((candidate) => candidate.tier === 'tier2')).toBe(true)
+  })
+
+  it('represents a target file with no File node by its smallest node id, unambiguous', () => {
+    const sourceSymbol = node(
+      `${SRC}:Symbol/parse_id`,
+      'Symbol',
+      'internal/domain/tracking/valueobject.go',
+      {},
+      'ParseID()',
+    )
+    const targetSymbolB = node(
+      `${TGT}:Symbol/b_parse`,
+      'Symbol',
+      'src/internal/domain/tracking/valueobject.ts',
+      {},
+      'parse()',
+    )
+    const targetModuleA = node(
+      `${TGT}:Module/a_parse`,
+      'Module',
+      'src/internal/domain/tracking/valueobject.ts',
+      {},
+      'parse()',
+    )
+    const candidates = candidatesFor(
+      [sourceSymbol.id],
+      [sourceSymbol, targetSymbolB, targetModuleA],
+    )
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]?.targetId).toBe(targetModuleA.id)
+    expect(candidates[0]?.ambiguous).toBe(false)
+  })
+
+  it('does not second-guess a file a written fact already covers', () => {
+    const sourceFile = node(`${SRC}:File/src/ask.py`, 'File', 'src/ask.py', {
+      counterpart: `${TGT}:File/src/ask.ts`,
+    })
+    const targetFile = node(`${TGT}:File/src/ask.ts`, 'File', 'src/ask.ts', {
+      counterpart: `${SRC}:File/src/ask.py`,
+    })
+    const targetJs = node(`${TGT}:File/src/ask.js`, 'File', 'src/ask.js')
+    const candidates = candidatesFor(
+      [sourceFile.id],
+      [sourceFile, targetFile, targetJs],
+      [portsTo(sourceFile.id, targetFile.id, 'tier2', 1)],
+    )
+    expect(candidates).toHaveLength(1)
+    expect(candidates[0]?.targetId).toBe(targetFile.id)
+    expect(candidates[0]?.via).not.toContain('path-pairing')
+  })
+
+  it('never pairs files in different directories by stem alone', () => {
+    const source = node(`${SRC}:File/src/a/index.py`, 'File', 'src/a/index.py')
+    const target = node(`${TGT}:File/src/b/index.ts`, 'File', 'src/b/index.ts')
+    expect(candidatesFor([source.id], [source, target])).toEqual([])
   })
 })
 

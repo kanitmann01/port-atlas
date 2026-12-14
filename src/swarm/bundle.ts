@@ -51,6 +51,13 @@ export interface BundlePayload {
   /** The target side's node index on a mapping bundle; absent elsewhere. */
   targetNodeIndex?: SliceNodeIndex
   /**
+   * Why the target side carries no nodes for this item (ticket #177),
+   * present on a mapping bundle whose target index is empty, so the
+   * runner records missing claims against a named absence instead of
+   * inventing pointers the index does not contain.
+   */
+  targetEvidenceUnavailable?: string
+  /**
    * Auto-linked target candidates the slice used (ticket #148): unconfirmed
    * deterministic counterpart candidates, navigation only, never proof.
    * Present on mapping bundles whose slice carries them.
@@ -105,6 +112,9 @@ export function buildBundle(input: BundleInput): RunnerBundle {
       : {}),
     ...(input.task === 'mapping' && input.slice.targetNodeIndex !== undefined
       ? { targetNodeIndex: input.slice.targetNodeIndex }
+      : {}),
+    ...(input.task === 'mapping' && input.slice.targetEvidenceUnavailable !== undefined
+      ? { targetEvidenceUnavailable: input.slice.targetEvidenceUnavailable }
       : {}),
     ...(input.task === 'mapping' && input.slice.autoLinkedCandidates !== undefined
       ? { autoLinkedCandidates: input.slice.autoLinkedCandidates }

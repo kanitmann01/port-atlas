@@ -283,3 +283,103 @@ describe('applyTier3Maps data points', () => {
     expect(out.summary.tier3DataPoints).toBe(0)
   })
 })
+
+describe('applyTier3Maps Go functions (ticket #177)', () => {
+  const GO_SOURCE = [
+    'package feed',
+    '',
+    'func Parse(raw string, userID string) string {',
+    '    title := clean(raw)',
+    '    userID = trim(userID)',
+    '    label := title',
+    '    return label',
+    '}',
+    '',
+  ].join('\n')
+  const TS_TARGET = [
+    'export function parse(raw: string, userId: string) {',
+    '  const title = clean(raw);',
+    '  const trimmed = userId.trim();',
+    '  return title;',
+    '}',
+    '',
+  ].join('\n')
+
+  function goFixture() {
+    return {
+      nodes: [
+        node(`${SRC}:Symbol/parse`, 'Symbol', 'Parse()', { file: 'src/feed.go', line: 3 }),
+        node(`${TGT}:Symbol/parse`, 'Symbol', 'parse()', { file: 'src/feed.ts', line: 1 }),
+      ] as Node[],
+      sources: new Map([
+        [`${SRC}:src/feed.go`, GO_SOURCE],
+        [`${TGT}:src/feed.ts`, TS_TARGET],
+      ]),
+    }
+  }
+
+  it('reads Go parameters, := assignments and returns, matched to TypeScript points', () => {
+    const { nodes, sources } = goFixture()
+    const out = apply(nodes, [], sources)
+    const byId = new Map(out.nodes.map((entry) => [entry.id, entry]))
+
+    const raw = byId.get(`${SRC}:DataPoint/parse__raw`)
+    expect(raw?.props).toMatchObject({
+      tier: 'tier3',
+      name: 'raw',
+      functionName: 'Parse',
+      origin: 'parameter',
+      matchStatus: 'matched',
+      counterpart: `${TGT}:DataPoint/parse__raw`,
+    })
+    const title = byId.get(`${SRC}:DataPoint/parse__title`)
+    expect(title?.props).toMatchObject({ origin: 'assignment', matchStatus: 'matched' })
+    expect(title?.props.transformations).toEqual(['clean(raw)'])
+    expect(title?.props.destinations).toEqual(expect.arrayContaining(['assignment']))
+    const userID = byId.get(`${SRC}:DataPoint/parse__userID`)
+    expect(userID?.props).toMatchObject({ origin: 'parameter', matchStatus: 'matched' })
+    expect(userID?.props.transformations).toEqual(['trim(userID)'])
+    expect(out.edges).toContainEqual(
+      expect.objectContaining({
+        source: `${SRC}:DataPoint/parse__title`,
+        target: `${TGT}:DataPoint/parse__title`,
+        relation: 'ports_to',
+        confidence: 1,
+      }),
+    )
+    expect(out.summary.tier3Functions).toBe(2)
+  })
+
+  it('skips the Go receiver, reads shared-type parameters and range targets', () => {
+    const go = [
+      'package feed',
+      '',
+      'func (s *Feed) Collect(a, b int, items []string) int {',
+      '    total := 0',
+      '    for _, item := range items {',
+      '        total += len(item)',
+      '    }',
+      '    return total',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Module/feed_collect`, 'Module', '.Collect()', {
+        file: 'src/feed.go',
+        line: 3,
+      }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['a', 'b', 'item', 'items', 'total'])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('a')?.props.origin).toBe('parameter')
+    expect(byName.get('b')?.props.origin).toBe('parameter')
+    expect(byName.get('item')?.props.origin).toBe('assignment')
+    expect(byName.get('total')?.props.destinations).toEqual(
+      expect.arrayContaining(['assignment', 'return']),
+    )
+    expect(out.summary.tier3DataPoints).toBe(5)
+  })
+})
