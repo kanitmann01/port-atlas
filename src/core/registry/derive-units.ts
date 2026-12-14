@@ -6,6 +6,7 @@ import { loadQueueRecord } from '../queue/store.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { loadFeatures } from './features.ts'
 import { loadPortItems, savePortItem } from './items.ts'
+import { deriveAutoLinkCandidates, persistedAutoLinks } from './linking.ts'
 import { nextItemNumber } from './seed.ts'
 
 /**
@@ -40,6 +41,13 @@ import { nextItemNumber } from './seed.ts'
  * replaced, or decision references): the not-planned-ticket rule needs
  * synced ticket facts, which derivation does not load (the same known
  * gap as the item-read derivation).
+ *
+ * A new unit also persists its unambiguous deterministic auto-links
+ * (ticket #148, linking.ts): counterpart props and outgoing `ports_to`
+ * edges from its owned source nodes to target nodes already in the loaded
+ * build, as parsed links of parity `none` with no confirmation fields.
+ * Ambiguous candidates are not persisted; mapping slice planning reports
+ * them unconfirmed instead. Links stay navigation and provenance only.
  *
  * A new unit hangs under the seeded Tier 0 capability item for its
  * ancestor capability when one exists, whatever that parent's lock state
@@ -207,6 +215,28 @@ export function loadSelectionGraph(
     }
     if (targetIds.length > 0) addNodes(source.getNodes([...new Set(targetIds)]))
   }
+
+  // Deterministic counterpart facts for auto-linking (ticket #148): the
+  // outgoing `ports_to` edges and `counterpart` props of the resolved
+  // files' source nodes, with their target nodes loaded by id. One
+  // outgoing indexed probe per file node, on top of the loads above; no
+  // whole-repository scan.
+  const linkTargetIds = new Set<string>()
+  for (const node of nodesById.values()) {
+    if (node.repo !== input.sourceRepo || node.file === undefined || !files.has(node.file)) {
+      continue
+    }
+    const outgoing = source
+      .getEdgesOf(node.id, 'out')
+      .filter((edge) => edge.relation === 'ports_to' && edge.target !== edge.source)
+    addEdges(outgoing)
+    for (const edge of outgoing) linkTargetIds.add(edge.target)
+    const counterpart = node.props.counterpart
+    if (typeof counterpart === 'string' && counterpart !== 'unknown') {
+      linkTargetIds.add(counterpart)
+    }
+  }
+  if (linkTargetIds.size > 0) addNodes(source.getNodes([...linkTargetIds].sort()))
 
   // One bounded ancestor climb from the owned starts, level by level over
   // incoming contains/triggers edges (the Port map's ancestor logic).
@@ -587,6 +617,12 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
         : `${input.sourceRepo}:${firstNode.file}:${firstNode.line}`
   const id = `F-${String(nextItemNumber(existing)).padStart(3, '0')}`
   const title = group.singletonId === null ? fileTitle(group.file) : firstNode.label
+  // Deterministic auto-links (ticket #148): only unambiguous pairs persist
+  // (parsed, parity none, unconfirmed); ambiguous candidates stay for
+  // mapping slice planning to report.
+  const links = persistedAutoLinks(
+    deriveAutoLinkCandidates({ sourceNodeIds: owned, nodes: input.nodes, edges: input.edges }),
+  )
   savePortItem(input.registryDir, {
     schemaVersion: 1,
     id,
@@ -598,7 +634,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
     sourceNodeIds: owned,
     tierPointers: [{ tier: 'tier2', pointer, sourceNodeId: owned[0] as string }],
     evidence: [pointer],
-    links: [],
+    links,
     tickets: [],
   })
   return { kind: 'unit', itemId: id, unitKey: group.unitKey, sourceNodeIds: owned }

@@ -744,4 +744,95 @@ describe('migration unit derivation (ticket #146)', () => {
       sourceNodeIds: ASK_UNIT_NODES,
     })
   })
+
+  it('persists unambiguous deterministic auto-links on a newly derived unit (ticket #148)', () => {
+    const registryDir = throwawayRegistry()
+    const targetPoint = node({
+      id: 'new-app:DataPoint/text',
+      kind: 'DataPoint',
+      label: 'text',
+      file: 'src/ask.ts',
+      line: 4,
+      props: { tier: 'tier3', counterpart: textPoint.id },
+    })
+    const linkedPoint = {
+      ...textPoint,
+      props: { tier: 'tier3', counterpart: targetPoint.id },
+    }
+    const nodes = [askFile, send, linkedPoint, targetPoint]
+    const edges: Edge[] = [
+      contains(askFile.id, send.id),
+      contains(askFile.id, linkedPoint.id),
+      {
+        id: `${linkedPoint.id}|ports_to|${targetPoint.id}`,
+        source: linkedPoint.id,
+        target: targetPoint.id,
+        relation: 'ports_to',
+        props: { tier: 'tier3' },
+        provenance: 'parsed',
+        confidence: 0.8,
+      },
+    ]
+    const result = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes,
+      edges,
+      selectedNodeIds: [send.id],
+    })
+    if (result.kind !== 'unit') throw new Error('expected one unit')
+    const item = loadPortItems(registryDir).find((candidate) => candidate.id === result.itemId)
+    expect(item?.links).toEqual([
+      { targetId: targetPoint.id, parity: 'none', provenance: 'parsed', confidence: 0.8 },
+    ])
+  })
+
+  it('does not persist ambiguous auto-link candidates on a newly derived unit', () => {
+    const registryDir = throwawayRegistry()
+    const targetA = node({
+      id: 'new-app:DataPoint/textA',
+      kind: 'DataPoint',
+      label: 'textA',
+      file: 'src/a.ts',
+      line: 1,
+    })
+    const targetB = node({
+      id: 'new-app:DataPoint/textB',
+      kind: 'DataPoint',
+      label: 'textB',
+      file: 'src/b.ts',
+      line: 1,
+    })
+    const nodes = [askFile, send, textPoint, targetA, targetB]
+    const edges: Edge[] = [
+      contains(askFile.id, send.id),
+      contains(askFile.id, textPoint.id),
+      {
+        id: `${textPoint.id}|ports_to|${targetA.id}`,
+        source: textPoint.id,
+        target: targetA.id,
+        relation: 'ports_to',
+        props: { tier: 'tier3' },
+        provenance: 'parsed',
+      },
+      {
+        id: `${textPoint.id}|ports_to|${targetB.id}`,
+        source: textPoint.id,
+        target: targetB.id,
+        relation: 'ports_to',
+        props: { tier: 'tier3' },
+        provenance: 'parsed',
+      },
+    ]
+    const result = deriveMigrationUnit({
+      registryDir,
+      sourceRepo: REPO,
+      nodes,
+      edges,
+      selectedNodeIds: [send.id],
+    })
+    if (result.kind !== 'unit') throw new Error('expected one unit')
+    const item = loadPortItems(registryDir).find((candidate) => candidate.id === result.itemId)
+    expect(item?.links).toEqual([])
+  })
 })
