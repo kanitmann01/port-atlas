@@ -41,9 +41,11 @@ export interface RunnerBundle {
  * directory differs per adapter and is not guaranteed by this interface.
  * Adapters whose confinement could not be verified (or has no documented
  * mechanism) refuse `worktree` before spawning rather than faking safety:
- * currently opencode, pi and hermes refuse, and claude and codex are the
- * supported porting adapters (stub-verified; their live confinement is a
- * recorded pre-second-migration gate).
+ * currently pi and hermes refuse, and claude, codex and opencode are the
+ * supported porting adapters (claude and codex stub-verified, their live
+ * confinement a recorded pre-second-migration gate; opencode confined by
+ * `--standalone` plus validated env deny rules, live-proven under ticket
+ * #166).
  */
 export type RunnerMode = 'read-only' | 'worktree'
 

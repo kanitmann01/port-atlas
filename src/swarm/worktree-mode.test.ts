@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest'
 import { ClaudeRunner } from './claude.ts'
 import { CodexRunner } from './codex.ts'
 import { HermesRunner } from './hermes.ts'
-import { OpenCodeRunner } from './opencode.ts'
+import {
+  buildOpenCodeConfigContent,
+  hasStandaloneSupport,
+  OPENCODE_WORKTREE_PERMISSIONS,
+  OpenCodeRunner,
+} from './opencode.ts'
 import { PiRunner } from './pi.ts'
 import type { Runner, RunnerEvent } from './runner.ts'
 import { createRunnerStub } from './stub.test-utils.ts'
@@ -22,33 +27,118 @@ async function collect(events: AsyncIterable<RunnerEvent>): Promise<RunnerEvent[
 
 const BUNDLE = { content: '{"jobSheet":"port this"}', fileName: 'bundle.json' }
 
-describe('runner worktree mode (ticket #149)', () => {
-  it('opencode refuses worktree mode before spawning (live smoke: env config did not confine), and still runs read-only', async () => {
+// A stub CLI that advertises `--standalone` in its run help, as v2.5.1 does.
+const STANDALONE_HELP_BEHAVIOUR = `
+if (process.argv.includes('--help')) {
+  console.log('--standalone  Run with a private server instead of the background service')
+}
+`
+
+type PermissionRule = { action: string; resource: string; effect: string }
+
+const CONFINEMENT_RULES: PermissionRule[] = [
+  { action: 'external_directory', resource: '*', effect: 'deny' },
+  { action: 'shell', resource: '*', effect: 'deny' },
+  { action: 'edit', resource: '../**', effect: 'deny' },
+]
+
+function permissionsOf(env: NodeJS.ProcessEnv | undefined): PermissionRule[] {
+  const parsed = JSON.parse(env?.OPENCODE_CONFIG_CONTENT ?? '{}') as {
+    permissions: PermissionRule[]
+  }
+  return parsed.permissions
+}
+
+describe('runner worktree mode (tickets #149 and #166)', () => {
+  it('opencode runs worktree mode confined: --standalone plus the validated deny payload, and read-only is unchanged', async () => {
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: STANDALONE_HELP_BEHAVIOUR,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const cwd = runFolder()
+    const events = await collect(runner.run(BUNDLE, { cwd, mode: 'worktree' }))
+    expect(events.map((event) => event.type)).toEqual(['started', 'result'])
+
+    const calls = stub.calls()
+    const runCalls = calls.filter((call) => call.argv.includes('--format'))
+    expect(runCalls).toHaveLength(1)
+    expect(runCalls[0]?.argv).toEqual(['run', '--standalone', '--format', 'json'])
+    expect(runCalls[0]?.stdin).toBe(BUNDLE.content)
+    expect(runCalls[0]?.cwd).toBe(cwd)
+    // The confinement env is present and JSON-valid with exactly the deny rules.
+    expect(permissionsOf(runCalls[0]?.env)).toEqual(CONFINEMENT_RULES)
+
+    // Read-only mode keeps its #149 posture: no --standalone, retained payload.
+    const readOnlyCwd = runFolder()
+    await collect(runner.run(BUNDLE, { cwd: readOnlyCwd }))
+    const all = stub.calls()
+    const readOnlyCalls = all.filter(
+      (call) => call.argv.includes('--format') && !call.argv.includes('--standalone'),
+    )
+    expect(readOnlyCalls).toHaveLength(1)
+    expect(readOnlyCalls[0]?.argv).toEqual(['run', '--format', 'json'])
+    expect(readOnlyCalls[0]?.cwd).toBe(readOnlyCwd)
+    expect(permissionsOf(readOnlyCalls[0]?.env)).toEqual([
+      { action: 'edit', resource: '*', effect: 'deny' },
+      { action: 'shell', resource: '*', effect: 'deny' },
+    ])
+  })
+
+  it('opencode refuses worktree mode coded and spawns no run when the CLI lacks --standalone', async () => {
+    // The default stub prints no help, so the probe finds no --standalone.
     const stub = createRunnerStub({ names: ['opencode'] })
     const runner = new OpenCodeRunner({ env: stub.env })
     const refused = await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
     expect(refused).toHaveLength(1)
     expect(refused[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' })
     if (refused[0]?.type === 'error') {
-      expect(refused[0].message).toContain('did not confine')
+      expect(refused[0].message).toContain('--standalone')
     }
-    expect(() => stub.calls()).toThrow()
+    // Nothing was spawned as a run (the help probe may have been recorded).
+    expect(stub.calls().filter((call) => call.argv.includes('--format'))).toHaveLength(0)
 
-    const cwd = runFolder()
-    await collect(runner.run(BUNDLE, { cwd }))
-    const calls = stub.calls()
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.argv).toEqual(['run', '--format', 'json'])
-    expect(calls[0]?.stdin).toBe(BUNDLE.content)
-    expect(calls[0]?.cwd).toBe(cwd)
-    // Read-only env payload is retained unchanged (not a verified control).
-    const denied = JSON.parse(calls[0]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
-      permissions: Array<{ action: string; resource: string; effect: string }>
-    }
-    expect(denied.permissions).toEqual([
-      { action: 'edit', resource: '*', effect: 'deny' },
-      { action: 'shell', resource: '*', effect: 'deny' },
-    ])
+    // Read-only mode is unaffected by the refusal.
+    await collect(runner.run(BUNDLE, { cwd: runFolder() }))
+    expect(stub.calls().filter((call) => call.argv.includes('--format'))).toHaveLength(1)
+  })
+
+  it('opencode worktree env overrides a parent OPENCODE_CONFIG_CONTENT and leaks no other parent var', async () => {
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: STANDALONE_HELP_BEHAVIOUR,
+    })
+    const runner = new OpenCodeRunner({
+      env: {
+        ...stub.env,
+        ATLAS_SECRET_TOKEN: 'shh',
+        OPENCODE_CONFIG_CONTENT: '{"permissions":[]}',
+      },
+    })
+    await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    const runCall = stub.calls().find((call) => call.argv.includes('--format'))
+    expect(runCall?.env.ATLAS_SECRET_TOKEN).toBeUndefined()
+    // The parent payload is replaced by the adapter's confinement payload.
+    expect(permissionsOf(runCall?.env)).toEqual(CONFINEMENT_RULES)
+  })
+
+  it('builds a JSON-valid confinement payload and refuses a malformed one coded', () => {
+    const text = buildOpenCodeConfigContent(OPENCODE_WORKTREE_PERMISSIONS)
+    expect(JSON.parse(text) as { permissions: PermissionRule[] }).toEqual({
+      permissions: CONFINEMENT_RULES,
+    })
+    expect(() => buildOpenCodeConfigContent([])).toThrowError(
+      expect.objectContaining({ code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' }),
+    )
+    expect(() =>
+      buildOpenCodeConfigContent([{ action: 'shell', resource: '*', effect: '' }]),
+    ).toThrowError(expect.objectContaining({ code: 'ATLAS_RUNNER_MODE_UNSUPPORTED' }))
+  })
+
+  it('detects --standalone support from help text', () => {
+    expect(hasStandaloneSupport('  --standalone  Run with a private server')).toBe(true)
+    expect(hasStandaloneSupport('run --format json')).toBe(false)
+    expect(hasStandaloneSupport('')).toBe(false)
   })
 
   it('pi refuses worktree mode before spawning, and still runs read-only', async () => {

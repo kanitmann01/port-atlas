@@ -1,8 +1,10 @@
+import { spawnSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ATLAS_CODES } from '../core/errors.ts'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { addTokenUsage } from '../core/events/log.ts'
+import { toolCommand } from '../core/exec/exec.ts'
 import {
   BUNDLE_STDIN_LIMIT_BYTES,
   CliRunner,
@@ -12,6 +14,7 @@ import {
   failShape,
   failStream,
   parseJsonLine,
+  resolveCliExecutable,
   toTokenUsage,
 } from './cli-runner.ts'
 import { swarmEnvironment } from './env.ts'
@@ -21,39 +24,148 @@ export const OPENCODE_EXECUTABLE = 'opencode'
 
 export { BUNDLE_STDIN_LIMIT_BYTES, FILE_TRANSPORT_MESSAGE }
 
+/** One v2 permission rule in the `OPENCODE_CONFIG_CONTENT` payload. */
+export interface OpenCodePermissionRule {
+  action: string
+  resource: string
+  effect: string
+}
+
 /**
- * The read-only deny payload, retained unchanged. Honesty record (live smoke,
- * 2026-12-13, opencode v2.5.1 on this machine): env permission config did
- * NOT confine the CLI in either format tried (the adapter's list format and
- * the documented nested `permission` object format): a worktree attempt
- * created the inside file, an outside escape file, and a shell-created file
- * all succeeded. So this payload is not a verified control. Read-only mode
- * relies on the run-folder working directory plus the bundle instruction
- * (the env payload is kept unchanged for whatever partial effect the CLI
- * gives it, and project config discovery stays off), and worktree mode
- * refuses outright below rather than presenting this config as confinement.
+ * The read-only deny payload, retained unchanged (ticket #166 decision).
+ * Honesty record (live smoke, 2026-12-13, opencode v2.5.1 on this machine):
+ * env permission config did NOT confine the CLI in either format tried:
+ * a worktree attempt created the inside file, an outside escape file, and a
+ * shell-created file all succeeded. Research for ticket #166 later showed
+ * the delivery, not the shape, was at fault: plain `opencode run` attaches
+ * to an already-running shared background service started without that env,
+ * so the rules never reached the agent. Read-only mode deliberately keeps
+ * its current posture rather than gaining `--standalone` plus the worktree
+ * deny rules: swarm tasks inspect pinned exports and bundle-referenced
+ * files outside the run folder through read tools, and an
+ * `external_directory` deny would block those reads. The payload is kept
+ * for whatever partial effect the CLI gives it (project config discovery
+ * stays off), read-only mode relies on the run-folder working directory
+ * and the bundle instruction, and it is not presented as a verified
+ * control.
  */
 export const OPENCODE_PERMISSIONS_DENIED = [
   { action: 'edit', resource: '*', effect: 'deny' },
   { action: 'shell', resource: '*', effect: 'deny' },
 ] as const
 
-/** Why worktree mode is refused for OpenCode (ticket #149 live smoke). */
-export const OPENCODE_WORKTREE_REFUSAL =
-  'opencode cannot run in worktree mode: its env permission config was live-tested on v2.5.1 in both list and nested formats and did not confine writes to the worktree (outside and shell writes succeeded)'
+/**
+ * The worktree confinement payload (ticket #166, proven recipe B plus the
+ * edit deny the diagnostics added): deny every external directory (any
+ * path outside the git project, which `external_directory` is scoped to,
+ * not the cwd), deny the shell tool entirely (there is no path-based
+ * shell confinement; shell resources are raw command text), and deny
+ * edits whose resource starts with `../` (absolute outside paths
+ * canonicalize to `../...` for edit matching, so this covers the case
+ * where the outside target still sits inside an ancestor git project and
+ * `external_directory` never fires). The agent writes only through the
+ * write and edit tools inside the worktree; Atlas captures the diff and
+ * the service, not the agent, runs tests (prove) and commits (promote).
+ */
+export const OPENCODE_WORKTREE_PERMISSIONS: readonly OpenCodePermissionRule[] = [
+  { action: 'external_directory', resource: '*', effect: 'deny' },
+  { action: 'shell', resource: '*', effect: 'deny' },
+  { action: 'edit', resource: '../**', effect: 'deny' },
+]
+
+const permissionRuleSchema = z.object({
+  action: z.string().min(1),
+  resource: z.string().min(1),
+  effect: z.string().min(1),
+})
+const configContentSchema = z.object({
+  permissions: z.array(permissionRuleSchema).min(1),
+})
+
+/** Why worktree mode is refused when the CLI offers no `--standalone`. */
+export const OPENCODE_STANDALONE_UNSUPPORTED =
+  'opencode cannot run in worktree mode: this CLI does not support --standalone, so the confinement env config would not reach a private server'
+
+/**
+ * Serialize a confinement payload and prove it round-trips as valid JSON
+ * with the expected shape. OpenCode silently drops a malformed
+ * `OPENCODE_CONFIG_CONTENT` document and falls back to its default agent,
+ * so a payload that cannot be built must refuse loudly before anything is
+ * spawned, never launch unconfined.
+ */
+export function buildOpenCodeConfigContent(permissions: readonly OpenCodePermissionRule[]): string {
+  const text = JSON.stringify({ permissions })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text) as unknown
+  } catch {
+    throw new AtlasError({
+      code: ATLAS_CODES.runnerModeUnsupported,
+      message:
+        'opencode worktree confinement payload is not valid JSON, so worktree mode is refused',
+      why: 'OpenCode silently drops a malformed config document and would run unconfined',
+      preserved: 'nothing was spawned',
+    })
+  }
+  const result = configContentSchema.safeParse(parsed)
+  if (!result.success || result.data.permissions.length !== permissions.length) {
+    throw new AtlasError({
+      code: ATLAS_CODES.runnerModeUnsupported,
+      message:
+        'opencode worktree confinement payload does not match the expected permission shape, so worktree mode is refused',
+      why: 'OpenCode silently drops a malformed config document and would run unconfined',
+      preserved: 'nothing was spawned',
+    })
+  }
+  return text
+}
+
+/** Does this `opencode run --help` text offer the `--standalone` flag? */
+export function hasStandaloneSupport(helpText: string): boolean {
+  return helpText.includes('--standalone')
+}
+
+/**
+ * Probe a resolved OpenCode executable for `--standalone` support by
+ * reading its run help. Any failure to run or read the help counts as
+ * unsupported: without a private server the confinement env would be
+ * delivered to a shared service started without it.
+ */
+export function probeStandaloneSupport(executable: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const tool = toolCommand(executable, ['run', '--help'], {
+      tool: OPENCODE_EXECUTABLE,
+      env,
+    })
+    const result = spawnSync(tool.command, tool.args, {
+      encoding: 'utf8',
+      env,
+      timeout: 15_000,
+      windowsVerbatimArguments: tool.viaCmd,
+    })
+    if (result.error !== undefined) return false
+    return hasStandaloneSupport(`${result.stdout ?? ''}\n${result.stderr ?? ''}`)
+  } catch {
+    return false
+  }
+}
 
 /**
  * Variables the adapter itself sets, on top of the inherited allowlist.
- * Always the read-only deny payload above, in every mode that reaches
- * spawn; worktree mode never reaches spawn (see the refusal in `run`).
+ * Worktree mode sends the confinement payload; read-only mode sends the
+ * retained deny payload unchanged (see its honesty record above).
+ * `OPENCODE_CONFIG_CONTENT` is set here, never inherited: it is absent
+ * from the allowlist in `env.ts`, so a parent value cannot leak through.
  */
 export function openCodeEnvironment(
   base: NodeJS.ProcessEnv = process.env,
-  _options?: RunnerOptions,
+  options?: RunnerOptions,
 ): NodeJS.ProcessEnv {
+  const permissions =
+    options?.mode === 'worktree' ? OPENCODE_WORKTREE_PERMISSIONS : OPENCODE_PERMISSIONS_DENIED
   return {
     ...swarmEnvironment(base),
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions: OPENCODE_PERMISSIONS_DENIED }),
+    OPENCODE_CONFIG_CONTENT: buildOpenCodeConfigContent(permissions),
     OPENCODE_CONFIG_PROJECT_DISABLE: '1',
   }
 }
@@ -107,17 +219,27 @@ export type OpenCodeRunnerOptions = CliRunnerOptions
 /**
  * The OpenCode adapter, the first in the detection order.
  *
- * Flags, from `opencode run --help` (OpenCode v2.0.32 on this machine):
+ * Flags, from `opencode run --help` (OpenCode v2.5.1 on this machine):
  * - `run`: the non-interactive subcommand.
  * - `--format json`: JSON lines on stdout (choices: default, json).
  * - `--file <path>`: "File to attach to the message", used above
  *   BUNDLE_STDIN_LIMIT_BYTES with a path relative to the run folder.
  * - `--model <provider/model#variant>`: only when a model is configured.
+ * - `--standalone`: worktree mode only; run against a private server
+ *   started with this process's env, so the confinement payload in
+ *   `OPENCODE_CONFIG_CONTENT` actually reaches the agent (plain `run`
+ *   attaches to a shared background service started without that env).
  *
- * Mode (ticket #149): read-only (default) runs in the run folder with the
- * deny payload above (not a verified control, see its honesty record).
- * Worktree mode refuses before spawning: the live smoke showed the env
- * permission config does not confine this CLI, in either format.
+ * Mode (tickets #149 and #166): read-only (default) runs in the run
+ * folder with the deny payload above (not a verified control, see its
+ * honesty record). Worktree mode spawns with `--standalone` and the
+ * three-rule deny payload, after validating the payload JSON and probing
+ * that the CLI supports `--standalone`; either failure refuses coded
+ * before spawning, and there is no fallback spawn without both. The
+ * shell tool is fully off in worktree mode (there is no path-based shell
+ * confinement), so the agent writes through the write and edit tools
+ * inside the worktree only; Atlas captures the diff, and the service
+ * runs tests (prove) and commits (promote).
  *
  * The bundle is never an argument. Below the threshold it is piped on stdin,
  * which `opencode run` reads when stdin is not a terminal and no message
@@ -132,8 +254,11 @@ export type OpenCodeRunnerOptions = CliRunnerOptions
 export class OpenCodeRunner implements Runner {
   readonly name = 'opencode'
   private readonly inner: CliRunner
+  private readonly baseEnv: NodeJS.ProcessEnv
+  private standaloneSupported: boolean | undefined
 
   constructor(options: OpenCodeRunnerOptions = {}) {
+    this.baseEnv = options.env ?? process.env
     this.inner = new CliRunner(
       {
         name: 'opencode',
@@ -156,21 +281,49 @@ export class OpenCodeRunner implements Runner {
   }
 
   async *run(bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
-    // Worktree mode is refused before spawning (see OPENCODE_WORKTREE_REFUSAL).
     if (options.mode === 'worktree') {
-      yield {
-        type: 'error',
-        code: ATLAS_CODES.runnerModeUnsupported,
-        message: OPENCODE_WORKTREE_REFUSAL,
+      // No spawn without validated confinement: build the payload first
+      // (a malformed payload would be silently dropped by the CLI), then
+      // confirm `--standalone` support so the env reaches a private
+      // server. A missing CLI falls through: the inner runner yields the
+      // missing error without spawning.
+      try {
+        buildOpenCodeConfigContent(OPENCODE_WORKTREE_PERMISSIONS)
+      } catch (error) {
+        yield {
+          type: 'error',
+          code: ATLAS_CODES.runnerModeUnsupported,
+          message:
+            error instanceof AtlasError
+              ? error.message
+              : 'opencode worktree confinement payload could not be built, so worktree mode is refused',
+        }
+        return
       }
-      return
+      const executable = resolveCliExecutable(OPENCODE_EXECUTABLE, this.baseEnv)
+      if (executable !== null) {
+        this.standaloneSupported ??= probeStandaloneSupport(executable, this.baseEnv)
+        if (!this.standaloneSupported) {
+          yield {
+            type: 'error',
+            code: ATLAS_CODES.runnerModeUnsupported,
+            message: OPENCODE_STANDALONE_UNSUPPORTED,
+          }
+          return
+        }
+      }
     }
     yield* this.inner.run(bundle, options)
   }
 }
 
 function prepareInvocation(bundle: RunnerBundle, options: RunnerOptions) {
-  const args = ['run', '--format', 'json']
+  // Worktree mode always carries `--standalone` (recipe B, ticket #166):
+  // the confinement env only reaches a private server started with it.
+  const args =
+    options.mode === 'worktree'
+      ? ['run', '--standalone', '--format', 'json']
+      : ['run', '--format', 'json']
   const byFile = Buffer.byteLength(bundle.content, 'utf8') > BUNDLE_STDIN_LIMIT_BYTES
   if (byFile) {
     writeFileSync(join(options.cwd, bundle.fileName), bundle.content, 'utf8')
