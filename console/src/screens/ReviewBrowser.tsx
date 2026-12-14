@@ -124,6 +124,28 @@ function draftOf(proposal: ReviewProposalView): EditDraft {
   }
 }
 
+/**
+ * The advisor attach clause (ticket 162): notes an accepted advisor
+ * proposal attached to the item criteria, or why none attached. Empty for
+ * every other outcome, so non-advisor notices stay as they were.
+ */
+function advisorAttachNotice(
+  attached: string[] | undefined,
+  skipped: string | undefined,
+  itemId: string | null,
+): string {
+  if (attached !== undefined && attached.length > 0) {
+    return ` Attached ${attached.length} advisor note${attached.length === 1 ? '' : 's'} to ${itemId ?? 'the item'} criteria.`
+  }
+  if (skipped === 'no-criteria') {
+    return ` Advisor notes were not attached because ${itemId ?? 'the item'} has no criteria yet: draft criteria first, then attach from proof detail.`
+  }
+  if (skipped === 'unknown-item') {
+    return ' Advisor notes were not attached because the item this proposal names is not recorded.'
+  }
+  return ''
+}
+
 function contentLines(proposal: ReviewProposalView): string[] {
   if (proposal.kind === 'ontology') {
     const { types, relations } = ontologyParts(proposal)
@@ -367,7 +389,12 @@ export function ReviewBrowser(props: ScreenProps) {
             : '') +
           (result.acceptedFlowIds !== undefined && result.acceptedFlowIds.length > 0
             ? ` Accepted flow${result.acceptedFlowIds.length === 1 ? '' : 's'} ${result.acceptedFlowIds.join(', ')} now appear in Flows.`
-            : ''),
+            : '') +
+          advisorAttachNotice(
+            result.advisorNotesAttached,
+            result.advisorNotesSkipped,
+            proposal.item,
+          ),
       )
       await load('afterWrite')
     } catch (cause) {
@@ -432,7 +459,8 @@ export function ReviewBrowser(props: ScreenProps) {
         `Incomplete decision for ${key} completed (${result.completed.join(', ') || 'nothing missing'}). No second event was written.` +
           (result.createdFeatureIds !== undefined && result.createdFeatureIds.length > 0
             ? ` Recorded discovered feature${result.createdFeatureIds.length === 1 ? '' : 's'} ${result.createdFeatureIds.join(', ')}. Accepting features creates no port items and no board entries; migration units are derived when you select what moves.`
-            : ''),
+            : '') +
+          advisorAttachNotice(result.advisorNotesAttached, result.advisorNotesSkipped, null),
       )
       await load('afterWrite')
     } catch (cause) {

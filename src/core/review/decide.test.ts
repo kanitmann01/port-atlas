@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { OntologyProposal } from '../../swarm/ontology.ts'
 import { writeProposal } from '../../swarm/proposals.ts'
+import { criteriaGate } from '../criteria/gate.ts'
+import { saveCriteriaDraft } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { findPortItem, savePortItem } from '../registry/items.ts'
 import {
   completeProposal,
   decideProposal,
@@ -89,6 +92,72 @@ function feature(
     createdAt: created,
     title: 'Ask panel',
     confidence: 0.8,
+  })
+}
+
+const ADVISOR_NOTES = [
+  { id: 'note-1', text: 'watch the pan race', evidence: ['agent-desk:File/zoom.py'] },
+  { id: 'note-2', text: 'resize drops state' },
+]
+
+function advisor(workspace: ReviewWorkspace, item = 'F-012', id = 'P-001'): string {
+  const dir = join(workspace.cacheDir, 'proposals', 'advisor', RUN)
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${id}.json`)
+  writeFileSync(
+    path,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        id,
+        runId: RUN,
+        kind: 'advisor',
+        item,
+        title: 'Watch the zoom path',
+        module: 'agent-desk:Module/zoom',
+        slice: 'advisor:agent-desk:Area/(root)',
+        notes: ADVISOR_NOTES,
+        sourceEvidence: ['agent-desk:File/zoom.py'],
+        rationale: 'The zoom path looks tangled.',
+        quotedExcerpts: ['def zoom():\n    pass\n'],
+        decision: 'pending',
+        createdAt: '2026-12-11T10:00:00.000Z',
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+  return path
+}
+
+function portItem(workspace: ReviewWorkspace, id = 'F-012'): void {
+  savePortItem(workspace.registryDir, {
+    schemaVersion: 1,
+    id,
+    title: 'Zoom',
+    area: 'Canvas',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:File/zoom.py'],
+    links: [],
+    tickets: [],
+  })
+}
+
+function draftCriteria(workspace: ReviewWorkspace): void {
+  saveCriteriaDraft({
+    registryDir: workspace.registryDir,
+    itemId: 'F-012',
+    expectedRevision: 0,
+    entries: [
+      {
+        id: 'zoom-follows-pointer',
+        tier: 'tier2',
+        currentBehaviour: 'Zoom centres on the canvas centre',
+        expectedBehaviour: 'Zoom centres on the pointer',
+        evidence: ['agent-desk:File/zoom.py'],
+      },
+    ],
   })
 }
 
@@ -490,5 +559,122 @@ describe('review decisions', () => {
     })
     expect(same.decision).toBe('pending')
     expect(workspace.eventLog.read()).toEqual([])
+  })
+
+  it('attaches an accepted advisor proposal notes to existing criteria in one revision (ticket #162)', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    draftCriteria(workspace)
+    advisor(workspace)
+
+    const result = decideProposal(options(workspace), KEY, { action: 'accept' })
+
+    expect(result).toMatchObject({
+      decision: 'accepted',
+      advisorNotesAttached: ['note-1', 'note-2'],
+    })
+    expect(result.advisorNotesSkipped).toBeUndefined()
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.revision).toBe(2)
+    expect(item?.criteria?.advisorNotes).toEqual(ADVISOR_NOTES)
+    expect(item?.criteria?.entries).toHaveLength(1)
+    const gate = criteriaGate(item?.criteria)
+    expect(gate.blockers.join(' ')).toContain('advisor note "note-1"')
+    expect(gate.blockers.join(' ')).toContain('advisor note "note-2"')
+    expect(gate.pendingNotes).toEqual(['note-1', 'note-2'])
+    // The decision event came first; the attach then logged through the
+    // criteria store event (ticket #162), once.
+    expect(workspace.eventLog.read().map((event) => event.kind)).toEqual([
+      'criteria.drafted',
+      'review.accepted',
+      'criteria.advisorNotesAttached',
+    ])
+    const attachEvent = workspace.eventLog.read().at(-1)
+    expect(attachEvent).toMatchObject({ subjectId: 'F-012', actor: 'owner' })
+    expect(attachEvent?.after).toMatchObject({ revision: 2, attached: ['note-1', 'note-2'] })
+  })
+
+  it('attaches nothing new on a repeat advisor accept or completion, and holds the revision', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    draftCriteria(workspace)
+    advisor(workspace)
+    decideProposal(options(workspace), KEY, { action: 'accept' })
+    const eventsAfterAccept = workspace.eventLog.read().length
+
+    const again = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(again).toMatchObject({
+      decision: 'accepted',
+      event: null,
+      advisorNotesAttached: [],
+    })
+    expect(again.advisorNotesSkipped).toBeUndefined()
+
+    const done = completeProposal(options(workspace), KEY)
+    expect(done.advisorNotesAttached).toEqual([])
+    expect(done.advisorNotesSkipped).toBeUndefined()
+
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.revision).toBe(2)
+    expect(item?.criteria?.advisorNotes).toEqual(ADVISOR_NOTES)
+    expect(workspace.eventLog.read()).toHaveLength(eventsAfterAccept)
+  })
+
+  it('accepts an advisor proposal with no criteria yet, attaches nothing and drafts nothing', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    advisor(workspace)
+
+    const result = decideProposal(options(workspace), KEY, { action: 'accept' })
+
+    expect(result).toMatchObject({
+      decision: 'accepted',
+      advisorNotesAttached: [],
+      advisorNotesSkipped: 'no-criteria',
+    })
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria).toBeUndefined()
+    expect(workspace.eventLog.read().map((event) => event.kind)).toEqual(['review.accepted'])
+    expect(
+      JSON.parse(
+        readFileSync(join(workspace.cacheDir, 'proposals', 'advisor', RUN, 'P-001.json'), 'utf8'),
+      ),
+    ).toMatchObject({
+      decision: 'accepted',
+      provenance: 'confirmed',
+    })
+  })
+
+  it('accepts an advisor proposal naming an unrecorded item, attaching nothing', () => {
+    const workspace = reviewWorkspace()
+    advisor(workspace, 'F-999')
+
+    const result = decideProposal(options(workspace), KEY, { action: 'accept' })
+
+    expect(result).toMatchObject({
+      decision: 'accepted',
+      advisorNotesAttached: [],
+      advisorNotesSkipped: 'unknown-item',
+    })
+    expect(findPortItem(workspace.registryDir, 'F-999')).toBeNull()
+  })
+
+  it('leaves non-advisor acceptances and advisor rejections without an attach', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    draftCriteria(workspace)
+    feature(workspace, 'P-001')
+
+    const featureResult = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(featureResult.advisorNotesAttached).toEqual([])
+    expect(featureResult.advisorNotesSkipped).toBeUndefined()
+
+    advisor(workspace, 'F-012', 'P-002')
+    const rejected = decideProposal(options(workspace), OTHER, { action: 'reject', reason: 'no' })
+    expect(rejected.advisorNotesAttached).toEqual([])
+    expect(rejected.advisorNotesSkipped).toBeUndefined()
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.revision).toBe(1)
+    expect(item?.criteria?.advisorNotes).toEqual([])
   })
 })

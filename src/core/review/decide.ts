@@ -23,8 +23,10 @@ import {
   proposalRecordSchema,
   type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
+import { attachAdvisorNotes } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
+import { findPortItem } from '../registry/items.ts'
 import {
   acceptMappingProposal,
   type MappingAcceptanceResult,
@@ -111,6 +113,20 @@ export interface DecisionResult {
   acceptedFlowIds: string[]
   /** Mapping entries skipped on acceptance (unknown item, or an invalid flow). */
   skippedMappingEntries: MappingSkip[]
+  /**
+   * Advisor note ids an accepted advisor proposal attached to the item
+   * criteria (ticket #162); empty for every other decision, and empty when
+   * every note was already attached.
+   */
+  advisorNotesAttached: string[]
+  /**
+   * Why advisor notes were not attached on an advisor acceptance:
+   * 'no-criteria' when the item has no criteria draft yet (acceptance still
+   * succeeds and no criteria are auto-drafted), or 'unknown-item' when the
+   * named item is not recorded. Absent when notes attached or were already
+   * attached, and for every non-advisor decision.
+   */
+  advisorNotesSkipped?: string | undefined
 }
 
 function clock(options: ReviewDecisionOptions): string {
@@ -342,6 +358,52 @@ export interface CompletionResult {
   acceptedFlowIds: string[]
   /** Mapping entries skipped on completion (unknown item, or an invalid flow). */
   skippedMappingEntries: MappingSkip[]
+  /** Advisor note ids this completion attached to criteria (ticket #162). */
+  advisorNotesAttached: string[]
+  /** Why advisor notes were not attached on completion; see DecisionResult. */
+  advisorNotesSkipped?: string | undefined
+}
+
+type AdvisorProposalRecord = Extract<ProposalRecord, { kind: 'advisor' }>
+
+interface AdvisorAttachOutcome {
+  attached: string[]
+  skipped?: string | undefined
+}
+
+/**
+ * Attach an accepted advisor proposal's notes to its item criteria through
+ * the one criteria writer (ticket #162, D32): notes whose id is already
+ * attached are skipped, all fresh notes land in one revision bump, and a
+ * repeat attach writes nothing. With no criteria draft yet nothing is
+ * written and no criteria are auto-drafted: the outcome names the skip so
+ * Review can say to draft criteria first. Disposition stays on the proof
+ * detail surface (D33).
+ */
+function attachAcceptedAdvisorNotes(
+  options: ReviewDecisionOptions,
+  proposal: AdvisorProposalRecord,
+): AdvisorAttachOutcome {
+  const item = findPortItem(options.registryDir, proposal.item)
+  if (item === null) return { attached: [], skipped: 'unknown-item' }
+  if (item.criteria === undefined) return { attached: [], skipped: 'no-criteria' }
+  const known = new Set(item.criteria.advisorNotes.map((note) => note.id))
+  const seen = new Set<string>()
+  const fresh = proposal.notes.filter((note) => {
+    if (known.has(note.id) || seen.has(note.id)) return false
+    seen.add(note.id)
+    return true
+  })
+  if (fresh.length === 0) return { attached: [] }
+  attachAdvisorNotes({
+    registryDir: options.registryDir,
+    itemId: item.id,
+    expectedRevision: item.criteria.revision,
+    notes: fresh,
+    eventLog: options.eventLog,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  })
+  return { attached: fresh.map((note) => note.id) }
 }
 
 /** Finish a recorded decision's file writes; no event is ever appended. */
@@ -358,6 +420,8 @@ function completeRecorded(
   let conformanceItemIds: string[] = []
   let acceptedFlowIds: string[] = []
   let skippedMappingEntries: MappingSkip[] = []
+  let advisorNotesAttached: string[] = []
+  let advisorNotesSkipped: string | undefined
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
     ontology = readOntology(options.registryDir)
     if (ontology === null) {
@@ -386,6 +450,13 @@ function completeRecorded(
     acceptedFlowIds = mapped.acceptedFlowIds
     skippedMappingEntries = mapped.skipped
   }
+  if (recorded.decision === 'accepted' && before.kind === 'advisor') {
+    // Idempotent: notes whose id is already attached are skipped, and an
+    // item with no criteria draft yet attaches nothing (ticket #162).
+    const attached = attachAcceptedAdvisorNotes(options, before)
+    advisorNotesAttached = attached.attached
+    advisorNotesSkipped = attached.skipped
+  }
   const after = proposalRecordSchema.parse({
     ...before,
     decision: recorded.decision,
@@ -409,6 +480,8 @@ function completeRecorded(
     conformanceItemIds,
     acceptedFlowIds,
     skippedMappingEntries,
+    advisorNotesAttached,
+    advisorNotesSkipped,
   }
 }
 
@@ -450,6 +523,8 @@ function resultOfCompletion(
     conformanceItemIds: done.conformanceItemIds,
     acceptedFlowIds: done.acceptedFlowIds,
     skippedMappingEntries: done.skippedMappingEntries,
+    advisorNotesAttached: done.advisorNotesAttached,
+    advisorNotesSkipped: done.advisorNotesSkipped,
   }
 }
 
@@ -536,6 +611,15 @@ function recordDecision(
     request.action === 'accept' && before.kind === 'ports_to'
       ? acceptMappingProposal({ registryDir: options.registryDir, proposal: before })
       : null
+  // Accepting an advisor proposal attaches its notes to the item criteria
+  // through the criteria store (ticket #162, D32), written before the
+  // proposal file like the mined features, so a repeat decision completes a
+  // lost write. With no criteria draft yet it attaches nothing and the
+  // result names the skip; the acceptance itself still stands.
+  const advisorAttach =
+    request.action === 'accept' && before.kind === 'advisor'
+      ? attachAcceptedAdvisorNotes(options, before)
+      : null
   writeJsonAtomic(stored.path, asJson(after))
   return {
     key,
@@ -550,6 +634,8 @@ function recordDecision(
     conformanceItemIds: mapped?.conformanceItemIds ?? [],
     acceptedFlowIds: mapped?.acceptedFlowIds ?? [],
     skippedMappingEntries: mapped?.skipped ?? [],
+    advisorNotesAttached: advisorAttach?.attached ?? [],
+    advisorNotesSkipped: advisorAttach?.skipped,
   }
 }
 

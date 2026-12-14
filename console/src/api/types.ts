@@ -968,6 +968,13 @@ export interface ReviewDecisionResult {
   conformanceItemIds?: string[]
   /** Flow ids an accepted mapping wrote as confirmed flows (ticket #18). */
   acceptedFlowIds?: string[]
+  /**
+   * Advisor note ids an accepted advisor proposal attached to the item
+   * criteria (ticket 162); empty otherwise and when all were attached.
+   */
+  advisorNotesAttached?: string[]
+  /** Why advisor notes were not attached: 'no-criteria' or 'unknown-item'. */
+  advisorNotesSkipped?: string
 }
 
 /** The edit body: only the fields the proposal kind allows core to edit. */
@@ -992,6 +999,10 @@ export interface ReviewCompletionResult {
   ontology: unknown
   /** Discovered features a mined completion recorded; empty otherwise. */
   createdFeatureIds?: string[]
+  /** Advisor note ids this completion attached to criteria (ticket 162). */
+  advisorNotesAttached?: string[]
+  /** Why advisor notes were not attached on completion; see the decision result. */
+  advisorNotesSkipped?: string
 }
 
 /**

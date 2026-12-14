@@ -42,10 +42,12 @@ import { failWithCode } from '../security.ts'
  * The cache is ignored workspace state; the log is tracked registry
  * state, so a decision survives a restart through the log even when a
  * file write was lost, and complete is the explicit repair. Accepting an
- * advisor-kind proposal records the decision only: no criteria are
- * written here, because the criteria resource stays the only criteria
- * writer (D32) and disposition happens on the proof detail surface.
- * This resource takes no criteria action of its own.
+ * advisor-kind proposal attaches its notes to the item criteria in core,
+ * through the criteria store operation (ticket #162): with no criteria
+ * draft yet nothing attaches and the result names the skip. This resource
+ * takes no criteria action of its own, the criteria store stays the only
+ * criteria writer (D32), and disposition happens on the proof detail
+ * surface (D33).
  */
 
 const decideBodySchema = z.object({

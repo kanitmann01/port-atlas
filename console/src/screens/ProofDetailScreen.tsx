@@ -859,10 +859,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
             Criteria editor
           </h2>
           <p className="max-w-[72ch] text-body-sm text-muted">
-            This section is the only place criteria move: drafting, attaching advisor notes,
-            converting, waiving and approving all happen here, and nowhere else. Tab moves through
-            the fields in reading order (id, tier, current behaviour, expected behaviour, evidence,
-            then the next entry); typing in a field never triggers list keys.
+            This section is the only place criteria are drafted, converted, waived and approved.
+            Advisor notes from a proposal accepted in Review attach here automatically when criteria
+            already exist, and manual notes attach through the form below. Tab moves through the
+            fields in reading order (id, tier, current behaviour, expected behaviour, evidence, then
+            the next entry); typing in a field never triggers list keys.
           </p>
           {criteria === null ? (
             <Blocker
@@ -1096,6 +1097,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
 
             <div className="flex flex-col gap-2 border-t border-rule pt-3">
               <h4 className="text-body-sm font-semibold text-text">Attach an advisor note</h4>
+              <p className="max-w-[72ch] text-body-sm text-muted">
+                Notes from an advisor proposal accepted in Review attach to these criteria
+                automatically when criteria already exist. Use this form for a note Review did not
+                carry.
+              </p>
               {attachRefusal === null ? null : (
                 <RefusalPanel refusal={attachRefusal} title="The advisor note was not attached" />
               )}

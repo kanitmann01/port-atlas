@@ -411,7 +411,7 @@ describe('the review resource (real builder, real handler)', () => {
     expect(eventLog(workspace).read()).toEqual([])
   })
 
-  it('records an advisor-kind acceptance only, and writes no criteria', async () => {
+  it('records an advisor-kind acceptance and skips the attach when no criteria exist (ticket #162)', async () => {
     const { workspace, server, cookie } = await boot()
     const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', RUN)
     mkdirSync(advisorDir, { recursive: true })
@@ -445,7 +445,11 @@ describe('the review resource (real builder, real handler)', () => {
       action: 'accept',
     })
     expect(accepted.status).toBe(200)
-    expect(accepted.json).toMatchObject({ decision: 'accepted' })
+    expect(accepted.json).toMatchObject({
+      decision: 'accepted',
+      advisorNotesAttached: [],
+      advisorNotesSkipped: 'no-criteria',
+    })
 
     expect(readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8')).toBe(
       itemBefore,

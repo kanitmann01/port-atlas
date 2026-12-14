@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -35,6 +35,38 @@ function featureProposal(workspace: Workspace, id: string, title: string): void 
     title,
     confidence: 0.8,
   })
+}
+
+function advisorProposal(workspace: Workspace, itemId: string): void {
+  const dir = join(workspace.cacheDir, 'proposals', 'advisor', RUN)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'P-001.json'),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        id: 'P-001',
+        runId: RUN,
+        kind: 'advisor',
+        item: itemId,
+        title: 'Watch the zoom path',
+        module: 'agent-desk:Module/zoom',
+        slice: 'advisor:agent-desk:Area/(root)',
+        notes: [
+          { id: 'note-1', text: 'watch the pan race' },
+          { id: 'note-2', text: 'resize drops state' },
+        ],
+        sourceEvidence: ['agent-desk:File/zoom.py'],
+        rationale: 'The zoom path looks tangled.',
+        quotedExcerpts: ['def zoom():\n    pass\n'],
+        decision: 'pending',
+        createdAt: '2026-12-11T10:00:00.000Z',
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
 }
 
 function item(fields: Partial<PortItem> & { id: string }): PortItem {
@@ -279,6 +311,61 @@ describe('the review screen (real in-process handler)', () => {
         ),
       ).toBeVisible()
       expect((await fixture.api.items()).map((entry) => entry.itemId)).toEqual([])
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('names the advisor notes an accepted advisor proposal attached to criteria (ticket 162)', async () => {
+    const fixture = await boot((workspace) => {
+      advisorProposal(workspace, 'F-012')
+      savePortItem(
+        workspace.registryDir,
+        item({
+          id: 'F-012',
+          title: 'Pan and zoom',
+          criteria: {
+            revision: 1,
+            entries: [
+              {
+                id: 'zoom-follows-pointer',
+                tier: 'tier2',
+                currentBehaviour: 'Zoom centres on the canvas centre',
+                expectedBehaviour: 'Zoom centres on the pointer',
+                evidence: ['agent-desk:File/zoom.py'],
+              },
+            ],
+            advisorNotes: [],
+          },
+        }),
+      )
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Watch the zoom path')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: `Accept proposal ${KEY1}` }))
+      expect(await screen.findByText(/Attached 2 advisor notes to F-012 criteria\./)).toBeVisible()
+      expect(eventKinds(fixture)).toContain('criteria.advisorNotesAttached')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('says to draft criteria first when an accepted advisor proposal has nothing to attach to (ticket 162)', async () => {
+    const fixture = await boot((workspace) => {
+      advisorProposal(workspace, 'F-012')
+      savePortItem(workspace.registryDir, item({ id: 'F-012', title: 'Pan and zoom' }))
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Watch the zoom path')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: `Accept proposal ${KEY1}` }))
+      expect(
+        await screen.findByText(
+          /Advisor notes were not attached because F-012 has no criteria yet: draft criteria first, then attach from proof detail\./,
+        ),
+      ).toBeVisible()
+      expect(eventKinds(fixture)).not.toContain('criteria.advisorNotesAttached')
     } finally {
       fixture.cleanup()
     }
