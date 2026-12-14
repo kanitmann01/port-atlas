@@ -107,7 +107,6 @@ export interface RunPortingInput {
   graphStore?: GraphStore | undefined
 }
 
-const ACTOR = 'porting'
 const DIFF_STAT_LIMIT = 8000
 const STATUS_LIMIT = 50
 
@@ -481,7 +480,6 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
   })
 
   const jobs = new JobStore(join(cacheDir, DB_FILE))
-  let jobId: string | undefined
   try {
     const job = jobs.create({
       name: `Porting run ${plan.itemId}`,
@@ -490,7 +488,6 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       runner: plan.runnerName,
       model: plan.model,
     })
-    jobId = job.id
     jobs.update(job.id, {
       state: 'running',
       startedAt,
