@@ -15,6 +15,7 @@ import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
 import { runPortCommand } from './run-port.ts'
 import { ambiguousCandidatesOf, preflightJson, preflightText } from './run-preflight.ts'
+import { runPromoteCommand } from './run-promote.ts'
 import { runProveCommand } from './run-prove.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
@@ -25,6 +26,9 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
   // Machine-generated proof (ticket #150) is its own surface over the same
   // command: it tests the latest successful porting worktree.
   if (parsed.positionals[0] === 'prove') return runProveCommand(parsed, io)
+  // Governed promotion (ticket #159) is its own surface over the same
+  // command: it commits the proven worktree and fast-forwards the target.
+  if (parsed.positionals[0] === 'promote') return runPromoteCommand(parsed, io)
   const allowed = new Set([
     'runner',
     'model',

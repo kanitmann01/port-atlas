@@ -77,6 +77,7 @@ export const KNOWN_EVENT_KINDS = [
   'porting.started',
   'porting.finished',
   'porting.proofGenerated',
+  'porting.promoted',
   'board.returned',
   'board.exceptionApproved',
   'board.leannessApproved',
