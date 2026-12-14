@@ -31,7 +31,7 @@ init options:
   --target-name <name>   Target repository name (default: its folder name)
   --owner <owner>        GitHub owner when a repository has no origin remote
   --substrate <name>     Substrate adapter: graphify (default) or graphify-ts
-  --runner <name>        Preferred swarm runner (default hermes)
+  --runner <name>        Preferred swarm runner (default hermes; hermes and pi refuse porting, opencode/claude/codex port)
 
 build options:
   --source-commit <rev>  Pin the source repository at this commit (default HEAD)

@@ -73,6 +73,7 @@ export const ATLAS_CODES = {
   portingPinnedExportMissing: 'ATLAS_PORTING_PINNED_EXPORT_MISSING',
   portingBundleCommitted: 'ATLAS_PORTING_BUNDLE_COMMITTED',
   portingAlreadyRunning: 'ATLAS_PORTING_ALREADY_RUNNING',
+  portingSymlinkEscape: 'ATLAS_PORTING_SYMLINK_ESCAPE',
   provingNoTestCommand: 'ATLAS_PROVING_NO_TEST_COMMAND',
   provingNoPortingOutcome: 'ATLAS_PROVING_NO_PORTING_OUTCOME',
   provingWorktreeMismatch: 'ATLAS_PROVING_WORKTREE_MISMATCH',

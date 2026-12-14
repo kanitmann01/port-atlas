@@ -123,6 +123,41 @@ describe('runner worktree mode (tickets #149 and #166)', () => {
     expect(permissionsOf(runCall?.env)).toEqual(CONFINEMENT_RULES)
   })
 
+  it('strips parent OPENCODE_CONFIG and OPENCODE_CONFIG_DIR from worktree spawns only (ticket #175)', async () => {
+    const stub = createRunnerStub({
+      names: ['opencode'],
+      behaviour: STANDALONE_HELP_BEHAVIOUR,
+    })
+    const runner = new OpenCodeRunner({
+      env: {
+        ...stub.env,
+        OPENCODE_CONFIG: 'C:/user/opencode.json',
+        OPENCODE_CONFIG_DIR: 'C:/user/opencode-config',
+        OPENCODE_API_KEY: 'key-kept',
+      },
+    })
+    await collect(runner.run(BUNDLE, { cwd: runFolder(), mode: 'worktree' }))
+    const calls = stub.calls()
+    const runCall = calls.find((call) => call.argv.includes('--format'))
+    expect(runCall?.env.OPENCODE_CONFIG).toBeUndefined()
+    expect(runCall?.env.OPENCODE_CONFIG_DIR).toBeUndefined()
+    // The adapter-set payload stays exact, and other allowlisted vars survive.
+    expect(permissionsOf(runCall?.env)).toEqual(CONFINEMENT_RULES)
+    expect(runCall?.env.OPENCODE_API_KEY).toBe('key-kept')
+    // The --help probe is a worktree-mode spawn too: same strip.
+    const probeCall = calls.find((call) => call.argv.includes('--help'))
+    expect(probeCall?.env.OPENCODE_CONFIG).toBeUndefined()
+    expect(probeCall?.env.OPENCODE_CONFIG_DIR).toBeUndefined()
+
+    // Read-only mode is unchanged: both variables still pass through.
+    await collect(runner.run(BUNDLE, { cwd: runFolder() }))
+    const readOnlyCall = stub
+      .calls()
+      .filter((call) => call.argv.includes('--format') && !call.argv.includes('--standalone'))[0]
+    expect(readOnlyCall?.env.OPENCODE_CONFIG).toBe('C:/user/opencode.json')
+    expect(readOnlyCall?.env.OPENCODE_CONFIG_DIR).toBe('C:/user/opencode-config')
+  })
+
   it('probes --standalone with the allowlisted env only: no parent secret or config reaches the probe spawn', async () => {
     const stub = createRunnerStub({
       names: ['opencode'],

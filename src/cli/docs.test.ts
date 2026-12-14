@@ -124,6 +124,10 @@ describe('documentation drift guard', () => {
       'porting runners: opencode, claude, codex; hermes and pi are refused for porting',
     )
     expect(usage).not.toContain('opencode, pi and hermes are refused')
+    // The init --runner line carries the cannot-port consequence too (#175).
+    expect(usage).toContain(
+      'Preferred swarm runner (default hermes; hermes and pi refuse porting, opencode/claude/codex port)',
+    )
   })
 
   it('shows a porting.testCommand example in README and reference that the workspace schema accepts (ticket #169)', () => {

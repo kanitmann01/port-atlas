@@ -69,7 +69,10 @@ export const OPENCODE_PERMISSIONS_DENIED = [
  * Residual risk: with the shell off the agent cannot create symlinks, so
  * the remaining vector is a pre-existing tracked symlink in the target
  * tree pointing outside; writes through such a link resolve inside by
- * path and are not backstopped by these rules.
+ * path and are not backstopped by these rules. The porting preflight
+ * (ticket #175, `src/core/porting/run-port.ts`) refuses tracked links
+ * that resolve outside the worktree before anything spawns; untracked
+ * pre-existing links are not covered there.
  */
 export const OPENCODE_WORKTREE_PERMISSIONS: readonly OpenCodePermissionRule[] = [
   { action: 'external_directory', resource: '*', effect: 'deny' },
@@ -189,19 +192,47 @@ export function probeStandaloneSupport(executable: string, env: NodeJS.ProcessEn
 }
 
 /**
+ * Parent config locations stripped from worktree-mode spawns (ticket
+ * #175): a user-global OpenCode config file or config folder could widen
+ * permissions past the validated worktree payload, and its precedence
+ * against `OPENCODE_CONFIG_CONTENT` is unproven, so neither variable may
+ * reach a confined run. Read-only mode keeps both (unchanged `env.ts`
+ * allowlist behaviour). The adapter-set `OPENCODE_CONFIG_CONTENT` below
+ * is unaffected.
+ */
+const WORKTREE_STRIPPED_CONFIG_VARS = ['opencode_config', 'opencode_config_dir'] as const
+
+/** Drop the stripped config variables (any spelling) from an environment. */
+export function stripWorktreeConfigVars(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const stripped: NodeJS.ProcessEnv = {}
+  for (const [name, value] of Object.entries(env)) {
+    if (!(WORKTREE_STRIPPED_CONFIG_VARS as readonly string[]).includes(name.toLowerCase())) {
+      stripped[name] = value
+    }
+  }
+  return stripped
+}
+
+/**
  * Variables the adapter itself sets, on top of the inherited allowlist.
  * Worktree mode sends the confinement payload; read-only mode sends the
  * retained deny payload unchanged (see its honesty record above).
  * `OPENCODE_CONFIG_CONTENT` is set here, never inherited: it is absent
  * from the allowlist in `env.ts`, so a parent value cannot leak through.
+ * Worktree mode also strips the parent `OPENCODE_CONFIG` and
+ * `OPENCODE_CONFIG_DIR` (see `WORKTREE_STRIPPED_CONFIG_VARS`).
  */
 export function openCodeEnvironment(
   base: NodeJS.ProcessEnv = process.env,
   options?: RunnerOptions,
   worktreePermissions: readonly OpenCodePermissionRule[] = OPENCODE_WORKTREE_PERMISSIONS,
 ): NodeJS.ProcessEnv {
+  const inherited =
+    options?.mode === 'worktree'
+      ? stripWorktreeConfigVars(swarmEnvironment(base))
+      : swarmEnvironment(base)
   return {
-    ...swarmEnvironment(base),
+    ...inherited,
     OPENCODE_CONFIG_CONTENT:
       options?.mode === 'worktree'
         ? buildWorktreeConfinementContent(worktreePermissions)
@@ -355,7 +386,7 @@ export class OpenCodeRunner implements Runner {
       if (executable !== null) {
         this.standaloneSupported ??= probeStandaloneSupport(
           executable,
-          swarmEnvironment(this.baseEnv),
+          stripWorktreeConfigVars(swarmEnvironment(this.baseEnv)),
         )
         if (!this.standaloneSupported) {
           yield {

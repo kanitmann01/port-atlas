@@ -69,6 +69,11 @@ import { computeTreeHash } from './prove.ts'
  *   are refused before spawn: they cannot confine their tools at all.
  *   Claude and codex are stub-verified only; their live confinement
  *   smoke is a recorded pre-second-migration gate.
+ * - No escaping tracked symlink (ticket #175): before anything is
+ *   created, tracked symlinks at the base commit are resolved against
+ *   the planned worktree and any that resolve outside it refuse the run
+ *   coded, naming each path and resolved target. Tracked links only;
+ *   untracked pre-existing links are not covered.
  * - Success leaves the assignment assigned (returning proof is the
  *   holder's next step, ticket #150 territory); failure, cancel and
  *   timeout release the assignment only while the original holder still
@@ -338,6 +343,130 @@ function assertWorktreeRunnerAllowed(runnerName: string): void {
     fix: 'Retry with --runner claude, codex or opencode',
     preserved: 'nothing was changed: no worktree was created and the assignment is unchanged',
   })
+}
+
+interface TrackedSymlink {
+  /** Repo-relative path, posix separators as git reports it. */
+  path: string
+  /** Link target text exactly as committed (the blob contents). */
+  targetText: string
+}
+
+/**
+ * Tracked symlinks at the base commit (ticket #175): `ls-tree` entries of
+ * mode 120000, with the target text read from the blob, so the scan needs
+ * no filesystem symlink support (on Windows a checkout may materialise a
+ * tracked link as a plain text file, and creating real links needs
+ * privilege the fixture and the scan must not require). A tree that
+ * cannot be read refuses coded (fail closed) rather than scanning
+ * nothing and allowing the run.
+ */
+function trackedSymlinks(targetPath: string, baseCommit: string): TrackedSymlink[] {
+  const tree = git(targetPath, ['ls-tree', '-r', '-z', baseCommit])
+  if (!tree.ok) {
+    throw new AtlasError({
+      code: ATLAS_CODES.gitFailed,
+      message: `Could not list the target tree at ${baseCommit} to scan for tracked symlinks`,
+      why: tree.stderr === '' ? 'git ls-tree failed' : tree.stderr,
+      fix: 'Check the target repository state, then retry',
+      preserved: 'nothing was changed: no worktree was created and nothing was spawned',
+    })
+  }
+  const links: TrackedSymlink[] = []
+  for (const entry of tree.stdout.split('\0')) {
+    if (entry === '') continue
+    const tab = entry.indexOf('\t')
+    if (tab === -1) continue
+    const [mode, , sha] = entry.slice(0, tab).split(' ')
+    const path = entry.slice(tab + 1)
+    if (mode !== '120000' || sha === undefined || path === '') continue
+    const blob = git(targetPath, ['cat-file', '-p', sha])
+    if (!blob.ok) {
+      throw new AtlasError({
+        code: ATLAS_CODES.gitFailed,
+        message: `Could not read tracked symlink ${path} at ${baseCommit} to scan it`,
+        why: blob.stderr === '' ? 'git cat-file failed' : blob.stderr,
+        fix: 'Check the target repository state, then retry',
+        preserved: 'nothing was changed: no worktree was created and nothing was spawned',
+      })
+    }
+    links.push({ path, targetText: blob.stdout })
+  }
+  return links
+}
+
+/**
+ * Resolve one tracked link inside the planned worktree, following chains
+ * between tracked links lexically (bounded; a cycle that never leaves
+ * the worktree stops there and resolves inside). Containment itself is
+ * decided by `isPathInsideOrEqual`, which realpaths the nearest existing
+ * ancestors, so an existing junction on the path is honoured too.
+ */
+function resolveTrackedSymlink(
+  worktreePath: string,
+  link: TrackedSymlink,
+  byPath: ReadonlyMap<string, string>,
+): string {
+  const lookup = (repoRelative: string): string | undefined => {
+    const exact = byPath.get(repoRelative)
+    if (exact !== undefined || process.platform !== 'win32') return exact
+    const wanted = repoRelative.toLowerCase()
+    for (const [path, target] of byPath) {
+      if (path.toLowerCase() === wanted) return target
+    }
+    return undefined
+  }
+  let resolved = isAbsolute(link.targetText)
+    ? resolve(link.targetText)
+    : resolve(worktreePath, dirname(link.path.split('/').join(sep)), link.targetText)
+  const visited = new Set<string>()
+  for (let hop = 0; hop <= byPath.size; hop += 1) {
+    const rel = relative(worktreePath, resolved).split(sep).join('/')
+    if (rel.startsWith('../') || rel === '..' || isAbsolute(rel)) break
+    const key = process.platform === 'win32' ? rel.toLowerCase() : rel
+    if (visited.has(key)) break
+    visited.add(key)
+    const next = lookup(rel)
+    if (next === undefined) break
+    resolved = isAbsolute(next) ? resolve(next) : resolve(dirname(resolved), next)
+  }
+  return resolved
+}
+
+/**
+ * Refuse a base tree whose tracked symlinks resolve outside the porting
+ * worktree (ticket #175): writes through such a link resolve inside by
+ * path, so the edit deny rules cannot backstop them, and the agent would
+ * write outside the worktree. Coverage, stated honestly: tracked links
+ * at the base commit only (mode 120000), including dangling links (the
+ * target need not exist) and chains between tracked links. Untracked
+ * pre-existing links and untracked Windows junctions are not scanned;
+ * mid-run link creation stays impossible with the shell off.
+ */
+function assertNoEscapingTrackedSymlinks(
+  targetPath: string,
+  baseCommit: string,
+  worktreePath: string,
+): void {
+  const links = trackedSymlinks(targetPath, baseCommit)
+  if (links.length === 0) return
+  const byPath = new Map(links.map((link) => [link.path, link.targetText]))
+  const offenders: string[] = []
+  for (const link of links) {
+    const resolved = resolveTrackedSymlink(worktreePath, link, byPath)
+    if (!isPathInsideOrEqual(resolved, worktreePath)) {
+      offenders.push(`${link.path} -> ${resolved}`)
+    }
+  }
+  if (offenders.length > 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingSymlinkEscape,
+      message: `Refusing to port: tracked symlink(s) in the target tree resolve outside the porting worktree: ${offenders.join('; ')}`,
+      why: 'writes through such a link resolve inside by path, so the edit deny rules cannot backstop them and the agent would write outside the worktree',
+      fix: 'Remove or replace each named link in the target tree (or port from a tree without it), then retry',
+      preserved: 'nothing was changed: no worktree was created and nothing was spawned',
+    })
+  }
 }
 
 interface SourceFileContent {
@@ -629,6 +758,10 @@ function resolvePorting(input: RunPortingInput): Resolved {
       preserved: 'nothing was changed: no worktree was created',
     })
   }
+  // Tracked-symlink preflight (ticket #175), before anything is created:
+  // a base-tree link resolving outside the planned worktree would let
+  // edit-tool writes escape the deny rules by path.
+  assertNoEscapingTrackedSymlinks(targetPath, head.stdout, worktreePath)
 
   const sourceName =
     input.sourceName ??

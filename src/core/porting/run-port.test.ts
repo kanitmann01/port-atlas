@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUNDLE_STDIN_LIMIT_BYTES } from '../../swarm/cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from '../../swarm/runner.ts'
@@ -55,6 +55,21 @@ function initRepo(path: string, files: Record<string, string>): void {
   }
   git(path, 'add', '-A')
   git(path, 'commit', '-q', '-m', 'initial')
+}
+
+/**
+ * Commit a tracked symlink without filesystem symlink privilege (ticket
+ * #175): the mode-120000 blob is created with `hash-object` and staged
+ * with `update-index --cacheinfo`, so the fixture works on Windows
+ * checkouts where real link creation needs privilege.
+ */
+function addTrackedSymlink(repo: string, linkPath: string, targetText: string): void {
+  const blobFile = join(repo, '.symlink-target.tmp')
+  writeFileSync(blobFile, targetText)
+  const sha = git(repo, 'hash-object', '-w', '.symlink-target.tmp')
+  rmSync(blobFile, { force: true })
+  git(repo, 'update-index', '--add', '--cacheinfo', `120000,${sha},${linkPath}`)
+  git(repo, 'commit', '-q', '-m', 'add tracked symlink')
 }
 
 interface Setup {
@@ -837,5 +852,78 @@ describe('native porting execution', () => {
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_USAGE' })
     expectNothingCreated(s)
+  })
+
+  it('refuses a tracked symlink resolving outside the worktree, naming path and target, spawning nothing (ticket #175)', async () => {
+    const s = setup()
+    const outside = join(s.root, 'outside-secret.txt')
+    addTrackedSymlink(s.target, 'escape-link', outside)
+    const { runner, calls } = stubRunner(() => {})
+    const error = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+      runId: 'run-symlink-abs',
+    }).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'ATLAS_PORTING_SYMLINK_ESCAPE' })
+    expect(error).toBeInstanceOf(AtlasError)
+    const message = error instanceof Error ? error.message : ''
+    expect(message).toContain('escape-link')
+    expect(message).toContain(outside)
+    // The plan seam refuses the same way, before anything is created.
+    expect(() =>
+      planPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runnerName: 'codex',
+        runId: 'run-symlink-abs',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'ATLAS_PORTING_SYMLINK_ESCAPE' }))
+    expect(calls).toHaveLength(0)
+    expectNothingCreated(s)
+    expect(entryOf(s)?.state).toBe('assigned')
+  })
+
+  it('refuses a tracked symlink escaping by relative hops, naming its resolved target (ticket #175)', async () => {
+    const s = setup()
+    addTrackedSymlink(s.target, 'src/escape', '../../outside.txt')
+    const worktreePath = join(s.cacheDir, 'port-worktrees', `${s.itemId}-run-symlink-rel`)
+    // src/escape resolves against its folder inside the planned worktree.
+    const resolved = resolve(dirname(join(worktreePath, 'src', 'escape')), '../../outside.txt')
+    const { runner, calls } = stubRunner(() => {})
+    const error = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+      runId: 'run-symlink-rel',
+    }).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'ATLAS_PORTING_SYMLINK_ESCAPE' })
+    const message = error instanceof Error ? error.message : ''
+    expect(message).toContain('src/escape')
+    expect(message).toContain(resolved)
+    expect(calls).toHaveLength(0)
+    expectNothingCreated(s)
+    expect(entryOf(s)?.state).toBe('assigned')
+  })
+
+  it('allows tracked symlinks resolving inside the worktree, dangling ones included (ticket #175)', async () => {
+    const s = setup()
+    addTrackedSymlink(s.target, 'src/alias', 'app.ts')
+    addTrackedSymlink(s.target, 'src/dangle', 'no-such-file.ts')
+    const { runner, calls } = stubRunner(() => {})
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(calls).toHaveLength(1)
   })
 })
