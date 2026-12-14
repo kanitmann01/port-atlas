@@ -1056,57 +1056,225 @@ function goBodyLine(
   )
 }
 
-/**
- * Remove one closure signature from a stripped line and return its
- * parameter names (issue #186). Conservative: only a closure whose body
- * opening brace is on the same line is recognised; multi-line closure
- * signatures remain a documented limit. A `func` type with no brace is
- * left alone (its type tokens are filtered as predeclared/local types).
- */
-function scrubOneGoClosure(line: string): { text: string; params: string[] } | null {
-  const pattern = /\bfunc\b/g
-  for (const match of line.matchAll(pattern)) {
-    const start = match.index ?? 0
-    let open = start + 'func'.length
-    while (open < line.length && (line[open] === ' ' || line[open] === '\t')) open += 1
-    if (line[open] !== '(') continue
-    const close = matchingClose(line, open)
-    if (close === -1) return null
-    let brace = -1
-    let depth = 0
-    for (let index = close + 1; index < line.length; index += 1) {
-      const char = line[index] ?? ''
-      if (char === '(') depth += 1
-      else if (char === ')') depth = Math.max(0, depth - 1)
-      else if (char === '{' && depth === 0) {
-        brace = index
-        break
-      } else if (char === ';') break
-    }
-    if (brace === -1) return null
-    const params = goParameterNames(line.slice(open + 1, close))
-    const scrubbed = `${line.slice(0, start)}${' '.repeat(brace - start + 1)}${line.slice(brace + 1)}`
-    return { text: scrubbed, params }
-  }
-  return null
+function skipGoSpaces(text: string, from: number): number {
+  let index = from
+  while (index < text.length && (text[index] === ' ' || text[index] === '\t')) index += 1
+  return index
 }
 
-function scrubGoClosures(line: string): {
-  text: string
-  params: string[]
-  matched: boolean
-} {
-  let text = line
-  const params: string[] = []
-  let matched = false
-  while (true) {
-    const next = scrubOneGoClosure(text)
-    if (next === null) break
-    matched = true
-    text = next.text
-    params.push(...next.params)
+function matchingGoDelimiter(text: string, openIndex: number, open: string, close: string): number {
+  let depth = 0
+  for (let index = openIndex; index < text.length; index += 1) {
+    const char = text[index] ?? ''
+    if (char === open) depth += 1
+    else if (char === close) {
+      depth -= 1
+      if (depth === 0) return index
+    }
   }
-  return { text: matched ? text : line, params, matched }
+  return -1
+}
+
+/** Consume one Go result part: a parenthesised result list or one result type. */
+function consumeGoResultType(text: string, from: number): number {
+  const index = skipGoSpaces(text, from)
+  if (index >= text.length) return index
+  const char = text[index] ?? ''
+  if (
+    char === '{' ||
+    char === '=' ||
+    char === ';' ||
+    char === ',' ||
+    char === ')' ||
+    char === ']' ||
+    char === '}'
+  ) {
+    return index
+  }
+  if (char === '(') {
+    const close = matchingClose(text, index)
+    return close === -1 ? -1 : close + 1
+  }
+  return consumeGoType(text, index)
+}
+
+/**
+ * Consume one Go type expression from `from`, returning the index just
+ * past it (or -1 when it cannot be read). Handles identifiers, pointers,
+ * slices, arrays, maps, channels, structs, interfaces and nested func
+ * types, so a function type is never mistaken for a closure literal just
+ * because a composite or map literal brace follows it (issue #186).
+ */
+function consumeGoType(text: string, from: number): number {
+  const index = skipGoSpaces(text, from)
+  if (index >= text.length) return -1
+  if (text.startsWith('...', index)) return consumeGoType(text, index + 3)
+  const char = text[index] ?? ''
+  if (char === '*') return consumeGoType(text, index + 1)
+  if (text.startsWith('<-', index)) {
+    let next = skipGoSpaces(text, index + 2)
+    if (text.startsWith('chan', next) && !/[A-Za-z0-9_]/.test(text[next + 4] ?? '')) {
+      next = skipGoSpaces(text, next + 4)
+      if (text.startsWith('<-', next)) next = skipGoSpaces(text, next + 2)
+    }
+    return consumeGoType(text, next)
+  }
+  if (char === '[') {
+    const close = matchingGoDelimiter(text, index, '[', ']')
+    if (close === -1) return -1
+    return consumeGoType(text, close + 1)
+  }
+  const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(index))?.[0]
+  if (word === undefined) return -1
+  if (word === 'map') {
+    const next = skipGoSpaces(text, index + word.length)
+    if (text[next] !== '[') return -1
+    const close = matchingGoDelimiter(text, next, '[', ']')
+    if (close === -1) return -1
+    return consumeGoType(text, close + 1)
+  }
+  if (word === 'chan') {
+    let next = skipGoSpaces(text, index + word.length)
+    if (text.startsWith('<-', next)) next = skipGoSpaces(text, next + 2)
+    return consumeGoType(text, next)
+  }
+  if (word === 'func') {
+    const next = skipGoSpaces(text, index + word.length)
+    if (text[next] !== '(') return -1
+    const close = matchingClose(text, next)
+    if (close === -1) return -1
+    return consumeGoResultType(text, close + 1)
+  }
+  if (word === 'struct' || word === 'interface') {
+    const next = skipGoSpaces(text, index + word.length)
+    if (text[next] !== '{') return -1
+    const close = matchingGoDelimiter(text, next, '{', '}')
+    return close === -1 ? -1 : close + 1
+  }
+  let end = index + word.length
+  while (true) {
+    const dot = skipGoSpaces(text, end)
+    if (text[dot] !== '.') break
+    const member = /^\.\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(text.slice(dot))
+    if (member === null) break
+    end = dot + member[0].length
+  }
+  const generic = skipGoSpaces(text, end)
+  if (text[generic] === '[') {
+    const close = matchingGoDelimiter(text, generic, '[', ']')
+    if (close === -1) return -1
+    end = close + 1
+  }
+  return end
+}
+
+/** A `func` right after `]` is an element type (`map[K]func`, `[]func`), not a literal. */
+function isGoFunctionTypeContext(line: string, funcIndex: number): boolean {
+  let previous = funcIndex - 1
+  while (previous >= 0 && (line[previous] === ' ' || line[previous] === '\t')) previous -= 1
+  return previous >= 0 && line[previous] === ']'
+}
+
+interface GoClosureSignature {
+  paramsText: string
+  bodyBrace: number
+}
+
+/**
+ * Parse one actual Go closure literal at `funcIndex` on a stripped line
+ * (issue #186): params, result type and body opening brace must all be
+ * present. Function types (whose result does not open a body), including
+ * parenthesized conversions and map/slice element types, return null and
+ * the scan continues to later `func` tokens on the same line.
+ */
+function parseGoFunctionLiteral(line: string, funcIndex: number): GoClosureSignature | null {
+  if (isGoFunctionTypeContext(line, funcIndex)) return null
+  const open = skipGoSpaces(line, funcIndex + 'func'.length)
+  if (line[open] !== '(') return null
+  const close = matchingClose(line, open)
+  if (close === -1) return null
+  const resultEnd = consumeGoResultType(line, close + 1)
+  if (resultEnd === -1) return null
+  const bodyBrace = skipGoSpaces(line, resultEnd)
+  if (line[bodyBrace] !== '{') return null
+  return { paramsText: line.slice(open + 1, close), bodyBrace }
+}
+
+interface GoClosureScope {
+  params: ReadonlySet<string>
+  depth: number
+}
+
+/**
+ * Scrub actual closure signatures and blank closure-parameter reads only
+ * inside their own closure body (issue #186). Closure parameters are
+ * lexically scoped: an outer read of the same name after the closure ends
+ * still counts, and a closure body's captured outer reads (e.g. a param
+ * of the enclosing function) still count. Function types, parenthesized
+ * conversions and multiple func tokens on one line are handled by walking
+ * every `func` token; closure body assignments remain folded into the
+ * enclosing scan as documented.
+ */
+function transformGoClosures(line: string, scopes: GoClosureScope[]): string {
+  const output = line.split('')
+  const blank = (start: number, end: number): void => {
+    for (let index = start; index < end && index < output.length; index += 1) {
+      output[index] = ' '
+    }
+  }
+  let index = 0
+  while (index < line.length) {
+    const char = line[index] ?? ''
+    if (/[A-Za-z_]/.test(char)) {
+      let tokenEnd = index + 1
+      while (tokenEnd < line.length && /[A-Za-z0-9_]/.test(line[tokenEnd] ?? '')) tokenEnd += 1
+      const token = line.slice(index, tokenEnd)
+      if (token === 'func') {
+        const literal = parseGoFunctionLiteral(line, index)
+        if (literal !== null) {
+          blank(index, literal.bodyBrace + 1)
+          scopes.push({
+            params: new Set(goParameterNames(literal.paramsText)),
+            depth: 1,
+          })
+          index = literal.bodyBrace + 1
+          continue
+        }
+        index = tokenEnd
+        continue
+      }
+      if (scopes.some((scope) => scope.params.has(token))) {
+        let chainEnd = tokenEnd
+        while (line[chainEnd] === '.') {
+          const member = /^\.([A-Za-z_][A-Za-z0-9_]*)/.exec(line.slice(chainEnd))
+          if (member === null) break
+          chainEnd += member[0].length
+        }
+        blank(index, chainEnd)
+        index = chainEnd
+        continue
+      }
+      index = tokenEnd
+      continue
+    }
+    if (char === '{') {
+      const top = scopes[scopes.length - 1]
+      if (top !== undefined) top.depth += 1
+      index += 1
+      continue
+    }
+    if (char === '}') {
+      const top = scopes[scopes.length - 1]
+      if (top !== undefined) {
+        top.depth -= 1
+        if (top.depth <= 0) scopes.pop()
+      }
+      index += 1
+      continue
+    }
+    index += 1
+  }
+  return output.join('')
 }
 
 interface GoBodyEntry {
@@ -1144,6 +1312,26 @@ function collectGoTypeSkips(entries: readonly GoBodyEntry[]): {
     const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]*\])?\s/.exec(`${text.trim()} `)
     return match?.[1] ?? null
   }
+  const addGroupNames = (content: string): void => {
+    let start = 0
+    let depth = 0
+    const addPart = (part: string): void => {
+      const trimmedPart = part.trim()
+      if (trimmedPart === '') return
+      const name = declaredName(trimmedPart)
+      if (name !== null) localTypes.add(name)
+    }
+    for (let cursor = 0; cursor < content.length; cursor += 1) {
+      const char = content[cursor] ?? ''
+      if (char === '(' || char === '[' || char === '{') depth += 1
+      else if (char === ')' || char === ']' || char === '}') depth = Math.max(0, depth - 1)
+      else if (char === ';' && depth === 0) {
+        addPart(content.slice(start, cursor))
+        start = cursor + 1
+      }
+    }
+    addPart(content.slice(start))
+  }
   for (let index = 0; index < entries.length; index += 1) {
     const stripped = entries[index]?.stripped ?? ''
     const trimmed = stripped.trim()
@@ -1157,6 +1345,8 @@ function collectGoTypeSkips(entries: readonly GoBodyEntry[]): {
         groupBraces = 0
         if (groupParens > 0) mode = 'group'
         else {
+          const close = matchingClose(rest, 0)
+          addGroupNames(close === -1 ? rest.slice(1) : rest.slice(1, close))
           groupParens = 0
           mode = 'none'
         }
@@ -1292,20 +1482,22 @@ function goFunction(
   // Local type declarations are skipped and their names ignored so type
   // tokens never become data points; predeclared type names are ignored
   // for the same reason (issue #186).
+  // Local type declarations are skipped and their names ignored so type
+  // tokens never become data points; predeclared type names are ignored
+  // for the same reason (issue #186). Closure parameters are scoped by
+  // transformGoClosures instead, so outer reads of the same name survive.
   const { skip, localTypes } = collectGoTypeSkips(entries)
   const ignored = new Set<string>(GO_PREDECLARED_TYPES)
   for (const name of localTypes) ignored.add(name)
+  const closureScopes: GoClosureScope[] = []
   for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
-    if (skip[entryIndex] === true) continue
     const entry = entries[entryIndex]
     if (entry === undefined) continue
-    const scrubbedStripped = scrubGoClosures(entry.stripped)
-    const scrubbedOriginal = scrubGoClosures(entry.original)
-    for (const param of scrubbedStripped.params) ignored.add(param)
-    const originalText = scrubbedStripped.matched ? scrubbedOriginal.text : entry.original
+    const closureScoped = transformGoClosures(entry.stripped, closureScopes)
+    if (skip[entryIndex] === true) continue
     goBodyLine(
-      originalText,
-      scrubbedStripped.text.replace(/[{}]/g, ' '),
+      entry.original,
+      closureScoped.replace(/[{}]/g, ' '),
       repo,
       file,
       entry.line,
@@ -1317,7 +1509,11 @@ function goFunction(
   // Defence in depth behind the assignment skip (ticket #181): a read path
   // that scans a whole line (the classic-for init) can still capture the
   // blank identifier as a read. It names no data point in Go, so drop it.
+  // Predeclared and local type names are dropped even if an assignment or
+  // parameter target happened to use one.
   accs.delete('_')
+  for (const name of localTypes) accs.delete(name)
+  for (const name of GO_PREDECLARED_TYPES) accs.delete(name)
   return { accs, skippedDataPoints: skipped.count }
 }
 
@@ -1362,10 +1558,12 @@ function originOf(acc: Accumulator): Origin {
  * issue #186: typed `var` declarations record their named targets without
  * leaking types or `_`, multi-line block comments and backtick raw strings
  * are stripped across lines with line numbers kept stable, predeclared Go
- * types and local type names never become data points, local type
- * declaration blocks are skipped, and one-line closure signatures are
- * scrubbed with their parameter names excluded from outer reads) are
- * covered;
+ * types and local type names declared by skipped local type blocks
+ * (including single-line grouped forms) are excluded from data points,
+ * local type declaration blocks are skipped, actual one-line closure
+ * literals are scrubbed while function types stay untouched, and closure
+ * parameters are scoped to their closure body so inner reads are
+ * suppressed while outer reads of the same name still count) are covered;
  * every other file is skipped
  * and counted. Strings and comments are stripped before reads are scanned,
  * multi-line expressions contribute their reads but only a single-line
@@ -1374,8 +1572,9 @@ function originOf(acc: Accumulator): Origin {
  * limits: closures and local type declarations are still not separated
  * from the enclosing body, so closure-body assignments fold into the
  * outer scan and multi-line closure signatures still leak their tokens;
- * and an `if` init statement records its target as a read (origin
- * `unknown`) rather than an assignment.
+ * a `var (...)` declaration block is not parsed as declarations; and an
+ * `if` init statement records its target as a read (origin `unknown`)
+ * rather than an assignment.
  * A plausible name read is
  * never dropped (an unknown-origin data point is still emitted), but a
  * captured fragment that is not an identifier or a dotted member chain, as

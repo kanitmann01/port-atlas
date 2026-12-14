@@ -593,4 +593,149 @@ describe('applyTier3Maps Go functions (ticket #177)', () => {
     expect(byName.get('box')?.props).toMatchObject({ origin: 'assignment' })
     expect(byName.get('raw')?.props).toMatchObject({ origin: 'parameter' })
   })
+
+  it('keeps function-typed Go var and map types from corrupting closure RHS reads (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func A(greeting string) func(int) int {',
+      '    var handler func(int) int = func(x int) int { return greeting + x }',
+      '    return handler',
+      '}',
+      '',
+      'func MapHandlers(greeting string) map[string]func(int) int {',
+      '    handlers := map[string]func(int) int{"a": func(x int) int { return greeting + x }}',
+      '    return handlers',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/a`, 'Symbol', 'A()', { file: 'src/feed.go', line: 3 }),
+      node(`${SRC}:Symbol/map_handlers`, 'Symbol', 'MapHandlers()', {
+        file: 'src/feed.go',
+        line: 8,
+      }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.some((entry) => entry.props.origin === 'unknown')).toBe(false)
+
+    const aPoints = points.filter((entry) => entry.props.functionName === 'A')
+    expect(aPoints.map((entry) => entry.props.name).sort()).toEqual(['greeting', 'handler'])
+    const aByName = new Map(aPoints.map((entry) => [entry.props.name, entry]))
+    expect(aByName.get('handler')?.props.transformations).toEqual([
+      'func(x int) int { return greeting + x }',
+    ])
+    expect(aByName.get('greeting')?.props.destinations).toEqual(
+      expect.arrayContaining(['assignment']),
+    )
+    expect(aByName.get('greeting')?.props.evidence).toEqual(
+      expect.arrayContaining([`${SRC}:src/feed.go:4`]),
+    )
+    expect(aPoints.some((entry) => entry.props.name === 'x')).toBe(false)
+
+    const mapPoints = points.filter((entry) => entry.props.functionName === 'MapHandlers')
+    expect(mapPoints.map((entry) => entry.props.name).sort()).toEqual(['greeting', 'handlers'])
+    const mapByName = new Map(mapPoints.map((entry) => [entry.props.name, entry]))
+    expect(mapByName.get('handlers')?.props.transformations).toEqual(
+      expect.arrayContaining([expect.stringContaining('greeting + x')]),
+    )
+    expect(mapByName.get('greeting')?.props.destinations).toEqual(
+      expect.arrayContaining(['assignment']),
+    )
+    expect(mapByName.get('greeting')?.props.evidence).toEqual(
+      expect.arrayContaining([`${SRC}:src/feed.go:9`]),
+    )
+    expect(mapPoints.some((entry) => entry.props.name === 'x')).toBe(false)
+  })
+
+  it('handles parenthesized Go function conversions with closures without leaking parameters (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Convert(greeting string) int {',
+      '    fn := (func(int) int)(func(x int) int { return greeting + x })',
+      '    return fn(1)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/convert`, 'Symbol', 'Convert()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['fn', 'greeting'])
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+    expect(points.some((entry) => entry.props.origin === 'unknown')).toBe(false)
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('fn')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('fn')?.props.transformations).toEqual([
+      '(func(int) int)(func(x int) int { return greeting + x })',
+    ])
+    expect(byName.get('greeting')?.props.destinations).toEqual(
+      expect.arrayContaining(['assignment']),
+    )
+    expect(byName.get('greeting')?.props.evidence).toEqual(
+      expect.arrayContaining([`${SRC}:src/feed.go:4`]),
+    )
+  })
+
+  it('scopes Go closure parameters so shadowed outer reads still count (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func G() int { fn := func(global int) int { return global }; use(fn); return global + 1 }',
+      '',
+      'func F(raw string) int {',
+      '    fn := func(raw int) int { return raw }',
+      '    return use(fn) + len(raw)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/g`, 'Symbol', 'G()', { file: 'src/feed.go', line: 3 }),
+      node(`${SRC}:Symbol/f`, 'Symbol', 'F()', { file: 'src/feed.go', line: 5 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+
+    const gPoints = points.filter((entry) => entry.props.functionName === 'G')
+    expect(gPoints.map((entry) => entry.props.name).sort()).toEqual(['fn', 'global'])
+    const global = gPoints.find((entry) => entry.props.name === 'global')
+    expect(global?.props).toMatchObject({ origin: 'unknown' })
+    expect(global?.props.evidence).toEqual(expect.arrayContaining([`${SRC}:src/feed.go:3`]))
+
+    const fPoints = points.filter((entry) => entry.props.functionName === 'F')
+    expect(fPoints.map((entry) => entry.props.name).sort()).toEqual(['fn', 'raw'])
+    const raw = fPoints.find((entry) => entry.props.name === 'raw')
+    expect(raw?.props).toMatchObject({ origin: 'parameter' })
+    expect(raw?.props.destinations).toEqual(expect.arrayContaining(['return']))
+    expect(raw?.props.evidence).toEqual(
+      expect.arrayContaining([`${SRC}:src/feed.go:5`, `${SRC}:src/feed.go:7`]),
+    )
+    expect(raw?.props.evidence).not.toContain(`${SRC}:src/feed.go:6`)
+  })
+
+  it('collects local type names from single-line grouped Go type declarations (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Grouped(raw string) string {',
+      '    type ( A int; B string )',
+      '    out := consume(A, B, raw)',
+      '    return out',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/grouped`, 'Symbol', 'Grouped()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['out', 'raw'])
+    expect(names).not.toContain('A')
+    expect(names).not.toContain('B')
+    expect(points.some((entry) => entry.props.origin === 'unknown')).toBe(false)
+  })
 })
