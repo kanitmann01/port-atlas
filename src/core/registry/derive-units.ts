@@ -217,10 +217,11 @@ export function loadSelectionGraph(
   }
 
   // Deterministic counterpart facts for auto-linking (ticket #148): the
-  // outgoing `ports_to` edges and `counterpart` props of the resolved
-  // files' source nodes, with their target nodes loaded by id. One
-  // outgoing indexed probe per file node, on top of the loads above; no
-  // whole-repository scan.
+  // outgoing `ports_to` edges and `counterpart` props of every source
+  // node in the resolved files, with their target nodes loaded by id.
+  // Cost: one outgoing indexed probe per source node in the resolved
+  // files (the same nodes the loads above already fetched for this one
+  // selection), on top of those loads; no whole-repository scan.
   const linkTargetIds = new Set<string>()
   for (const node of nodesById.values()) {
     if (node.repo !== input.sourceRepo || node.file === undefined || !files.has(node.file)) {
@@ -621,7 +622,12 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   // (parsed, parity none, unconfirmed); ambiguous candidates stay for
   // mapping slice planning to report.
   const links = persistedAutoLinks(
-    deriveAutoLinkCandidates({ sourceNodeIds: owned, nodes: input.nodes, edges: input.edges }),
+    deriveAutoLinkCandidates({
+      sourceNodeIds: owned,
+      nodes: input.nodes,
+      nodesById,
+      edges: input.edges,
+    }),
   )
   savePortItem(input.registryDir, {
     schemaVersion: 1,
