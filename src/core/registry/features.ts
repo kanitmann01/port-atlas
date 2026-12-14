@@ -111,8 +111,12 @@ export interface FeatureCoverage {
  * How far the port items cover each discovered feature: a feature is
  * covered when every one of its nodes sits in some non-skipped item's
  * source nodes, partially covered when some do, and uncovered when none
- * do. Skipped items (by the status engine's rules) release their nodes, so
- * they cover nothing. Pure over its inputs, in feature order.
+ * do. Skipped items release their nodes, so they cover nothing. Here
+ * "skipped" means the parts of the engine rules decidable from the item
+ * alone (parity replaced, or decision references): the not-planned-ticket
+ * rule needs synced ticket facts, which this pure helper does not load
+ * (the same known gap as the item-read derivation). Pure over its inputs,
+ * in feature order.
  */
 export function featureCoverage(
   features: readonly DiscoveredFeature[],

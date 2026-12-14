@@ -152,10 +152,13 @@ function overlapText(nodeIds: readonly string[]): string {
  * whose source nodes overlap another item that is already on the board
  * (queued waiting or assigned) or proof-verified done, or that stands in
  * an ancestor/descendant relation (via parentId) to such an item. Skipped
- * items (by the status engine's rules) release their nodes and block
- * nothing. The refusal names the conflicting items and the overlapping
- * nodes. Applied at enqueue and again at assign, because the board may
- * have changed between the two.
+ * items release their nodes and block nothing. Here "skipped" means the
+ * parts of the engine rules decidable from the item alone (parity
+ * replaced, or decision references): the not-planned-ticket rule needs
+ * synced ticket facts, which the queue paths do not load (the same known
+ * gap as the item-read derivation). The refusal names the conflicting
+ * items and the overlapping nodes. Applied at enqueue and again at
+ * assign, because the board may have changed between the two.
  */
 function assertNoSourceOverlap(
   candidate: PortItem,
@@ -185,9 +188,9 @@ function assertNoSourceOverlap(
   const why = conflicts.join('; ')
   throw new AtlasError({
     code: ATLAS_CODES.queueSourceOverlap,
-    message: `Item ${candidate.id} cannot enter the queue: it would duplicate work (${why})`,
+    message: `Item ${candidate.id} cannot proceed: it would duplicate work (${why})`,
     why,
-    fix: 'Remove the conflicting item from the queue (or skip it with a decision reference so it releases its nodes), then retry',
+    fix: 'Release the conflicting work first (remove it from the queue, or skip it with a decision reference so it releases its nodes), then retry the enqueue or assignment',
     preserved: 'the queue is unchanged',
   })
 }

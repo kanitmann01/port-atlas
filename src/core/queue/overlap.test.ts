@@ -147,16 +147,114 @@ describe('queue source exclusivity (ticket #146)', () => {
     expect(refused.message).toContain('F-001')
   })
 
-  it('refuses enqueue overlapping a proof-verified done item that is not queued', () => {
+  it('refuses enqueue overlapping a proof-verified done item that is not queued, until it is skipped', () => {
     const registryDir = throwawayRegistry()
-    writeItem(registryDir, { id: 'F-001', proof: completeProof() })
+    const done = writeItem(registryDir, { id: 'F-001', proof: completeProof() })
     writeItem(registryDir, { id: 'F-002' })
     const refused = expectOverlap(() => enqueueItem({ registryDir, itemId: 'F-002', now }))
     expect(refused.message).toContain('F-001')
+    expect(loadQueueRecord(registryDir).entries).toEqual([])
 
-    // Skipping the done item releases it too.
-    const done = loadQueueRecord(registryDir)
-    expect(done.entries).toEqual([])
+    // Skipping the done item by decision releases its nodes too.
+    savePortItem(registryDir, { ...done, decisionRefs: ['decision-7'] })
+    enqueueItem({ registryDir, itemId: 'F-002', now })
+    expect(loadQueueRecord(registryDir).entries.map((entry) => entry.itemId)).toEqual(['F-002'])
+  })
+
+  it('refuses assign on an ancestor relation that appears after enqueue', () => {
+    const registryDir = throwawayRegistry()
+    writeItem(registryDir, { id: 'F-001', sourceNodeIds: ['legacy-app:Capability/ask'] })
+    const child = writeItem(registryDir, {
+      id: 'F-002',
+      sourceNodeIds: ['legacy-app:File/src/a.py'],
+    })
+    enqueueItem({ registryDir, itemId: 'F-001', now })
+    enqueueItem({ registryDir, itemId: 'F-002', now })
+    // The parent link appears under the waiting child.
+    savePortItem(registryDir, { ...child, parentId: 'F-001' })
+    const refused = expectOverlap(() =>
+      assignQueuedItem({
+        registryDir,
+        itemId: 'F-002',
+        agentId: 'agent-1',
+        targetPath: join(registryDir, '..', 'target'),
+        sourcePath: join(registryDir, 'source'),
+        now,
+      }),
+    )
+    expect(refused.message).toContain('F-001')
+    expect(
+      loadQueueRecord(registryDir).entries.find((entry) => entry.itemId === 'F-002')?.state,
+    ).toBe('waiting')
+  })
+
+  it('refuses assign when the overlap is a proof-verified done item', () => {
+    const registryDir = throwawayRegistry()
+    writeItem(registryDir, { id: 'F-001', proof: completeProof() })
+    const second = writeItem(registryDir, {
+      id: 'F-002',
+      sourceNodeIds: ['legacy-app:File/src/b.py'],
+    })
+    enqueueItem({ registryDir, itemId: 'F-002', now })
+    // F-002 now claims the done item's node.
+    savePortItem(registryDir, { ...second, sourceNodeIds: ['legacy-app:File/src/a.py'] })
+    const refused = expectOverlap(() =>
+      assignQueuedItem({
+        registryDir,
+        itemId: 'F-002',
+        agentId: 'agent-1',
+        targetPath: join(registryDir, '..', 'target'),
+        sourcePath: join(registryDir, 'source'),
+        now,
+      }),
+    )
+    expect(refused.message).toContain('F-001')
+  })
+
+  it('queues and assigns siblings under one parent freely', () => {
+    const registryDir = throwawayRegistry()
+    writeItem(registryDir, { id: 'F-001', sourceNodeIds: ['legacy-app:Capability/ask'] })
+    writeItem(registryDir, {
+      id: 'F-002',
+      parentId: 'F-001',
+      sourceNodeIds: ['legacy-app:File/src/a.py'],
+    })
+    writeItem(registryDir, {
+      id: 'F-003',
+      parentId: 'F-001',
+      sourceNodeIds: ['legacy-app:File/src/b.py'],
+    })
+    enqueueItem({ registryDir, itemId: 'F-002', now })
+    enqueueItem({ registryDir, itemId: 'F-003', now })
+    const assigned = assignQueuedItem({
+      registryDir,
+      itemId: 'F-002',
+      agentId: 'agent-1',
+      targetPath: join(registryDir, '..', 'target'),
+      sourcePath: join(registryDir, 'source'),
+      now,
+    })
+    expect(assigned.entry.itemId).toBe('F-002')
+    expect(loadQueueRecord(registryDir).entries.map((entry) => entry.itemId)).toEqual([
+      'F-002',
+      'F-003',
+    ])
+  })
+
+  it('does not let an item with incomplete proof block overlapping work', () => {
+    const registryDir = throwawayRegistry()
+    writeItem(registryDir, {
+      id: 'F-001',
+      proof: {
+        behaviourChecks: [{ kind: 'unit', name: 'works', result: 'failed', evidence: 'pr-1' }],
+        tiers: [],
+        exceptions: [],
+      },
+    })
+    writeItem(registryDir, { id: 'F-002' })
+    // Proof present but not proof-verified done, and not queued: no block.
+    enqueueItem({ registryDir, itemId: 'F-002', now })
+    expect(loadQueueRecord(registryDir).entries.map((entry) => entry.itemId)).toEqual(['F-002'])
   })
 
   it('queues disjoint items freely', () => {

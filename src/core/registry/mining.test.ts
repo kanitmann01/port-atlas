@@ -401,6 +401,40 @@ describe('mining acceptance', () => {
     expect(content.entries.map((mined) => mined.title)).toEqual(['Composer text value'])
   })
 
+  it('excludes a re-proposed entry whose only difference is a repeated node id (review important 6)', () => {
+    const workspace = throwaway()
+    const rejected = entry({
+      tier: 'tier2',
+      title: 'Repeated nodes',
+      sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
+    })
+    const clean = entry({
+      tier: 'tier2',
+      title: 'Repeated nodes',
+      sourceNodeIds: ['agent-desk:Symbol/x', 'agent-desk:Symbol/y'],
+    })
+    expect(minedEntrySignature(rejected)).toBe(minedEntrySignature(clean))
+    minedProposal(workspace, [rejected])
+    decideProposal(workspace.options(), `${RUN}/P-001`, {
+      action: 'reject',
+      reason: 'Node ids repeat',
+    })
+    const signatures = rejectedMiningSignatures({
+      cacheDir: workspace.cacheDir,
+      eventLog: workspace.eventLog,
+    })
+    const later = buildMiningProposal({
+      id: 'P-001',
+      runId: 'run-later',
+      slice: SLICE,
+      answer: { entries: [clean] },
+      createdAt: AT,
+      excludedSignatures: signatures,
+    })
+    expect(later.excluded).toBe(1)
+    expect(later.proposal).toBeNull()
+  })
+
   it('refuses a reason on a non-rejection decision', () => {
     const workspace = throwaway()
     minedProposal(workspace, [entry({})])
