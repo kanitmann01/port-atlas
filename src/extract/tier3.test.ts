@@ -455,4 +455,142 @@ describe('applyTier3Maps Go functions (ticket #177)', () => {
     expect(points.map((entry) => entry.props.name)).toEqual(['raw'])
     expect(out.summary.tier3DataPoints).toBe(1)
   })
+
+  it('reads typed Go var declarations without leaking types or the blank identifier (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func VarWork(raw string) string {',
+      '    var _, skipped int',
+      '    var a, b int = 1, 2',
+      '    var title string = clean(raw)',
+      '    var total int',
+      '    total = 3',
+      '    return title',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/var_work`, 'Symbol', 'VarWork()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['a', 'b', 'raw', 'skipped', 'title', 'total'])
+    expect(names).not.toContain('int')
+    expect(names).not.toContain('string')
+    expect(names).not.toContain('_')
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('a')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('a')?.props.transformations).toEqual(['1, 2'])
+    expect(byName.get('b')?.props.transformations).toEqual(['1, 2'])
+    expect(byName.get('title')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('title')?.props.transformations).toEqual(['clean(raw)'])
+    expect(byName.get('raw')?.props.destinations).toEqual(
+      expect.arrayContaining(['assignment', 'call-argument']),
+    )
+    expect(byName.get('total')?.props.transformations).toEqual(['3'])
+  })
+
+  it('strips multi-line Go block comments and raw strings with stable line numbers (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Banner(raw string) string {',
+      '    /*',
+      '    leakComment := raw',
+      '    */',
+      '    title := clean(raw)',
+      '    banner := `first',
+      '    leakRaw := raw',
+      '    last`',
+      '    return title + banner',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/banner`, 'Symbol', 'Banner()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['banner', 'raw', 'title'])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('raw')?.props.evidence).toEqual([
+      `${SRC}:src/feed.go:3`,
+      `${SRC}:src/feed.go:7`,
+    ])
+    expect(byName.get('title')?.props.evidence).toEqual([
+      `${SRC}:src/feed.go:7`,
+      `${SRC}:src/feed.go:11`,
+    ])
+    expect(byName.get('banner')?.props.evidence).toEqual([
+      `${SRC}:src/feed.go:8`,
+      `${SRC}:src/feed.go:11`,
+    ])
+  })
+
+  it('keeps Go closure signatures and parameters out of outer data points (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Apply(raw string) int {',
+      '    fn := func(x int) int {',
+      '        y := x + 1',
+      '        return y',
+      '    }',
+      '    return fn(raw)',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/apply`, 'Symbol', 'Apply()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    expect(points.map((entry) => entry.props.name).sort()).toEqual(['fn', 'raw', 'y'])
+    expect(points.some((entry) => entry.props.name === 'x')).toBe(false)
+    expect(points.some((entry) => entry.props.name === 'int')).toBe(false)
+    expect(points.filter((entry) => entry.props.origin === 'unknown')).toEqual([])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('fn')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('raw')?.props).toMatchObject({ origin: 'parameter' })
+    expect(byName.get('y')?.props).toMatchObject({ origin: 'assignment' })
+  })
+
+  it('skips Go local type declarations and their type names (issue #186)', () => {
+    const go = [
+      'package feed',
+      '',
+      'func Build(raw string) string {',
+      '    type Box struct {',
+      '        Label string',
+      '        Count int',
+      '    }',
+      '    type Alias = string',
+      '    type (',
+      '        Pair struct{ A int }',
+      '        Other string',
+      '    )',
+      '    box := make(Box, 0)',
+      '    var alias Alias = raw',
+      '    return alias',
+      '}',
+      '',
+    ].join('\n')
+    const nodes = [
+      node(`${SRC}:Symbol/build`, 'Symbol', 'Build()', { file: 'src/feed.go', line: 3 }),
+    ] as Node[]
+    const out = apply(nodes, [], new Map([[`${SRC}:src/feed.go`, go]]))
+    const points = out.nodes.filter((entry) => entry.kind === 'DataPoint' && entry.repo === SRC)
+    const names = points.map((entry) => entry.props.name).sort()
+    expect(names).toEqual(['alias', 'box', 'raw'])
+    for (const token of ['Box', 'Alias', 'Pair', 'Other', 'Label', 'Count', 'A', 'string', 'int']) {
+      expect(names).not.toContain(token)
+    }
+    expect(points.filter((entry) => entry.props.origin === 'unknown')).toEqual([])
+    const byName = new Map(points.map((entry) => [entry.props.name, entry]))
+    expect(byName.get('alias')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('box')?.props).toMatchObject({ origin: 'assignment' })
+    expect(byName.get('raw')?.props).toMatchObject({ origin: 'parameter' })
+  })
 })

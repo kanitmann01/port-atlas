@@ -167,6 +167,36 @@ const GO_KEYWORDS = new Set([
   'var',
 ])
 
+/**
+ * Predeclared Go type names that are type syntax, never data points
+ * (issue #186). Conservative: a variable deliberately named like a
+ * predeclared type is also skipped rather than emitted as a false point.
+ */
+const GO_PREDECLARED_TYPES = new Set([
+  'any',
+  'bool',
+  'byte',
+  'comparable',
+  'complex64',
+  'complex128',
+  'error',
+  'float32',
+  'float64',
+  'int',
+  'int8',
+  'int16',
+  'int32',
+  'int64',
+  'rune',
+  'string',
+  'uint',
+  'uint8',
+  'uint16',
+  'uint32',
+  'uint64',
+  'uintptr',
+])
+
 const PYTHON_EXTENSION = /\.py$/i
 const SCRIPT_EXTENSION = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i
 const GO_EXTENSION = /\.go$/i
@@ -261,13 +291,97 @@ function stripScriptLine(line: string): string {
     .replace(/\/\/.*$/, '')
 }
 
-function stripGoLine(line: string): string {
-  return line
-    .replace(/\/\*.*?\*\//g, ' ')
-    .replace(/`[^`]*`/g, '""')
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/'(?:\\.|[^'\\])'/g, "''")
-    .replace(/\/\/.*$/, '')
+/**
+ * Strip Go comments and string/rune literals across lines (issue #186):
+ * a block comment or backtick raw string may span lines, so a per-line
+ * stripper leaked their inner tokens as reads. The returned array has one
+ * entry per input line (line numbers stay stable for citations); contents
+ * inside a spanning comment or raw string become blank spaces.
+ */
+function stripGoLines(lines: readonly string[]): string[] {
+  const stripped: string[] = []
+  let inBlockComment = false
+  let inRawString = false
+  for (const line of lines) {
+    let result = ''
+    let index = 0
+    while (index < line.length) {
+      if (inBlockComment) {
+        const end = line.indexOf('*/', index)
+        if (end === -1) {
+          result += ' '
+          index = line.length
+        } else {
+          result += ' '
+          index = end + 2
+          inBlockComment = false
+        }
+        continue
+      }
+      if (inRawString) {
+        const end = line.indexOf('`', index)
+        if (end === -1) {
+          result += ' '
+          index = line.length
+        } else {
+          result += ' '
+          index = end + 1
+          inRawString = false
+        }
+        continue
+      }
+      const char = line[index] ?? ''
+      if (char === '/' && line[index + 1] === '/') {
+        result += ' '
+        index = line.length
+        continue
+      }
+      if (char === '/' && line[index + 1] === '*') {
+        result += ' '
+        index += 2
+        inBlockComment = true
+        continue
+      }
+      if (char === '`') {
+        result += '""'
+        index += 1
+        inRawString = true
+        continue
+      }
+      if (char === '"') {
+        result += '""'
+        index += 1
+        while (index < line.length) {
+          const next = line[index]
+          if (next === '\\') {
+            index += 2
+            continue
+          }
+          index += 1
+          if (next === '"') break
+        }
+        continue
+      }
+      if (char === "'") {
+        result += "''"
+        index += 1
+        while (index < line.length) {
+          const next = line[index]
+          if (next === '\\') {
+            index += 2
+            continue
+          }
+          index += 1
+          if (next === "'") break
+        }
+        continue
+      }
+      result += char
+      index += 1
+    }
+    stripped.push(result)
+  }
+  return stripped
 }
 
 interface Read {
@@ -281,7 +395,11 @@ interface Read {
  * one either, and an object key before a colon is not one. A dotted read is
  * one data point under its full dotted name.
  */
-function readsOf(line: string, keywords: ReadonlySet<string>): Read[] {
+function readsOf(
+  line: string,
+  keywords: ReadonlySet<string>,
+  ignored?: ReadonlySet<string>,
+): Read[] {
   const reads: Read[] = []
   const stack: boolean[] = []
   const tokenPattern = /[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*/g
@@ -310,7 +428,7 @@ function readsOf(line: string, keywords: ReadonlySet<string>): Read[] {
     const dotted = name.includes('.')
     const isCallee = !dotted && after === '('
     const isObjectKey = after === ':' && (beforeChar === '{' || beforeChar === ',')
-    if (!keywords.has(name) && !isCallee && !isObjectKey) {
+    if (!keywords.has(name) && !ignored?.has(name) && !isCallee && !isObjectKey) {
       reads.push({ name, inCall: stack.some(Boolean) })
     }
     cursor = end
@@ -373,8 +491,9 @@ function recordReads(
   repo: string,
   file: string,
   line: number,
+  ignored?: ReadonlySet<string>,
 ): void {
-  for (const read of readsOf(text, keywords)) {
+  for (const read of readsOf(text, keywords, ignored)) {
     recordRead(accs, read, destination, repo, file, line)
   }
 }
@@ -517,6 +636,7 @@ function processAssignmentLine(
   accs: Map<string, Accumulator>,
   skipped: SkippedCounter,
   skipBlankIdentifier = false,
+  ignored?: ReadonlySet<string>,
 ): boolean {
   const match = ASSIGNMENT_PATTERN.exec(stripped)
   if (match?.[1] === undefined) return false
@@ -546,7 +666,7 @@ function processAssignmentLine(
     if (target.includes('.')) addDestination(acc, 'field-write')
     if (op !== '') addDestination(acc, 'assignment')
   }
-  recordReads(accs, rhsStripped, 'assignment', keywords, repo, file, line)
+  recordReads(accs, rhsStripped, 'assignment', keywords, repo, file, line, ignored)
   return true
 }
 
@@ -560,13 +680,14 @@ function processBodyLine(
   accs: Map<string, Accumulator>,
   skipped: SkippedCounter,
   skipBlankIdentifier = false,
+  ignored?: ReadonlySet<string>,
 ): void {
   const trimmed = stripped.trim()
   if (trimmed === '') return
 
   const returnMatch = /^(?:return|yield)\b\s*(.*)$/.exec(trimmed)
   if (returnMatch?.[1] !== undefined) {
-    recordReads(accs, returnMatch[1], 'return', keywords, repo, file, line)
+    recordReads(accs, returnMatch[1], 'return', keywords, repo, file, line, ignored)
     return
   }
 
@@ -586,7 +707,7 @@ function processBodyLine(
       }
     }
     const expr = forMatch[2].replace(/\)\s*\{?\s*;?$/, '').replace(/:$/, '')
-    recordReads(accs, expr, 'read', keywords, repo, file, line)
+    recordReads(accs, expr, 'read', keywords, repo, file, line, ignored)
     return
   }
 
@@ -603,10 +724,11 @@ function processBodyLine(
       accs,
       skipped,
       skipBlankIdentifier,
+      ignored,
     )
   )
     return
-  recordReads(accs, stripped, 'read', keywords, repo, file, line)
+  recordReads(accs, stripped, 'read', keywords, repo, file, line, ignored)
 }
 
 function pythonFunction(
@@ -782,25 +904,13 @@ function scriptFunction(
   return { accs, skippedDataPoints: skipped.count }
 }
 
-function goParameters(
-  signature: string,
-  accs: Map<string, Accumulator>,
-  line: number,
-  repo: string,
-  file: string,
-): void {
-  const addParameter = (name: string): void => {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '_') return
-    const acc = accs.get(name) ?? newAccumulator(name, line)
-    accs.set(name, acc)
-    acc.isParameter = true
-    addEvidence(acc, citation(repo, file, line))
-  }
-  // Go writes `a, b int` for a shared type: single-name parts are held
-  // until a typed part names them, and a trailing run of single names
-  // with no type after them is an unnamed parameter list (`int, string`),
-  // which names no data point.
+/** Names from one Go parameter or result list (shared types included), blank skipped. */
+function goParameterNames(signature: string): string[] {
+  const names: string[] = []
   const pending: string[] = []
+  const add = (name: string): void => {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== '_') names.push(name)
+  }
   for (const raw of splitTopLevel(signature)) {
     const part = raw.trim()
     if (part === '') continue
@@ -810,14 +920,72 @@ function goParameters(
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(first)) pending.push(first)
       continue
     }
-    for (const name of pending) addParameter(name)
+    for (const name of pending) add(name)
     pending.length = 0
-    addParameter(first)
+    add(first)
+  }
+  return names
+}
+
+function goParameters(
+  signature: string,
+  accs: Map<string, Accumulator>,
+  line: number,
+  repo: string,
+  file: string,
+): void {
+  for (const name of goParameterNames(signature)) {
+    const acc = accs.get(name) ?? newAccumulator(name, line)
+    accs.set(name, acc)
+    acc.isParameter = true
+    addEvidence(acc, citation(repo, file, line))
   }
 }
 
 function goLinePreprocess(line: string): string {
-  return line.replace(/^(\s*var\s+[A-Za-z_][A-Za-z0-9_]*)\s+[^=\n]+?=/, '$1 =').replace(':=', '=')
+  return line.replace(':=', '=')
+}
+
+interface GoVarDeclaration {
+  targets: string[]
+  rhsStripped: string | undefined
+  rhsOriginal: string | undefined
+}
+
+/**
+ * Parse one local Go `var` declaration line (issue #186): `var _, y int`,
+ * `var a, b int = 1, 2`, `var x string = clean(raw)`, `var n int`. The
+ * declared type tokens are syntax, never reads or data points, while the
+ * named targets become assignments and the right-hand side's reads still
+ * count. Conservative: a multi-line `var (...)` block is not parsed here.
+ */
+function parseGoVarDeclaration(original: string, stripped: string): GoVarDeclaration | null {
+  const trimmed = stripped.trim()
+  const strippedMatch =
+    /^var\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*([\s\S]*)$/.exec(trimmed)
+  if (strippedMatch?.[1] === undefined) return null
+  const targets = splitTopLevel(strippedMatch[1])
+    .map((part) => part.trim())
+    .filter((part) => part !== '')
+  const restStripped = strippedMatch[2] ?? ''
+  const eqStripped = restStripped.indexOf('=')
+  const rhsStripped = eqStripped === -1 ? undefined : restStripped.slice(eqStripped + 1).trim()
+  let rhsOriginal: string | undefined
+  const originalMatch =
+    /^var\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*([\s\S]*)$/.exec(
+      original.trim(),
+    )
+  if (originalMatch?.[2] !== undefined) {
+    const restOriginal = originalMatch[2]
+    const eqOriginal = restOriginal.indexOf('=')
+    if (eqOriginal !== -1) {
+      rhsOriginal = restOriginal
+        .slice(eqOriginal + 1)
+        .trim()
+        .replace(/\s*;$/, '')
+    }
+  }
+  return { targets, rhsStripped, rhsOriginal }
 }
 
 function goBodyLine(
@@ -828,9 +996,27 @@ function goBodyLine(
   line: number,
   accs: Map<string, Accumulator>,
   skipped: SkippedCounter,
+  ignored: ReadonlySet<string>,
 ): void {
   const trimmed = stripped.trim()
   if (trimmed === '') return
+  const varDecl = parseGoVarDeclaration(original, stripped)
+  if (varDecl !== null) {
+    for (const target of varDecl.targets) {
+      if (target === '_') continue
+      if (!isPlausibleDataPointName(target)) {
+        skipped.count += 1
+        continue
+      }
+      const acc = assignedAcc(accs, target, repo, file, line)
+      if (varDecl.rhsOriginal !== undefined) addTransformation(acc, varDecl.rhsOriginal)
+      if (target.includes('.')) addDestination(acc, 'field-write')
+    }
+    if (varDecl.rhsStripped !== undefined) {
+      recordReads(accs, varDecl.rhsStripped, 'assignment', GO_KEYWORDS, repo, file, line, ignored)
+    }
+    return
+  }
   const rangeMatch = /^for\s+(.+?)\s*:=\s*range\s+(.+)$/.exec(trimmed)
   if (rangeMatch?.[1] !== undefined && rangeMatch[2] !== undefined) {
     for (const part of splitTopLevel(rangeMatch[1])) {
@@ -842,7 +1028,7 @@ function goBodyLine(
       assignedAcc(accs, target, repo, file, line)
     }
     const expr = rangeMatch[2].replace(/\s*\{\s*$/, '')
-    recordReads(accs, expr, 'read', GO_KEYWORDS, repo, file, line)
+    recordReads(accs, expr, 'read', GO_KEYWORDS, repo, file, line, ignored)
     return
   }
   if (/^for\b/.test(trimmed) && trimmed.includes(';') && trimmed.includes(':=')) {
@@ -853,7 +1039,7 @@ function goBodyLine(
       if (target === '_' || !isPlausibleDataPointName(target)) continue
       assignedAcc(accs, target, repo, file, line)
     }
-    recordReads(accs, trimmed, 'read', GO_KEYWORDS, repo, file, line)
+    recordReads(accs, trimmed, 'read', GO_KEYWORDS, repo, file, line, ignored)
     return
   }
   processBodyLine(
@@ -866,7 +1052,154 @@ function goBodyLine(
     accs,
     skipped,
     true,
+    ignored,
   )
+}
+
+/**
+ * Remove one closure signature from a stripped line and return its
+ * parameter names (issue #186). Conservative: only a closure whose body
+ * opening brace is on the same line is recognised; multi-line closure
+ * signatures remain a documented limit. A `func` type with no brace is
+ * left alone (its type tokens are filtered as predeclared/local types).
+ */
+function scrubOneGoClosure(line: string): { text: string; params: string[] } | null {
+  const pattern = /\bfunc\b/g
+  for (const match of line.matchAll(pattern)) {
+    const start = match.index ?? 0
+    let open = start + 'func'.length
+    while (open < line.length && (line[open] === ' ' || line[open] === '\t')) open += 1
+    if (line[open] !== '(') continue
+    const close = matchingClose(line, open)
+    if (close === -1) return null
+    let brace = -1
+    let depth = 0
+    for (let index = close + 1; index < line.length; index += 1) {
+      const char = line[index] ?? ''
+      if (char === '(') depth += 1
+      else if (char === ')') depth = Math.max(0, depth - 1)
+      else if (char === '{' && depth === 0) {
+        brace = index
+        break
+      } else if (char === ';') break
+    }
+    if (brace === -1) return null
+    const params = goParameterNames(line.slice(open + 1, close))
+    const scrubbed = `${line.slice(0, start)}${' '.repeat(brace - start + 1)}${line.slice(brace + 1)}`
+    return { text: scrubbed, params }
+  }
+  return null
+}
+
+function scrubGoClosures(line: string): {
+  text: string
+  params: string[]
+  matched: boolean
+} {
+  let text = line
+  const params: string[] = []
+  let matched = false
+  while (true) {
+    const next = scrubOneGoClosure(text)
+    if (next === null) break
+    matched = true
+    text = next.text
+    params.push(...next.params)
+  }
+  return { text: matched ? text : line, params, matched }
+}
+
+interface GoBodyEntry {
+  original: string
+  stripped: string
+  line: number
+}
+
+function countCharacter(text: string, target: string): number {
+  let count = 0
+  for (const char of text) if (char === target) count += 1
+  return count
+}
+
+/**
+ * Find local Go type declarations in a function body (issue #186) and mark
+ * their lines to skip: `type Foo struct { ... }`, `type Alias = ...`, and
+ * grouped `type ( ... )` blocks, including struct field lines. Their
+ * declared names are collected so later type references (`var b Box`,
+ * `make(Box, 0)`, `Box{}`) are not treated as data points. Conservative:
+ * one type declaration per statement start line, no nested local type
+ * declarations inside fields.
+ */
+function collectGoTypeSkips(entries: readonly GoBodyEntry[]): {
+  skip: boolean[]
+  localTypes: Set<string>
+} {
+  const skip = entries.map(() => false)
+  const localTypes = new Set<string>()
+  let mode: 'none' | 'group' | 'single' = 'none'
+  let groupParens = 0
+  let groupBraces = 0
+  let singleBraces = 0
+  const declaredName = (text: string): string | null => {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[[^\]]*\])?\s/.exec(`${text.trim()} `)
+    return match?.[1] ?? null
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    const stripped = entries[index]?.stripped ?? ''
+    const trimmed = stripped.trim()
+    if (mode === 'none') {
+      const decl = /^type\s+(.*)$/.exec(trimmed)
+      if (decl === null) continue
+      skip[index] = true
+      const rest = decl[1] ?? ''
+      if (rest.startsWith('(')) {
+        groupParens = countCharacter(stripped, '(') - countCharacter(stripped, ')')
+        groupBraces = 0
+        if (groupParens > 0) mode = 'group'
+        else {
+          groupParens = 0
+          mode = 'none'
+        }
+        continue
+      }
+      const name = declaredName(rest)
+      if (name !== null) localTypes.add(name)
+      singleBraces = countCharacter(stripped, '{') - countCharacter(stripped, '}')
+      if (singleBraces > 0) mode = 'single'
+      else {
+        singleBraces = 0
+        mode = 'none'
+      }
+      continue
+    }
+    skip[index] = true
+    if (mode === 'group') {
+      if (
+        groupBraces === 0 &&
+        trimmed !== '' &&
+        !trimmed.startsWith(')') &&
+        !trimmed.startsWith('(')
+      ) {
+        const name = declaredName(trimmed)
+        if (name !== null) localTypes.add(name)
+      }
+      groupBraces += countCharacter(stripped, '{') - countCharacter(stripped, '}')
+      if (groupBraces < 0) groupBraces = 0
+      groupParens += countCharacter(stripped, '(') - countCharacter(stripped, ')')
+      if (groupParens <= 0) {
+        mode = 'none'
+        groupParens = 0
+        groupBraces = 0
+      }
+    } else {
+      singleBraces += countCharacter(stripped, '{') - countCharacter(stripped, '}')
+      if (singleBraces <= 0) {
+        mode = 'none'
+        singleBraces = 0
+      }
+    }
+  }
+  return { skip, localTypes }
 }
 
 function goFunction(
@@ -877,7 +1210,7 @@ function goFunction(
   file: string,
 ): FunctionScan | null {
   const lines = text.split(/\r?\n/)
-  const strippedLines = lines.map(stripGoLine)
+  const strippedLines = stripGoLines(lines)
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const signaturePattern = new RegExp(
     `^\\s*func\\s+(?:\\([^)]*\\)\\s*)?${escaped}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(`,
@@ -932,6 +1265,7 @@ function goFunction(
 
   let depth = 0
   let opened = false
+  const entries: GoBodyEntry[] = []
   for (let index = sigIndex; index < lines.length; index += 1) {
     const stripped = strippedLines[index] ?? ''
     const original = lines[index] ?? ''
@@ -944,23 +1278,41 @@ function goFunction(
       opened = true
       depth = 1
       const bodyStripped = stripped.slice(braceAt + 1)
-      const bodyOriginal = original.slice(original.indexOf('{') + 1)
-      goBodyLine(
-        bodyOriginal,
-        bodyStripped.replace(/[{}]/g, ' '),
-        repo,
-        file,
-        index + 1,
-        accs,
-        skipped,
-      )
+      const originalBrace = original.indexOf('{')
+      const bodyOriginal = originalBrace === -1 ? original : original.slice(originalBrace + 1)
+      entries.push({ original: bodyOriginal, stripped: bodyStripped, line: index + 1 })
       depth += countBraces(bodyStripped)
       if (depth <= 0) break
       continue
     }
     depth += countBraces(stripped)
-    goBodyLine(original, stripped.replace(/[{}]/g, ' '), repo, file, index + 1, accs, skipped)
+    entries.push({ original, stripped, line: index + 1 })
     if (depth <= 0) break
+  }
+  // Local type declarations are skipped and their names ignored so type
+  // tokens never become data points; predeclared type names are ignored
+  // for the same reason (issue #186).
+  const { skip, localTypes } = collectGoTypeSkips(entries)
+  const ignored = new Set<string>(GO_PREDECLARED_TYPES)
+  for (const name of localTypes) ignored.add(name)
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+    if (skip[entryIndex] === true) continue
+    const entry = entries[entryIndex]
+    if (entry === undefined) continue
+    const scrubbedStripped = scrubGoClosures(entry.stripped)
+    const scrubbedOriginal = scrubGoClosures(entry.original)
+    for (const param of scrubbedStripped.params) ignored.add(param)
+    const originalText = scrubbedStripped.matched ? scrubbedOriginal.text : entry.original
+    goBodyLine(
+      originalText,
+      scrubbedStripped.text.replace(/[{}]/g, ' '),
+      repo,
+      file,
+      entry.line,
+      accs,
+      skipped,
+      ignored,
+    )
   }
   // Defence in depth behind the assignment skip (ticket #181): a read path
   // that scans a whole line (the classic-for init) can still capture the
@@ -1005,22 +1357,25 @@ function originOf(acc: Accumulator): Origin {
  * the script family the proving pair uses (`.ts`, `.tsx`, `.js`, `.jsx`,
  * `.mjs`, `.cjs`, `.mts`, `.cts`) and Go (`.go`, ticket #177: named
  * parameters with the receiver skipped, `:=` and `=` assignments, range
- * and classic loop targets, returns and reads, with multi-line block
- * comments and raw strings covered only within one line; ticket #181:
- * named result groups are parameters and the blank identifier `_` names
- * no data point) are covered;
+ * and classic loop targets, returns and reads; ticket #181: named result
+ * groups are parameters and the blank identifier `_` names no data point;
+ * issue #186: typed `var` declarations record their named targets without
+ * leaking types or `_`, multi-line block comments and backtick raw strings
+ * are stripped across lines with line numbers kept stable, predeclared Go
+ * types and local type names never become data points, local type
+ * declaration blocks are skipped, and one-line closure signatures are
+ * scrubbed with their parameter names excluded from outer reads) are
+ * covered;
  * every other file is skipped
  * and counted. Strings and comments are stripped before reads are scanned,
- * nested functions are not separated from their enclosing body, multi-line
- * expressions contribute their reads but only a single-line right-hand side
- * becomes transformation text, and a name read but never assigned or
- * declared a parameter keeps origin `unknown`. Documented Go limits
- * (ticket #181): closures and local type declarations are not separated
- * from the enclosing body, so their parameters and assignments fold into
- * it and their type tokens can surface as unknown-origin points; a
- * multi-line block comment or raw string leaks its inner tokens as reads,
- * because stripping is per line; and an `if` init statement records its
- * target as a read (origin `unknown`) rather than an assignment.
+ * multi-line expressions contribute their reads but only a single-line
+ * right-hand side becomes transformation text, and a name read but never
+ * assigned or declared a parameter keeps origin `unknown`. Documented Go
+ * limits: closures and local type declarations are still not separated
+ * from the enclosing body, so closure-body assignments fold into the
+ * outer scan and multi-line closure signatures still leak their tokens;
+ * and an `if` init statement records its target as a read (origin
+ * `unknown`) rather than an assignment.
  * A plausible name read is
  * never dropped (an unknown-origin data point is still emitted), but a
  * captured fragment that is not an identifier or a dotted member chain, as
