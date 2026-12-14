@@ -450,7 +450,7 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
       code: ATLAS_CODES.queueLimitReached,
       message: `The concurrency limit ${limit} is reached (${active.length} assigned: ${holders})`,
       why: `at most ${limit} agent(s) may hold job sheets at once`,
-      fix: 'Release an assignment first, or retry with a higher limit',
+      fix: `Release a held assignment first (POST /api/queue/<itemId>/release for one of ${active.map((candidate) => candidate.itemId).join(', ')}), or retry with a higher limit`,
       preserved: 'the queue is unchanged',
     })
   }

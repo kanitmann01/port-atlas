@@ -132,6 +132,27 @@ console.log(JSON.stringify({ type: 'message_end', message: { content: [], stopRe
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
+  it('records a garbage line mid-stream as a named warning and still yields the validated result (ticket #178)', async () => {
+    const stub = createRunnerStub({
+      names: ['pi'],
+      behaviour: `
+console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'hel' } }))
+console.log('not json at all')
+console.log(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'lo' } }))
+console.log(JSON.stringify({ type: 'message_end', message: { content: [{ type: 'text', text: 'hello' }] } }))
+`,
+    })
+    const runner = new PiRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events.filter((event) => event.type === 'warning')).toEqual([
+      expect.objectContaining({ name: 'malformed-line' }),
+    ])
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'hello' })
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+  })
+
   it('passes the model only when one is configured', async () => {
     const stub = createRunnerStub({ names: ['pi'] })
     const runner = new PiRunner({ env: stub.env })

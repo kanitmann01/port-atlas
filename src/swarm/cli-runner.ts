@@ -41,20 +41,59 @@ export interface CliStreamState {
   resultText: string | undefined
   usage: TokenUsage | undefined
   failure: { code: string; message: string } | null
+  /**
+   * Named warnings for malformed lines tolerated mid-stream (ticket #178).
+   * The stream loop yields each as a `warning` event as it is recorded;
+   * a stream with warnings but no validated result evidence (text,
+   * result text or usage) still ends in a coded refusal.
+   */
+  warnings: RunnerWarning[]
+}
+
+/** One tolerated malformed line: a stable name plus the human detail. */
+export interface RunnerWarning {
+  name: string
+  message: string
 }
 
 /** Validate one stdout line; returns the event to yield, if any. */
 export type CliLineParser = (state: CliStreamState, line: string) => RunnerEvent | null
 
 export function createStreamState(): CliStreamState {
-  return { text: '', resultText: undefined, usage: undefined, failure: null }
+  return { text: '', resultText: undefined, usage: undefined, failure: null, warnings: [] }
+}
+
+/** Record a tolerated malformed line; the stream loop yields it as a warning event. */
+export function warnStream(state: CliStreamState, name: string, message: string): void {
+  state.warnings.push({ name, message })
+}
+
+/** Record a known-kind shape failure as a named warning instead of failing the stream. */
+export function warnShape(
+  state: CliStreamState,
+  label: string,
+  kind: string,
+  issues: z.ZodError['issues'],
+): void {
+  warnStream(
+    state,
+    `malformed-${kind}`,
+    `a line of output does not match ${label}'s event shape (${kind}): ${issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ')}`,
+  )
 }
 
 export function failStream(state: CliStreamState, code: string, message: string): void {
   state.failure ??= { code, message }
 }
 
-/** A line that is not JSON, or not the CLI's envelope at all, fails the stream. */
+/**
+ * A line that is not JSON, or not the CLI's envelope at all, is a named
+ * warning (ticket #178), not an automatic stream failure: validated
+ * events after it still count, and only a stream ending with warnings
+ * and no validated result evidence refuses coded.
+ */
 export function failShape(
   state: CliStreamState,
   label: string,
@@ -71,9 +110,9 @@ export function failShape(
 }
 
 /**
- * Parse one stdout line as JSON, recording an output-invalid failure when it
- * does not parse. Returns null for a blank line and for a failed parse; the
- * caller then yields nothing for that line and the failure ends the run.
+ * Parse one stdout line as JSON, recording a `malformed-line` warning when
+ * it does not parse. Returns null for a blank line and for a failed parse;
+ * the caller then yields nothing for that line and the stream continues.
  */
 export function parseJsonLine(state: CliStreamState, line: string): unknown | null {
   const trimmed = line.trim()
@@ -81,11 +120,7 @@ export function parseJsonLine(state: CliStreamState, line: string): unknown | nu
   try {
     return JSON.parse(trimmed) as unknown
   } catch {
-    failStream(
-      state,
-      ATLAS_CODES.runnerOutputInvalid,
-      `a line of output is not JSON: ${trimmed.slice(0, 200)}`,
-    )
+    warnStream(state, 'malformed-line', `a line of output is not JSON: ${trimmed.slice(0, 200)}`)
     return null
   }
 }
@@ -234,8 +269,12 @@ export class CliRunner implements Runner {
       const state = createStreamState()
       if (child.stdout !== null) {
         for await (const line of createInterface({ input: child.stdout })) {
+          const warningsBefore = state.warnings.length
           const event = this.spec.parseLine(state, line)
           if (event !== null) yield event
+          for (const warning of state.warnings.slice(warningsBefore)) {
+            yield { type: 'warning', name: warning.name, message: warning.message }
+          }
         }
       }
       const ending = endingEvent(this.spec.display, state, await session.closed, session)
@@ -386,6 +425,18 @@ function endingEvent(
   }
   if (state.failure !== null) {
     return { type: 'error', code: state.failure.code, message: state.failure.message }
+  }
+  if (
+    state.warnings.length > 0 &&
+    state.resultText === undefined &&
+    state.text === '' &&
+    state.usage === undefined
+  ) {
+    return {
+      type: 'error',
+      code: ATLAS_CODES.runnerOutputInvalid,
+      message: `${display} produced ${state.warnings.length} malformed line(s) and no validated result: ${state.warnings[0]?.message ?? 'malformed output'}`,
+    }
   }
   if (exitCode !== 0) {
     const detail = session.stderr().trim()

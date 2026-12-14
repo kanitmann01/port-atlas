@@ -9,6 +9,7 @@ import {
   assignQueuedItem,
   enqueueItem,
   loadQueueRecord,
+  previewHandOff,
   releaseQueuedItem,
 } from '../queue/store.ts'
 import { savePortItem } from '../registry/items.ts'
@@ -258,6 +259,11 @@ describe('governed promotion (promotePortedItem)', () => {
     // Event and job recorded.
     expect(eventsText(s)).toContain('porting.promoted')
     expect(eventsText(s)).toContain(result.commit)
+    // Terminal transition releases the holder through the product (ticket #178).
+    expect(result.queueReleased).toBe(true)
+    expect(entryOf(s)?.state).toBe('waiting')
+    expect(entryOf(s)?.assignment).toBeUndefined()
+    expect(eventsText(s)).toContain('queue.released')
     const jobs = promoteJobs(s)
     expect(jobs).toHaveLength(1)
     expect(jobs[0]?.state).toBe('succeeded')
@@ -294,6 +300,10 @@ describe('governed promotion (promotePortedItem)', () => {
     expect(git(s.target, 'rev-parse', 'HEAD')).toBe(s.baseCommit)
     expect(promoteJobs(s)).toHaveLength(0)
     expect(eventsText(s)).not.toContain('porting.promoted')
+    // A failed promotion keeps the assignment for retry (ticket #178).
+    expect(entryOf(s)?.state).toBe('assigned')
+    expect(entryOf(s)?.assignment?.agentId).toBe('agent-1')
+    expect(eventsText(s)).not.toContain('queue.released')
   })
 
   it('refuses an unproven item (failed checks, and no checks at all) writing nothing', () => {
@@ -345,6 +355,63 @@ describe('governed promotion (promotePortedItem)', () => {
     expect(git(s.worktreePath, 'rev-parse', 'HEAD^')).toBe(s.baseCommit)
     expect(promoteJobs(s)).toHaveLength(0)
     expect(eventsText(s)).not.toContain('porting.promoted')
+    // Diverged promotion is retryable work, not a terminal transition:
+    // the assignment stays with its holder (ticket #178).
+    expect(entryOf(s)?.state).toBe('assigned')
+    expect(entryOf(s)?.assignment?.agentId).toBe('agent-1')
+    expect(eventsText(s)).not.toContain('queue.released')
+  })
+
+  it('frees the concurrency slot so the next item previews and assigns without a manual release (ticket #178)', () => {
+    const s = setup()
+    promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+    })
+    savePortItem(s.registryDir, {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Port next',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/other.py'],
+      links: [],
+      tickets: [],
+      criteria: {
+        revision: 1,
+        entries: [
+          {
+            id: 'next-works',
+            tier: 'tier2',
+            currentBehaviour: 'next works',
+            expectedBehaviour: 'next works',
+            evidence: ['agent-desk:File/src/other.py'],
+          },
+        ],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+    })
+    enqueueItem({ registryDir: s.registryDir, itemId: 'F-002' })
+    // Default concurrency 1: this preview refused ATLAS_QUEUE_LIMIT_REACHED
+    // before ticket #178 until the operator released F-001 over HTTP.
+    const handOff = previewHandOff({
+      registryDir: s.registryDir,
+      itemId: 'F-002',
+      agentId: 'agent-2',
+      targetPath: s.target,
+      sourcePath: s.source,
+    })
+    expect(handOff.itemId).toBe('F-002')
+    const assigned = assignQueuedItem({
+      registryDir: s.registryDir,
+      itemId: 'F-002',
+      agentId: 'agent-2',
+      targetPath: s.target,
+      sourcePath: s.source,
+    })
+    expect(assigned.entry.state).toBe('assigned')
   })
 
   it('refuses when the bundle transport artifact is present, naming it', () => {

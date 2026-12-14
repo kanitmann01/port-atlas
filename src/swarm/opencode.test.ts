@@ -93,7 +93,7 @@ emit({ type: 'tool_use', timestamp: 6, sessionID: 'ses_1', part: { id: 'prt_5', 
     ])
   })
 
-  it('turns a line that does not validate into an error event, never dropping it', async () => {
+  it('records malformed lines as named warnings and continues on validated events (ticket #178)', async () => {
     const stub = createRunnerStub({
       behaviour: `
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 'ses_1', part: { id: 'prt_1' } }))
@@ -106,12 +106,30 @@ console.log(JSON.stringify({ type: 'text', timestamp: 2, sessionID: 'ses_1', par
       runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
     )
     expect(events[0]?.type).toBe('started')
-    const error = events.at(-1)
-    expect(error?.type).toBe('error')
-    if (error?.type === 'error') {
-      expect(error.code).toBe('ATLAS_RUNNER_OUTPUT_INVALID')
-      expect(error.message).toContain('text')
-    }
+    const warnings = events.filter((event) => event.type === 'warning')
+    expect(warnings).toHaveLength(2)
+    expect(warnings[0]).toMatchObject({ name: 'malformed-text' })
+    expect(warnings[1]).toMatchObject({ name: 'malformed-line' })
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'after' })
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+  })
+
+  it('refuses a garbage-only stream coded, with no validated result to trust (ticket #178)', async () => {
+    const stub = createRunnerStub({
+      behaviour: `
+console.log('not json at all')
+console.log('still not json')
+`,
+    })
+    const runner = new OpenCodeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events.filter((event) => event.type === 'warning')).toHaveLength(2)
+    expect(events.at(-1)).toMatchObject({
+      type: 'error',
+      code: 'ATLAS_RUNNER_OUTPUT_INVALID',
+    })
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 

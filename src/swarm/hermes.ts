@@ -10,6 +10,7 @@ import {
   failStream,
   parseJsonLine,
   toTokenUsage,
+  warnStream,
 } from './cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
 
@@ -121,9 +122,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
   if (parsed === null) return null
   const envelope = envelopeSchema.safeParse(parsed)
   if (!envelope.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-line',
       `a line of output is not a Hermes event: ${line.trim().slice(0, 200)}`,
     )
     return null
@@ -136,9 +137,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
 function consumeText(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = textLineSchema.safeParse(parsed)
   if (!result.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-text',
       `a line of output does not match Hermes's event shape (text): ${result.error.issues
         .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
         .join('; ')}`,

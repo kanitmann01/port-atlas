@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
 import { JobStore } from '../jobs/store.ts'
-import { loadQueueRecord } from '../queue/store.ts'
+import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
 import { type PortingOutcomeRecord, portingOutcomeSchema } from './prove.ts'
@@ -61,6 +61,18 @@ import { portingBundleFileName } from './run-port.ts'
  * verified unchanged in that path. Success records a `porting.promoted`
  * event and a `promote` job (started by the holder), and leaves the
  * worktree and branch in place: cleanup is a later operations step.
+ *
+ * Queue release (ticket #178): a successful fast-forward is the terminal
+ * port-lifecycle transition for the holder, so promotion then releases
+ * the queue assignment through the holder-scoped `releaseQueuedItem`
+ * semantics (recording `queue.released`). Release happens only after the
+ * merge succeeds and only while the original holder still holds the
+ * assignment; every refusal path above leaves the assignment in place
+ * for retry or re-port, and a mid-promotion reassignment is never
+ * released from under its new holder. Release cannot conflict with proof
+ * return (`recordAgentReturn` in prove): proving already recorded its
+ * return before promotion is attempted, and release is the last step of
+ * a landed promotion, not a precondition of any later proof write.
  */
 
 export interface PromotePortedItemInput {
@@ -111,6 +123,8 @@ export interface PromotionResult {
   targetHeadBefore: string
   targetHeadAfter: string
   changedFiles: string[]
+  /** True when successful promotion released the holder's queue assignment. */
+  queueReleased: boolean
 }
 
 const FALLBACK_NAME = 'kanitmann01'
@@ -544,6 +558,32 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
 
   const endedAt = now().toISOString()
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
+  // Terminal-transition queue release (ticket #178): the fast-forward has
+  // landed, so the holder's assignment is released through the product,
+  // holder-scoped exactly like the failed-port release in run-port.ts.
+  // A reassigned holder is never released from under them, and a release
+  // failure cannot un-land the commit: it is recorded, not retried here.
+  let queueReleased = false
+  let skippedQueueRelease = false
+  try {
+    const current = loadQueueRecord(registryDir).entries.find(
+      (candidate) => candidate.itemId === plan.itemId,
+    )
+    if (current?.assignment?.agentId === plan.holderAgentId) {
+      releaseQueuedItem({
+        registryDir,
+        itemId: plan.itemId,
+        by: plan.holderAgentId,
+        eventLog,
+        ...(input.now === undefined ? {} : { now: input.now }),
+      })
+      queueReleased = true
+    } else {
+      skippedQueueRelease = true
+    }
+  } catch {
+    skippedQueueRelease = true
+  }
   try {
     eventLog.append({
       kind: 'porting.promoted',
@@ -562,6 +602,8 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
         targetPath: plan.targetPath,
         committedByPromote,
         changedFiles,
+        queueReleased,
+        ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
       },
     })
   } catch {
@@ -607,5 +649,6 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
     targetHeadBefore,
     targetHeadAfter,
     changedFiles,
+    queueReleased,
   }
 }

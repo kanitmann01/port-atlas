@@ -17,6 +17,12 @@ export const runnerEventSchema = z.discriminatedUnion('type', [
     tokens: tokenUsageSchema.optional(),
   }),
   z.object({
+    type: z.literal('warning'),
+    /** Named tolerated defect (ticket #178), e.g. `malformed-line`. */
+    name: z.string().min(1),
+    message: z.string().min(1),
+  }),
+  z.object({
     type: z.literal('error'),
     message: z.string().min(1),
     /** A short machine-readable reason, e.g. `timeout` or `exit`. */

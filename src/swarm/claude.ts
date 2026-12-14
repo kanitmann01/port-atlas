@@ -12,6 +12,8 @@ import {
   failStream,
   parseJsonLine,
   toTokenUsage,
+  warnShape,
+  warnStream,
 } from './cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
 
@@ -133,9 +135,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
   if (parsed === null) return null
   const envelope = envelopeSchema.safeParse(parsed)
   if (!envelope.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-line',
       `a line of output is not a Claude Code event: ${line.trim().slice(0, 200)}`,
     )
     return null
@@ -148,16 +150,16 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
 function consumeAssistant(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = assistantLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'Claude Code', 'assistant', result.error.issues)
+    warnShape(state, 'Claude Code', 'assistant', result.error.issues)
     return null
   }
   let text = ''
   for (const block of result.data.message.content) {
     if (block.type !== 'text') continue
     if (block.text === undefined) {
-      failStream(
+      warnStream(
         state,
-        ATLAS_CODES.runnerOutputInvalid,
+        'malformed-assistant',
         "a line of output does not match Claude Code's event shape (assistant): a text block has no text",
       )
       return null

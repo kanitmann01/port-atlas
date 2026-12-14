@@ -16,6 +16,8 @@ import {
   parseJsonLine,
   resolveCliExecutable,
   toTokenUsage,
+  warnShape,
+  warnStream,
 } from './cli-runner.ts'
 import { swarmEnvironment } from './env.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
@@ -324,10 +326,12 @@ export interface OpenCodeRunnerOptions extends CliRunnerOptions {
  * argument is given; above it, the bundle is written to the run folder and
  * attached with --file while a fixed short message travels on stdin.
  *
- * Output is untrusted: every stdout line must parse as an OpenCode event, or
- * the run ends in an error event. A non-zero exit is an error, and so is a
- * timeout. A crash or a timeout and a schema failure are treated the same by
- * the caller: the slice is retried once and then marked failed with its reason.
+ * Output is untrusted: a line that is not JSON, not an OpenCode envelope,
+ * or a known kind with a malformed payload (outside the error kind, whose
+ * shape failure stays fatal) is recorded as a named warning event and the
+ * stream continues (ticket #178); a stream ending with warnings and no
+ * validated text/usage refuses coded, and a non-zero exit or timeout is an
+ * error. The caller still validates the final text before trusting it.
  */
 export class OpenCodeRunner implements Runner {
   readonly name = 'opencode'
@@ -424,9 +428,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
   if (parsed === null) return null
   const envelope = openCodeEnvelopeSchema.safeParse(parsed)
   if (!envelope.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-line',
       `a line of output is not an OpenCode event: ${line.trim().slice(0, 200)}`,
     )
     return null
@@ -441,7 +445,7 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
 function consumeText(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = textLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'OpenCode', 'text', result.error.issues)
+    warnShape(state, 'OpenCode', 'text', result.error.issues)
     return null
   }
   state.text += result.data.part.text
@@ -451,7 +455,7 @@ function consumeText(state: CliStreamState, parsed: unknown): RunnerEvent | null
 function consumeStepFinish(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = stepFinishLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'OpenCode', 'step_finish', result.error.issues)
+    warnShape(state, 'OpenCode', 'step_finish', result.error.issues)
     return null
   }
   if (result.data.part.tokens === undefined) return null

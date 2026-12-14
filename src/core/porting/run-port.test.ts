@@ -87,6 +87,7 @@ interface SetupOptions {
   seed?: boolean
   pinnedContent?: string
   withBundleJson?: boolean
+  targetFiles?: Record<string, string> | undefined
 }
 
 function setup(options: SetupOptions = {}): Setup {
@@ -101,6 +102,7 @@ function setup(options: SetupOptions = {}): Setup {
   initRepo(source, { 'src/app.py': LIVE_CONTENT })
   initRepo(target, {
     'src/app.ts': 'export const x = 1\n',
+    ...(options.targetFiles ?? {}),
     ...(options.withBundleJson === true ? { 'bundle.json': '{"original":true}\n' } : {}),
   })
   const itemId = 'F-001'
@@ -925,5 +927,100 @@ describe('native porting execution', () => {
     })
     expect(result.outcome).toBe('succeeded')
     expect(calls).toHaveLength(1)
+  })
+
+  it('captures exact changed paths when the first porcelain line is an unstaged README edit (ticket #178 phantom)', async () => {
+    // Migration 2 shape: README.md already tracked (landed by a prior
+    // promotion), then edited unstaged, so its ` M README.md` line is
+    // first in porcelain output. Trimming the whole git output stripped
+    // that leading space and the path slice produced phantom EADME.md
+    // alongside the real README.md from the diff names.
+    const s = setup({
+      targetFiles: {
+        'README.md': '# target\n',
+        'Rnotes.md': 'notes\n',
+      },
+    })
+    const { runner } = stubRunner((cwd) => {
+      writeFileSync(join(cwd, 'README.md'), '# target\nedited\n')
+      writeFileSync(join(cwd, 'Rnotes.md'), 'notes\nedited\n')
+      writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
+    })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(result.changedFiles).toEqual(['README.md', 'Rnotes.md', 'src/ported.ts'])
+    expect(result.changedFiles).not.toContain('EADME.md')
+    expect(result.changedFiles).not.toContain('notes.md')
+  })
+
+  it('records a mid-stream runner warning on the outcome and finished event without failing the port (ticket #178)', async () => {
+    const s = setup()
+    const runner: Runner = {
+      name: 'opencode',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(_bundle: RunnerBundle, options: RunnerOptions): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'opencode' }
+        writeFileSync(join(options.cwd, 'src', 'ported.ts'), 'export const ported = true\n')
+        yield {
+          type: 'warning',
+          name: 'malformed-line',
+          message: 'a line of output is not JSON: truncated tool_use event',
+        }
+        yield { type: 'result', text: 'ported' }
+      },
+    }
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(result.changedFiles).toContain('src/ported.ts')
+    expect(result.warnings).toEqual([
+      'malformed-line: a line of output is not JSON: truncated tool_use event',
+    ])
+    const outcome = JSON.parse(readFileSync(join(result.runFolder, 'outcome.json'), 'utf8')) as {
+      warnings?: string[]
+    }
+    expect(outcome.warnings).toEqual(result.warnings)
+    const events = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+    expect(events).toContain('malformed-line')
+    expect(events).toContain('porting.finished')
+  })
+
+  it('a warning-only stream with no result fails the port and releases the assignment (ticket #178)', async () => {
+    const s = setup()
+    const runner: Runner = {
+      name: 'opencode',
+      detect: async () => true,
+      cancel: () => {},
+      async *run(): AsyncIterable<RunnerEvent> {
+        yield { type: 'started', runner: 'opencode' }
+        yield {
+          type: 'warning',
+          name: 'malformed-line',
+          message: 'a line of output is not JSON: garbage only',
+        }
+      },
+    }
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      agentId: 'agent-1',
+      runner,
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.warnings).toEqual(['malformed-line: a line of output is not JSON: garbage only'])
+    expect(entryOf(s)?.state).toBe('waiting')
   })
 })

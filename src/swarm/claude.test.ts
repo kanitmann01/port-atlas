@@ -114,6 +114,27 @@ emit({ type: 'result', subtype: 'success', is_error: false, result: 'hello', tot
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
+  it('records a garbage line mid-stream as a named warning and still yields the validated result (ticket #178)', async () => {
+    const stub = createRunnerStub({
+      names: ['claude'],
+      behaviour: `
+console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hel' }] } }))
+console.log('not json at all')
+console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'lo' }] } }))
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'hello' }))
+`,
+    })
+    const runner = new ClaudeRunner({ env: stub.env })
+    const events = await collect(
+      runner.run({ content: 'bundle', fileName: 'bundle.json' }, { cwd: runFolder() }),
+    )
+    expect(events.filter((event) => event.type === 'warning')).toEqual([
+      expect.objectContaining({ name: 'malformed-line' }),
+    ])
+    expect(events.at(-1)).toMatchObject({ type: 'result', text: 'hello' })
+    expect(events.some((event) => event.type === 'error')).toBe(false)
+  })
+
   it('sends a bundle above the threshold as a file in the run folder, named on stdin', async () => {
     const stub = createRunnerStub({ names: ['claude'] })
     const cwd = runFolder()

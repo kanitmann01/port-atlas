@@ -424,7 +424,8 @@ describe('the items screen (real in-process handler)', () => {
     const limit = await screen.findByRole('region', { name: /refused/i })
     expect(limit.textContent).toContain('ATLAS_QUEUE_LIMIT_REACHED')
     expect(limit.textContent).toContain('concurrency limit 1 is reached')
-    expect(limit.textContent).toContain('Release an assignment first')
+    expect(limit.textContent).toContain('Release a held assignment first')
+    expect(limit.textContent).toContain('/api/queue/<itemId>/release')
 
     // F-006 waits on dependency F-003: not-ready names the dependency kind.
     fireEvent.click(rowFor('F-006'))

@@ -318,6 +318,16 @@ describe('queue store', () => {
     expect(() =>
       assignQueuedItem({ registryDir: registry, itemId: 'F-002', agentId: 'agent-b', ...paths }),
     ).toThrow(/limit 1/)
+    // The refusal names the exact release step for the held item (ticket #178).
+    let limitError: unknown
+    try {
+      assignQueuedItem({ registryDir: registry, itemId: 'F-002', agentId: 'agent-b', ...paths })
+    } catch (error) {
+      limitError = error
+    }
+    expect(limitError).toMatchObject({ code: 'ATLAS_QUEUE_LIMIT_REACHED' })
+    expect((limitError as { fix?: string }).fix).toContain('/api/queue/<itemId>/release')
+    expect((limitError as { fix?: string }).fix).toContain('F-001')
     // A raised limit admits the second assignment.
     const second = assignQueuedItem({
       registryDir: registry,

@@ -5,10 +5,11 @@ import {
   CliRunner,
   type CliRunnerOptions,
   type CliStreamState,
-  failShape,
   failStream,
   parseJsonLine,
   toTokenUsage,
+  warnShape,
+  warnStream,
 } from './cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
 
@@ -141,9 +142,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
   if (parsed === null) return null
   const envelope = envelopeSchema.safeParse(parsed)
   if (!envelope.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-line',
       `a line of output is not a pi event: ${line.trim().slice(0, 200)}`,
     )
     return null
@@ -165,7 +166,7 @@ function consumeMessageUpdate(state: CliStreamState, parsed: unknown): RunnerEve
   if (!loose.success || loose.data.assistantMessageEvent?.type !== 'text_delta') return null
   const delta = textDeltaLineSchema.safeParse(parsed)
   if (!delta.success) {
-    failShape(state, 'pi', 'message_update', delta.error.issues)
+    warnShape(state, 'pi', 'message_update', delta.error.issues)
     return null
   }
   state.text += delta.data.assistantMessageEvent.delta
@@ -175,7 +176,7 @@ function consumeMessageUpdate(state: CliStreamState, parsed: unknown): RunnerEve
 function consumeMessageEnd(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = messageEndLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'pi', 'message_end', result.error.issues)
+    warnShape(state, 'pi', 'message_end', result.error.issues)
     return null
   }
   const { message } = result.data

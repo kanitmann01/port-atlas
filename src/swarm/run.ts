@@ -81,6 +81,12 @@ export interface SliceResult {
    * (ticket #148 review): carried on the result and the swarm.call event
    * so a dropped entry is traceable in the run report, never silent.
    */
+  /**
+   * Named runner warnings from tolerated malformed lines (ticket #178),
+   * `name: message` per warning, across this slice's attempts. Recorded
+   * only: the validated answer, never a warning, decides success.
+   */
+  warnings?: string[]
   unavailableTiers?: UnavailableTierNote[]
   /** Fabricated target pointers dropped with their unavailable-tier entries. */
   fabricatedTargetPointers?: Array<{ tier: UnavailableTierNote['tier']; targetPointer: string }>
@@ -429,6 +435,7 @@ interface SliceAttempt {
   text: string
   tokens: TokenUsage | undefined
   failure: { code: string; message: string } | undefined
+  warnings: string[]
 }
 
 /** One CLI invocation for a slice, with its streamed events gathered. */
@@ -439,6 +446,7 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
   let text = ''
   let tokens: TokenUsage | undefined
   let failure: { code: string; message: string } | undefined
+  const warnings: string[] = []
   try {
     for await (const event of runner.run(
       buildBundle({
@@ -459,6 +467,8 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
         if (event.tokens !== undefined) tokens = event.tokens
       } else if (event.type === 'error') {
         failure ??= { code: event.code ?? ATLAS_CODES.runFailed, message: event.message }
+      } else if (event.type === 'warning') {
+        warnings.push(`${event.name}: ${event.message}`)
       }
     }
   } catch (error) {
@@ -469,7 +479,7 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
   } finally {
     context.running.delete(runner)
   }
-  return { text, tokens, failure }
+  return { text, tokens, failure, warnings }
 }
 
 /** Try a slice, retry a failure exactly once, then settle it. */
@@ -489,6 +499,9 @@ async function attemptSlice(
     entry.state = 'running'
     notify(context)
     const attempt = await runAttempt(context, slice)
+    if (attempt.warnings.length > 0) {
+      entry.warnings = [...(entry.warnings ?? []), ...attempt.warnings]
+    }
     entry.tokensUsed += attempt.tokens?.total ?? 0
     const time = context.now().toISOString()
     if (context.cancelled) {
@@ -519,7 +532,18 @@ function failOrRetry(
   tokens: TokenUsage | undefined,
   time: string,
 ): boolean {
-  logCall(context, sliceKey, entry.attempts, 'failed', tokens, { reason }, time)
+  logCall(
+    context,
+    sliceKey,
+    entry.attempts,
+    'failed',
+    tokens,
+    {
+      reason,
+      ...(entry.warnings === undefined ? {} : { warnings: entry.warnings }),
+    },
+    time,
+  )
   if (retryAfterFailure(entry.attempts) === 'retry') return true
   entry.state = 'failed'
   entry.reason = reason
@@ -604,6 +628,7 @@ function succeedSlice(
     'succeeded',
     tokens,
     {
+      ...(entry.warnings === undefined ? {} : { warnings: entry.warnings }),
       ...(entry.proposalId === undefined ? {} : { proposal: entry.proposalId }),
       ...(entry.unavailableTiers === undefined ? {} : { unavailableTiers: entry.unavailableTiers }),
       ...(entry.fabricatedTargetPointers === undefined

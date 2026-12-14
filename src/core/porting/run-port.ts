@@ -194,6 +194,12 @@ export interface PortingResult {
    * completion; absent when the runner reported nothing usable.
    */
   tokens?: TokenUsage
+  /**
+   * Named runner warnings (`name: message`, ticket #178): malformed
+   * output lines the runner tolerated and recorded instead of failing
+   * the run. Absent when none occurred; never a proof or outcome input.
+   */
+  warnings?: string[]
   error?: { code: string; message: string }
 }
 
@@ -261,7 +267,7 @@ interface GitResult {
   stderr: string
 }
 
-function git(cwd: string, args: readonly string[]): GitResult {
+function git(cwd: string, args: readonly string[], trim = true): GitResult {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
   if (result.error !== undefined) {
     const code = (result.error as NodeJS.ErrnoException).code
@@ -282,17 +288,29 @@ function git(cwd: string, args: readonly string[]): GitResult {
       preserved: 'nothing was changed',
     })
   }
+  const stdout = result.stdout ?? ''
   return {
     ok: result.status === 0,
-    stdout: (result.stdout ?? '').trim(),
+    stdout: trim ? stdout.trim() : stdout,
     stderr: (result.stderr ?? '').trim(),
   }
 }
 
+/**
+ * Lines of git output with leading characters preserved (ticket #178).
+ * Porcelain status lines are `XY <path>`: when the first line is an
+ * unstaged modification (` M README.md`), trimming the whole output
+ * strips that leading space, and the 3-char prefix slice in statusPaths
+ * then eats the path's first character (`EADME.md` phantom). Line
+ * splitting must therefore never trim the raw output.
+ */
 function gitLines(cwd: string, args: readonly string[]): string[] {
-  const result = git(cwd, args)
+  const result = git(cwd, args, false)
   if (!result.ok) return []
-  return result.stdout === '' ? [] : result.stdout.split('\n')
+  return result.stdout
+    .split('\n')
+    .map((line) => line.replace(/\r$/, ''))
+    .filter((line) => line !== '')
 }
 
 function registryDirOf(input: RunPortingInput): string {
@@ -1048,6 +1066,9 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       // Token usage accumulated from runner events as they stream, so a
       // failed or cancelled run still records what it spent (ticket #163).
       let runnerTokens: TokenUsage | undefined
+      // Named runner warnings recorded mid-stream (ticket #178): they ride
+      // the outcome and the finished event, never the outcome verdict.
+      const runnerWarnings: string[] = []
       let finalized = false
       const finalize = (): void => {
         if (finalized) return
@@ -1079,6 +1100,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
               outcome,
               agentCommitted: result?.agentCommitted ?? false,
               changedFiles: result?.changedFiles ?? [],
+              ...(runnerWarnings.length === 0 ? {} : { warnings: [...runnerWarnings] }),
               ...(finishedTokenTotal === undefined ? {} : { tokens: finishedTokenTotal }),
               transcriptPath,
               ...(result?.skippedRelease === true ? { skippedRelease: true } : {}),
@@ -1159,6 +1181,8 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
             }
             if (event.type === 'error') {
               failure ??= { code: event.code ?? ATLAS_CODES.runnerFailed, message: event.message }
+            } else if (event.type === 'warning') {
+              runnerWarnings.push(`${event.name}: ${event.message}`)
             }
           }
         } catch (error) {
@@ -1300,6 +1324,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           ...(sourceModified ? { sourceDelta: delta } : {}),
           ...(bundleCommitted ? { bundleCommitted: true } : {}),
           ...(recordedTokens === undefined ? {} : { tokens: recordedTokens }),
+          ...(runnerWarnings.length === 0 ? {} : { warnings: [...runnerWarnings] }),
           ...(outcome === 'succeeded' || failure === undefined ? {} : { error: failure }),
         }
       } catch (error) {
@@ -1330,6 +1355,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           runFolder: plan.runFolder,
           // Spend already streamed before the failure still counts (ticket #163).
           ...(recordedTokensOnFailure === undefined ? {} : { tokens: recordedTokensOnFailure }),
+          ...(runnerWarnings.length === 0 ? {} : { warnings: [...runnerWarnings] }),
           ...(failure === undefined ? {} : { error: failure }),
         }
       } finally {

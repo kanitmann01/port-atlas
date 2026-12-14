@@ -9,6 +9,8 @@ import {
   failStream,
   parseJsonLine,
   toTokenUsage,
+  warnShape,
+  warnStream,
 } from './cli-runner.ts'
 import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from './runner.ts'
 
@@ -112,9 +114,9 @@ function consumeLine(state: CliStreamState, line: string): RunnerEvent | null {
   if (parsed === null) return null
   const envelope = envelopeSchema.safeParse(parsed)
   if (!envelope.success) {
-    failStream(
+    warnStream(
       state,
-      ATLAS_CODES.runnerOutputInvalid,
+      'malformed-line',
       `a line of output is not a Codex event: ${line.trim().slice(0, 200)}`,
     )
     return null
@@ -134,7 +136,7 @@ function consumeItemCompleted(state: CliStreamState, parsed: unknown): RunnerEve
   if (!loose.success || loose.data.item?.type !== 'agent_message') return null
   const result = itemCompletedLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'Codex', 'item.completed', result.error.issues)
+    warnShape(state, 'Codex', 'item.completed', result.error.issues)
     return null
   }
   state.text += result.data.item.text
@@ -144,7 +146,7 @@ function consumeItemCompleted(state: CliStreamState, parsed: unknown): RunnerEve
 function consumeTurnCompleted(state: CliStreamState, parsed: unknown): RunnerEvent | null {
   const result = turnCompletedLineSchema.safeParse(parsed)
   if (!result.success) {
-    failShape(state, 'Codex', 'turn.completed', result.error.issues)
+    warnShape(state, 'Codex', 'turn.completed', result.error.issues)
     return null
   }
   if (result.data.usage === undefined) return null

@@ -377,6 +377,9 @@ export const portingOutcomeSchema = z.object({
   // Runner-reported spend (ticket #163), cost observability only; older
   // outcome files without it stay valid.
   tokens: tokenUsageSchema.optional(),
+  // Named runner warnings tolerated mid-run (ticket #178); older outcomes
+  // without them stay valid, and they never steer prove/promote decisions.
+  warnings: z.array(z.string()).optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 })
 export type PortingOutcomeRecord = z.infer<typeof portingOutcomeSchema>
