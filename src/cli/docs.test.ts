@@ -4,9 +4,26 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { workspaceConfigSchema } from '../core/workspace/config.ts'
-import { consoleSourceHash, writeConsoleStamp } from '../server/console-freshness.ts'
+import {
+  CONSOLE_STAMP_FILE,
+  consoleAssetHash,
+  consoleSourceHash,
+} from '../server/console-freshness.ts'
 import { CLI_PATH, createSeam, runAsProcess, type Seam } from './seam.test-utils.ts'
 import { usageText } from './usage.ts'
+
+/**
+ * Hand-write a fixture stamp from the read helpers alone, simulating the
+ * stamp a genuine build leaves. The production writer exists only in
+ * console/vite.config.ts (ticket #173 verifier follow-up), so tests must
+ * never import one.
+ */
+function writeFixtureStamp(consoleDir: string, sha256: string): void {
+  const assetSha256 = consoleAssetHash(consoleDir)
+  if (assetSha256 === null) throw new Error('fixture dist holds no assets to stamp')
+  const stamp = { version: 1, sha256, assetSha256 }
+  writeFileSync(join(consoleDir, CONSOLE_STAMP_FILE), `${JSON.stringify(stamp, null, 2)}\n`)
+}
 
 const root = resolve('.')
 const reference = readFileSync(join(root, 'docs', 'reference.md'), 'utf8')
@@ -150,7 +167,7 @@ writeFileSync(join(fixtureConsoleRoot, 'index.html'), '<!doctype html><div id="r
 writeFileSync(join(fixtureConsoleRoot, 'src', 'app.ts'), 'export const a = 1\n')
 writeFileSync(join(fixtureConsoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
 writeFileSync(join(fixtureConsoleDist, 'assets', 'app.js'), 'console.log(1)\n')
-writeConsoleStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
+writeFixtureStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
 
 afterAll(() => {
   rmSync(fixtureRoot, { recursive: true, force: true })

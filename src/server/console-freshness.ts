@@ -7,11 +7,14 @@ import {
   realpathSync,
   type Stats,
   statSync,
-  writeFileSync,
 } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 
-/** The build stamp the console build writes into the output folder (ticket #169). */
+/**
+ * The build stamp in the output folder (ticket #169). Only the Vite build
+ * writes it (console/vite.config.ts, closeBundle); this module is read-only
+ * so no server or test code path can stamp a folder without building it.
+ */
 export const CONSOLE_STAMP_FILE = '.build-stamp.json'
 
 interface ConsoleStamp {
@@ -20,9 +23,14 @@ interface ConsoleStamp {
   sha256: string
   /**
    * Hash of the built assets in the output folder (see consoleAssetHash).
-   * Binding both hashes stops a stamp written without a build (the
-   * post-#169 walkthrough failure, ticket #173) from vouching for assets
-   * that were never rebuilt from those sources.
+   * The pair is tamper-evidence, not a signature: it proves the assets and
+   * sources are still the ones a genuine build stamped, so edits or
+   * leftover assets after a build are refused. It cannot stop a writer
+   * that deliberately stamps old assets, because anyone can hand-write
+   * this JSON from the read helpers alone (the same property the source
+   * hash half always had). The post-#169 walkthrough failure (ticket #173)
+   * is prevented by caller isolation instead: the only writer in the tree
+   * is the Vite build hook, so nothing stamps without building.
    */
   assetSha256: string
 }
@@ -123,8 +131,8 @@ function rootTsconfigs(repoRoot: string): string[] {
  * exists at all, which is the packaged shape (only the built folder
  * shipped): the gate is on the console sources, so a shipped `package.json`
  * beside a bundle never by itself manufactures a hash to refuse against.
- * Both the build stamp writer and the serve checker call this helper, so
- * they always hash the same input set.
+ * Both the build stamp writer (in console/vite.config.ts) and the serve
+ * checker call this helper, so they always hash the same input set.
  */
 export function consoleSourceHash(consoleRoot: string): string | null {
   const repoRoot = dirname(consoleRoot)
@@ -192,23 +200,6 @@ function readStamp(consoleDir: string): ConsoleStamp | null {
   }
 }
 
-/**
- * Write the stamp for a build whose output folder is `consoleDir`, binding
- * the given source hash to the assets currently in that folder. The caller
- * must invoke this after the bundle is fully written (the Vite plugin does
- * so in closeBundle), so the asset hash covers the final files. Throws
- * when the folder holds no asset: stamping an unbuilt folder is exactly
- * the failure this binding exists to refuse.
- */
-export function writeConsoleStamp(consoleDir: string, sha256: string): void {
-  const assetSha256 = consoleAssetHash(consoleDir)
-  if (assetSha256 === null) {
-    throw new Error(`cannot stamp ${consoleDir}: it holds no built assets`)
-  }
-  const stamp: ConsoleStamp = { version: 1, sha256, assetSha256 }
-  writeFileSync(join(consoleDir, CONSOLE_STAMP_FILE), `${JSON.stringify(stamp, null, 2)}\n`)
-}
-
 export type ConsoleFreshness = 'fresh' | 'stale'
 
 /**
@@ -217,9 +208,12 @@ export type ConsoleFreshness = 'fresh' | 'stale'
  * fresh hash of the sources against the stamped source hash, and a fresh
  * hash of the built assets against the stamped asset hash. Any mismatch,
  * or a built folder with no readable stamp while its sources are present,
- * is stale. Binding the assets matters: a stamp freshly written for the
- * current sources beside old assets (written without a build) no longer
- * vouches for them. When the sources are absent (a packaged install that
+ * is stale. Binding the assets matters for tamper-evidence: assets changed
+ * after a genuine build no longer match the stamp that build wrote. It is
+ * accident-resistance, not adversarial resistance (see ConsoleStamp): a
+ * stamp deliberately written over old assets would match, which is why
+ * the only writer in the tree is the Vite build hook. When the sources
+ * are absent (a packaged install that
  * ships only the built folder, stamp and assets together as built) there
  * is nothing to compare either hash against and the bundle is accepted as
  * shipped: it is the only console the package contains, it cannot silently

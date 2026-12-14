@@ -6,10 +6,23 @@ import { join, resolve } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import {
   CONSOLE_STAMP_FILE,
+  consoleAssetHash,
   consoleSourceHash,
-  writeConsoleStamp,
 } from '../server/console-freshness.ts'
 import { CLI_PATH, createSeam, runInProcess, type Seam } from './seam.test-utils.ts'
+
+/**
+ * Hand-write a fixture stamp from the read helpers alone, simulating the
+ * stamp a genuine build leaves. The production writer exists only in
+ * console/vite.config.ts (ticket #173 verifier follow-up), so tests must
+ * never import one.
+ */
+function writeFixtureStamp(consoleDir: string, sha256: string): void {
+  const assetSha256 = consoleAssetHash(consoleDir)
+  if (assetSha256 === null) throw new Error('fixture dist holds no assets to stamp')
+  const stamp = { version: 1, sha256, assetSha256 }
+  writeFileSync(join(consoleDir, CONSOLE_STAMP_FILE), `${JSON.stringify(stamp, null, 2)}\n`)
+}
 
 /**
  * An isolated stand-in built console (ticket #173): a temp folder shaped
@@ -28,7 +41,7 @@ writeFileSync(join(fixtureConsoleRoot, 'index.html'), '<!doctype html><div id="r
 writeFileSync(join(fixtureConsoleRoot, 'src', 'app.ts'), 'export const a = 1\n')
 writeFileSync(join(fixtureConsoleDist, 'index.html'), '<!doctype html><div id="root"></div>')
 writeFileSync(join(fixtureConsoleDist, 'assets', 'app.js'), 'console.log(1)\n')
-writeConsoleStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
+writeFixtureStamp(fixtureConsoleDist, consoleSourceHash(fixtureConsoleRoot) as string)
 
 /** The seam environment with serve pointed at the isolated stand-in bundle. */
 function serveEnv(seam: Seam): NodeJS.ProcessEnv {
@@ -383,22 +396,25 @@ describe('atlas serve as a process', () => {
       expect(unstamped.code).toBe(1)
       expect(unstamped.stderr).toContain('CONSOLE_ASSETS_STALE')
 
-      // Walkthrough regression (ticket #173): a stamp freshly written for
-      // the current sources beside OLD assets still refuses, because the
-      // stamp also binds the assets it was written with. This is the exact
-      // shape that slipped past the source-only stamp in the #169
-      // walkthrough (matching stamp, stale bundle silently served).
+      // Tamper-evidence regression (ticket #173): the stamp below is
+      // written over the good assets first, then the assets are changed,
+      // and serve refuses because the assets no longer match the stamp.
+      // The order is deliberate: stamping old assets would match by
+      // construction, and is prevented by caller isolation (the only
+      // writer in the tree is the Vite build hook in
+      // console/vite.config.ts), not by the hash itself. The property is
+      // accident-resistance, not adversarial resistance.
       const hash = consoleSourceHash(fixtureRoot)
       if (hash === null) throw new Error('fixture sources missing for the stamp')
-      writeConsoleStamp(fixtureDist, hash)
+      writeFixtureStamp(fixtureDist, hash)
       writeFileSync(join(fixtureDist, 'index.html'), '<div id="root">OLD ASSETS</div>')
       const oldAssets = await runServe()
       expect(oldAssets.code).toBe(1)
       expect(oldAssets.stderr).toContain('CONSOLE_ASSETS_STALE')
       expect(oldAssets.stderr).toMatch(/pnpm build/)
 
-      // Assets and stamp together again (the rebuild shape) serves: restore
-      // the exact asset bytes the stamp was written with.
+      // Restoring the exact assets the stamp was written over serves again
+      // (the state a genuine rebuild leaves behind).
       writeFileSync(join(fixtureDist, 'index.html'), '<!doctype html><div id="root"></div>')
       const child = spawn(process.execPath, [CLI_PATH, 'serve'], {
         cwd: seam.workspace,

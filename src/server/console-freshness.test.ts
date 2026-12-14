@@ -4,9 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   CONSOLE_STAMP_FILE,
+  consoleAssetHash,
   consoleFreshness,
   consoleSourceHash,
-  writeConsoleStamp,
 } from './console-freshness.ts'
 
 const roots: string[] = []
@@ -30,6 +30,21 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+/**
+ * Hand-write a fixture stamp from the read helpers alone, simulating the
+ * stamp a genuine build leaves. The production writer exists only in
+ * console/vite.config.ts (ticket #173 verifier follow-up), so tests must
+ * never import one: building the JSON here is deliberately explicit about
+ * the fact that the hashes are tamper-evidence a local writer could forge,
+ * not a signature.
+ */
+function writeFixtureStamp(consoleDir: string, sha256: string): void {
+  const assetSha256 = consoleAssetHash(consoleDir)
+  if (assetSha256 === null) throw new Error('fixture dist holds no assets to stamp')
+  const stamp = { version: 1, sha256, assetSha256 }
+  writeFileSync(join(consoleDir, CONSOLE_STAMP_FILE), `${JSON.stringify(stamp, null, 2)}\n`)
+}
+
 describe('console build stamp (ticket #169)', () => {
   it('is fresh when the stamp matches the sources and stale when a source changes', () => {
     const root = fixture()
@@ -37,7 +52,7 @@ describe('console build stamp (ticket #169)', () => {
     const consoleDir = join(consoleRoot, 'dist')
     const hash = consoleSourceHash(consoleRoot)
     expect(hash).not.toBeNull()
-    writeConsoleStamp(consoleDir, hash as string)
+    writeFixtureStamp(consoleDir, hash as string)
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('fresh')
     writeFileSync(join(consoleRoot, 'src', 'app.ts'), 'export const a = 2\n')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
@@ -60,7 +75,7 @@ describe('console build stamp (ticket #169)', () => {
     const consoleDir = join(consoleRoot, 'dist')
     const hash = consoleSourceHash(consoleRoot)
     expect(hash).not.toBeNull()
-    writeConsoleStamp(consoleDir, hash as string)
+    writeFixtureStamp(consoleDir, hash as string)
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('fresh')
     writeFileSync(join(consoleRoot, 'vite.config.ts'), 'export default { changed: true }\n')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
@@ -72,7 +87,7 @@ describe('console build stamp (ticket #169)', () => {
     const consoleDir = join(consoleRoot, 'dist')
     const hash = consoleSourceHash(consoleRoot)
     expect(hash).not.toBeNull()
-    writeConsoleStamp(consoleDir, hash as string)
+    writeFixtureStamp(consoleDir, hash as string)
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('fresh')
     writeFileSync(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 2\n')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
@@ -84,10 +99,10 @@ describe('console build stamp (ticket #169)', () => {
     const consoleDir = join(consoleRoot, 'dist')
     const hash = consoleSourceHash(consoleRoot)
     expect(hash).not.toBeNull()
-    writeConsoleStamp(consoleDir, hash as string)
+    writeFixtureStamp(consoleDir, hash as string)
     writeFileSync(join(root, 'package.json'), '{"name":"fixture","version":"2"}\n')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
-    writeConsoleStamp(consoleDir, consoleSourceHash(consoleRoot) as string)
+    writeFixtureStamp(consoleDir, consoleSourceHash(consoleRoot) as string)
     writeFileSync(join(root, 'tsconfig.base.json'), '{"compilerOptions":{}}\n')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
   })
@@ -125,23 +140,29 @@ describe('console build stamp (ticket #169)', () => {
     expect(consoleSourceHash(consoleRoot)).not.toBe(linked)
   })
 
-  // Ticket #173 (walkthrough regression): the stamp binds the built assets
-  // as well as the sources, so old assets beside a stamp that matches the
-  // current sources are still refused.
-  it('refuses when the assets changed under a stamp that matches the sources', () => {
+  // Ticket #173 (walkthrough follow-up, tamper-evidence): the stamp binds
+  // the built assets, so assets changed AFTER a genuine build stamped them
+  // are refused. The order here is deliberate: stamp first (over the good
+  // assets a build would have written), then change the assets. The
+  // reverse order (stamping old assets) is not prevented by the hash
+  // itself, since a local writer can hand-write stamp JSON from the read
+  // helpers; it is prevented by caller isolation, the stamp writer living
+  // only in console/vite.config.ts. The property is accident-resistance,
+  // not adversarial resistance, matching the source-hash half.
+  it('refuses assets changed after the stamp was written over good assets', () => {
     const root = fixture()
     const consoleRoot = join(root, 'console')
     const consoleDir = join(consoleRoot, 'dist')
     const hash = consoleSourceHash(consoleRoot)
     expect(hash).not.toBeNull()
-    writeConsoleStamp(consoleDir, hash as string)
+    writeFixtureStamp(consoleDir, hash as string)
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('fresh')
-    // The walkthrough shape: the source hash in the stamp still matches the
-    // tree, but the assets beside it are not the assets that stamp built.
+    // The source hash in the stamp still matches the tree, but the assets
+    // beside it are no longer the assets that stamp was written over.
     writeFileSync(join(consoleDir, 'index.html'), '<div id="root">OLD ASSETS</div>')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('stale')
-    // A rebuild (assets and stamp together) serves again.
-    writeConsoleStamp(consoleDir, consoleSourceHash(consoleRoot) as string)
+    // Restoring the exact stamped assets matches the stamp again.
+    writeFileSync(join(consoleDir, 'index.html'), '<div id="root"></div>')
     expect(consoleFreshness(consoleDir, consoleRoot)).toBe('fresh')
   })
 
@@ -151,7 +172,7 @@ describe('console build stamp (ticket #169)', () => {
     const consoleDir = join(consoleRoot, 'dist')
     const stampPath = join(consoleDir, CONSOLE_STAMP_FILE)
     const hash = consoleSourceHash(consoleRoot) as string
-    writeConsoleStamp(consoleDir, hash)
+    writeFixtureStamp(consoleDir, hash)
     const readStampJson = (): Record<string, unknown> =>
       JSON.parse(readFileSync(stampPath, 'utf8')) as Record<string, unknown>
     const writeStampJson = (value: Record<string, unknown>): void => {
