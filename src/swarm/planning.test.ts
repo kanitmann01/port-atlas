@@ -6,7 +6,14 @@ import { GraphStore } from '../core/graph/store.ts'
 import type { Edge, Node, PortItem } from '../shared/contracts.ts'
 import { nodeIdSchema } from '../shared/ids.ts'
 import { type BundlePayload, buildBundle } from './bundle.ts'
-import { buildMappingProposal, mappingAnswerSchema } from './mapping.ts'
+import {
+  buildMappingProposal,
+  type MappingAnswer,
+  type MappingConformanceEntry,
+  mappingAnswerSchema,
+  mappingConformanceSignature,
+  mappingContentSchema,
+} from './mapping.ts'
 import {
   MAX_CHARS_PER_FILE,
   MAX_FILES_PER_SLICE,
@@ -985,29 +992,50 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
       'nexuus-bot:DataPoint/text',
     ])
     expect(payload.tierAvailability?.target).toContain('tier3')
+    const answer: MappingAnswer = {
+      itemId: 'F-007',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:Capability/ask',
+          targetPointer: 'nexuus-bot:Capability/ask',
+          evidence: ['src/ask.py:1'],
+        },
+        {
+          tier: 'tier1',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:File/src/ask.py',
+          targetPointer: 'nexuus-bot:File/src/ask.ts',
+          evidence: ['src/ask.py:1'],
+        },
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:File/src/ask.py',
+          targetPointer: 'nexuus-bot:File/src/ask.ts',
+          evidence: ['src/ask.py:1'],
+        },
+        {
+          tier: 'tier3',
+          outcome: 'matched',
+          sourcePointer: sourcePoint.id,
+          targetPointer: 'nexuus-bot:DataPoint/text',
+          evidence: ['src/ask.py:3'],
+        },
+      ],
+    }
+    const fillers = answer.conformance.filter(
+      (entry) => entry.tier === 'tier1' || entry.tier === 'tier2',
+    )
     const built = buildMappingProposal({
       id: 'P-001',
       runId: 'run-1',
       slice,
-      answer: {
-        itemId: 'F-007',
-        conformance: [
-          {
-            tier: 'tier0',
-            outcome: 'matched',
-            sourcePointer: 'agent-desk:Capability/ask',
-            targetPointer: 'nexuus-bot:Capability/ask',
-            evidence: ['src/ask.py:1'],
-          },
-          {
-            tier: 'tier3',
-            outcome: 'matched',
-            sourcePointer: sourcePoint.id,
-            targetPointer: 'nexuus-bot:DataPoint/text',
-            evidence: ['src/ask.py:3'],
-          },
-        ],
-      },
+      answer,
+      excludedSignatures: new Set(
+        fillers.map((entry) => mappingConformanceSignature('F-007', entry)),
+      ),
       createdAt: '2026-12-13T10:00:00.000Z',
     })
     // The claimed Tier 0 target pointer names no node in the slice target
@@ -1019,7 +1047,7 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     expect(built.fabricatedTargetPointers).toEqual([
       { tier: 'tier0', targetPointer: 'nexuus-bot:Capability/ask' },
     ])
-    const content = mappingAnswerSchema.parse(built.proposal?.content)
+    const content = mappingContentSchema.parse(built.proposal?.content)
     expect(content.conformance.find((entry) => entry.tier === 'tier0')).toBeUndefined()
     expect(content.conformance.find((entry) => entry.tier === 'tier3')?.outcome).toBe('matched')
     store.close()
@@ -1121,17 +1149,40 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     expect(payload.targetEvidenceUnavailable).toBeUndefined()
     // A schema-shaped answer can now copy a real target id verbatim for
     // every tier it claims matched or excepted (ticket #177).
+    const parseIdTarget = payload.targetNodeIndex?.ids.find((id) => id.endsWith('/parseId'))
+    const conformance: MappingConformanceEntry[] = [
+      {
+        tier: 'tier2',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:Module/identifier_id_parseid',
+        targetPointer: parseIdTarget as string,
+        evidence: ['internal/platform/identifier/id.go:26'],
+      },
+      {
+        tier: 'tier0',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:File/internal/platform/identifier/id.go',
+        targetPointer: 'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+        evidence: ['internal/platform/identifier/id.go:1'],
+      },
+      {
+        tier: 'tier1',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:File/internal/platform/identifier/id.go',
+        targetPointer: 'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+        evidence: ['internal/platform/identifier/id.go:1'],
+      },
+      {
+        tier: 'tier3',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:File/internal/platform/identifier/id.go',
+        targetPointer: 'nexuus-bot:File/src/internal/platform/identifier/id.ts',
+        evidence: ['internal/platform/identifier/id.go:1'],
+      },
+    ]
     const answer = mappingAnswerSchema.parse({
       itemId: 'F-001',
-      conformance: [
-        {
-          tier: 'tier2',
-          outcome: 'matched',
-          sourcePointer: 'agent-desk:Module/identifier_id_parseid',
-          targetPointer: payload.targetNodeIndex?.ids.find((id) => id.endsWith('/parseId')),
-          evidence: ['internal/platform/identifier/id.go:26'],
-        },
-      ],
+      conformance,
     })
     expect(answer.conformance[0]?.targetPointer).toBe('nexuus-bot:Symbol/parseId')
     store.close()

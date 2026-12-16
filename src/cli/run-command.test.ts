@@ -30,6 +30,31 @@ console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: {
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', reason: 'stop', tokens: { input: 100, output: 20 } } }))
 `
 
+/** A complete four-tier mapping answer for the seam's linked File item. */
+function completeMappingAnswer(itemId: string) {
+  const missingEntry = (tier: 'tier0' | 'tier1' | 'tier3') => ({
+    tier,
+    outcome: 'missing',
+    sourcePointer: 'src/app.py',
+    evidence: ['src/app.py:1'],
+  })
+  return {
+    itemId,
+    conformance: [
+      missingEntry('tier0'),
+      missingEntry('tier1'),
+      {
+        tier: 'tier2',
+        outcome: 'matched',
+        sourcePointer: 'agent-desk:File/src/app.py',
+        targetPointer: 'nexuus-bot:File/src/app.ts',
+        evidence: ['src/app.py:1'],
+      },
+      missingEntry('tier3'),
+    ],
+  }
+}
+
 /** A runner stub on the seam PATH, so the CLI finds it first. */
 function withRunner(seam: Seam, stub: RunnerStub): NodeJS.ProcessEnv {
   return { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
@@ -478,18 +503,7 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
       tickets: [],
     })
-    const mappingAnswer = {
-      itemId: 'F-001',
-      conformance: [
-        {
-          tier: 'tier2',
-          outcome: 'matched',
-          sourcePointer: 'agent-desk:File/src/app.py',
-          targetPointer: 'nexuus-bot:File/src/app.ts',
-          evidence: ['src/app.py:1'],
-        },
-      ],
-    }
+    const mappingAnswer = completeMappingAnswer('F-001')
     const behaviour = `
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(mappingAnswer))} } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
@@ -540,18 +554,7 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
     })
     savePortItem(join(s.workspace, 'registry'), { ...base, id: 'F-002', links: [] })
-    const mappingAnswer = {
-      itemId: 'F-001',
-      conformance: [
-        {
-          tier: 'tier2',
-          outcome: 'matched',
-          sourcePointer: 'agent-desk:File/src/app.py',
-          targetPointer: 'nexuus-bot:File/src/app.ts',
-          evidence: ['src/app.py:1'],
-        },
-      ],
-    }
+    const mappingAnswer = completeMappingAnswer('F-001')
     const behaviour = `
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(mappingAnswer))} } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
@@ -625,13 +628,20 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
       tickets: [],
     })
-    // Each fresh call answers on a different tier, so the entry a rejection
-    // excluded is not the entry the fresh attempt proposes, across both
-    // rejection cycles below.
+    // Each fresh call changes the entry one tier proposes, so the entries a
+    // rejection excluded are not the entries the fresh attempt proposes,
+    // across both rejection cycles below.
     const behaviour = `
 const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
-const tier = calls === 1 ? 'tier2' : calls === 2 ? 'tier3' : 'tier1'
-const answer = JSON.stringify({ itemId: 'F-001', conformance: [{ tier, outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] }] })
+const variedTier = calls === 1 ? 'tier2' : calls === 2 ? 'tier3' : 'tier1'
+const entry = (tier) => ({
+  tier,
+  outcome: 'matched',
+  sourcePointer: tier === variedTier ? 'src/app.py?call-' + calls : 'agent-desk:File/src/app.py',
+  targetPointer: tier === variedTier ? 'src/app.ts?call-' + calls : 'nexuus-bot:File/src/app.ts',
+  evidence: ['src/app.py:1'],
+})
+const answer = JSON.stringify({ itemId: 'F-001', conformance: [entry('tier0'), entry('tier1'), entry('tier2'), entry('tier3')] })
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
 `
@@ -796,7 +806,12 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     const behaviour = `
 const bundle = JSON.parse(stdin)
 const itemId = /:Item\\/(.+)$/.exec(bundle.slice)?.[1] ?? 'F-001'
-const answer = JSON.stringify({ itemId, conformance: [{ tier: 'tier2', outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] }] })
+const answer = JSON.stringify({ itemId, conformance: [
+  { tier: 'tier0', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
+  { tier: 'tier1', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
+  { tier: 'tier2', outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] },
+  { tier: 'tier3', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
+] })
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
 `

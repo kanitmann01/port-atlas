@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { MappingContent } from '../../shared/proposal.ts'
-import { buildMappingProposal } from '../../swarm/mapping.ts'
+import {
+  buildMappingProposal,
+  type MappingAnswer,
+  mappingConformanceSignature,
+} from '../../swarm/mapping.ts'
 import type { PlannedSlice } from '../../swarm/planning.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { decideProposal } from '../review/decide.ts'
@@ -316,16 +320,86 @@ describe('cross-mapping acceptance', () => {
       },
       aliases: [],
     }
+    const tier1 = CONTENT.conformance.find((entry) => entry.tier === 'tier1')
+    const tier3 = CONTENT.conformance.find((entry) => entry.tier === 'tier3')
+    if (tier1 === undefined || tier3 === undefined) {
+      throw new Error('expected the incomplete historical fixture to keep tier1 and tier3')
+    }
+    const tier0Filler = {
+      tier: 'tier0' as const,
+      outcome: 'missing' as const,
+      sourcePointer: 'agent-desk:Capability/ask',
+      evidence: ['agent-desk:Capability/ask'],
+    }
+    const tier2Filler = {
+      tier: 'tier2' as const,
+      outcome: 'missing' as const,
+      sourcePointer: 'agent-desk:Symbol/ask',
+      evidence: ['agent-desk:Symbol/ask'],
+    }
+    const answer: MappingAnswer = {
+      ...CONTENT,
+      conformance: [tier0Filler, tier1, tier2Filler, tier3],
+    }
+    const allExcluded = new Set([
+      ...signatures,
+      mappingConformanceSignature(answer.itemId, tier0Filler),
+      mappingConformanceSignature(answer.itemId, tier2Filler),
+    ])
     const rebuilt = buildMappingProposal({
       id: 'P-002',
       runId: 'run-2',
       slice,
-      answer: CONTENT,
+      answer,
       createdAt: '2026-12-13T11:00:00.000Z',
-      excludedSignatures: signatures,
+      excludedSignatures: allExcluded,
     })
     expect(rebuilt.proposal).toBeNull()
-    expect(rebuilt.excluded).toBe(4)
+    expect(rebuilt.excluded).toBe(6)
+  })
+
+  it('keeps historical incomplete stored content readable in review and registry reads', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    // The F-004 shape: tier2 omitted from an accepted historical record.
+    const historical: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:Capability/ask',
+          targetPointer: 'nexuus-bot:Capability/ask',
+          evidence: ['agent-desk:Capability/ask'],
+        },
+        {
+          tier: 'tier1',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:Screen/main',
+          targetPointer: 'nexuus-bot:Screen/main',
+          evidence: ['agent-desk:Screen/main'],
+        },
+        {
+          tier: 'tier3',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:DataPoint/zoom',
+          targetPointer: 'nexuus-bot:DataPoint/zoom',
+          evidence: ['agent-desk:DataPoint/zoom'],
+        },
+      ],
+      rationale: 'tier2 claimed matched but omitted',
+    }
+    const path = writeMappingContent(cacheDir, historical)
+    const proposal = proposalFromFile(path)
+    const content = mappingContentOf(proposal)
+    expect(content?.conformance.map((entry) => entry.tier)).toEqual(['tier0', 'tier1', 'tier3'])
+    const accepted = acceptMappingProposal({ registryDir, proposal })
+    expect(accepted.conformanceItemIds).toEqual(['F-001'])
+    expect(findPortItem(registryDir, 'F-001')?.proof?.tiers.map((tier) => tier.tier)).toEqual([
+      'tier0',
+      'tier1',
+      'tier3',
+    ])
   })
 })
 
