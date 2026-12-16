@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AcceptanceCriteria, CriterionEntry } from '../../shared/contracts.ts'
 import { portItemSchema } from '../../shared/contracts.ts'
+import { EventLog } from '../events/log.ts'
 import { loadPortItems } from '../registry/items.ts'
 import { criteriaGate, isCriteriaGatePassed } from './gate.ts'
 import {
@@ -458,5 +459,205 @@ describe('criteria approval', () => {
     expect(() =>
       approveCriteria({ registryDir: registry, itemId: 'F-012', expectedRevision: 0, by: 'owner' }),
     ).toThrow(/criteria/)
+  })
+})
+
+describe('criteria event actor identity', () => {
+  function eventsFor(registry: string) {
+    return new EventLog(join(registry, 'events.jsonl')).read()
+  }
+
+  it('records the supplied by as actor on waived events and keeps metadata unchanged', () => {
+    const registry = tempRegistry()
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [entry],
+      advisorNotes: [{ id: 'note-1', text: 'watch pan' }],
+    })
+    const saved = waiveAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      noteId: 'note-1',
+      by: 'mig2-operator-proxy',
+      reason: 'covered elsewhere',
+      now: () => new Date('2026-12-13T02:00:00.000Z'),
+    })
+    const disposition = {
+      kind: 'waived' as const,
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T02:00:00.000Z',
+      reason: 'covered elsewhere',
+    }
+    expect(saved.criteria?.advisorNotes[0]?.disposition).toEqual(disposition)
+    const waived = eventsFor(registry).find((event) => event.kind === 'criteria.waived')
+    expect(waived?.actor).toBe('mig2-operator-proxy')
+    expect(waived?.after).toEqual({
+      revision: 2,
+      note: 'note-1',
+      disposition: 'waived',
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T02:00:00.000Z',
+    })
+  })
+
+  it('records the supplied by as actor on converted events and keeps metadata unchanged', () => {
+    const registry = tempRegistry()
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [entry],
+      advisorNotes: [{ id: 'note-1', text: 'watch pan' }],
+    })
+    const saved = convertAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      noteId: 'note-1',
+      by: 'mig2-operator-proxy',
+      criterionId: 'zoom-follows-pointer',
+      now: () => new Date('2026-12-13T02:00:00.000Z'),
+    })
+    expect(saved.criteria?.advisorNotes[0]?.disposition).toEqual({
+      kind: 'converted',
+      criterionId: 'zoom-follows-pointer',
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T02:00:00.000Z',
+    })
+    const converted = eventsFor(registry).find((event) => event.kind === 'criteria.converted')
+    expect(converted?.actor).toBe('mig2-operator-proxy')
+    expect(converted?.after).toEqual({
+      revision: 2,
+      note: 'note-1',
+      disposition: 'converted',
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T02:00:00.000Z',
+      criterion: 'zoom-follows-pointer',
+    })
+  })
+
+  it('records the supplied by as actor on approved events and keeps metadata unchanged', () => {
+    const registry = tempRegistry()
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [entry],
+    })
+    const saved = approveCriteria({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      by: 'mig2-operator-proxy',
+      now: () => new Date('2026-12-13T03:00:00.000Z'),
+    })
+    expect(saved.criteria?.approval).toEqual({
+      revision: 1,
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T03:00:00.000Z',
+    })
+    const approved = eventsFor(registry).find((event) => event.kind === 'criteria.approved')
+    expect(approved?.actor).toBe('mig2-operator-proxy')
+    expect(approved?.after).toEqual({
+      revision: 1,
+      by: 'mig2-operator-proxy',
+      at: '2026-12-13T03:00:00.000Z',
+    })
+  })
+
+  it('keeps actor owner for default owner actions and for draft and attach events', () => {
+    const registry = tempRegistry()
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [entry],
+      advisorNotes: [{ id: 'note-1', text: 'watch pan' }],
+      now: () => new Date('2026-12-13T00:00:00.000Z'),
+    })
+    attachAdvisorNotes({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      notes: [{ id: 'note-2', text: 'watch minimap' }],
+      now: () => new Date('2026-12-13T01:00:00.000Z'),
+    })
+    waiveAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 2,
+      noteId: 'note-1',
+      by: 'owner',
+      now: () => new Date('2026-12-13T02:00:00.000Z'),
+    })
+    convertAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 3,
+      noteId: 'note-2',
+      by: 'owner',
+      criterionId: 'zoom-follows-pointer',
+      now: () => new Date('2026-12-13T02:30:00.000Z'),
+    })
+    approveCriteria({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 4,
+      by: 'owner',
+      now: () => new Date('2026-12-13T03:00:00.000Z'),
+    })
+    const events = eventsFor(registry)
+    expect(events.map((event) => event.kind)).toEqual([
+      'criteria.drafted',
+      'criteria.advisorNotesAttached',
+      'criteria.waived',
+      'criteria.converted',
+      'criteria.approved',
+    ])
+    expect(events.map((event) => event.actor)).toEqual([
+      'owner',
+      'owner',
+      'owner',
+      'owner',
+      'owner',
+    ])
+  })
+
+  it('leaves historical event records untouched when appending a new event', () => {
+    const registry = tempRegistry()
+    const historical = {
+      kind: 'criteria.approved',
+      subjectId: 'F-012',
+      actor: 'owner',
+      time: '2026-12-01T00:00:00.000Z',
+      after: { revision: 1, by: 'mig2-operator-proxy', at: '2026-12-01T00:00:00.000Z' },
+    }
+    const logPath = join(registry, 'events.jsonl')
+    writeFileSync(logPath, `${JSON.stringify(historical)}\n`)
+    const before = readFileSync(logPath, 'utf8')
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [entry],
+    })
+    approveCriteria({
+      registryDir: registry,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      by: 'mig2-operator-proxy',
+      now: () => new Date('2026-12-13T03:00:00.000Z'),
+    })
+    const after = readFileSync(logPath, 'utf8')
+    expect(after.startsWith(before)).toBe(true)
+    const events = eventsFor(registry)
+    expect(events[0]).toEqual(historical)
+    expect(events[1]?.kind).toBe('criteria.drafted')
+    expect(events[1]?.actor).toBe('owner')
+    expect(events[2]?.kind).toBe('criteria.approved')
+    expect(events[2]?.actor).toBe('mig2-operator-proxy')
   })
 })

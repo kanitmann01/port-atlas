@@ -82,12 +82,13 @@ function record(
   options: CriteriaWriteOptions,
   kind: string,
   itemId: string,
+  actor: string,
   after: Record<string, unknown>,
 ): void {
   eventLogFor(options).append({
     kind,
     subjectId: itemId,
-    actor: ACTOR,
+    actor,
     time: clock(options),
     after: asJson(after),
   })
@@ -99,10 +100,11 @@ function write(
   item: PortItem,
   criteria: AcceptanceCriteria,
   kind: string,
+  actor: string,
   after: Record<string, unknown>,
 ): PortItem {
   const saved = savePortItem(options.registryDir, { ...item, criteria })
-  record(options, kind, item.id, after)
+  record(options, kind, item.id, actor, after)
   return saved
 }
 
@@ -125,7 +127,7 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
     entries: input.entries,
     advisorNotes: input.advisorNotes ?? current?.advisorNotes ?? [],
   }
-  return write(input, item, criteria, 'criteria.drafted', {
+  return write(input, item, criteria, 'criteria.drafted', ACTOR, {
     revision: criteria.revision,
     entries: criteria.entries.length,
     advisorNotes: criteria.advisorNotes.length,
@@ -172,7 +174,7 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
     entries: current.entries,
     advisorNotes: [...current.advisorNotes, ...fresh],
   }
-  return write(input, item, criteria, 'criteria.advisorNotesAttached', {
+  return write(input, item, criteria, 'criteria.advisorNotesAttached', ACTOR, {
     revision: criteria.revision,
     attached: fresh.map((note) => note.id),
   })
@@ -199,7 +201,7 @@ function withDisposition(
       note.id === noteId ? { ...note, disposition } : note,
     ),
   }
-  return write(input, item, criteria, kind, {
+  return write(input, item, criteria, kind, disposition.by, {
     revision: criteria.revision,
     note: noteId,
     disposition: disposition.kind,
@@ -339,7 +341,7 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
     ...current,
     approval: { revision: current.revision, by: input.by, at },
   }
-  return write(input, item, criteria, 'criteria.approved', {
+  return write(input, item, criteria, 'criteria.approved', input.by, {
     revision: current.revision,
     by: input.by,
     at,
