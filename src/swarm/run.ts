@@ -566,8 +566,12 @@ async function attemptSlice(
     const parsed =
       attempt.failure === undefined ? parseAnswer(context.input.task, attempt.text) : null
     if (parsed !== null && 'answer' in parsed) {
-      succeedSlice(context, index, slice, entry, digest, parsed.answer, attempt.tokens, time)
-      return
+      if (
+        !succeedSlice(context, index, slice, entry, digest, parsed.answer, attempt.tokens, time)
+      ) {
+        return
+      }
+      continue
     }
     const reason =
       parsed !== null
@@ -617,7 +621,7 @@ function succeedSlice(
   answer: SliceAnswer,
   tokens: TokenUsage | undefined,
   time: string,
-): void {
+): boolean {
   if (context.input.task === 'advisor') {
     const proposal = buildAdvisorProposal({
       id: proposalId(index),
@@ -638,16 +642,27 @@ function succeedSlice(
       createdAt: time,
       excludedSignatures: context.input.excludedMappingEntries,
     })
-    if (built.proposal !== null) {
-      writeMappingProposal(context.input.cacheDir, context.input.runId, built.proposal)
-      entry.proposalId = built.proposal.id
-    }
     // Unavailable-tier handling rides on the slice result and the
     // swarm.call event below (ticket #148 review), so dropped entries
     // stay traceable in the run report and the event log.
     if (built.unavailableTiers.length > 0) entry.unavailableTiers = built.unavailableTiers
+    else delete entry.unavailableTiers
     if (built.fabricatedTargetPointers.length > 0) {
       entry.fabricatedTargetPointers = built.fabricatedTargetPointers
+    } else {
+      delete entry.fabricatedTargetPointers
+    }
+    if (built.answerRefusal !== undefined) {
+      const detail =
+        built.answerRefusal.issues.length > 0
+          ? built.answerRefusal.issues.join('; ')
+          : `missing tiers ${built.answerRefusal.missingTiers.join(', ')}`
+      const reason = `${ATLAS_CODES.runnerOutputInvalid}: mapping answer refused: ${detail}`
+      return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
+    }
+    if (built.proposal !== null) {
+      writeMappingProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      entry.proposalId = built.proposal.id
     }
   } else if (context.input.task === 'mining') {
     const built = buildMiningProposal({
@@ -704,6 +719,7 @@ function succeedSlice(
     },
     time,
   )
+  return false
 }
 
 /** A running slice when the run is cancelled: kept as failed, with its reason. */

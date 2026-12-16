@@ -341,6 +341,33 @@ describe('the mapping answer schema', () => {
     expect(built.droppedPointers).toEqual([])
   })
 
+  it('refuses malformed or null answers at the builder without throwing', () => {
+    const nullAnswer = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: null as unknown as MappingAnswer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(nullAnswer.proposal).toBeNull()
+    expect(nullAnswer.answerRefusal?.missingTiers).toEqual(['tier0', 'tier1', 'tier2', 'tier3'])
+    expect(nullAnswer.answerRefusal?.issues.length).toBeGreaterThan(0)
+    const missingConformance = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: { itemId: 'F-001' } as unknown as MappingAnswer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(missingConformance.proposal).toBeNull()
+    expect(missingConformance.answerRefusal?.missingTiers).toEqual([
+      'tier0',
+      'tier1',
+      'tier2',
+      'tier3',
+    ])
+  })
+
   it('keeps a historical incomplete stored content readable while refusing it as a new answer', () => {
     const historical = {
       itemId: 'F-004',
@@ -470,10 +497,9 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(built.unavailableTiers).toEqual([
       { tier: 'tier1', fromOutcome: 'missing', toOutcome: 'dropped' },
     ])
-    expect(built.proposal).not.toBeNull()
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier0', 'tier2', 'tier3'])
-    expect(content.conformance.some((entry) => entry.tier === 'tier1')).toBe(false)
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier1'])
+    expect(built.answerRefusal?.issues.join(' ')).toContain('tier1')
   })
 
   it('normalizes an excepted claim on an unextracted tier to the exact reason, keeping pointers (ticket #148 review minor 17)', () => {
@@ -590,9 +616,9 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(built.fabricatedTargetPointers).toEqual([
       { tier: 'tier0', targetPointer: 'beta:Capability/ask' },
     ])
-    expect(built.proposal).not.toBeNull()
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.some((entry) => entry.tier === 'tier0')).toBe(false)
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier0'])
+    expect(built.answerRefusal?.issues.join(' ')).toContain('tier0')
   })
 
   it('acceptance end to end: the synthesized exception stays unapproved and blocks Done (ticket #148 review)', () => {
@@ -694,10 +720,11 @@ describe('pointer validation on every tier (ticket #158)', () => {
     expect(built.fabricatedSourcePointers).toEqual([
       { tier: 'tier3', sourcePointer: 'alpha:DataPoint/ghost' },
     ])
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier0', 'tier1'])
-    expect(built.proposal?.rationale).toContain('fabricated target pointer dropped')
-    expect(built.proposal?.rationale).toContain('fabricated source pointer dropped')
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier2', 'tier3'])
+    const issues = built.answerRefusal?.issues.join(' ') ?? ''
+    expect(issues).toContain('fabricated target pointer')
+    expect(issues).toContain('fabricated source pointer')
   })
 
   it('drops a direct-excepted entry on an unavailable tier when its target pointer is fabricated', () => {
@@ -748,9 +775,8 @@ describe('pointer validation on every tier (ticket #158)', () => {
     expect(built.droppedPointers).toEqual([
       { tier: 'tier0', side: 'target', pointer: 'beta:Capability/ask' },
     ])
-    expect(built.proposal).not.toBeNull()
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.some((entry) => entry.tier === 'tier0')).toBe(false)
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier0'])
   })
 })
 
@@ -864,6 +890,39 @@ describe('a mapping run', () => {
     cache.close()
   })
 
+  it('fails a mapping slice whose answer would build an incomplete proposal and never caches it', async () => {
+    const { cacheDir, cache, eventLog } = setup()
+    const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
+    const result = await startRun({
+      runId: 'run-1',
+      task: 'mapping',
+      slices: [SLICE],
+      createRunner: () => new OpenCodeRunner({ env: stub.env }),
+      runnerName: 'opencode',
+      concurrency: 1,
+      runFolder: join(cacheDir, 'runs', 'run-1'),
+      cacheDir,
+      cache,
+      eventLog,
+      excludedMappingEntries: new Set([
+        mappingConformanceSignature('F-001', DEFAULT_ENTRIES.tier2),
+      ]),
+    }).result
+
+    expect(result.outcome).toBe('partial')
+    expect(result.failed).toEqual(['mapping:alpha:Item/F-001'])
+    expect(result.slices[0]?.state).toBe('failed')
+    expect(result.slices[0]?.attempts).toBe(2)
+    expect(result.slices[0]?.proposalId).toBeUndefined()
+    const reason = result.slices[0]?.reason ?? ''
+    expect(reason).toContain('ATLAS_RUNNER_OUTPUT_INVALID')
+    expect(reason).toContain('mapping answer refused')
+    expect(reason).toContain('tier2')
+    expect(cache.findByDigest('mapping', result.slices[0]?.digest ?? '')).toBeNull()
+    expect(existsSync(join(cacheDir, 'proposals', 'ports_to', 'run-1'))).toBe(false)
+    cache.close()
+  })
+
   it('carries unavailable-tier handling on the slice result and the event log (ticket #148 review)', async () => {
     const { cacheDir, cache, eventLog } = setup()
     const stub = createRunnerStub({ behaviour: VALID_BEHAVIOUR })
@@ -955,7 +1014,7 @@ describe('empty target evidence (ticket #177)', () => {
     ])
   })
 
-  it('names the empty target side in the rationale trace beside a kept entry', () => {
+  it('refuses the incomplete proposal after empty-target drops and names the dropped progress', () => {
     const slice: PlannedSlice = {
       ...emptySlice,
       nodeIds: [...emptySlice.nodeIds, 'beta:File/src/ask.ts'],
@@ -1005,11 +1064,11 @@ describe('empty target evidence (ticket #177)', () => {
         reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
       },
     ])
-    expect(built.proposal?.rationale).toContain(
-      `tier2 missing->dropped (${TARGET_EVIDENCE_UNAVAILABLE_REASON})`,
-    )
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.map((entry) => entry.tier)).toEqual(['tier1'])
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier0', 'tier2', 'tier3'])
+    const issues = built.answerRefusal?.issues.join(' ') ?? ''
+    expect(issues).toContain(`tier2 missing->dropped (${TARGET_EVIDENCE_UNAVAILABLE_REASON})`)
+    expect(issues).toContain('tier0, tier2, tier3')
   })
 
   it('records the empty-target reason for a doubly unavailable tier (ticket #181 precedence)', () => {
@@ -1038,6 +1097,7 @@ describe('empty target evidence (ticket #177)', () => {
       createdAt: '2026-12-14T10:00:00.000Z',
     })
     expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier0', 'tier1', 'tier2', 'tier3'])
     expect(built.unavailableTiers).toEqual([
       {
         tier: 'tier0',
@@ -1046,6 +1106,7 @@ describe('empty target evidence (ticket #177)', () => {
         reason: TARGET_EVIDENCE_UNAVAILABLE_REASON,
       },
     ])
+    expect(built.answerRefusal?.issues.join(' ')).toContain('rejection memory excluded')
   })
 
   it('keeps a genuine missing claim when the target index names real nodes', () => {

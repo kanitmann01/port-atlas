@@ -874,6 +874,54 @@ describe('the map resource', () => {
     expect(after.proposedEdges).toEqual([])
   })
 
+  it('keeps historical incomplete F-004-shape mapping content readable in proposed edges (issue #189)', async () => {
+    writeProposalFixture(fixture.workspace.cacheDir, {
+      runId: 'run-map189',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      item: 'F-001',
+      content: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:Capability/inbox',
+            targetPointer: 'nexuus-bot:Capability/inbox',
+            evidence: ['agent-desk:Capability/inbox'],
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:Screen/inbox',
+            targetPointer: 'nexuus-bot:Screen/inbox',
+            evidence: ['agent-desk:Screen/inbox'],
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:DataPoint/fetchInbox__userId',
+            targetPointer: 'nexuus-bot:DataPoint/zoom',
+            evidence: ['agent-desk:DataPoint/fetchInbox__userId'],
+          },
+        ],
+        rationale: 'tier2 claimed matched but omitted',
+      },
+    })
+    const response = await call('/api/map?limit=5&proposed=1')
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as MapPage & {
+      proposedEdges?: Array<{ tier: string; outcome: string; source: string; target: string }>
+    }
+    expect(body.proposedEdges?.map((edge) => edge.tier)).toEqual(['tier0', 'tier1', 'tier3'])
+    expect(body.proposedEdges?.map((edge) => edge.outcome)).toEqual([
+      'matched',
+      'matched',
+      'matched',
+    ])
+  })
+
   it('serves an accepted registry flow in the Flow picker and its step detail (ticket #18)', async () => {
     saveFlow(fixture.workspace.registryDir, {
       schemaVersion: 1,

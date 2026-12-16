@@ -9,7 +9,6 @@ import {
   type MappingTrackedBy,
   mappingCompleteContentSchema,
   mappingConformanceSignature,
-  mappingContentSchema,
   mappingFlowSignature,
   mappingTrackedBySignature,
 } from '../shared/proposal.ts'
@@ -212,10 +211,26 @@ export interface BuiltMappingProposal {
   droppedPointers: DroppedPointerNote[]
   /**
    * Refusal detail when the answer did not satisfy the complete four-tier
-   * answer schema (issue #189): no proposal is built or written. Missing
-   * tiers are reported, never padded or implicit missing.
+   * answer schema (issue #189), or when drops (rejection memory, fabricated
+   * pointers, unavailable or empty-target tiers) would leave fewer than all
+   * four tiers: no proposal is built or written. Missing tiers and dropped
+   * entries are reported, never padded or implicit missing.
    */
   answerRefusal?: { missingTiers: ProofTier[]; issues: string[] }
+}
+
+/** The tiers named by a raw answer, tolerating malformed shapes for refusals. */
+function presentAnswerTiers(answer: unknown): Set<string> {
+  const tiers = new Set<string>()
+  if (typeof answer !== 'object' || answer === null) return tiers
+  const conformance = (answer as { conformance?: unknown }).conformance
+  if (!Array.isArray(conformance)) return tiers
+  for (const entry of conformance) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const tier = (entry as { tier?: unknown }).tier
+    if (typeof tier === 'string') tiers.add(tier)
+  }
+  return tiers
 }
 
 /**
@@ -233,7 +248,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   // absent, duplicated, or otherwise invalid) into a written proposal.
   const answerCheck = mappingAnswerSchema.safeParse(input.answer)
   if (!answerCheck.success) {
-    const present = new Set(input.answer.conformance.map((entry) => entry.tier))
+    const present = presentAnswerTiers(input.answer)
     const missingTiers = PROOF_TIERS.filter((tier) => !present.has(tier))
     return {
       proposal: null,
@@ -283,6 +298,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     return !index.ids.includes(pointer) && !input.slice.nodeIds.includes(pointer)
   }
   let excluded = 0
+  const excludedConformanceTiers: ProofTier[] = []
   const conformance: MappingConformanceEntry[] = []
   const unavailableTiers: UnavailableTierNote[] = []
   const fabricatedTargetPointers: BuiltMappingProposal['fabricatedTargetPointers'] = []
@@ -294,6 +310,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   for (const entry of input.answer.conformance) {
     if (excludedSet.has(mappingConformanceSignature(itemId, entry))) {
       excluded += 1
+      excludedConformanceTiers.push(entry.tier)
       continue
     }
     // Pointer validation on every tier (ticket #158): a fabricated source
@@ -438,7 +455,30 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       steps: flow.steps.map((step) => ({ ...step, evidence: { ...step.evidence } })),
     })
   }
-  if (conformance.length === 0) {
+  // Review-visible trace of drop handling (tickets #148, #158 review): the
+  // refusal and the proposal rationale carry what was downgraded or dropped,
+  // so a dropped entry is never silent in the run report or Review.
+  const traceParts = [
+    ...unavailableTiers.map(
+      (note) =>
+        `${note.tier} ${note.fromOutcome}->${note.toOutcome} (${note.reason ?? UNAVAILABLE_TIER_REASON})`,
+    ),
+    ...fabricatedTargetPointers.map(
+      (fabricated) =>
+        `${fabricated.tier} fabricated target pointer dropped: ${fabricated.targetPointer}`,
+    ),
+    ...fabricatedSourcePointers.map(
+      (fabricated) =>
+        `${fabricated.tier} fabricated source pointer dropped: ${fabricated.sourcePointer}`,
+    ),
+  ]
+  const missingTiers = PROOF_TIERS.filter((tier) => !keptTiers.has(tier))
+  if (missingTiers.length > 0) {
+    const issues = [
+      `Incomplete mapping proposal after drops: missing ${missingTiers.join(', ')} conformance entries`,
+      ...excludedConformanceTiers.map((tier) => `rejection memory excluded the ${tier} entry`),
+      ...traceParts.map((part) => `dropped entry: ${part}`),
+    ]
     return {
       proposal: null,
       excluded,
@@ -446,16 +486,14 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       fabricatedTargetPointers,
       fabricatedSourcePointers,
       droppedPointers,
+      answerRefusal: { missingTiers, issues },
     }
   }
-  // An excepted tier whose entry was dropped by the rejection memory must not
-  // leave a dangling exception behind; the content schema re-validates the rest.
-  // The stored-content shape is intentionally tolerant here: explicit drops
-  // (rejection memory, fabricated pointers, unavailable or empty-target
-  // tiers) are reported on the result and never padded with synthetic entries.
+  // The strict content schema re-validates the complete result (issue #189):
+  // explicit drops that removed a tier were refused above, never padded.
   const exceptedKept = conformance.some((entry) => entry.outcome === 'excepted')
   const keptExceptions = exceptedKept ? exceptions : []
-  const content = mappingContentSchema.parse({
+  const content = mappingCompleteContentSchema.parse({
     itemId,
     conformance,
     ...(keptExceptions.length > 0 ? { exceptions: keptExceptions } : {}),
@@ -482,23 +520,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       entry.targetPointer === undefined ? [] : [entry.targetPointer],
     ),
     ...trackedBy.map((hint) => `${hint.kind}#${hint.number}`),
-  ]
-  // Review-visible trace of the unavailable-tier handling (ticket #148
-  // review): the proposal rationale carries what was downgraded or
-  // dropped, so a dropped entry is never silent in Review.
-  const traceParts = [
-    ...unavailableTiers.map(
-      (note) =>
-        `${note.tier} ${note.fromOutcome}->${note.toOutcome} (${note.reason ?? UNAVAILABLE_TIER_REASON})`,
-    ),
-    ...fabricatedTargetPointers.map(
-      (fabricated) =>
-        `${fabricated.tier} fabricated target pointer dropped: ${fabricated.targetPointer}`,
-    ),
-    ...fabricatedSourcePointers.map(
-      (fabricated) =>
-        `${fabricated.tier} fabricated source pointer dropped: ${fabricated.sourcePointer}`,
-    ),
   ]
   const rationale =
     traceParts.length === 0

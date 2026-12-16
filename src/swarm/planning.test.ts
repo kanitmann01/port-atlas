@@ -12,7 +12,6 @@ import {
   type MappingConformanceEntry,
   mappingAnswerSchema,
   mappingConformanceSignature,
-  mappingContentSchema,
 } from './mapping.ts'
 import {
   MAX_CHARS_PER_FILE,
@@ -1040,16 +1039,17 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
     })
     // The claimed Tier 0 target pointer names no node in the slice target
     // index, so the builder drops that entry as fabricated on an
-    // unavailable tier; the real Tier 3 match stays matched.
+    // unavailable tier; the incomplete proposal is refused rather than
+    // written, naming the missing tiers and dropped entry.
     expect(built.unavailableTiers).toEqual([
       { tier: 'tier0', fromOutcome: 'matched', toOutcome: 'dropped' },
     ])
     expect(built.fabricatedTargetPointers).toEqual([
       { tier: 'tier0', targetPointer: 'nexuus-bot:Capability/ask' },
     ])
-    const content = mappingContentSchema.parse(built.proposal?.content)
-    expect(content.conformance.find((entry) => entry.tier === 'tier0')).toBeUndefined()
-    expect(content.conformance.find((entry) => entry.tier === 'tier3')?.outcome).toBe('matched')
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.missingTiers).toEqual(['tier0', 'tier1', 'tier2'])
+    expect(built.answerRefusal?.issues.join(' ')).toContain('fabricated target pointer')
     store.close()
   })
 

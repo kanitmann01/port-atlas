@@ -32,26 +32,16 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
 
 /** A complete four-tier mapping answer for the seam's linked File item. */
 function completeMappingAnswer(itemId: string) {
-  const missingEntry = (tier: 'tier0' | 'tier1' | 'tier3') => ({
+  const matched = (tier: 'tier0' | 'tier1' | 'tier2' | 'tier3') => ({
     tier,
-    outcome: 'missing',
-    sourcePointer: 'src/app.py',
+    outcome: 'matched',
+    sourcePointer: 'agent-desk:File/src/app.py',
+    targetPointer: 'nexuus-bot:File/src/app.ts',
     evidence: ['src/app.py:1'],
   })
   return {
     itemId,
-    conformance: [
-      missingEntry('tier0'),
-      missingEntry('tier1'),
-      {
-        tier: 'tier2',
-        outcome: 'matched',
-        sourcePointer: 'agent-desk:File/src/app.py',
-        targetPointer: 'nexuus-bot:File/src/app.ts',
-        evidence: ['src/app.py:1'],
-      },
-      missingEntry('tier3'),
-    ],
+    conformance: [matched('tier0'), matched('tier1'), matched('tier2'), matched('tier3')],
   }
 }
 
@@ -628,17 +618,16 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
       tickets: [],
     })
-    // Each fresh call changes the entry one tier proposes, so the entries a
-    // rejection excluded are not the entries the fresh attempt proposes,
-    // across both rejection cycles below.
+    // Each fresh call proposes all four tiers with fresh pointers, so no
+    // rejected entry is re-proposed and the fresh answer still builds a
+    // complete proposal across both rejection cycles below.
     const behaviour = `
 const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
-const variedTier = calls === 1 ? 'tier2' : calls === 2 ? 'tier3' : 'tier1'
 const entry = (tier) => ({
   tier,
   outcome: 'matched',
-  sourcePointer: tier === variedTier ? 'src/app.py?call-' + calls : 'agent-desk:File/src/app.py',
-  targetPointer: tier === variedTier ? 'src/app.ts?call-' + calls : 'nexuus-bot:File/src/app.ts',
+  sourcePointer: 'src/app.py?call-' + calls + '-' + tier,
+  targetPointer: 'src/app.ts?call-' + calls + '-' + tier,
   evidence: ['src/app.py:1'],
 })
 const answer = JSON.stringify({ itemId: 'F-001', conformance: [entry('tier0'), entry('tier1'), entry('tier2'), entry('tier3')] })
@@ -786,6 +775,79 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(stub.calls()).toHaveLength(3)
   })
 
+  it('refuses a fresh mapping answer whose rejected entries leave an incomplete proposal (issue #189)', async () => {
+    const s = seam()
+    prepare(s)
+    savePortItem(join(s.workspace, 'registry'), {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Hello capability',
+      area: 'greeting',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/app.py'],
+      links: [{ targetId: 'nexuus-bot:File/src/app.ts', parity: 'none', provenance: 'parsed' }],
+      tickets: [],
+    })
+    const mappingAnswer = completeMappingAnswer('F-001')
+    const behaviour = `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(mappingAnswer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const stub = createRunnerStub({ behaviour })
+    const env = withRunner(s, stub)
+    const first = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(first.code, first.stderr).toBe(0)
+    const firstPayload = jsonDocuments(first.stdout).at(-1) as {
+      runId: string
+      proposals: string[]
+    }
+    expect(firstPayload.proposals).toEqual(['P-001'])
+    decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${firstPayload.runId}/P-001`,
+      { action: 'reject', reason: 'wrong twin pointer' },
+    )
+
+    const second = await runInProcess(
+      s,
+      ['run', 'mapping', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(second.code).toBe(1)
+    const secondPayload = jsonDocuments(second.stdout).at(-1) as {
+      runId: string
+      outcome: string
+      proposals: string[]
+      failed: string[]
+      sliceResults: Array<{
+        state: string
+        attempts: number
+        proposalId?: string
+        reason?: string
+      }>
+    }
+    expect(secondPayload.outcome).toBe('partial')
+    expect(secondPayload.proposals).toEqual([])
+    expect(secondPayload.failed).toEqual(['mapping:agent-desk:Item/F-001'])
+    expect(secondPayload.sliceResults[0]?.state).toBe('failed')
+    expect(secondPayload.sliceResults[0]?.attempts).toBe(2)
+    expect(secondPayload.sliceResults[0]?.proposalId).toBeUndefined()
+    expect(secondPayload.sliceResults[0]?.reason).toContain('mapping answer refused')
+    expect(secondPayload.sliceResults[0]?.reason).toContain('tier0')
+    expect(
+      existsSync(join(s.workspace, '.atlas', 'proposals', 'ports_to', secondPayload.runId)),
+    ).toBe(false)
+    expect(stub.calls()).toHaveLength(3)
+  })
+
   it('re-attempts only the rejected slice on a whole-graph rerun after a per-item rejection (ticket #183)', async () => {
     const s = seam()
     prepare(s)
@@ -804,14 +866,17 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     })
     savePortItem(join(s.workspace, 'registry'), { ...base, id: 'F-002', links: [] })
     const behaviour = `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
 const bundle = JSON.parse(stdin)
 const itemId = /:Item\\/(.+)$/.exec(bundle.slice)?.[1] ?? 'F-001'
-const answer = JSON.stringify({ itemId, conformance: [
-  { tier: 'tier0', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
-  { tier: 'tier1', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
-  { tier: 'tier2', outcome: 'matched', sourcePointer: 'agent-desk:File/src/app.py', targetPointer: 'nexuus-bot:File/src/app.ts', evidence: ['src/app.py:1'] },
-  { tier: 'tier3', outcome: 'missing', sourcePointer: 'src/app.py', evidence: ['src/app.py:1'] },
-] })
+const entry = (tier) => ({
+  tier,
+  outcome: 'matched',
+  sourcePointer: 'src/app.py?call-' + calls + '-' + tier,
+  targetPointer: 'src/app.ts?call-' + calls + '-' + tier,
+  evidence: ['src/app.py:1'],
+})
+const answer = JSON.stringify({ itemId, conformance: [entry('tier0'), entry('tier1'), entry('tier2'), entry('tier3')] })
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
 console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
 `
