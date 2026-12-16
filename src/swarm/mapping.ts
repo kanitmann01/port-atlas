@@ -7,11 +7,13 @@ import {
   type MappingContent,
   type MappingFlow,
   type MappingTrackedBy,
+  mappingCompleteContentSchema,
   mappingConformanceSignature,
   mappingContentSchema,
   mappingFlowSignature,
   mappingTrackedBySignature,
 } from '../shared/proposal.ts'
+import { PROOF_TIERS, type ProofTier } from '../shared/vocab.ts'
 import { MAX_QUOTE_CHARS, type OntologyPair } from './ontology.ts'
 import { type PlannedSlice, TARGET_EVIDENCE_UNAVAILABLE_REASON } from './planning.ts'
 
@@ -25,15 +27,16 @@ export {
 } from '../shared/proposal.ts'
 
 /**
- * What one cross-mapping slice must answer (ticket #18): per-tier conformance
- * of exactly the new item against exactly its old item, the exceptions its
- * excepted tiers claim, tracked_by hints to existing issues, and usage flows
- * as step trees. Usage flows document source behaviour only: the schema
- * refuses flow evidence from target future-goals documents (decision D12),
- * and no entry carries a parity value or a confidence: confidence is never
- * conformance.
+ * What one cross-mapping slice must answer (ticket #18, issue #189): per-tier
+ * conformance of exactly the new item against exactly its old item, one entry
+ * for each of tier0, tier1, tier2 and tier3 (all four, each once), the
+ * exceptions its excepted tiers claim, tracked_by hints to existing issues,
+ * and usage flows as step trees. Usage flows document source behaviour only:
+ * the schema refuses flow evidence from target future-goals documents
+ * (decision D12), and no entry carries a parity value or a confidence:
+ * confidence is never conformance.
  */
-export const mappingAnswerSchema = mappingContentSchema
+export const mappingAnswerSchema = mappingCompleteContentSchema
 export type MappingAnswer = z.infer<typeof mappingAnswerSchema>
 
 /** The JSON schema of the expected mapping answer, sent inside its bundle. */
@@ -53,8 +56,10 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'Read only the pinned slices in this bundle: the old (source) slice and',
     'the new (target) slice for one port item. Edit nothing and run no code.',
     'For the one port item named in the bundle, propose one conformance entry',
-    'per tier: matched, missing, or excepted, for exactly the new item against',
-    'exactly its old item. Every entry names its source pointer (the old side)',
+    'for each of tier0, tier1, tier2 and tier3 (all four, each exactly once):',
+    'matched, missing, or excepted, for exactly the new item against',
+    'exactly its old item. An answer missing any tier is refused.',
+    'Every entry names its source pointer (the old side)',
     'and, unless it is missing, its target pointer (the new side), plus at',
     'least one evidence pointer. An excepted entry also names an exception: the',
     'source behaviour, the target difference, and the reason; it carries no',
@@ -205,6 +210,12 @@ export interface BuiltMappingProposal {
    * Entries carrying one are dropped and reported here, never fabricated.
    */
   droppedPointers: DroppedPointerNote[]
+  /**
+   * Refusal detail when the answer did not satisfy the complete four-tier
+   * answer schema (issue #189): no proposal is built or written. Missing
+   * tiers are reported, never padded or implicit missing.
+   */
+  answerRefusal?: { missingTiers: ProofTier[]; issues: string[] }
 }
 
 /**
@@ -217,6 +228,28 @@ export interface BuiltMappingProposal {
  * (ticket #18).
  */
 export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMappingProposal {
+  // Builder-level refusal (issue #189) in addition to the answer parser's
+  // schema validation: no caller can turn an incomplete answer (a tier
+  // absent, duplicated, or otherwise invalid) into a written proposal.
+  const answerCheck = mappingAnswerSchema.safeParse(input.answer)
+  if (!answerCheck.success) {
+    const present = new Set(input.answer.conformance.map((entry) => entry.tier))
+    const missingTiers = PROOF_TIERS.filter((tier) => !present.has(tier))
+    return {
+      proposal: null,
+      excluded: 0,
+      unavailableTiers: [],
+      fabricatedTargetPointers: [],
+      fabricatedSourcePointers: [],
+      droppedPointers: [],
+      answerRefusal: {
+        missingTiers,
+        issues: answerCheck.error.issues.map(
+          (issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`,
+        ),
+      },
+    }
+  }
   const excludedSet = input.excludedSignatures ?? new Set<string>()
   const itemId = input.answer.itemId
   const availability = input.slice.tierAvailability
@@ -417,6 +450,9 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   }
   // An excepted tier whose entry was dropped by the rejection memory must not
   // leave a dangling exception behind; the content schema re-validates the rest.
+  // The stored-content shape is intentionally tolerant here: explicit drops
+  // (rejection memory, fabricated pointers, unavailable or empty-target
+  // tiers) are reported on the result and never padded with synthetic entries.
   const exceptedKept = conformance.some((entry) => entry.outcome === 'excepted')
   const keptExceptions = exceptedKept ? exceptions : []
   const content = mappingContentSchema.parse({

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { paritySchema } from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
-import { proofTierSchema, tierConformanceOutcomeSchema } from './vocab.ts'
+import { PROOF_TIERS, proofTierSchema, tierConformanceOutcomeSchema } from './vocab.ts'
 
 /**
  * The kinds of proposal a run can produce, in the order Review counts them.
@@ -360,49 +360,94 @@ export const mappingFlowSchema = z.strictObject({
 })
 export type MappingFlow = z.infer<typeof mappingFlowSchema>
 
+interface MappingContentFields {
+  itemId: string
+  conformance: readonly MappingConformanceEntry[]
+  exceptions?: readonly MappingException[] | undefined
+}
+
 /**
- * The `content` of a cross-mapping proposal (ticket #18): per-tier
+ * Shared checks for stored and new mapping content: duplicate-tier refusal
+ * and the exception each excepted tier claims. Completeness across all four
+ * tiers is enforced only by the new-answer schema below: stored records
+ * written before completeness was enforced (F-004 shape) stay readable.
+ */
+function checkMappingContent(content: MappingContentFields, ctx: z.RefinementCtx): void {
+  const seen = new Set<string>()
+  content.conformance.forEach((entry, index) => {
+    if (seen.has(entry.tier)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate ${entry.tier} conformance entry`,
+        path: ['conformance', index, 'tier'],
+      })
+    }
+    seen.add(entry.tier)
+  })
+  const exceptedTiers = new Set(
+    content.conformance.filter((entry) => entry.outcome === 'excepted').map((entry) => entry.tier),
+  )
+  for (const tier of exceptedTiers) {
+    const named = (content.exceptions ?? []).some((exception) => exception.tier === tier)
+    if (!named) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `The excepted ${tier} entry needs an exception naming its source behaviour, target difference and reason`,
+        path: ['exceptions'],
+      })
+    }
+  }
+}
+
+const mappingContentFields = {
+  itemId: itemIdSchema,
+  exceptions: z.array(mappingExceptionSchema).optional(),
+  trackedBy: z.array(mappingTrackedBySchema).optional(),
+  flows: z.array(mappingFlowSchema).optional(),
+  rationale: z.string().optional(),
+}
+
+/**
+ * The stored `content` of a cross-mapping proposal (ticket #18): per-tier
  * conformance for exactly one port item, the exceptions its excepted tiers
- * claim, tracked_by hints, and proposed usage flows. One entry per tier.
+ * claim, tracked_by hints, and proposed usage flows. This read shape stays
+ * tolerant of historical incomplete conformance (records accepted before
+ * issue #189, such as F-004 with tier2 absent); new answers and proposals
+ * are validated by `mappingCompleteContentSchema` instead.
  */
 export const mappingContentSchema = z
   .strictObject({
-    itemId: itemIdSchema,
+    ...mappingContentFields,
     conformance: z.array(mappingConformanceEntrySchema).min(1),
-    exceptions: z.array(mappingExceptionSchema).optional(),
-    trackedBy: z.array(mappingTrackedBySchema).optional(),
-    flows: z.array(mappingFlowSchema).optional(),
-    rationale: z.string().optional(),
   })
+  .superRefine(checkMappingContent)
+export type MappingContent = z.infer<typeof mappingContentSchema>
+
+/**
+ * The complete content shape required of every new mapping answer and
+ * proposal: all four tiers tier0, tier1, tier2 and tier3, each exactly once,
+ * with valid outcomes and evidence. Missing tiers are refused, never padded
+ * or fabricated, so the answer parser's one-retry path handles them as
+ * schema failures. Stored historical content uses `mappingContentSchema`.
+ */
+export const mappingCompleteContentSchema = z
+  .strictObject({
+    ...mappingContentFields,
+    conformance: z.array(mappingConformanceEntrySchema).length(PROOF_TIERS.length),
+  })
+  .superRefine(checkMappingContent)
   .superRefine((content, ctx) => {
-    const seen = new Set<string>()
-    content.conformance.forEach((entry, index) => {
-      if (seen.has(entry.tier)) {
+    for (const tier of PROOF_TIERS) {
+      if (!content.conformance.some((entry) => entry.tier === tier)) {
         ctx.addIssue({
           code: 'custom',
-          message: `Duplicate ${entry.tier} conformance entry`,
-          path: ['conformance', index, 'tier'],
-        })
-      }
-      seen.add(entry.tier)
-    })
-    const exceptedTiers = new Set(
-      content.conformance
-        .filter((entry) => entry.outcome === 'excepted')
-        .map((entry) => entry.tier),
-    )
-    for (const tier of exceptedTiers) {
-      const named = (content.exceptions ?? []).some((exception) => exception.tier === tier)
-      if (!named) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `The excepted ${tier} entry needs an exception naming its source behaviour, target difference and reason`,
-          path: ['exceptions'],
+          message: `Missing ${tier} conformance entry: every tier (tier0, tier1, tier2, tier3) appears exactly once`,
+          path: ['conformance'],
         })
       }
     }
   })
-export type MappingContent = z.infer<typeof mappingContentSchema>
+export type MappingCompleteContent = z.infer<typeof mappingCompleteContentSchema>
 
 /** One conformance entry's stable signature across runs. */
 export function mappingConformanceSignature(
