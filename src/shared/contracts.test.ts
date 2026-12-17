@@ -519,3 +519,115 @@ describe('authoritative validation proof schema', () => {
     expect(proofRecordSchema.safeParse(proofWithTimeout(MAX_TIMEOUT_MS + 1)).success).toBe(false)
   })
 })
+
+describe('tier conformance outcomes (decision D35)', () => {
+  const tierProof = (entry: Record<string, unknown>) => ({
+    behaviourChecks: [
+      { kind: 'unit', name: 'ask works', result: 'passed', evidence: 'pr-1 output' },
+    ],
+    tiers: [entry],
+    exceptions: [],
+  })
+
+  it('accepts all six distinct outcomes with their required fields', () => {
+    for (const entry of [
+      {
+        tier: 'tier0',
+        outcome: 'matched',
+        sourcePointer: 'a',
+        targetPointer: 'b',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'mismatched',
+        sourcePointer: 'a',
+        targetPointer: 'b',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'a',
+        rationale: 'the library has no data point layer',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'extraction-unavailable',
+        sourcePointer: 'a',
+        rationale: 'tier not present in source/target extraction',
+      },
+      {
+        tier: 'tier0',
+        outcome: 'missing',
+        sourcePointer: 'a',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'excepted',
+        sourcePointer: 'a',
+        targetPointer: 'b',
+      },
+    ]) {
+      expect(proofRecordSchema.safeParse(tierProof(entry)).success, entry.outcome).toBe(true)
+    }
+  })
+
+  it('requires target pointers for matched, mismatched and excepted, and rationale for genuinely-not-applicable', () => {
+    for (const outcome of ['matched', 'mismatched', 'excepted']) {
+      expect(
+        proofRecordSchema.safeParse(tierProof({ tier: 'tier1', outcome, sourcePointer: 'a' }))
+          .success,
+        outcome,
+      ).toBe(false)
+    }
+    expect(
+      proofRecordSchema.safeParse(
+        tierProof({ tier: 'tier0', outcome: 'genuinely-not-applicable', sourcePointer: 'a' }),
+      ).success,
+    ).toBe(false)
+    for (const rationale of [
+      '',
+      '   ',
+      'tier not present in source/target extraction',
+      'the tier was not extracted on the target side',
+    ]) {
+      expect(
+        proofRecordSchema.safeParse(
+          tierProof({
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'a',
+            rationale,
+          }),
+        ).success,
+        rationale,
+      ).toBe(false)
+    }
+  })
+
+  it('keeps historical stored proofs with legacy excepted outcomes and incomplete tiers readable', () => {
+    const historical = {
+      behaviourChecks: [],
+      tiers: [
+        {
+          tier: 'tier0',
+          outcome: 'excepted',
+          sourcePointer: 'agent-desk:File/parser.py',
+          targetPointer: 'nexuus-bot:File/parser.ts',
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier0',
+          sourceBehaviour: 'source tier not extracted',
+          targetDifference: 'target tier not extracted',
+          reason: 'tier not present in source/target extraction',
+        },
+      ],
+    }
+    const parsed = proofRecordSchema.safeParse(historical)
+    expect(parsed.success).toBe(true)
+    if (parsed.success) {
+      expect(parsed.data.tiers[0]?.outcome).toBe('excepted')
+    }
+  })
+})

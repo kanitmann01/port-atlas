@@ -1,7 +1,13 @@
 import { z } from 'zod'
 import { paritySchema } from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
-import { PROOF_TIERS, proofTierSchema, tierConformanceOutcomeSchema } from './vocab.ts'
+import {
+  isGenuineInapplicabilityRationale,
+  outcomeNeedsTargetPointer,
+  PROOF_TIERS,
+  proofTierSchema,
+  tierConformanceOutcomeSchema,
+} from './vocab.ts'
 
 /**
  * The kinds of proposal a run can produce, in the order Review counts them.
@@ -264,12 +270,16 @@ export const featuresRecordSchema = z
 export type FeaturesRecord = z.infer<typeof featuresRecordSchema>
 
 /**
- * One proposed per-tier conformance entry (ticket #18): the new item stands
- * matched, missing, or excepted against exactly its old item for one tier.
- * `sourcePointer` names the old side and `targetPointer` the new side (node
- * ids, file and line pointers, or evidence text from the slice); a missing
- * entry needs no target pointer. There is deliberately no parity value and
- * no confidence on an entry: confidence is never conformance.
+ * One proposed per-tier conformance entry (ticket #18, decision D35): the new
+ * item stands matched, mismatched, genuinely-not-applicable,
+ * extraction-unavailable, missing, or excepted against exactly its old item
+ * for one tier. `sourcePointer` names the old side and `targetPointer` the new
+ * side (node ids, file and line pointers, or evidence text from the slice);
+ * matched, mismatched and excepted entries need a target pointer, while
+ * missing, genuinely-not-applicable and extraction-unavailable entries need
+ * none. A genuinely-not-applicable entry needs a non-empty supporting
+ * rationale that is not an extraction failure. There is deliberately no parity
+ * value and no confidence on an entry: confidence is never conformance.
  */
 export const mappingConformanceEntrySchema = z
   .strictObject({
@@ -277,14 +287,26 @@ export const mappingConformanceEntrySchema = z
     outcome: tierConformanceOutcomeSchema,
     sourcePointer: z.string().min(1),
     targetPointer: z.string().min(1).optional(),
+    rationale: z.string().min(1).optional(),
     evidence: z.array(z.string().min(1)).min(1),
   })
   .superRefine((entry, ctx) => {
-    if (entry.outcome !== 'missing' && entry.targetPointer === undefined) {
+    if (outcomeNeedsTargetPointer(entry.outcome) && entry.targetPointer === undefined) {
       ctx.addIssue({
         code: 'custom',
-        message: 'A matched or excepted entry needs a target pointer',
+        message: 'A matched, mismatched or excepted entry needs a target pointer',
         path: ['targetPointer'],
+      })
+    }
+    if (
+      entry.outcome === 'genuinely-not-applicable' &&
+      !isGenuineInapplicabilityRationale(entry.rationale)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'A genuinely-not-applicable entry needs a non-empty supporting rationale that is not an extraction failure',
+        path: ['rationale'],
       })
     }
   })
@@ -412,8 +434,10 @@ const mappingContentFields = {
  * conformance for exactly one port item, the exceptions its excepted tiers
  * claim, tracked_by hints, and proposed usage flows. This read shape stays
  * tolerant of historical incomplete conformance (records accepted before
- * issue #189, such as F-004 with tier2 absent); new answers and proposals
- * are validated by `mappingCompleteContentSchema` instead.
+ * issue #189, such as F-004 with tier2 absent) and of legacy `excepted`
+ * outcomes from Migration 1/2; those stored records stay readable and are
+ * never reclassified. New answers and proposals are validated by
+ * `mappingCompleteContentSchema` instead.
  */
 export const mappingContentSchema = z
   .strictObject({

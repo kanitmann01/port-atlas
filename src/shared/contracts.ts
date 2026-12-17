@@ -5,7 +5,9 @@ import { isRepositoryToken } from './repos.ts'
 import {
   behaviourCheckKindSchema,
   behaviourCheckResultSchema,
+  isGenuineInapplicabilityRationale,
   nodeKindSchema,
+  outcomeNeedsTargetPointer,
   proofTierSchema,
   provenanceSchema,
   relationSchema,
@@ -170,9 +172,12 @@ export const behaviourCheckSchema = z.object({
 export type BehaviourCheck = z.infer<typeof behaviourCheckSchema>
 
 /**
- * Graph conformance for one tier. A matched or excepted entry names where the
- * new item sits (`targetPointer`); a missing entry records that no new item
- * was found there, so it needs no target pointer.
+ * Graph conformance for one tier, with six distinct outcomes (decision D35).
+ * A matched, mismatched or excepted entry names where the new item sits
+ * (`targetPointer`); missing, genuinely-not-applicable and
+ * extraction-unavailable entries claim no target position and need no target
+ * pointer. A genuinely-not-applicable entry needs a non-empty rationale that
+ * supports structural inapplicability, never an extraction failure.
  */
 export const tierConformanceSchema = z
   .object({
@@ -180,13 +185,25 @@ export const tierConformanceSchema = z
     outcome: tierConformanceOutcomeSchema,
     sourcePointer: z.string().min(1),
     targetPointer: z.string().min(1).optional(),
+    rationale: z.string().min(1).optional(),
   })
   .superRefine((entry, ctx) => {
-    if (entry.outcome !== 'missing' && entry.targetPointer === undefined) {
+    if (outcomeNeedsTargetPointer(entry.outcome) && entry.targetPointer === undefined) {
       ctx.addIssue({
         code: 'custom',
-        message: 'A matched or excepted tier entry needs a target pointer',
+        message: 'A matched, mismatched or excepted tier entry needs a target pointer',
         path: ['targetPointer'],
+      })
+    }
+    if (
+      entry.outcome === 'genuinely-not-applicable' &&
+      !isGenuineInapplicabilityRationale(entry.rationale)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'A genuinely-not-applicable tier entry needs a non-empty supporting rationale that is not an extraction failure',
+        path: ['rationale'],
       })
     }
   })

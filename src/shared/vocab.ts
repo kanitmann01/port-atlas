@@ -134,9 +134,108 @@ export const BEHAVIOUR_CHECK_RESULTS = ['passed', 'failed'] as const
 export const behaviourCheckResultSchema = z.enum(BEHAVIOUR_CHECK_RESULTS)
 export type BehaviourCheckResult = z.infer<typeof behaviourCheckResultSchema>
 
-export const TIER_CONFORMANCE_OUTCOMES = ['matched', 'missing', 'excepted'] as const
+/**
+ * The six distinct tier conformance outcomes (decision D35): each tier claim
+ * says which one it is, so an extraction failure is never silently read as an
+ * approved match, a missing capability or a genuine inapplicability.
+ * - `matched`: conformance demonstrated against the source.
+ * - `mismatched`: conformance contradicts the source; blocks Done.
+ * - `genuinely-not-applicable`: the tier structurally does not apply; needs a
+ *   non-empty rationale that is not an extraction failure.
+ * - `extraction-unavailable`: the tier could not be extracted (a product
+ *   limitation); never passes as a match or exception and blocks Done.
+ * - `missing`: expected functionality is absent; blocks Done.
+ * - `excepted`: an explicitly approved exception for that tier; passes only
+ *   with an owner-approved exception record.
+ * The string values below are the exact stored schema enum values.
+ */
+export const TIER_CONFORMANCE_OUTCOMES = [
+  'matched',
+  'mismatched',
+  'genuinely-not-applicable',
+  'extraction-unavailable',
+  'missing',
+  'excepted',
+] as const
 export const tierConformanceOutcomeSchema = z.enum(TIER_CONFORMANCE_OUTCOMES)
 export type TierConformanceOutcome = z.infer<typeof tierConformanceOutcomeSchema>
+
+export const TIER_CONFORMANCE_OUTCOME_LABELS = {
+  matched: 'Matched',
+  mismatched: 'Mismatched',
+  'genuinely-not-applicable': 'Genuinely not applicable',
+  'extraction-unavailable': 'Extraction unavailable',
+  missing: 'Missing expected functionality',
+  excepted: 'Excepted',
+} as const satisfies Record<TierConformanceOutcome, string>
+
+/** Outcomes that claim a target position and therefore need a target pointer. */
+export const TARGET_POINTER_REQUIRED_OUTCOMES = [
+  'matched',
+  'mismatched',
+  'excepted',
+] as const satisfies readonly TierConformanceOutcome[]
+
+export function outcomeNeedsTargetPointer(outcome: TierConformanceOutcome): boolean {
+  return (TARGET_POINTER_REQUIRED_OUTCOMES as readonly TierConformanceOutcome[]).includes(outcome)
+}
+
+/**
+ * The reason Migration 1 and Migration 2 stored on synthesized exceptions for
+ * extraction gaps (as `excepted`). Kept for tolerant reads and honest legacy
+ * labels; new reads never reclassify the stored evidence.
+ */
+export const LEGACY_EXTRACTION_GAP_REASON = 'tier not present in source/target extraction'
+
+/** The extraction-gap phrase new proposals record as the rationale for `extraction-unavailable`. */
+export const EXTRACTION_GAP_REASON = 'tier not present in source/target extraction'
+
+/**
+ * Whether a rationale describes an extraction failure rather than structural
+ * inapplicability. Used to refuse `genuinely-not-applicable` claims that are
+ * only re-labelled extraction gaps.
+ */
+export function isExtractionFailureRationale(rationale: string | undefined): boolean {
+  if (rationale === undefined) return false
+  const text = rationale.trim().toLowerCase()
+  if (text === '') return false
+  if (text === LEGACY_EXTRACTION_GAP_REASON) return true
+  return [
+    'not present in source/target extraction',
+    'not extracted',
+    'extraction unavailable',
+    'extraction failed',
+    'could not be extracted',
+    "couldn't be extracted",
+    'no target nodes',
+  ].some((phrase) => text.includes(phrase))
+}
+
+/** A non-empty rationale that supports structural inapplicability, not an extraction failure. */
+export function isGenuineInapplicabilityRationale(rationale: string | undefined): boolean {
+  return (
+    rationale !== undefined && rationale.trim() !== '' && !isExtractionFailureRationale(rationale)
+  )
+}
+
+/** Whether a stored exception is the legacy Migration 1/2 extraction-gap record. */
+export function isLegacyExtractionGapException(exception: { reason: string }): boolean {
+  return exception.reason.trim().toLowerCase() === LEGACY_EXTRACTION_GAP_REASON
+}
+
+/** Whether a stored tier outcome is the legacy `excepted` extraction-gap shape. */
+export function isLegacyExtractionGapOutcome(
+  outcome: TierConformanceOutcome,
+  tier: ProofTier,
+  exceptions: readonly { tier: ProofTier; reason: string }[],
+): boolean {
+  return (
+    outcome === 'excepted' &&
+    exceptions.some(
+      (exception) => exception.tier === tier && isLegacyExtractionGapException(exception),
+    )
+  )
+}
 
 export function statusCategory(status: Status): StatusCategory {
   return STATUS_CATEGORIES[status]
