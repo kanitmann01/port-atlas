@@ -1,15 +1,22 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
 import { assertNotVerifierIdentity, isValidationWorkspace } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { loadQueueRecord, loadQueueRecordForActor, releaseQueuedItem } from '../queue/store.ts'
-import { requirePortItem } from '../registry/items.ts'
+import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
 import { parseNulPaths, parsePorcelainZ, statusEntryLine } from './git-status.ts'
-import { type PortingOutcomeRecord, portingOutcomeSchema } from './prove.ts'
+import { computeTreeHash, type PortingOutcomeRecord, portingOutcomeSchema } from './prove.ts'
 import { portingBundleFileName } from './run-port.ts'
 
 /**
@@ -688,11 +695,153 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
   }
 }
 
+/** Validation promotion pointer files live in the ignored workspace cache. */
+const VALIDATION_TARGET_FILE = 'validation-target.json'
+const VALIDATION_LOCK_FILE = 'validation-target.lock'
+const VALIDATION_LOCK_TIMEOUT_MS = 30_000
+const VALIDATION_LOCK_RETRY_MS = 25
+
+function sleepSync(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)
+}
+
+function readValidationTargetHead(cacheDir: string): string | null {
+  const path = join(cacheDir, VALIDATION_TARGET_FILE)
+  if (!existsSync(path)) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.gitFailed,
+      message: 'The validation porting base pointer is not valid JSON',
+      why: `${path}: ${error instanceof Error ? error.message : String(error)}`,
+      fix: 'Inspect the workspace cache and re-run validation promotion from a clean validation base',
+      preserved: 'nothing was changed: no validation base write was made',
+    })
+  }
+  const head =
+    typeof parsed === 'object' && parsed !== null && 'head' in parsed
+      ? (parsed as { head?: unknown }).head
+      : undefined
+  if (typeof head !== 'string' || !/^[0-9a-f]{40,64}$/i.test(head)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.gitFailed,
+      message: 'The validation porting base pointer has no valid head commit',
+      why: `${path} does not carry a 40-64 character commit hash in head`,
+      fix: 'Inspect the workspace cache and re-run validation promotion from a clean validation base',
+      preserved: 'nothing was changed: no validation base write was made',
+    })
+  }
+  return head
+}
+
+function writeValidationTargetAtomic(
+  cacheDir: string,
+  value: { head: string; itemId: string; runId: string; updatedAt: string },
+): void {
+  const target = join(cacheDir, VALIDATION_TARGET_FILE)
+  const temp = join(
+    cacheDir,
+    `.${VALIDATION_TARGET_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
+  )
+  writeFileSync(temp, `${JSON.stringify({ schemaVersion: 1, ...value }, null, 2)}\n`, 'utf8')
+  renameSync(temp, target)
+}
+
+function withValidationPromotionLock<T>(cacheDir: string, action: () => T): T {
+  const lock = join(cacheDir, VALIDATION_LOCK_FILE)
+  const deadline = Date.now() + VALIDATION_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { encoding: 'utf8', flag: 'wx' })
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new AtlasError({
+          code: ATLAS_CODES.gitFailed,
+          message: 'Could not acquire the validation promotion lock',
+          why: `creating ${lock} failed: ${error instanceof Error ? error.message : String(error)}`,
+          fix: 'Check the workspace cache permissions, then retry',
+          preserved: 'nothing was changed: the validation base is unchanged',
+        })
+      }
+      if (Date.now() >= deadline) {
+        throw new AtlasError({
+          code: ATLAS_CODES.portingAlreadyRunning,
+          message: 'Another validation promotion is updating the accumulated validation tree',
+          why: `the lock ${lock} is still held after ${VALIDATION_LOCK_TIMEOUT_MS}ms`,
+          fix: 'Wait for the other validation promotion to finish, then retry',
+          preserved: 'nothing was changed: the validation base is unchanged',
+        })
+      }
+      sleepSync(VALIDATION_LOCK_RETRY_MS)
+    }
+  }
+  try {
+    return action()
+  } finally {
+    try {
+      unlinkSync(lock)
+    } catch {
+      // The lock is best-effort cleanup after the protected update.
+    }
+  }
+}
+
+function promotionIdentityArgs(targetPath: string): string[] {
+  const targetName = git(targetPath, ['config', 'user.name'])
+  const targetEmail = git(targetPath, ['config', 'user.email'])
+  return targetName.ok && targetName.stdout !== '' && targetEmail.ok && targetEmail.stdout !== ''
+    ? []
+    : ['-c', `user.name=${FALLBACK_NAME}`, '-c', `user.email=${FALLBACK_EMAIL}`]
+}
+
+/**
+ * Validation promotion commits the proven worktree content and may merge the
+ * accumulated validation tree into it, so the worktree HEAD and its tree
+ * difference no longer equal the pre-promotion binding captured by proving.
+ * Re-anchor the validation-only proof to the post-promotion commit and the
+ * tree hash verification recomputes against the proof's base commit. All
+ * other proof content, results and validation provenance stay unchanged.
+ */
+function reanchorValidationProof(input: {
+  registryDir: string
+  itemId: string
+  worktreePath: string
+  headCommit: string
+}): void {
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = item.proof
+  if (proof?.validationOnly !== true) return
+  const authoritative = proof.authoritativeValidation
+  if (authoritative === undefined) return
+  const baseCommit = authoritative.implementationRevision.baseCommit
+  const treeHash = computeTreeHash(input.worktreePath, baseCommit)
+  savePortItem(input.registryDir, {
+    ...item,
+    proof: {
+      ...proof,
+      authoritativeValidation: {
+        ...authoritative,
+        implementationRevision: {
+          ...authoritative.implementationRevision,
+          headCommit: input.headCommit,
+          treeHash,
+        },
+      },
+    },
+  })
+}
+
 /**
  * Validation-classified workspace promotion simulation: every gate above ran
- * unchanged, but no commit is made on the worktree branch and the target HEAD
- * is never touched. The event and job are recorded validation-only so
- * production views ignore them after reclassification.
+ * unchanged, the proven diff commits on its port branch, and the validation
+ * base pointer advances to a cumulative commit that includes every previous
+ * validation promotion. Concurrent or out-of-order promotions merge cleanly
+ * under an atomic lock or refuse on conflict; the target repository HEAD and
+ * worktree are never touched. The event and job are recorded validation-only
+ * so production views ignore them after reclassification.
  */
 function simulatePromotion(
   input: PromotePortedItemInput,
@@ -727,12 +876,7 @@ function simulatePromotion(
       })
     }
     if (staged.status !== 1) everyOk('diff', staged, plan.worktreePath)
-    const targetName = git(plan.targetPath, ['config', 'user.name'])
-    const targetEmail = git(plan.targetPath, ['config', 'user.email'])
-    const identityArgs: string[] =
-      targetName.ok && targetName.stdout !== '' && targetEmail.ok && targetEmail.stdout !== ''
-        ? []
-        : ['-c', `user.name=${FALLBACK_NAME}`, '-c', `user.email=${FALLBACK_EMAIL}`]
+    const identityArgs = promotionIdentityArgs(plan.targetPath)
     const cleanTitle = plan.itemTitle.replace(/\s+/g, ' ').trim()
     const subject = `feat: port ${cleanTitle} (${plan.itemId})`
     const body = [
@@ -775,23 +919,98 @@ function simulatePromotion(
     const diff = git(plan.worktreePath, ['diff', '--name-only', '-z', `${commit}^`, commit], false)
     changedFiles = diff.ok ? parseNulPaths(diff.stdout) : plan.changedFiles
   }
+  let validationMerged = false
   try {
-    writeFileSync(
-      join(cacheDir, 'validation-target.json'),
-      `${JSON.stringify(
-        {
-          schemaVersion: 1,
-          head: commit,
-          itemId: plan.itemId,
-          runId: plan.portingRunId,
-          updatedAt: endedAt,
-        },
-        null,
-        2,
-      )}\n`,
-      'utf8',
-    )
+    commit = withValidationPromotionLock(cacheDir, () => {
+      const currentHead = readValidationTargetHead(cacheDir)
+      let head = commit
+      if (currentHead !== null && currentHead !== commit) {
+        const currentInCommit = git(plan.worktreePath, [
+          'merge-base',
+          '--is-ancestor',
+          currentHead,
+          commit,
+        ])
+        if (!currentInCommit.ok) {
+          const commitInCurrent = git(plan.worktreePath, [
+            'merge-base',
+            '--is-ancestor',
+            commit,
+            currentHead,
+          ])
+          if (commitInCurrent.ok) {
+            head = currentHead
+          } else {
+            const merge = git(plan.worktreePath, ['merge', '--no-ff', '--no-commit', currentHead])
+            if (!merge.ok) {
+              const aborted = git(plan.worktreePath, ['merge', '--abort'])
+              const status = git(plan.worktreePath, ['status', '--porcelain'])
+              if (!aborted.ok || !status.ok || status.stdout !== '') {
+                git(plan.worktreePath, ['reset', '--hard', commit])
+              }
+              throw new AtlasError({
+                code: ATLAS_CODES.portingPromoteDiverged,
+                message: `Validation promotion for item ${plan.itemId} conflicts with the accumulated validation tree`,
+                why: `git merge --no-commit ${currentHead} failed: ${merge.stderr === '' ? merge.stdout : merge.stderr}`,
+                fix: 'Port the item from the current accumulated validation base, or split the conflicting change, then re-prove and retry',
+                preserved: `commit ${commit} stays on branch ${plan.branch} in ${plan.worktreePath}; the validation base is unchanged`,
+              })
+            }
+            const identityArgs = promotionIdentityArgs(plan.targetPath)
+            const mergeTitle = plan.itemTitle.replace(/\s+/g, ' ').trim()
+            const merged = git(plan.worktreePath, [
+              ...identityArgs,
+              'commit',
+              '-q',
+              '-m',
+              `feat(validation): merge ${mergeTitle} (${plan.itemId})`,
+              '-m',
+              `Port Atlas validation item ${plan.itemId}\nPorting run: ${plan.portingRunId}\nBranch: ${plan.branch}\nMerged validation head: ${currentHead}`,
+            ])
+            if (!merged.ok) {
+              git(plan.worktreePath, ['merge', '--abort'])
+              throw new AtlasError({
+                code: ATLAS_CODES.gitFailed,
+                message: `Could not merge item ${plan.itemId} into the accumulated validation tree`,
+                why: merged.stderr === '' ? 'git commit failed without output' : merged.stderr,
+                fix: 'Check the porting worktree git state, then retry',
+                preserved: `commit ${commit} stays on branch ${plan.branch}; the validation base is unchanged`,
+              })
+            }
+            const mergedHead = git(plan.worktreePath, ['rev-parse', 'HEAD'])
+            if (!mergedHead.ok || mergedHead.stdout === '') {
+              throw new AtlasError({
+                code: ATLAS_CODES.gitFailed,
+                message: `The validation merge commit for item ${plan.itemId} could not be read back`,
+                why:
+                  mergedHead.stderr === ''
+                    ? 'git rev-parse HEAD returned nothing'
+                    : mergedHead.stderr,
+                fix: 'Check the porting worktree, then retry',
+                preserved: `commits ${commit} and ${currentHead} stay on branch ${plan.branch}; the validation base is unchanged`,
+              })
+            }
+            head = mergedHead.stdout
+            validationMerged = true
+          }
+        }
+      }
+      reanchorValidationProof({
+        registryDir,
+        itemId: plan.itemId,
+        worktreePath: plan.worktreePath,
+        headCommit: head,
+      })
+      writeValidationTargetAtomic(cacheDir, {
+        head,
+        itemId: plan.itemId,
+        runId: plan.portingRunId,
+        updatedAt: endedAt,
+      })
+      return head
+    })
   } catch (error) {
+    if (error instanceof AtlasError) throw error
     throw new AtlasError({
       code: ATLAS_CODES.gitFailed,
       message: `Could not record the validation porting base for item ${plan.itemId}`,
@@ -839,7 +1058,7 @@ function simulatePromotion(
         targetHeadBefore: plan.targetHead,
         targetHeadAfter: plan.targetHead,
         baseCommit: plan.baseCommit,
-        validationBaseCommit: commit,
+        validationMerged,
         worktreePath: plan.worktreePath,
         targetPath: plan.targetPath,
         committedByPromote,

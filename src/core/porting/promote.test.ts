@@ -11,17 +11,21 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { authoritativeValidationFixture } from '../../testing/acceptance-fixture.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { addIdentity, ensureIdentityStore, setWorkspaceClassification } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import {
   assignQueuedItem,
   enqueueItem,
   loadQueueRecord,
+  loadQueueRecordForActor,
   previewHandOff,
   releaseQueuedItem,
 } from '../queue/store.ts'
-import { savePortItem } from '../registry/items.ts'
+import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { planPromotion, promotePortedItem } from './promote.ts'
+import { computeTreeHash } from './prove.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const roots: string[] = []
@@ -69,6 +73,12 @@ interface Setup {
   worktreePath: string
   portingRunId: string
   baseCommit: string
+  validation?:
+    | {
+        validatorCredential: string
+        agentCredential: string
+      }
+    | undefined
 }
 
 function passedProof() {
@@ -105,6 +115,7 @@ function setup(
   options: {
     proof?: ReturnType<typeof passedProof> | ReturnType<typeof failedProof> | undefined
     dirty?: boolean
+    validation?: boolean
   } = {},
 ): Setup {
   const root = mkdtempSync(join(tmpdir(), 'atlas-promote-'))
@@ -113,6 +124,28 @@ function setup(
   const cacheDir = join(root, '.atlas')
   mkdirSync(join(registryDir, 'items'), { recursive: true })
   mkdirSync(cacheDir, { recursive: true })
+  let validation: Setup['validation']
+  if (options.validation === true) {
+    const ensured = ensureIdentityStore(registryDir)
+    if (ensured.ownerCredential === undefined) throw new Error('missing owner credential')
+    const validator = addIdentity({
+      registryDir,
+      credential: ensured.ownerCredential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    const agent = addIdentity({
+      registryDir,
+      credential: ensured.ownerCredential,
+      id: 'agent-1',
+      kind: 'agent',
+    })
+    setWorkspaceClassification(registryDir, 'validation', ensured.ownerCredential)
+    validation = {
+      validatorCredential: validator.credential,
+      agentCredential: agent.credential,
+    }
+  }
   const source = join(root, 'agent-desk')
   const target = join(root, 'nexuus-bot')
   initRepo(source, { 'src/app.py': 'def hello(name):\n    return name\n' })
@@ -142,15 +175,33 @@ function setup(
       advisorNotes: [],
       approval: { revision: 1, by: 'owner', at: ISO },
     },
-    ...(options.proof === null ? {} : { proof: options.proof ?? passedProof() }),
+    ...(options.proof === null
+      ? {}
+      : {
+          proof:
+            validation === undefined
+              ? (options.proof ?? passedProof())
+              : {
+                  ...(options.proof ?? passedProof()),
+                  authoritativeValidation: authoritativeValidationFixture({
+                    baseCommit,
+                    headCommit: baseCommit,
+                  }),
+                },
+        }),
   })
-  enqueueItem({ registryDir, itemId })
+  enqueueItem({
+    registryDir,
+    itemId,
+    ...(validation === undefined ? {} : { identity: 'validator' }),
+  })
   assignQueuedItem({
     registryDir,
     itemId,
     agentId: 'agent-1',
     targetPath: target,
     sourcePath: source,
+    ...(validation === undefined ? {} : { identity: 'validator', concurrencyLimit: 2 }),
   })
 
   const portingRunId = 'run-20261213T000000Z-abc123'
@@ -203,7 +254,110 @@ function setup(
     worktreePath,
     portingRunId,
     baseCommit,
+    validation,
   }
+}
+
+interface ExtraValidationItem {
+  itemId: string
+  runId: string
+  branch: string
+  worktreePath: string
+  baseCommit: string
+}
+
+function addValidationItem(
+  s: Setup,
+  itemId: string,
+  file: string,
+  content: string,
+): ExtraValidationItem {
+  const baseCommit = git(s.target, 'rev-parse', 'HEAD')
+  savePortItem(s.registryDir, {
+    schemaVersion: 1,
+    id: itemId,
+    title: `Port ${itemId}`,
+    area: 'Ask',
+    parity: 'none',
+    sourceNodeIds: [`agent-desk:File/src/${itemId}.py`],
+    links: [],
+    tickets: [],
+    criteria: {
+      revision: 1,
+      entries: [
+        {
+          id: `${itemId.toLowerCase()}-works`,
+          tier: 'tier2',
+          currentBehaviour: `${itemId} works`,
+          expectedBehaviour: `${itemId} works`,
+          evidence: [`agent-desk:File/src/${itemId}.py`],
+        },
+      ],
+      advisorNotes: [],
+      approval: { revision: 1, by: 'owner', at: ISO },
+    },
+    proof: {
+      ...passedProof(),
+      authoritativeValidation: authoritativeValidationFixture({
+        baseCommit,
+        headCommit: baseCommit,
+      }),
+    },
+  })
+  enqueueItem({ registryDir: s.registryDir, itemId, identity: 'validator' })
+  assignQueuedItem({
+    registryDir: s.registryDir,
+    itemId,
+    identity: 'validator',
+    agentId: 'agent-1',
+    targetPath: s.target,
+    sourcePath: s.source,
+    concurrencyLimit: 2,
+  })
+  const runId = `run-20261213T000001Z-${itemId.toLowerCase()}`
+  const branch = `port/${itemId}-${runId}`
+  const worktreePath = join(s.cacheDir, 'port-worktrees', `${itemId}-${runId}`)
+  git(s.target, 'worktree', 'add', '-b', branch, worktreePath, baseCommit)
+  const targetFile = join(worktreePath, ...file.split('/'))
+  mkdirSync(dirname(targetFile), { recursive: true })
+  writeFileSync(targetFile, content)
+  const runFolder = join(s.cacheDir, 'runs', runId)
+  mkdirSync(runFolder, { recursive: true })
+  writeFileSync(
+    join(runFolder, 'outcome.json'),
+    `${JSON.stringify(
+      {
+        runId,
+        itemId,
+        agentId: 'agent-1',
+        runnerName: 'claude',
+        model: null,
+        outcome: 'succeeded',
+        worktreePath,
+        branch,
+        baseCommit,
+        sourceCommit: null,
+        agentCommitted: false,
+        changedFiles: [file],
+        diffStat: '',
+        targetDirty: false,
+        targetStatus: [],
+        sourceFiles: [],
+        transcriptPath: join(runFolder, 'transcript.jsonl'),
+        runFolder,
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+  return { itemId, runId, branch, worktreePath, baseCommit }
+}
+
+function validationPointer(s: Setup): string {
+  const path = join(s.cacheDir, 'validation-target.json')
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as { head: string }
+  return parsed.head
 }
 
 function promoteJobs(s: Setup) {
@@ -557,5 +711,140 @@ describe('governed promotion (promotePortedItem)', () => {
     )
     expect(result.changedFiles.every((path) => !path.startsWith('"'))).toBe(true)
     expect(readFileSync(join(s.target, 'src', 'naïve.ts'), 'utf8')).toContain('naive')
+  })
+})
+
+describe('validation promotion simulation cumulative chain', () => {
+  it('re-anchors the validation proof and releases an agent-held validation assignment', () => {
+    const s = setup({ validation: true })
+    const result = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      identityId: 'validator',
+    })
+    expect(result.validationOnly).toBe(true)
+    expect(result.simulated).toBe(true)
+    expect(result.queueReleased).toBe(true)
+    expect(result.skippedQueueRelease).toBeUndefined()
+    expect(result.commit).not.toBe(s.baseCommit)
+    expect(git(s.target, 'rev-parse', 'HEAD')).toBe(s.baseCommit)
+    expect(existsSync(join(s.target, 'src', 'ported.ts'))).toBe(false)
+
+    const saved = requirePortItem(s.registryDir, s.itemId)
+    expect(saved.proof?.validationOnly).toBe(true)
+    expect(saved.proof?.behaviourChecks.map((check) => check.name)).toEqual([
+      'hello-works hello greets by name',
+    ])
+    const revision = saved.proof?.authoritativeValidation?.implementationRevision
+    expect(revision?.headCommit).toBe(result.commit)
+    expect(revision?.treeHash).toBe(
+      computeTreeHash(s.worktreePath, revision?.baseCommit ?? s.baseCommit),
+    )
+    expect(validationPointer(s)).toBe(result.commit)
+
+    const entries = loadQueueRecordForActor(s.registryDir, { validationOnly: true }).entries
+    const entry = entries.find((candidate) => candidate.itemId === s.itemId)
+    expect(entry?.state).toBe('waiting')
+    expect(entry?.assignment).toBeUndefined()
+    expect(entry?.validationOnly).toBe(true)
+    expect(existsSync(join(s.registryDir, 'queue.json'))).toBe(false)
+    expect(existsSync(join(s.registryDir, 'queue.validation.json'))).toBe(true)
+    expect(eventsText(s)).toContain('queue.released')
+  })
+
+  it('merges an out-of-order validation promotion into the accumulated tree preserving parentage and content', () => {
+    const s = setup({ validation: true })
+    const first = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      identityId: 'validator',
+    })
+    const second = addValidationItem(s, 'F-002', 'src/second.ts', 'export const second = 2\n')
+    const secondResult = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: second.itemId,
+      identityId: 'validator',
+    })
+    expect(secondResult.validationOnly).toBe(true)
+    expect(secondResult.commit).not.toBe(first.commit)
+    expect(validationPointer(s)).toBe(secondResult.commit)
+
+    const parents = git(
+      second.worktreePath,
+      'rev-list',
+      '--parents',
+      '-n',
+      '1',
+      secondResult.commit,
+    )
+      .split(' ')
+      .slice(1)
+    expect(parents).toHaveLength(2)
+    expect(parents).toContain(first.commit)
+    const itemCommit = parents.find((commit) => commit !== first.commit)
+    expect(itemCommit).toBeDefined()
+    expect(
+      git(second.worktreePath, 'merge-base', '--is-ancestor', first.commit, secondResult.commit),
+    ).toBe('')
+    expect(
+      git(
+        second.worktreePath,
+        'merge-base',
+        '--is-ancestor',
+        itemCommit ?? '',
+        secondResult.commit,
+      ),
+    ).toBe('')
+    expect(git(second.worktreePath, 'show', `${secondResult.commit}:src/ported.ts`)).toContain(
+      'greet',
+    )
+    expect(git(second.worktreePath, 'show', `${secondResult.commit}:src/second.ts`)).toContain(
+      'second = 2',
+    )
+    expect(git(s.target, 'rev-parse', 'HEAD')).toBe(s.baseCommit)
+    expect(existsSync(join(s.target, 'src', 'ported.ts'))).toBe(false)
+    expect(existsSync(join(s.target, 'src', 'second.ts'))).toBe(false)
+
+    const savedSecond = requirePortItem(s.registryDir, 'F-002')
+    const revision = savedSecond.proof?.authoritativeValidation?.implementationRevision
+    expect(revision?.headCommit).toBe(secondResult.commit)
+    expect(revision?.treeHash).toBe(
+      computeTreeHash(second.worktreePath, revision?.baseCommit ?? s.baseCommit),
+    )
+  })
+
+  it('refuses a conflicting validation promotion and keeps the accumulated pointer and target unchanged', () => {
+    const s = setup({ validation: true })
+    const first = promotePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      identityId: 'validator',
+    })
+    const second = addValidationItem(
+      s,
+      'F-002',
+      'src/ported.ts',
+      'export function other() {\n  return 2\n}\n',
+    )
+    const code = refusalCode(() =>
+      promotePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: second.itemId,
+        identityId: 'validator',
+      }),
+    )
+    expect(code).toBe(ATLAS_CODES.portingPromoteDiverged)
+    expect(validationPointer(s)).toBe(first.commit)
+    expect(git(s.target, 'rev-parse', 'HEAD')).toBe(s.baseCommit)
+    const mergeHead = git(second.worktreePath, 'rev-parse', '--git-path', 'MERGE_HEAD')
+    expect(existsSync(resolve(second.worktreePath, mergeHead))).toBe(false)
+    expect(git(second.worktreePath, 'rev-parse', 'HEAD')).not.toBe(first.commit)
+    expect(git(second.worktreePath, 'rev-list', '--count', 'HEAD')).toBe('2')
+    expect(existsSync(join(s.target, 'src', 'ported.ts'))).toBe(false)
   })
 })

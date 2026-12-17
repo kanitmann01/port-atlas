@@ -3,6 +3,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sha256Hex } from '../core/acceptance/specification.ts'
 import { loadDiscoveryRecords } from '../core/discovery/store.ts'
+import { computeTreeHash } from '../core/porting/prove.ts'
 import { findPortItem } from '../core/registry/items.ts'
 import { writeProposalFixture } from '../core/review/fixture.test-utils.ts'
 import { listScopePlans } from '../core/scope-plan/service.ts'
@@ -731,11 +732,65 @@ console.log('ok')
         validationOnly?: boolean
         targetHeadBefore: string
         targetHeadAfter: string
+        commit: string
+        worktreePath: string
       }>(promoted)
       expect(promoteJson.simulated).toBe(true)
       expect(promoteJson.validationOnly).toBe(true)
       expect(promoteJson.targetHeadAfter).toBe(promoteJson.targetHeadBefore)
       expect(git(seam.target, 'rev-parse', 'HEAD')).toBe(targetHeadBefore)
+
+      const verifyAfterPromote = await runInProcess(seam, [
+        'run',
+        'verify',
+        '--item',
+        itemId,
+        '--suite',
+        suiteId,
+        '--identity',
+        'verifier-1',
+        '--identity-credential',
+        verifierCredential,
+        '--json',
+      ])
+      expect(verifyAfterPromote.code, verifyAfterPromote.stderr).toBe(0)
+      const afterPromoteJson = parseJson<{
+        outcome: string
+        validationOnly?: boolean
+        evidence: {
+          target: {
+            portingRunId: string
+            baseCommit: string
+            headCommit: string
+            treeHash: string
+          }
+        }
+      }>(verifyAfterPromote)
+      expect(afterPromoteJson.outcome).toBe('passed')
+      expect(afterPromoteJson.validationOnly).toBe(true)
+      expect(afterPromoteJson.evidence.target.headCommit).toBe(promoteJson.commit)
+      expect(afterPromoteJson.evidence.target.treeHash).toBe(
+        computeTreeHash(promoteJson.worktreePath, afterPromoteJson.evidence.target.baseCommit),
+      )
+
+      const portedPath = join(promoteJson.worktreePath, 'src', 'ported.ts')
+      writeFileSync(portedPath, `${readFileSync(portedPath, 'utf8')}\n// drifted after promote\n`)
+      const mismatched = await runInProcess(seam, [
+        'run',
+        'verify',
+        '--item',
+        itemId,
+        '--suite',
+        suiteId,
+        '--identity',
+        'verifier-1',
+        '--identity-credential',
+        verifierCredential,
+        '--json',
+      ])
+      expect(mismatched.code).toBe(1)
+      expect(mismatched.stderr).toContain('ATLAS_ACCEPTANCE_TARGET_MISMATCH')
+      git(promoteJson.worktreePath, 'checkout', '--', 'src/ported.ts')
 
       const statusBeforeConfirm = await runInProcess(seam, ['status', '--item', itemId, '--json'])
       expect(statusBeforeConfirm.code, statusBeforeConfirm.stderr).toBe(0)
