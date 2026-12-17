@@ -627,10 +627,21 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
     }
     return true
   }
+  const selectedUnitIds = new Set((selection?.units ?? []).map((unit) => unit.id))
+  const referencesFile = (contradiction: Contradiction, file: string): boolean =>
+    contradiction.claims.some((claim) =>
+      claim.evidence.some((pointer) => pointer === file || pointer.startsWith(`${file}:`)),
+    )
   const contradictions = uniqueContradictions([
     ...(record.contradictions ?? []),
     ...(capabilityRecord?.contradictions ?? []),
-    ...[...closure.unitIds].flatMap((id) => allUnits.get(id)?.contradictions ?? []),
+    ...[...closure.unitIds].flatMap((id) => {
+      const unit = allUnits.get(id)
+      if (unit === undefined) return []
+      return selectedUnitIds.has(id)
+        ? unit.contradictions
+        : unit.contradictions.filter((contradiction) => referencesFile(contradiction, unit.file))
+    }),
   ])
   const conflictsById = new Map<string, ScopePlanConflict>()
   const addConflict = (conflict: ScopePlanConflict): void => {

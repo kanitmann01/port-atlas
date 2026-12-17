@@ -1354,6 +1354,16 @@ function attachNodeProvenance(
       if (match !== undefined) nodeId = match.id
     }
     if (nodeId === undefined) nodeId = fileNodes.get(entry.file)
+    if (nodeId === undefined) {
+      // Some substrates emit Module nodes without a File node for the same
+      // path (a file whose body declares no extracted type is one example).
+      // Keep grounded provenance on the file's real graph node so scope
+      // items cite a node that exists for later criteria and mapping reads.
+      nodeId = (symbolsByFile.get(entry.file) ?? [])
+        .filter((node) => node.kind === 'Module')
+        .map((node) => node.id)
+        .sort()[0]
+    }
     return nodeId === undefined ? entry : { ...entry, nodeId }
   })
 }
