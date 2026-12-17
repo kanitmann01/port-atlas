@@ -159,7 +159,7 @@ run options:
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
   --identity <id>       Configured verifier identity bound to a verify run (required for verify; implementation agents and the owner cannot act as verifier)
   --identity-credential <token>
-                          Credential of the configured assignment holder on a prove run or verifier on a verify run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+                          Credential of the configured assignment holder on a prove run or verifier on a verify run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE; an uncredentialed prove refuses a validation overlay assignment held by an unconfigured or non-validation identity)
   --credential-file <path>
                           File holding the assignment holder credential (prove) or verifier credential (verify)
   --suite <id>          Verifier-owned acceptance suite id a verify run executes (verify only; default: the single suite whose scope covers the item)
