@@ -6,7 +6,7 @@ import {
 } from '../../shared/gate-authority.ts'
 import type { ProofTier, Status } from '../../shared/vocab.ts'
 import {
-  isGenuineInapplicabilityRationale,
+  inapplicabilitySupportIssue,
   isLegacyExtractionGapException,
   PROOF_TIER_LABELS,
   PROOF_TIERS,
@@ -133,10 +133,21 @@ export function proofBlockers(proof: ProofRecord): string[] {
     } else if (entry.outcome === 'mismatched') {
       blockers.push(`${label} (${tier}) is mismatched: conformance contradicts the source`)
     } else if (entry.outcome === 'genuinely-not-applicable') {
-      if (!isGenuineInapplicabilityRationale(entry.rationale)) {
+      const issue = inapplicabilitySupportIssue(entry)
+      if (issue !== undefined) {
         blockers.push(
-          `${label} (${tier}) is genuinely-not-applicable without a supporting rationale that is not an extraction failure`,
+          `${label} (${tier}) is genuinely-not-applicable without a supporting rationale that is not an extraction failure (structured support required: ${issue})`,
         )
+      } else if (entry.approver === undefined) {
+        blockers.push(
+          `${label} (${tier}) is genuinely-not-applicable without owner approval of its structured support`,
+        )
+      } else {
+        const refusal = gateRecordRefusalReason(
+          entry.gateRecord,
+          `${label} (${tier}) inapplicability approval`,
+        )
+        if (refusal !== undefined) blockers.push(refusal)
       }
     } else if (entry.outcome === 'extraction-unavailable') {
       const why = entry.rationale === undefined ? '' : `: ${entry.rationale}`

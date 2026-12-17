@@ -174,7 +174,7 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /except/i,
   },
   {
-    name: 'rule 2: genuinely-not-applicable with a structural rationale derives done',
+    name: 'rule 2: genuinely-not-applicable with structured support derives done',
     item: item({
       proof: validProof({
         tiers: validProof().tiers.map((tier) =>
@@ -184,6 +184,11 @@ const STATUS_ROWS: StatusRow[] = [
                 outcome: 'genuinely-not-applicable' as const,
                 sourcePointer: 'agent-desk:File/src/lib.py',
                 rationale: 'a library repository has no user-facing capability layer',
+                inapplicability: {
+                  basis: 'no-capability-layer' as const,
+                  evidence: ['agent-desk:File/src/lib.py'],
+                },
+                approver: 'Dana',
               }
             : tier,
         ),
@@ -573,7 +578,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
     }
   }
 
-  it('passes matched and genuinely-not-applicable with a structural rationale', () => {
+  it('passes matched and owner-approved genuinely-not-applicable with structured support', () => {
     expect(proofBlockers(withTier(validProof().tiers[0] as ProofRecord['tiers'][number]))).toEqual(
       [],
     )
@@ -584,9 +589,32 @@ describe('proofBlockers distinct D35 outcomes', () => {
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
           rationale: 'a library repository has no user-facing capability layer',
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
+          },
+          approver: 'Dana',
         }),
       ),
     ).toEqual([])
+  })
+
+  it('blocks structured genuinely-not-applicable until the owner approves it', () => {
+    const blockers = proofBlockers(
+      withTier({
+        tier: 'tier0',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'agent-desk:File/src/lib.py',
+        rationale: 'a library repository has no user-facing capability layer',
+        inapplicability: {
+          basis: 'no-capability-layer',
+          evidence: ['agent-desk:File/src/lib.py'],
+        },
+      }),
+    )
+    expect(blockers).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+    )
   })
 
   it('blocks mismatched and names the tier', () => {
@@ -601,12 +629,18 @@ describe('proofBlockers distinct D35 outcomes', () => {
     expect(blockers.join('; ')).toContain('Tier 1 component (tier1) is mismatched')
   })
 
-  it('blocks genuinely-not-applicable without a valid structural rationale, including extraction failure text', () => {
+  it('blocks genuinely-not-applicable without structured support, including n/a, vague and extraction failure text', () => {
     for (const rationale of [
       undefined,
       '   ',
+      'n/a',
+      'N/A',
+      'not applicable',
+      'this tier is not applicable',
       'tier not present in source/target extraction',
       'tier not extracted on the target side',
+      'extraction failed for this tier',
+      'a library repository has no user-facing capability layer',
     ]) {
       const blockers = proofBlockers(
         withTier({
@@ -616,9 +650,72 @@ describe('proofBlockers distinct D35 outcomes', () => {
           ...(rationale === undefined ? {} : { rationale }),
         }),
       )
-      expect(blockers.join('; ')).toContain(
+      expect(blockers.join('; '), String(rationale)).toContain(
         'Tier 0 capability (tier0) is genuinely-not-applicable without a supporting rationale',
       )
+      expect(blockers.join('; ')).toContain('structured support required')
+    }
+  })
+
+  it('blocks structured support that has the wrong tier basis or placeholder evidence', () => {
+    const base = {
+      tier: 'tier0' as const,
+      outcome: 'genuinely-not-applicable' as const,
+      sourcePointer: 'agent-desk:File/src/lib.py',
+      rationale: 'a library repository has no user-facing capability layer',
+    }
+    const wrongBasis = proofBlockers(
+      withTier({
+        ...base,
+        inapplicability: { basis: 'no-data-point-layer', evidence: ['agent-desk:File/src/lib.py'] },
+      }),
+    )
+    expect(wrongBasis.join('; ')).toContain(
+      'its inapplicability basis must be no-capability-layer for tier0',
+    )
+    const placeholderEvidence = proofBlockers(
+      withTier({
+        ...base,
+        inapplicability: { basis: 'no-capability-layer', evidence: ['n/a'] },
+      }),
+    )
+    expect(placeholderEvidence.join('; ')).toContain(
+      'its inapplicability evidence needs at least one concrete pointer',
+    )
+    const shortPlaceholder = proofBlockers(
+      withTier({
+        ...base,
+        inapplicability: { basis: 'no-capability-layer', evidence: ['x'] },
+      }),
+    )
+    expect(shortPlaceholder.join('; ')).toContain(
+      'its inapplicability evidence needs at least one concrete pointer',
+    )
+  })
+
+  it('blocks extraction-failure paraphrases despite matching structured support', () => {
+    for (const rationale of [
+      'no nodes were generated for this tier by the extraction pipeline',
+      'the source did not yield any nodes for this tier',
+      'the parser did not produce tier 3 nodes',
+      'the tier was not captured in the graph',
+      'there are no tier 3 nodes in the graph',
+    ]) {
+      const blockers = proofBlockers(
+        withTier({
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale,
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py'],
+          },
+          approver: 'Dana',
+        }),
+      )
+      expect(blockers.join('; '), rationale).toContain('structured support required')
+      expect(blockers.join('; '), rationale).toContain('describes an extraction failure')
     }
   })
 

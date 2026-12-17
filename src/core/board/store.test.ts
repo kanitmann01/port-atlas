@@ -6,10 +6,12 @@ import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
+import { proofBlockers } from '../status/engine.ts'
 import { deriveBoardState } from './derive.ts'
 import {
   approveLeannessBreach,
   approveProofException,
+  approveProofInapplicability,
   confirmItemDone,
   recordAgentReturn,
 } from './store.ts'
@@ -284,6 +286,104 @@ describe('owner gate actions', () => {
     ).toThrow(/some other difference/)
   })
 
+  it('strips forged inapplicability approval and approves structured support only by the owner gate action', () => {
+    const registry = assignedRegistry()
+    const tiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+      tier === 'tier0'
+        ? {
+            tier,
+            outcome: 'genuinely-not-applicable' as const,
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'a library repository has no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer' as const,
+              evidence: ['agent-desk:File/src/lib.py'],
+            },
+            approver: 'agent-a',
+          }
+        : {
+            tier,
+            outcome: 'matched' as const,
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          },
+    )
+    const saved = recordAgentReturn({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'agent-a',
+      proof: returnedProof({
+        tiers,
+        exceptions: [],
+        leanness: undefined,
+        ownerConfirmation: undefined,
+      }),
+      expectedCriteriaRevision: 1,
+      now: () => new Date(LATER),
+    })
+    expect(saved.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver).toBeUndefined()
+    expect(proofBlockers(saved.proof as ProofRecord).join('; ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+    )
+    const approved = approveProofInapplicability({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'Dana',
+      tier: 'tier0',
+      now: () => new Date(LATER),
+    })
+    expect(approved.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver).toBe('Dana')
+    expect(events(registry)).toContain('board.inapplicabilityApproved')
+    expect(proofBlockers(approved.proof as ProofRecord).join('; ')).not.toContain(
+      'Tier 0 capability',
+    )
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'owner',
+        tier: 'tier0',
+      }),
+    ).toThrow(/already approved/)
+  })
+
+  it('refuses inapplicability approval for a non-inapplicable tier or unsupported historical claim', () => {
+    const registry = returnedRegistry()
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
+      }),
+    ).toThrow(/not genuinely-not-applicable/)
+    const historical = tempRegistry()
+    savePortItem(historical, {
+      ...item({ id: 'F-001' }),
+      proof: {
+        behaviourChecks: [],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'n/a',
+          },
+        ],
+        exceptions: [],
+      },
+    })
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: historical,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
+      }),
+    ).toThrow(/cannot be approved/)
+    expect(findPortItem(historical, 'F-001')?.proof?.tiers[0]?.approver).toBeUndefined()
+  })
+
   it('approve leanness breach records by and at', () => {
     const registry = returnedRegistry()
     const saved = approveLeannessBreach({
@@ -362,6 +462,14 @@ describe('owner gate actions', () => {
         itemId: 'F-001',
         by: 'Dana',
         targetDifference: 'new wording',
+      }),
+    ).toThrow(/no proof record/)
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
       }),
     ).toThrow(/no proof record/)
     expect(() =>

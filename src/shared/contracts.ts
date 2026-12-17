@@ -5,7 +5,8 @@ import { isRepositoryToken } from './repos.ts'
 import {
   behaviourCheckKindSchema,
   behaviourCheckResultSchema,
-  isGenuineInapplicabilityRationale,
+  inapplicabilitySupportIssue,
+  isReadableInapplicabilityRationale,
   nodeKindSchema,
   outcomeNeedsTargetPointer,
   proofTierSchema,
@@ -13,6 +14,7 @@ import {
   relationSchema,
   statusSchema,
   tierConformanceOutcomeSchema,
+  tierInapplicabilitySchema,
 } from './vocab.ts'
 
 /** Largest delay a Node timer accepts; every timeout field is bounded to it. */
@@ -205,46 +207,88 @@ export const behaviourCheckSchema = z.object({
 })
 export type BehaviourCheck = z.infer<typeof behaviourCheckSchema>
 
+const tierConformanceFields = {
+  tier: proofTierSchema,
+  outcome: tierConformanceOutcomeSchema,
+  sourcePointer: z.string().min(1),
+  targetPointer: z.string().min(1).optional(),
+  rationale: z.string().min(1).optional(),
+  /** Structured structural support required for new genuinely-not-applicable claims (ticket #211). */
+  inapplicability: tierInapplicabilitySchema.optional(),
+  /**
+   * Owner approval of a structured genuinely-not-applicable claim (ticket
+   * #211): recorded only by the owner gate action, stripped on agent return,
+   * and required before such a tier can pass proofBlockers.
+   */
+  approver: z.string().min(1).optional(),
+  /** True when a validation identity recorded this conformance in simulation. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
+}
+
+function checkTierPointers(
+  entry: { outcome: string; targetPointer?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    outcomeNeedsTargetPointer(entry.outcome as Parameters<typeof outcomeNeedsTargetPointer>[0]) &&
+    entry.targetPointer === undefined
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'A matched, mismatched or excepted tier entry needs a target pointer',
+      path: ['targetPointer'],
+    })
+  }
+}
+
 /**
- * Graph conformance for one tier, with six distinct outcomes (decision D35).
- * A matched, mismatched or excepted entry names where the new item sits
- * (`targetPointer`); missing, genuinely-not-applicable and
- * extraction-unavailable entries claim no target position and need no target
- * pointer. A genuinely-not-applicable entry needs a non-empty rationale that
- * supports structural inapplicability, never an extraction failure.
+ * One stored tier conformance entry. The read schema stays tolerant of
+ * historical genuinely-not-applicable entries that carry only a rationale:
+ * they remain readable and are never rewritten, while new proof writes use
+ * `tierConformanceWriteSchema` and the status engine validates structured
+ * support so such a claim blocks instead of silently passing.
  */
-export const tierConformanceSchema = z
-  .object({
-    tier: proofTierSchema,
-    outcome: tierConformanceOutcomeSchema,
-    sourcePointer: z.string().min(1),
-    targetPointer: z.string().min(1).optional(),
-    rationale: z.string().min(1).optional(),
-    /** True when a validation identity recorded this conformance in simulation. */
-    validationOnly: z.boolean().optional(),
-    gateRecord: gateRecordSchema.optional(),
-  })
-  .superRefine((entry, ctx) => {
-    if (outcomeNeedsTargetPointer(entry.outcome) && entry.targetPointer === undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'A matched, mismatched or excepted tier entry needs a target pointer',
-        path: ['targetPointer'],
-      })
-    }
-    if (
-      entry.outcome === 'genuinely-not-applicable' &&
-      !isGenuineInapplicabilityRationale(entry.rationale)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message:
-          'A genuinely-not-applicable tier entry needs a non-empty supporting rationale that is not an extraction failure',
-        path: ['rationale'],
-      })
-    }
-  })
+export const tierConformanceSchema = z.object(tierConformanceFields).superRefine((entry, ctx) => {
+  checkTierPointers(entry, ctx)
+  if (
+    entry.outcome === 'genuinely-not-applicable' &&
+    !isReadableInapplicabilityRationale(entry.rationale)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message:
+        'A genuinely-not-applicable tier entry needs a non-empty supporting rationale that is not an extraction failure',
+      path: ['rationale'],
+    })
+  }
+})
 export type TierConformance = z.infer<typeof tierConformanceSchema>
+
+/**
+ * The write shape for one new tier conformance entry (ticket #211): a
+ * genuinely-not-applicable claim needs a substantive rationale (never "n/a",
+ * a vague phrase or an extraction failure), a structured inapplicability
+ * object whose basis matches the tier, and at least one concrete evidence
+ * pointer. Extraction-unavailable and other outcomes keep their existing
+ * requirements; an extraction gap still needs no target pointer and never
+ * passes as genuine inapplicability. Proof passage additionally requires the
+ * owner approval recorded by the owner gate action (stripped from agent returns).
+ */
+export const tierConformanceWriteSchema = z
+  .object(tierConformanceFields)
+  .superRefine((entry, ctx) => {
+    checkTierPointers(entry, ctx)
+    if (entry.outcome !== 'genuinely-not-applicable') return
+    const issue = inapplicabilitySupportIssue(entry)
+    if (issue !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A genuinely-not-applicable tier entry needs structured support: ${issue}`,
+        path: ['inapplicability'],
+      })
+    }
+  })
 
 /**
  * A deliberate difference from the source behaviour, linked to the tier it
@@ -534,31 +578,53 @@ export type AuthoritativeValidation = z.infer<typeof authoritativeValidationSche
  * `authoritativeValidation` is optional so historical proof records parse
  * and digest unchanged; new machine proof writes include it.
  */
+const proofRecordFields = {
+  behaviourChecks: z.array(behaviourCheckSchema),
+  exceptions: z.array(proofExceptionSchema),
+  leanness: leannessSchema.optional(),
+  authoritativeValidation: authoritativeValidationSchema.optional(),
+  /** Marks a machine proof returned under a validation identity simulation (D42). */
+  validationOnly: z.boolean().optional(),
+  ownerConfirmation: ownerConfirmationSchema.optional(),
+}
+function checkDistinctProofTiers(
+  proof: { tiers: readonly { tier: string }[] },
+  ctx: z.RefinementCtx,
+): void {
+  const seen = new Set<string>()
+  proof.tiers.forEach((entry, index) => {
+    if (seen.has(entry.tier)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Duplicate ${entry.tier} tier entry`,
+        path: ['tiers', index, 'tier'],
+      })
+    }
+    seen.add(entry.tier)
+  })
+}
+
+/**
+ * The read shape of the typed proof record for an item. It stays tolerant of
+ * historical stored records (including genuinely-not-applicable claims made
+ * before structured support was required), so stored content is readable and
+ * untouched; new returns validate through `proofRecordWriteSchema`.
+ */
 export const proofRecordSchema = z
   .object({
-    behaviourChecks: z.array(behaviourCheckSchema),
+    ...proofRecordFields,
     tiers: z.array(tierConformanceSchema),
-    exceptions: z.array(proofExceptionSchema),
-    leanness: leannessSchema.optional(),
-    authoritativeValidation: authoritativeValidationSchema.optional(),
-    /** Marks a machine proof returned under a validation identity simulation (D42). */
-    validationOnly: z.boolean().optional(),
-    ownerConfirmation: ownerConfirmationSchema.optional(),
   })
-  .superRefine((proof, ctx) => {
-    const seen = new Set<string>()
-    proof.tiers.forEach((entry, index) => {
-      if (seen.has(entry.tier)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Duplicate ${entry.tier} tier entry`,
-          path: ['tiers', index, 'tier'],
-        })
-      }
-      seen.add(entry.tier)
-    })
-  })
+  .superRefine(checkDistinctProofTiers)
 export type ProofRecord = z.infer<typeof proofRecordSchema>
+
+/** The write shape for a new proof return: new genuinely-not-applicable claims need structured support. */
+export const proofRecordWriteSchema = z
+  .object({
+    ...proofRecordFields,
+    tiers: z.array(tierConformanceWriteSchema),
+  })
+  .superRefine(checkDistinctProofTiers)
 
 /**
  * One acceptance criterion: current behaviour in the source beside the

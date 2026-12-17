@@ -64,10 +64,11 @@ Port Atlas removes those failure modes:
    integration, or recorded manual scenarios, each tied to a criterion,
    with an evidence pointer); per-tier conformance shows the new item in
    the same ontology position as its old item using six distinct outcomes
-   (matched, mismatched, genuinely-not-applicable with a rationale,
-   extraction-unavailable, missing expected functionality, or an explicitly
-   approved exception), with extraction gaps blocking complete conformance
-   and Done; deliberate differences are exceptions approved by the owner
+   (matched, mismatched, genuinely-not-applicable with structured rationale,
+   slice-grounded evidence and owner approval, extraction-unavailable,
+   missing expected functionality, or an explicitly approved exception), with
+   extraction gaps blocking complete conformance and Done; deliberate
+   differences are exceptions approved by the owner
    and kept visible on the item; leanness is recorded per finished item
    (single-use helpers, production and test sizes, breaches approved);
    and the owner personally confirms done. No ticket state, link, checkbox,
@@ -100,8 +101,9 @@ decoration on the engine:
 - **Proof detail.** The evidence-first page for one item: criteria,
   advisor notes and dispositions, behaviour checks with evidence pointers,
   per-tier conformance, visible exceptions, leanness, queue state, and
-  only then the gate actions (exception approval, done confirmation),
-  guarded by a proof digest so stale approvals are refused.
+  only then the gate actions (exception approval, genuine-inapplicability
+  approval, done confirmation), guarded by a proof digest so stale approvals
+  are refused.
 - **Features.** Every discovered feature (a mined entry accepted in
   Review) browsable in full with its evidence and its coverage against
   the port items: the discovery stage of the journey, and a selection
@@ -138,8 +140,9 @@ what is merely claimed, and what remains.
   and leaves notes. Notes that are not converted to checks or waived block
   the gate. Coders never grade their own homework silently.
 - **Owner gates stay human.** Criteria approval, exception approval,
-  leanness breach approval, and final done confirmation belong to the
-  owner. Agents prepare and check; the owner decides.
+  genuine-inapplicability approval, leanness breach approval, and final done
+  confirmation belong to the owner. Agents prepare and check; the owner
+  decides.
 - **Done never hides a deviation.** Exceptions ride on the item, counted
   and visible, even when the item is done.
 - **Lean target.** Bloat is recorded per finished item and breaches need

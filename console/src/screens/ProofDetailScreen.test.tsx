@@ -177,6 +177,11 @@ function seed(workspace: Workspace): void {
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/src/lib.py',
             rationale: 'the repository is a library with no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/src/lib.py'],
+            },
+            approver: 'owner',
           },
           {
             tier: 'tier1',
@@ -247,6 +252,135 @@ function seed(workspace: Workspace): void {
         ],
         leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
         ownerConfirmation: { by: 'owner', at: ISO },
+      },
+    }),
+  )
+  // F-012: historical vague genuinely-not-applicable claim without structured support.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-012',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'n/a',
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier1',
+            targetPointer: 'nexuus-bot:tier1',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier2',
+            targetPointer: 'nexuus-bot:tier2',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier3',
+            targetPointer: 'nexuus-bot:tier3',
+          },
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+        ownerConfirmation: { by: 'owner', at: ISO },
+      },
+    }),
+  )
+  // F-013: structured genuinely-not-applicable awaiting owner approval.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-013',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'the repository is a library with no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/src/lib.py'],
+            },
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier1',
+            targetPointer: 'nexuus-bot:tier1',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier2',
+            targetPointer: 'nexuus-bot:tier2',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier3',
+            targetPointer: 'nexuus-bot:tier3',
+          },
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+      },
+    }),
+  )
+  // F-014: genuine-not-applicable with wrong basis and placeholder evidence.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-014',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'the repository is a library with no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-data-point-layer',
+              evidence: ['x'],
+            },
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier1',
+            targetPointer: 'nexuus-bot:tier1',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier2',
+            targetPointer: 'nexuus-bot:tier2',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier3',
+            targetPointer: 'nexuus-bot:tier3',
+          },
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
       },
     }),
   )
@@ -442,10 +576,75 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(
         screen.getByText(/Rationale: tier not present in source\/target extraction/),
       ).toBeVisible()
+      expect(screen.getByText(/Inapplicability support: basis no-capability-layer/)).toBeVisible()
+      expect(bodyText()).toContain('Inapplicability approved by owner')
       expect(bodyText()).toContain('Tier 1 component (tier1) is mismatched')
       expect(bodyText()).toContain('Tier 2 code connections (tier2) is extraction-unavailable')
       expect(bodyText()).toContain('Tier 3 data points is missing expected functionality')
       expect(bodyText()).not.toContain('Tier 0 capability (tier0) is')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows a historical vague genuinely-not-applicable claim as invalid support and blocked', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-012')
+      expect(await screen.findByText('Outcome: genuinely-not-applicable')).toBeVisible()
+      expect(screen.getByText('Rationale: n/a')).toBeVisible()
+      expect(
+        screen.getByText(
+          /Inapplicability support invalid or unverifiable: its rationale is missing, vague or all-NA/,
+        ),
+      ).toBeVisible()
+      expect(bodyText()).toContain(
+        'Tier 0 capability (tier0) is genuinely-not-applicable without a supporting rationale',
+      )
+      expect(bodyText()).toContain('structured support required')
+      expect(bodyText()).toContain('Cannot approve:')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows an inline warning for wrong inapplicability basis or placeholder evidence and refuses approval', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-014')
+      expect(await screen.findByText('Outcome: genuinely-not-applicable')).toBeVisible()
+      expect(
+        screen.getByText(
+          /Inapplicability support invalid or unverifiable: its inapplicability basis must be no-capability-layer/,
+        ),
+      ).toBeVisible()
+      expect(bodyText()).toContain('Cannot approve: its inapplicability basis must be')
+      expect(screen.queryByRole('button', { name: /Approve inapplicability/ })).toBeNull()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows structured inapplicability pending owner approval and records the owner approval action', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-013')
+      expect(await screen.findByText('Outcome: genuinely-not-applicable')).toBeVisible()
+      expect(bodyText()).toContain('Inapplicability support present; owner approval pending')
+      expect(bodyText()).toContain(
+        'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+      )
+      const button = await screen.findByRole('button', {
+        name: 'Approve inapplicability Tier 0 capability',
+      })
+      fireEvent.click(button)
+      expect(
+        await screen.findByText(/Tier 0 capability inapplicability approved by owner/),
+      ).toBeVisible()
+      expect((await screen.findAllByText(/Approved by owner/)).length).toBeGreaterThan(0)
+      expect(bodyText()).not.toContain(
+        'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval',
+      )
     } finally {
       fixture.cleanup()
     }

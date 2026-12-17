@@ -617,6 +617,11 @@ describe('the board HTTP surface (real builder, real handler)', () => {
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
           rationale: 'a library repository has no user-facing capability layer',
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py'],
+          },
+          approver: 'agent-a',
         },
         {
           tier: 'tier1',
@@ -655,6 +660,99 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     expect(card?.blockers.join(' ')).toContain(
       'Tier 3 data points is missing expected functionality',
     )
-    expect(card?.blockers.join(' ')).not.toContain('Tier 0 capability')
+    expect(card?.blockers.join(' ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+    )
+    const afterReturn = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proof: { tiers: Array<Record<string, unknown>> }
+      proofDigest: string
+    }
+    expect(afterReturn.proof.tiers[0]?.approver).toBeUndefined()
+    expect(afterReturn.proofDigest).toMatch(/^[0-9a-f]{64}$/)
+    const approved = await call(server, cookie, '/api/board/F-001/approve-inapplicability', {
+      by: 'Dana',
+      tier: 'tier0',
+      expectedProofDigest: afterReturn.proofDigest,
+    })
+    expect(approved.status).toBe(200)
+    const afterApproval = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proof: { tiers: Array<Record<string, unknown>> }
+    }
+    expect(afterApproval.proof.tiers[0]?.approver).toBe('Dana')
+    const boardAfter = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
+    const cardAfter = boardAfter.cards.find((candidate) => candidate.itemId === 'F-001')
+    expect(cardAfter?.blockers.join(' ')).not.toContain('Tier 0 capability')
+  })
+
+  it('refuses a return whose genuinely-not-applicable claim is vague, all-NA, extraction-paraphrased or unstructured', async () => {
+    const { server, cookie } = await boot()
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    const base = {
+      tier: 'tier0',
+      outcome: 'genuinely-not-applicable',
+      sourcePointer: 'agent-desk:File/src/lib.py',
+      rationale: 'a library repository has no user-facing capability layer',
+      inapplicability: {
+        basis: 'no-capability-layer',
+        evidence: ['agent-desk:File/src/lib.py'],
+      },
+    }
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['n/a', { ...base, rationale: 'n/a' }],
+      ['not applicable', { ...base, rationale: 'not applicable' }],
+      [
+        'extraction paraphrase',
+        { ...base, rationale: 'the tier was not extracted on the target side' },
+      ],
+      [
+        'extraction paraphrase without extract token',
+        { ...base, rationale: 'the parser did not produce tier 3 nodes' },
+      ],
+      ['missing structured support', { ...base, inapplicability: undefined }],
+      [
+        'wrong tier basis',
+        { ...base, inapplicability: { basis: 'no-data-point-layer', evidence: ['x'] } },
+      ],
+      [
+        'placeholder evidence',
+        { ...base, inapplicability: { basis: 'no-capability-layer', evidence: ['n/a'] } },
+      ],
+      [
+        'short placeholder evidence',
+        { ...base, inapplicability: { basis: 'no-capability-layer', evidence: ['x'] } },
+      ],
+    ]
+    for (const [name, entry] of cases) {
+      const proof = {
+        ...returnedProof(),
+        tiers: [
+          entry,
+          ...(['tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+            tier,
+            outcome: 'matched',
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          })),
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+      }
+      const returned = await call(server, cookie, '/api/board/F-001/return', {
+        by: 'agent-a',
+        proof,
+        expectedCriteriaRevision: 1,
+      })
+      expect(returned.status, name).toBe(400)
+      const body = returned.json as unknown as { error: { why: string } }
+      expect(body.error.why, name).toContain('genuinely-not-applicable')
+    }
+    const board = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
+    expect(board.cards.find((card) => card.itemId === 'F-001')).toMatchObject({
+      column: 'in-progress',
+      hasProof: false,
+    })
   })
 })

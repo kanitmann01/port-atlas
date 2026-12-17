@@ -862,6 +862,7 @@ interface MappingConformanceView {
   sourcePointer: string
   targetPointer?: string | undefined
   rationale?: string | undefined
+  inapplicability?: { basis: string; evidence: string[] } | undefined
   evidence: string[]
 }
 
@@ -915,6 +916,13 @@ function MappingSummary({ content }: { content: MappingContentView }) {
                 {legacy ? ', legacy extraction gap' : ''}): {entry.sourcePointer}
                 {entry.rationale === undefined ? null : (
                   <span className="text-caption text-muted"> Rationale: {entry.rationale}</span>
+                )}
+                {entry.inapplicability === undefined ? null : (
+                  <span className="text-caption text-muted">
+                    {' '}
+                    Inapplicability: {entry.inapplicability.basis} (
+                    {entry.inapplicability.evidence.join(', ')})
+                  </span>
                 )}
                 <span className="text-caption text-muted">
                   {' '}

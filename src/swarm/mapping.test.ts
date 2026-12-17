@@ -215,6 +215,10 @@ describe('the mapping answer schema', () => {
         outcome: 'genuinely-not-applicable' as const,
         targetPointer: undefined,
         rationale: 'a library repository has no user-facing capability layer',
+        inapplicability: {
+          basis: 'no-component-layer' as const,
+          evidence: ['alpha:File/src/ask.py'],
+        },
       },
       {
         ...ENTRY,
@@ -233,21 +237,54 @@ describe('the mapping answer schema', () => {
     }
   })
 
-  it('requires a non-empty structural rationale for genuinely-not-applicable and refuses extraction failure text', () => {
+  it('requires a specific rationale and structured support for genuinely-not-applicable and refuses n/a, extraction failure text and placeholders', () => {
+    const supported = {
+      ...ENTRY,
+      outcome: 'genuinely-not-applicable',
+      targetPointer: undefined,
+      rationale: 'the repository is a library with no user-facing component layer',
+      inapplicability: {
+        basis: 'no-component-layer',
+        evidence: ['alpha:File/src/ask.py'],
+      },
+    }
+    expect(
+      mappingAnswerSchema.safeParse({
+        ...ANSWER,
+        conformance: completeConformance({ tier1: supported }),
+      }).success,
+    ).toBe(true)
+    expect(
+      mappingAnswerSchema.safeParse({
+        ...ANSWER,
+        conformance: completeConformance({
+          tier1: { ...supported, approver: 'owner' },
+        }),
+      }).success,
+    ).toBe(false)
     for (const rationale of [
       undefined,
       '',
       '   ',
+      'n/a',
+      'N/A',
+      'not applicable',
+      'this tier is not applicable',
       UNAVAILABLE_TIER_REASON,
       'tier not extracted on the target side',
+      'the tier was not extracted on the target side',
+      'The tier is not present in source/target extraction',
+      'extraction failed for this tier',
       'no target nodes for this item in the current build',
+      'no nodes were generated for this tier by the extraction pipeline',
+      'the source did not yield any nodes for this tier',
+      'the parser did not produce tier 3 nodes',
+      'the tier was not captured in the graph',
     ]) {
-      const entry = {
-        ...ENTRY,
-        outcome: 'genuinely-not-applicable',
-        targetPointer: undefined,
-        ...(rationale === undefined ? {} : { rationale }),
-      }
+      const entry =
+        rationale === undefined
+          ? { ...supported, rationale: undefined }
+          : { ...supported, rationale }
       expect(
         mappingAnswerSchema.safeParse({
           ...ANSWER,
@@ -256,18 +293,34 @@ describe('the mapping answer schema', () => {
         String(rationale),
       ).toBe(false)
     }
-    const valid = {
-      ...ENTRY,
-      outcome: 'genuinely-not-applicable',
-      targetPointer: undefined,
-      rationale: 'the repository is a library with no user-facing capability layer',
+    for (const [name, patch] of [
+      ['missing structured support', { inapplicability: undefined }],
+      [
+        'wrong tier basis',
+        { inapplicability: { basis: 'no-connection-layer', evidence: ['alpha:File/src/ask.py'] } },
+      ],
+      [
+        'placeholder evidence',
+        { inapplicability: { basis: 'no-component-layer', evidence: ['n/a'] } },
+      ],
+      [
+        'short placeholder evidence',
+        { inapplicability: { basis: 'no-component-layer', evidence: ['x'] } },
+      ],
+      [
+        'word placeholder evidence',
+        { inapplicability: { basis: 'no-component-layer', evidence: ['the'] } },
+      ],
+      ['blank evidence', { inapplicability: { basis: 'no-component-layer', evidence: ['   '] } }],
+    ] as const) {
+      expect(
+        mappingAnswerSchema.safeParse({
+          ...ANSWER,
+          conformance: completeConformance({ tier1: { ...supported, ...patch } }),
+        }).success,
+        name,
+      ).toBe(false)
     }
-    expect(
-      mappingAnswerSchema.safeParse({
-        ...ANSWER,
-        conformance: completeConformance({ tier1: valid }),
-      }).success,
-    ).toBe(true)
   })
 
   it('records mismatched and extraction-unavailable entries as distinct answers', () => {
@@ -472,6 +525,38 @@ describe('the mapping answer schema', () => {
     ])
   })
 
+  it('refuses fabricated inapplicability evidence, including all four tiers self-certified with invented pointers', () => {
+    const bases = {
+      tier0: 'no-capability-layer',
+      tier1: 'no-component-layer',
+      tier2: 'no-connection-layer',
+      tier3: 'no-data-point-layer',
+    } as const
+    const conformance = ALL_TIERS.map((tier) => ({
+      tier,
+      outcome: 'genuinely-not-applicable' as const,
+      sourcePointer: 'alpha:File/src/ask.py',
+      evidence: ['src/ask.py:1'],
+      rationale: 'a library repository structurally has no applicable layer for this tier',
+      inapplicability: {
+        basis: bases[tier],
+        evidence: ['agent-desk:File/does-not-exist.ts'],
+      },
+    }))
+    expect(mappingAnswerSchema.safeParse({ itemId: 'F-001', conformance }).success).toBe(true)
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: { itemId: 'F-001', conformance } as MappingAnswer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.issues).toHaveLength(4)
+    expect(built.answerRefusal?.issues.join(' ')).toContain('Inapplicability evidence')
+    expect(built.answerRefusal?.issues.join(' ')).toContain('does-not-exist.ts')
+  })
+
   it('keeps a historical incomplete stored content readable while refusing it as a new answer', () => {
     const historical = {
       itemId: 'F-004',
@@ -527,6 +612,13 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(instruction).toContain(
       'genuinely-not-applicable requires a non-empty supporting rationale',
     )
+    expect(instruction).toContain('structured "inapplicability"')
+    expect(instruction).toContain('no-capability-layer')
+    expect(instruction).toContain('no-data-point-layer')
+    expect(instruction).toContain('listed in this bundle')
+    expect(instruction).toContain('owner approves')
+    expect(instruction).toContain('no approver here')
+    expect(instruction).toContain('"n/a", vague phrases, placeholder evidence')
     expect(instruction).toContain(TARGET_EVIDENCE_UNAVAILABLE_REASON)
     expect(instruction).toContain('targetNodeIndex section is empty')
   })
@@ -663,6 +755,126 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(content.exceptions).toBeUndefined()
   })
 
+  it('replaces unrelated agent rationale on an unavailable tier with the recorded extraction reason', () => {
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: completeConformance({
+        tier0: {
+          ...missingEntry('tier0'),
+          rationale: 'the target team chose a different design for this screen',
+        },
+      }),
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a normalized proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    const tier0 = content.conformance.find((entry) => entry.tier === 'tier0')
+    expect(tier0?.outcome).toBe('extraction-unavailable')
+    expect(tier0?.rationale).toBe(UNAVAILABLE_TIER_REASON)
+    expect(tier0?.rationale).not.toContain('different design')
+  })
+
+  it('does not retain an unrelated agent rationale that merely mentions an extractor', () => {
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: completeConformance({
+        tier0: {
+          ...missingEntry('tier0'),
+          rationale:
+            'the extractor output was ignored because the target team chose a different design for this screen',
+        },
+      }),
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: librarySlice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a normalized proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    const tier0 = content.conformance.find((entry) => entry.tier === 'tier0')
+    expect(tier0?.outcome).toBe('extraction-unavailable')
+    expect(tier0?.rationale).toBe(UNAVAILABLE_TIER_REASON)
+    expect(tier0?.rationale).not.toContain('different design')
+  })
+
+  it('fills the recorded extraction reason on an existing extraction-unavailable claim with no rationale', () => {
+    const slice: PlannedSlice = {
+      ...librarySlice,
+      tierAvailability: {
+        source: ['tier1', 'tier2', 'tier3'],
+        target: ['tier1', 'tier2', 'tier3'],
+      },
+    }
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: completeConformance({
+        tier0: {
+          tier: 'tier0',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'alpha:File/src/ask.py',
+          evidence: ['src/ask.py:1'],
+        },
+      }),
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.unavailableTiers).toEqual([])
+    if (built.proposal === null) throw new Error('expected a proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    const tier0 = content.conformance.find((entry) => entry.tier === 'tier0')
+    expect(tier0?.outcome).toBe('extraction-unavailable')
+    expect(tier0?.rationale).toBe(UNAVAILABLE_TIER_REASON)
+  })
+
+  it('keeps a specific more precise extraction reason already recorded on an extraction-unavailable entry', () => {
+    const precise = 'scanner skipped Ruby files'
+    const unsupported = 'unsupported language: Ruby'
+    const answer: MappingAnswer = {
+      itemId: 'F-001',
+      conformance: completeConformance({
+        tier0: {
+          tier: 'tier0',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'alpha:File/src/ask.py',
+          evidence: ['src/ask.py:1'],
+          rationale: precise,
+        },
+        tier3: {
+          tier: 'tier3',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'alpha:File/src/ask.py',
+          evidence: ['src/ask.py:1'],
+          rationale: unsupported,
+        },
+      }),
+    }
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer,
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    expect(content.conformance.find((entry) => entry.tier === 'tier0')?.rationale).toBe(precise)
+    expect(content.conformance.find((entry) => entry.tier === 'tier3')?.rationale).toBe(unsupported)
+  })
+
   it('normalizes a new excepted claim carrying the legacy extraction-gap reason to extraction-unavailable', () => {
     const answer: MappingAnswer = {
       itemId: 'F-001',
@@ -719,6 +931,10 @@ describe('unavailable tiers (ticket #148)', () => {
             sourcePointer: 'alpha:File/src/ask.py',
             evidence: ['src/ask.py:1'],
             rationale: 'the repository is a library with no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['alpha:File/src/ask.py'],
+            },
           },
         }),
       },
@@ -729,6 +945,10 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(content.conformance[0]).toMatchObject({
       outcome: 'genuinely-not-applicable',
       rationale: 'the repository is a library with no user-facing capability layer',
+      inapplicability: {
+        basis: 'no-capability-layer',
+        evidence: ['alpha:File/src/ask.py'],
+      },
     })
     expect(content.conformance[0]?.sourcePointer).toBe('alpha:File/src/ask.py')
   })
@@ -1214,6 +1434,79 @@ describe('empty target evidence (ticket #177)', () => {
     expect(
       content.conformance.every((entry) => entry.rationale === TARGET_EVIDENCE_UNAVAILABLE_REASON),
     ).toBe(true)
+  })
+
+  it('fills the recorded empty-target reason on existing extraction-unavailable entries and replaces unrelated rationale', () => {
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: emptySlice,
+      answer: {
+        itemId: 'F-001',
+        conformance: completeConformance({
+          tier0: {
+            tier: 'tier0',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+          },
+          tier1: {
+            tier: 'tier1',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+            rationale: 'the target team chose a different design for this screen',
+          },
+          tier2: missingEntry('tier2'),
+          tier3: missingEntry('tier3'),
+        }),
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a complete normalized proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    for (const entry of content.conformance) {
+      expect(entry.outcome).toBe('extraction-unavailable')
+      expect(entry.rationale).toBe(TARGET_EVIDENCE_UNAVAILABLE_REASON)
+    }
+    expect(built.unavailableTiers.map((note) => note.tier)).toEqual(['tier2', 'tier3'])
+  })
+
+  it('replaces capitalized or prefixed generic extraction reasons with the empty-target reason', () => {
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: emptySlice,
+      answer: {
+        itemId: 'F-001',
+        conformance: completeConformance({
+          tier0: missingEntry('tier0'),
+          tier1: {
+            ...missingEntry('tier1'),
+            rationale: 'The tier was not extracted on the target side',
+          },
+          tier2: {
+            ...missingEntry('tier2'),
+            rationale: 'The tier is not present in source/target extraction',
+          },
+          tier3: {
+            tier: 'tier3',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'alpha:File/src/ask.py',
+            evidence: ['src/ask.py:1'],
+            rationale:
+              'the extractor output was ignored because the target team chose a different design for this screen',
+          },
+        }),
+      },
+      createdAt: '2026-12-14T10:00:00.000Z',
+    })
+    if (built.proposal === null) throw new Error('expected a complete normalized proposal')
+    const content = mappingContentSchema.parse(built.proposal.content)
+    for (const entry of content.conformance) {
+      expect(entry.outcome).toBe('extraction-unavailable')
+      expect(entry.rationale).toBe(TARGET_EVIDENCE_UNAVAILABLE_REASON)
+    }
   })
 
   it('records an available-tier missing claim on an empty target side as extraction-unavailable too', () => {

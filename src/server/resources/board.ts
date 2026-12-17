@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   approveLeannessBreach,
   approveProofException,
+  approveProofInapplicability,
   confirmItemDone,
   recordAgentReturn,
 } from '../../core/board/store.ts'
@@ -11,7 +12,8 @@ import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
 import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
-import { type PortItem, proofRecordSchema } from '../../shared/contracts.ts'
+import { type PortItem, proofRecordWriteSchema } from '../../shared/contracts.ts'
+import { proofTierSchema } from '../../shared/vocab.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { authorizeRequest } from '../identity.ts'
@@ -26,16 +28,18 @@ import { failWithCode } from '../security.ts'
  *     counts only, from featureCoverage over the one features read)
  * - POST /api/board/:itemId/return               { by, proof, expectedCriteriaRevision }
  * - POST /api/board/:itemId/approve-exception    { by, targetDifference, expectedProofDigest }
+ * - POST /api/board/:itemId/approve-inapplicability { by, tier, expectedProofDigest }
  * - POST /api/board/:itemId/approve-leanness     { by, expectedProofDigest }
  * - POST /api/board/:itemId/confirm-done         { by, expectedProofDigest }
  * Board and items read one builder, so they share one ordering and one
  * derived status per item. Every write answers { card } for the stored
  * item, re-derived after the write. A return strips owner approvals from
  * the submitted proof (in the core store); only the owner actions can
- * approve an exception or a leanness breach or confirm done.
+ * approve an exception, approve a genuine-inapplicability tier, approve a
+ * leanness breach or confirm done.
  *
  * The expected-proof guard (ticket #96, Ticket B in spec #90, decision
- * D30): each of the three owner gate routes requires the proof digest the
+ * D30): each owner gate route requires the proof digest the
  * caller read from the item read route, the sole issuer. A stale digest
  * (for example after a second return from the same holder replaced the
  * proof and stripped approvals) is refused with 409 before anything is
@@ -56,9 +60,15 @@ const approveExceptionBodySchema = z.object({
   expectedProofDigest: z.string().min(1),
 })
 
+const approveInapplicabilityBodySchema = z.object({
+  by: z.string().min(1),
+  tier: proofTierSchema,
+  expectedProofDigest: z.string().min(1),
+})
+
 const returnBodySchema = z.object({
   by: z.string().min(1),
-  proof: proofRecordSchema,
+  proof: proofRecordWriteSchema,
   expectedCriteriaRevision: z.number().int().nonnegative(),
 })
 
@@ -187,6 +197,30 @@ export function boardResource(app: Hono, context: ResourceContext): void {
         itemId,
         by: parsed.data.by,
         targetDifference: parsed.data.targetDifference,
+        identity: identity.id,
+      })
+      const view = loadWorkView(registryDir)
+      return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })
+    } catch (error) {
+      return failFromError(c, error)
+    }
+  })
+
+  app.post('/api/board/:itemId/approve-inapplicability', async (c) => {
+    const itemId = c.req.param('itemId')
+    const item = findPortItem(registryDir, itemId)
+    if (item === null) return itemNotFound(c, itemId)
+    const parsed = approveInapplicabilityBodySchema.safeParse(await parseJson(c))
+    if (!parsed.success) return badBody(c, parsed.error)
+    try {
+      const { identity } = authorizeRequest(c, context, 'inapplicability.approve', parsed.data.by)
+      const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+      if (stale !== null) return stale
+      approveProofInapplicability({
+        registryDir,
+        itemId,
+        by: parsed.data.by,
+        tier: parsed.data.tier,
         identity: identity.id,
       })
       const view = loadWorkView(registryDir)

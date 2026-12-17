@@ -528,6 +528,11 @@ describe('the item read route (real builder, real handler)', () => {
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/src/lib.py',
             rationale: 'a library repository has no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
+            },
+            approver: 'Dana',
           },
           {
             tier: 'tier1',
@@ -558,6 +563,11 @@ describe('the item read route (real builder, real handler)', () => {
         outcome: 'genuinely-not-applicable',
         sourcePointer: 'agent-desk:File/src/lib.py',
         rationale: 'a library repository has no user-facing capability layer',
+        inapplicability: {
+          basis: 'no-capability-layer',
+          evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
+        },
+        approver: 'Dana',
       },
       {
         tier: 'tier1',
@@ -591,6 +601,86 @@ describe('the item read route (real builder, real handler)', () => {
     expect(counts.overview.needsYou.find((entry) => entry.itemId === 'F-001')?.detail).toContain(
       'extraction-unavailable',
     )
+  })
+
+  it('keeps a historical vague genuinely-not-applicable proof readable and blocks it instead of auto-passing', async () => {
+    const { workspace, server, cookie } = await boot()
+    const tiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+      tier === 'tier0'
+        ? {
+            tier,
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'n/a',
+          }
+        : {
+            tier,
+            outcome: 'matched',
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          },
+    )
+    writeItem(workspace.root, 'F-001', {
+      proof: {
+        ...returnedProof(),
+        tiers,
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+        ownerConfirmation: { by: 'Dana', at: ISO },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    const readTiers = (read.proof as { tiers: unknown[] }).tiers
+    expect(readTiers[0]).toEqual({
+      tier: 'tier0',
+      outcome: 'genuinely-not-applicable',
+      sourcePointer: 'agent-desk:File/src/lib.py',
+      rationale: 'n/a',
+    })
+    expect(read.board.column).toBe('blocked')
+    expect(read.board.proofBlockers.join(' ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without a supporting rationale',
+    )
+    expect(read.board.proofBlockers.join(' ')).toContain('structured support required')
+    expect(read.lifecycle.status).not.toBe('verified')
+  })
+
+  it('blocks a hand-written structured genuine-not-applicable proof with invented evidence until owner approval', async () => {
+    const { workspace, server, cookie } = await boot()
+    const tiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+      tier === 'tier0'
+        ? {
+            tier,
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'a library repository has no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/does-not-exist.ts'],
+            },
+          }
+        : {
+            tier,
+            outcome: 'matched',
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          },
+    )
+    writeItem(workspace.root, 'F-001', {
+      proof: {
+        ...returnedProof(),
+        tiers,
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+        ownerConfirmation: { by: 'Dana', at: ISO },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.board.column).toBe('blocked')
+    expect(read.board.proofBlockers.join(' ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+    )
+    expect(read.lifecycle.status).not.toBe('verified')
   })
 
   it('keeps a historical legacy excepted proof readable and labels its legacy blocker', async () => {

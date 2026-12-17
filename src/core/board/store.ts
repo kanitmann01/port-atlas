@@ -1,7 +1,17 @@
 import { join } from 'node:path'
-import type { GateRecord, PortItem, ProofRecord } from '../../shared/contracts.ts'
+import {
+  type GateRecord,
+  type PortItem,
+  type ProofRecord,
+  proofRecordWriteSchema,
+} from '../../shared/contracts.ts'
 import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
+import {
+  inapplicabilitySupportIssue,
+  PROOF_TIER_LABELS,
+  type ProofTier,
+} from '../../shared/vocab.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -18,21 +28,23 @@ import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
 
 /**
- * Board writes (ticket #72): the agent return and the three owner gate
- * actions. These are the only paths that can move proof toward done.
+ * Board writes (ticket #72): the agent return and the owner gate actions.
+ * These are the only paths that can move proof toward done.
  *
  * A return records the agent's proof on the item, but every owner approval
  * field the agent may have filled in (exception approvers, the leanness
- * breach approver, the owner confirmation) is stripped before saving: an
- * agent cannot approve its own work. The return must name the criteria
- * revision it was written against, and must come from the agent holding
- * the job sheet; a stale revision or a non-holder writes nothing.
+ * breach approver, tier inapplicability approvers, the owner confirmation)
+ * is stripped before saving: an agent cannot approve its own work. The
+ * return must name the criteria revision it was written against, and must
+ * come from the agent holding the job sheet; a stale revision or a non-holder
+ * writes nothing.
  *
  * The owner actions each record who approved and when, on the item and in
  * the event log: approve one exception (named by its target difference),
- * approve a leanness breach, and the final done confirmation. Final
- * confirmation refuses while any substantive proof blocker or criteria
- * gate blocker remains, naming them all.
+ * approve one genuinely-not-applicable tier's structured support, approve a
+ * leanness breach, and the final done confirmation. Final confirmation
+ * refuses while any substantive proof blocker or criteria gate blocker
+ * remains, naming them all.
  */
 
 export interface BoardWriteOptions {
@@ -157,7 +169,21 @@ function gateBlocked(itemId: string, blockers: readonly string[], fix: string): 
 function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean): ProofRecord {
   return {
     behaviourChecks: proof.behaviourChecks,
-    tiers: proof.tiers,
+    tiers: proof.tiers.map((entry) => ({
+      tier: entry.tier,
+      outcome: entry.outcome,
+      sourcePointer: entry.sourcePointer,
+      ...(entry.targetPointer === undefined ? {} : { targetPointer: entry.targetPointer }),
+      ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+      ...(entry.inapplicability === undefined
+        ? {}
+        : {
+            inapplicability: {
+              basis: entry.inapplicability.basis,
+              evidence: [...entry.inapplicability.evidence],
+            },
+          }),
+    })),
     exceptions: proof.exceptions.map((exception) => ({
       tier: exception.tier,
       sourceBehaviour: exception.sourceBehaviour,
@@ -259,7 +285,12 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   ) {
     return item
   }
-  const stripped = agentProof(input.proof, input.preserveAuthoritativeValidation === true)
+  // New returns use the strict write shape: a genuinely-not-applicable claim
+  // without structured support (ticket #211) is refused before anything lands.
+  const stripped = agentProof(
+    proofRecordWriteSchema.parse(input.proof),
+    input.preserveAuthoritativeValidation === true,
+  )
   const proof =
     authorization?.validationOnly === true ? { ...stripped, validationOnly: true } : stripped
   const at = clock(input)
@@ -282,6 +313,120 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       authorization: authorization ?? undefined,
       decision: 'proof returned',
       criteriaRevision: currentRevision,
+    },
+  )
+}
+
+export interface ApproveProofInapplicabilityInput extends BoardWriteOptions {
+  itemId: string
+  /** Who approves, recorded on the tier entry and in the event log. */
+  by: string
+  /** The tier whose structured genuinely-not-applicable claim is approved. */
+  tier: ProofTier
+}
+
+/**
+ * Approve one structured genuinely-not-applicable tier claim, recording the
+ * owner approver on the tier entry and in the event log. Refused when the
+ * tier is absent, is not genuinely-not-applicable, is already approved, or
+ * lacks valid structured support (a substantive rationale, tier-matching
+ * basis and concrete evidence pointer); nothing is written on refusal.
+ */
+export function approveProofInapplicability(input: ApproveProofInapplicabilityInput): PortItem {
+  const authorization = authorizeBoard(input, 'inapplicability.approve', input.by)
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = requireProof(item)
+  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
+  const index = proof.tiers.findIndex((entry) => entry.tier === input.tier)
+  if (index < 0) {
+    throw gateBlocked(
+      item.id,
+      [`no ${input.tier} tier entry is recorded on the proof`],
+      'Have the holding agent return the tier entry before approving its inapplicability',
+    )
+  }
+  const existing = proof.tiers[index] as ProofRecord['tiers'][number]
+  const label = PROOF_TIER_LABELS[input.tier]
+  if (existing.outcome !== 'genuinely-not-applicable') {
+    throw gateBlocked(
+      item.id,
+      [`${label} (${input.tier}) is ${existing.outcome}, not genuinely-not-applicable`],
+      'Approve inapplicability only for a tier entry recorded as genuinely-not-applicable',
+    )
+  }
+  if (
+    existing.approver !== undefined &&
+    gateRecordRefusalReason(
+      existing.gateRecord,
+      `${label} (${input.tier}) inapplicability approval`,
+    ) === undefined
+  ) {
+    throw gateBlocked(
+      item.id,
+      [`${label} (${input.tier}) inapplicability is already approved by ${existing.approver}`],
+      'The recorded approval stands; no second approval is written',
+    )
+  }
+  const issue = inapplicabilitySupportIssue(existing)
+  if (issue !== undefined) {
+    throw gateBlocked(
+      item.id,
+      [`${label} (${input.tier}) inapplicability cannot be approved: ${issue}`],
+      'Have the holding agent return valid structured support (substantive rationale, tier-matching basis and concrete evidence), then approve again',
+    )
+  }
+  const at = clock(input)
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'inapplicability approved',
+          ...(item.criteria?.revision === undefined
+            ? {}
+            : { criteriaRevision: item.criteria.revision }),
+        })
+  const tiers = proof.tiers.map((entry, candidateIndex) =>
+    candidateIndex === index
+      ? {
+          tier: existing.tier,
+          outcome: existing.outcome,
+          sourcePointer: existing.sourcePointer,
+          ...(existing.targetPointer === undefined
+            ? {}
+            : { targetPointer: existing.targetPointer }),
+          ...(existing.rationale === undefined ? {} : { rationale: existing.rationale }),
+          ...(existing.inapplicability === undefined
+            ? {}
+            : {
+                inapplicability: {
+                  basis: existing.inapplicability.basis,
+                  evidence: [...existing.inapplicability.evidence],
+                },
+              }),
+          approver: input.by,
+          ...(gateRecord === undefined ? {} : { gateRecord }),
+        }
+      : entry,
+  )
+  return write(
+    input,
+    item,
+    { ...proof, tiers },
+    'board.inapplicabilityApproved',
+    input.by,
+    {
+      by: input.by,
+      at,
+      tier: input.tier,
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'inapplicability approved',
+      ...(item.criteria?.revision === undefined
+        ? {}
+        : { criteriaRevision: item.criteria.revision }),
     },
   )
 }

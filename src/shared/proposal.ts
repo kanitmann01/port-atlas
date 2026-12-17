@@ -2,11 +2,13 @@ import { z } from 'zod'
 import { criterionEntrySchema, gateRecordSchema, paritySchema } from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
 import {
-  isGenuineInapplicabilityRationale,
+  inapplicabilitySupportIssue,
+  isReadableInapplicabilityRationale,
   outcomeNeedsTargetPointer,
   PROOF_TIERS,
   proofTierSchema,
   tierConformanceOutcomeSchema,
+  tierInapplicabilitySchema,
 } from './vocab.ts'
 
 /**
@@ -294,38 +296,47 @@ export const featuresRecordSchema = z
   })
 export type FeaturesRecord = z.infer<typeof featuresRecordSchema>
 
+const mappingConformanceEntryFields = {
+  tier: proofTierSchema,
+  outcome: tierConformanceOutcomeSchema,
+  sourcePointer: z.string().min(1),
+  targetPointer: z.string().min(1).optional(),
+  rationale: z.string().min(1).optional(),
+  /** Structured structural support required for new genuinely-not-applicable claims (ticket #211). */
+  inapplicability: tierInapplicabilitySchema.optional(),
+  evidence: z.array(z.string().min(1)).min(1),
+}
+
+function checkMappingEntryPointers(
+  entry: { outcome: string; targetPointer?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    outcomeNeedsTargetPointer(entry.outcome as Parameters<typeof outcomeNeedsTargetPointer>[0]) &&
+    entry.targetPointer === undefined
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'A matched, mismatched or excepted entry needs a target pointer',
+      path: ['targetPointer'],
+    })
+  }
+}
+
 /**
- * One proposed per-tier conformance entry (ticket #18, decision D35): the new
- * item stands matched, mismatched, genuinely-not-applicable,
- * extraction-unavailable, missing, or excepted against exactly its old item
- * for one tier. `sourcePointer` names the old side and `targetPointer` the new
- * side (node ids, file and line pointers, or evidence text from the slice);
- * matched, mismatched and excepted entries need a target pointer, while
- * missing, genuinely-not-applicable and extraction-unavailable entries need
- * none. A genuinely-not-applicable entry needs a non-empty supporting
- * rationale that is not an extraction failure. There is deliberately no parity
- * value and no confidence on an entry: confidence is never conformance.
+ * One stored per-tier conformance entry (ticket #18, decision D35). The read
+ * schema stays tolerant of historical genuinely-not-applicable records that
+ * carry only a rationale: they remain readable and unchanged, while the
+ * status engine blocks unsupported claims and new answers use
+ * `mappingAnswerConformanceEntrySchema` (ticket #211).
  */
 export const mappingConformanceEntrySchema = z
-  .strictObject({
-    tier: proofTierSchema,
-    outcome: tierConformanceOutcomeSchema,
-    sourcePointer: z.string().min(1),
-    targetPointer: z.string().min(1).optional(),
-    rationale: z.string().min(1).optional(),
-    evidence: z.array(z.string().min(1)).min(1),
-  })
+  .strictObject(mappingConformanceEntryFields)
   .superRefine((entry, ctx) => {
-    if (outcomeNeedsTargetPointer(entry.outcome) && entry.targetPointer === undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'A matched, mismatched or excepted entry needs a target pointer',
-        path: ['targetPointer'],
-      })
-    }
+    checkMappingEntryPointers(entry, ctx)
     if (
       entry.outcome === 'genuinely-not-applicable' &&
-      !isGenuineInapplicabilityRationale(entry.rationale)
+      !isReadableInapplicabilityRationale(entry.rationale)
     ) {
       ctx.addIssue({
         code: 'custom',
@@ -336,6 +347,31 @@ export const mappingConformanceEntrySchema = z
     }
   })
 export type MappingConformanceEntry = z.infer<typeof mappingConformanceEntrySchema>
+
+/**
+ * The strict entry shape required of every new mapping answer (ticket #211):
+ * a genuinely-not-applicable entry needs a substantive rationale (never "n/a",
+ * a vague phrase or an extraction failure), a tier-matching inapplicability
+ * basis, and at least one concrete supporting evidence pointer; the mapping
+ * builder refuses pointers not present in the slice, and the owner approves
+ * the tier later on the proof record (no approver rides here). There is
+ * deliberately no parity value and no confidence on an entry.
+ */
+export const mappingAnswerConformanceEntrySchema = z
+  .strictObject(mappingConformanceEntryFields)
+  .superRefine((entry, ctx) => {
+    checkMappingEntryPointers(entry, ctx)
+    if (entry.outcome !== 'genuinely-not-applicable') return
+    const issue = inapplicabilitySupportIssue(entry)
+    if (issue !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A genuinely-not-applicable entry needs structured support: ${issue}`,
+        path: ['inapplicability'],
+      })
+    }
+  })
+export type MappingAnswerConformanceEntry = z.infer<typeof mappingAnswerConformanceEntrySchema>
 
 /**
  * One deliberate difference the swarm proposes (ticket #18): the source
@@ -482,7 +518,7 @@ export type MappingContent = z.infer<typeof mappingContentSchema>
 export const mappingCompleteContentSchema = z
   .strictObject({
     ...mappingContentFields,
-    conformance: z.array(mappingConformanceEntrySchema).length(PROOF_TIERS.length),
+    conformance: z.array(mappingAnswerConformanceEntrySchema).length(PROOF_TIERS.length),
   })
   .superRefine(checkMappingContent)
   .superRefine((content, ctx) => {

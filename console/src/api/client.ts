@@ -3,6 +3,7 @@ import type {
   AddChecklistEntryInput,
   ApproveCriteriaInput,
   ApproveExceptionInput,
+  ApproveInapplicabilityInput,
   ApproveLeannessInput,
   AssignQueueInput,
   AttachAdvisorNotesInput,
@@ -151,6 +152,10 @@ export interface ApiClient {
     input: { by: string; title?: string; area?: string; who?: 'owner' | 'agent' },
   ): Promise<BoardCard | null>
   approveException(itemId: string, input: ApproveExceptionInput): Promise<BoardCard | null>
+  approveInapplicability(
+    itemId: string,
+    input: ApproveInapplicabilityInput,
+  ): Promise<BoardCard | null>
   approveLeanness(itemId: string, input: ApproveLeannessInput): Promise<BoardCard | null>
   confirmDone(itemId: string, input: ConfirmDoneInput): Promise<BoardCard | null>
   checklist(): Promise<ChecklistView>
@@ -393,6 +398,13 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       (
         await request<{ card: BoardCard | null }>(
           `/api/board/${encodeURIComponent(itemId)}/approve-exception`,
+          { method: 'POST', body: JSON.stringify(input) },
+        )
+      ).card,
+    approveInapplicability: async (itemId, input) =>
+      (
+        await request<{ card: BoardCard | null }>(
+          `/api/board/${encodeURIComponent(itemId)}/approve-inapplicability`,
           { method: 'POST', body: JSON.stringify(input) },
         )
       ).card,

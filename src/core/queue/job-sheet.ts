@@ -37,7 +37,7 @@ function targetConventions(targetName: string | undefined): string[] {
 
 const DONE_MEANING = [
   'Behaviour checks run against the new code pass per criterion (unit, integration, or recorded manual scenario), with evidence recorded per criterion',
-  'Graph conformance is matched at every tier (capability, component, code connections, data points), genuinely-not-applicable with a recorded structural rationale, or excepted only with an owner-approved exception; mismatched, missing expected functionality and extraction-unavailable block Done, and unresolved extraction gaps block complete capability conformance',
+  'Graph conformance is matched at every tier (capability, component, code connections, data points), genuinely-not-applicable with a recorded structural rationale plus structured basis and evidence support grounded in the mapped slice and approved by the owner, or excepted only with an owner-approved exception; mismatched, missing expected functionality and extraction-unavailable block Done, and unresolved extraction gaps block complete capability conformance',
   'Every deliberate difference is an approved exception kept visible on the item',
   'Leanness is recorded for the item, and any breach is approved by the owner',
   'The owner confirms done as the final gate; no agent and no passing check can declare done alone',

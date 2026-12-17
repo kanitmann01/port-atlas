@@ -150,6 +150,11 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
           rationale: 'a library repository has no user-facing capability layer',
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py'],
+          },
+          approver: 'Dana',
         },
         {
           tier: 'tier1',

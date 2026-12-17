@@ -715,6 +715,10 @@ describe('the review screen (real in-process handler)', () => {
               sourcePointer: 'agent-desk:File/parser.py',
               evidence: ['agent-desk:File/parser.py'],
               rationale: 'the parser holds no data points inside functions',
+              inapplicability: {
+                basis: 'no-data-point-layer',
+                evidence: ['agent-desk:File/parser.py'],
+              },
             },
           ],
           exceptions: [
@@ -739,6 +743,10 @@ describe('the review screen (real in-process handler)', () => {
       expect(screen.getAllByText(/genuinely-not-applicable/).length).toBeGreaterThan(0)
       expect(
         screen.getAllByText(/Rationale: tier not present in source\/target extraction/).length,
+      ).toBeGreaterThan(0)
+      expect(
+        screen.getAllByText(/Inapplicability: no-data-point-layer \(agent-desk:File\/parser.py\)/)
+          .length,
       ).toBeGreaterThan(0)
       expect(screen.getAllByText(/no target pointer recorded/).length).toBeGreaterThan(0)
     } finally {

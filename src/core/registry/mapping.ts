@@ -215,6 +215,14 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       sourcePointer: entry.sourcePointer,
       ...(entry.targetPointer === undefined ? {} : { targetPointer: entry.targetPointer }),
       ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+      ...(entry.inapplicability === undefined
+        ? {}
+        : {
+            inapplicability: {
+              basis: entry.inapplicability.basis,
+              evidence: [...entry.inapplicability.evidence],
+            },
+          }),
       ...(validationOnly ? { validationOnly: true } : {}),
       ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
     }

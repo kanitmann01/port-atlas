@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  inapplicabilitySupportIssue,
   isLegacyExtractionGapException,
   isLegacyExtractionGapOutcome,
   type ProofTier,
@@ -166,6 +167,9 @@ function nextStepFor(blocker: string, kind: 'criteria gate' | 'proof gate'): str
     }
     return 'record the missing criteria in the criteria editor above, then approve the current revision'
   }
+  if (blocker.includes('without owner approval of its structured support')) {
+    return 'approve the genuinely-not-applicable tier in the inapplicability gate below, then confirm done again'
+  }
   return 'resolve the named proof blocker with the holding agent, then confirm done again'
 }
 
@@ -209,7 +213,7 @@ export interface ProofDetailScreenProps {
  * Behaviour checks, tier conformance, exceptions and leanness are read
  * before any gate control; the criteria editor on this surface is the
  * only place criteria move (draft, attach, convert, waive, approve);
- * the three gate actions carry the digest the item read route issued, so
+ * the gate actions carry the digest the item read route issued, so
  * a refusal (stale digest or closed gate) renders inline with its
  * anatomy and no typed work is lost. Reading order is the tab order:
  * headings and fields follow the visual order, with no key handlers
@@ -610,6 +614,9 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
     proof?.leanness !== undefined &&
     proof.leanness.singleUseHelpers.length > 0 &&
     proof.leanness.breachApprover === undefined
+  const inapplicableTiers = (proof?.tiers ?? []).filter(
+    (entry) => entry.outcome === 'genuinely-not-applicable',
+  )
   const confirmBlockers: Array<{ text: string; kind: 'criteria gate' | 'proof gate' }> = [
     ...view.board.proofBlockers
       .filter((blocker) => blocker !== 'owner confirmation is missing')
@@ -743,14 +750,16 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 Each tier entry is judged with one of six outcomes: matched means the new code shows
                 the same behaviour as the old at that tier and passes; mismatched means conformance
                 contradicts the source and blocks; genuinely-not-applicable means the tier
-                structurally does not apply, needs a recorded rationale that is not an extraction
-                failure, and remains distinct from extraction failure; extraction-unavailable means
-                the tier could not be extracted (a product limitation, never an approved match or
-                exception) and blocks complete capability conformance and Done; missing means
-                expected functionality is absent and blocks; excepted means a deliberate difference
-                recorded with its reason, and passes only once the owner approves that exception.
-                Legacy stored records keep their `excepted` outcome with honest legacy labelling and
-                are never reclassified.
+                structurally does not apply, needs a specific recorded rationale that is not an
+                extraction failure plus structured inapplicability support (a tier-matching basis
+                and at least one evidence pointer grounded in the mapped slice), and passes only
+                once the owner approves that structured support below; it remains distinct from
+                extraction failure; extraction-unavailable means the tier could not be extracted (a
+                product limitation, never an approved match or exception) and blocks complete
+                capability conformance and Done; missing means expected functionality is absent and
+                blocks; excepted means a deliberate difference recorded with its reason, and passes
+                only once the owner approves that exception. Legacy stored records keep their
+                `excepted` outcome with honest legacy labelling and are never reclassified.
               </p>
             </>
           ) : (
@@ -760,6 +769,10 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 const legacyExtractionGap =
                   entry !== undefined &&
                   isLegacyExtractionGapOutcome(entry.outcome, tier, proof.exceptions)
+                const inapplicabilityIssue =
+                  entry?.outcome === 'genuinely-not-applicable'
+                    ? inapplicabilitySupportIssue(entry)
+                    : undefined
                 return (
                   <li
                     key={tier}
@@ -790,6 +803,35 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                             Rationale: {entry.rationale}
                           </span>
                         )}
+                        {entry.inapplicability === undefined ? null : (
+                          <span className="text-caption break-words text-muted">
+                            Inapplicability support: basis {entry.inapplicability.basis}; evidence{' '}
+                            {entry.inapplicability.evidence.join(', ')}
+                          </span>
+                        )}
+                        {entry.outcome === 'genuinely-not-applicable' ? (
+                          inapplicabilityIssue !== undefined ? (
+                            <span className="text-body-sm text-bad">
+                              Inapplicability support invalid or unverifiable:{' '}
+                              {inapplicabilityIssue}. This claim does not pass and cannot be
+                              approved until the holding agent returns structured support grounded
+                              in the mapped slice.
+                            </span>
+                          ) : entry.approver === undefined ? (
+                            <span className="text-body-sm text-bad">
+                              Inapplicability support present; owner approval pending. This tier
+                              does not pass until the owner approves its structured support below.
+                            </span>
+                          ) : (
+                            <>
+                              <span className="text-body-sm text-text-2">
+                                Inapplicability approved by {entry.approver}; the recorded owner
+                                approval stands.
+                              </span>
+                              <GateRecordLine record={entry.gateRecord} />
+                            </>
+                          )
+                        ) : null}
                         <span className="text-caption break-all text-muted">
                           {entry.sourcePointer}
                         </span>
@@ -1356,6 +1398,77 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                     )}
                   </li>
                 ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3">
+            <h3 className="flex items-center gap-2 text-body-sm font-semibold text-text">
+              <Icon name="shield" />
+              Approve genuine inapplicability
+            </h3>
+            {proof === null ? (
+              <p className="text-body-sm text-muted">
+                <Icon name="lock" /> Inapplicability gate is closed: no proof record is recorded, so
+                there is no genuine-inapplicability tier to approve. Next step: an assigned agent
+                returns proof.
+              </p>
+            ) : inapplicableTiers.length === 0 ? (
+              <p className="text-body-sm text-muted">
+                <Icon name="lock" /> Inapplicability gate is closed: this proof records no
+                genuinely-not-applicable tiers. Nothing needs approving here.
+              </p>
+            ) : (
+              <ul className="flex list-none flex-col gap-2 p-0">
+                {inapplicableTiers.map((entry) => {
+                  const issue = inapplicabilitySupportIssue(entry)
+                  const label = TIER_LABELS[entry.tier]
+                  return (
+                    <li key={entry.tier} className="flex flex-col gap-1">
+                      <p className="text-body-sm break-words text-text">
+                        Evidence for {label}: rationale {entry.rationale ?? '(none)'}, basis{' '}
+                        {entry.inapplicability?.basis ?? '(none)'}, evidence{' '}
+                        {entry.inapplicability?.evidence.join(', ') ?? '(none)'}.
+                      </p>
+                      {issue !== undefined ? (
+                        <p className="text-body-sm text-bad">
+                          <Icon name="lock" /> Cannot approve: {issue}. Next step: the holding agent
+                          returns valid structured support grounded in the mapped slice.
+                        </p>
+                      ) : entry.approver !== undefined ? (
+                        <>
+                          <p className="text-body-sm text-text-2">
+                            <Icon name="check" /> Approved by {entry.approver}. The recorded
+                            approval stands.
+                          </p>
+                          <GateRecordLine record={entry.gateRecord} />
+                        </>
+                      ) : (
+                        <div>
+                          <Button
+                            pending={pendingKey === `inapplicability:${entry.tier}`}
+                            aria-label={`Approve inapplicability ${label}`}
+                            onClick={() =>
+                              void runGate(
+                                `inapplicability:${entry.tier}`,
+                                () =>
+                                  api.approveInapplicability(itemId, {
+                                    by: actingBy,
+                                    tier: entry.tier,
+                                    expectedProofDigest: digest ?? '',
+                                  }),
+                                `${label} inapplicability approved by ${actingText}.`,
+                              )
+                            }
+                          >
+                            <Icon name="shield" />
+                            Approve inapplicability {label}
+                          </Button>
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </div>

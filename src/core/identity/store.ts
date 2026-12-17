@@ -40,6 +40,7 @@ export const AUTHORITY_SCOPES = [
   'proposal.review',
   'criteria.approve',
   'exception.approve',
+  'inapplicability.approve',
   'leanness.approve',
   'scope.reduce',
   'done.confirm',
@@ -53,6 +54,7 @@ export type AuthorityScope = z.infer<typeof authorityScopeSchema>
 export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityScope>([
   'criteria.approve',
   'exception.approve',
+  'inapplicability.approve',
   'leanness.approve',
   'scope.reduce',
   'done.confirm',

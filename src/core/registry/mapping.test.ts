@@ -8,6 +8,7 @@ import {
 } from '../../swarm/mapping.ts'
 import type { PlannedSlice } from '../../swarm/planning.ts'
 import { deriveBoardState } from '../board/derive.ts'
+import { approveProofInapplicability } from '../board/store.ts'
 import { decideProposal } from '../review/decide.ts'
 import { reviewWorkspace, writeProposalFixture } from '../review/fixture.test-utils.ts'
 import { proofBlockers } from '../status/engine.ts'
@@ -651,6 +652,10 @@ describe('mapping exception sets (ticket #170)', () => {
           sourcePointer: 'agent-desk:File/src/ask.py',
           evidence: ['agent-desk:File/src/ask.py'],
           rationale: 'a library repository has no user-facing capability layer',
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/ask.py'],
+          },
         },
         {
           tier: 'tier1',
@@ -684,6 +689,10 @@ describe('mapping exception sets (ticket #170)', () => {
         outcome: 'genuinely-not-applicable',
         sourcePointer: 'agent-desk:File/src/ask.py',
         rationale: 'a library repository has no user-facing capability layer',
+        inapplicability: {
+          basis: 'no-capability-layer',
+          evidence: ['agent-desk:File/src/ask.py'],
+        },
       },
       {
         tier: 'tier1',
@@ -707,9 +716,60 @@ describe('mapping exception sets (ticket #170)', () => {
     expect(blockers.join('; ')).toContain('is mismatched')
     expect(blockers.join('; ')).toContain('is extraction-unavailable')
     expect(blockers.join('; ')).toContain('is missing expected functionality')
-    expect(blockers.join('; ')).not.toContain('Tier 0 capability')
+    expect(blockers.join('; ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval of its structured support',
+    )
+    expect(blockers.join('; ')).not.toContain('structured support required')
     if (item === null) throw new Error('expected the seeded item')
     expect(deriveBoardState(item, undefined).column).toBe('blocked')
+    approveProofInapplicability({
+      registryDir,
+      itemId: 'F-001',
+      by: 'Dana',
+      tier: 'tier0',
+      now: () => new Date('2026-12-13T11:00:00.000Z'),
+    })
+    const approvedItem = findPortItem(registryDir, 'F-001')
+    expect(approvedItem?.proof?.tiers.find((tier) => tier.tier === 'tier0')?.approver).toBe('Dana')
+    const afterApproval = approvedItem?.proof === undefined ? [] : proofBlockers(approvedItem.proof)
+    expect(afterApproval.join('; ')).not.toContain('Tier 0 capability')
+  })
+
+  it('keeps a historical vague genuinely-not-applicable mapping readable but blocks it instead of auto-passing', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    const content: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/ask.py',
+          evidence: ['agent-desk:File/src/ask.py'],
+          rationale: 'n/a',
+        },
+        ...(['tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+          evidence: [`agent-desk:${tier}`],
+        })),
+      ],
+    }
+    const path = writeMappingContent(cacheDir, content)
+    acceptMappingProposal({ registryDir, proposal: proposalFromFile(path) })
+    const item = findPortItem(registryDir, 'F-001')
+    expect(item?.proof?.tiers.find((tier) => tier.tier === 'tier0')?.rationale).toBe('n/a')
+    expect(
+      item?.proof?.tiers.find((tier) => tier.tier === 'tier0')?.inapplicability,
+    ).toBeUndefined()
+    const board = deriveBoardState(item as NonNullable<typeof item>, undefined)
+    expect(board.column).toBe('blocked')
+    expect(board.blockers.join('; ')).toContain(
+      'Tier 0 capability (tier0) is genuinely-not-applicable without a supporting rationale',
+    )
+    expect(board.blockers.join('; ')).toContain('structured support required')
   })
 
   it('keeps historical Migration 1/2 stored excepted outcomes readable, not reclassified, and blocks the legacy extraction gap', () => {

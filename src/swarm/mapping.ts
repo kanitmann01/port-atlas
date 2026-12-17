@@ -15,6 +15,7 @@ import {
 import {
   EXTRACTION_GAP_REASON,
   isLegacyExtractionGapException,
+  isSpecificExtractionReason,
   PROOF_TIERS,
   type ProofTier,
 } from '../shared/vocab.ts'
@@ -82,8 +83,17 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'or for a tier that could not be extracted.',
     'genuinely-not-applicable requires a non-empty supporting rationale that',
     'explains why the tier structurally does not apply (for example a library',
-    'with no user-facing capabilities); an extraction failure is not a',
-    'rationale and is never recorded as genuinely-not-applicable.',
+    'with no user-facing capabilities), plus a structured "inapplicability"',
+    'object whose "basis" matches the tier ("no-capability-layer" for tier0,',
+    '"no-component-layer" for tier1, "no-connection-layer" for tier2,',
+    '"no-data-point-layer" for tier3) and whose "evidence" names at least one',
+    'concrete pointer listed in this bundle (a slice file path or an id from',
+    'nodeIndex or targetNodeIndex; invented pointers are refused by the',
+    'builder); "n/a", vague phrases, placeholder evidence, extraction failure',
+    'paraphrases and unrelated rationales are refused, and an extraction',
+    'failure is never recorded as genuinely-not-applicable. The owner approves',
+    'each genuinely-not-applicable tier later on the proof record, so include',
+    'no approver here.',
     'extraction-unavailable records honestly that the tier could not be',
     'extracted on a side; it is a product limitation, never a match and never',
     'an approved exception, and it blocks claims of complete capability',
@@ -171,6 +181,73 @@ export interface BuildMappingProposalInput {
  * to an approved match or exception.
  */
 export const UNAVAILABLE_TIER_REASON = EXTRACTION_GAP_REASON
+
+/**
+ * The rationale one extraction-unavailable entry carries (ticket #211): the
+ * recorded extraction reason (empty-target evidence when that is the cause,
+ * otherwise the extraction-gap reason) always wins over unrelated agent
+ * rationale. Only a specific, more precise extraction reason already recorded
+ * on the entry is kept instead of the recorded default.
+ */
+function extractionUnavailableRationale(
+  entryRationale: string | undefined,
+  recordedReason: string,
+): string {
+  if (entryRationale !== undefined && isSpecificExtractionReason(entryRationale)) {
+    return entryRationale.trim()
+  }
+  return recordedReason
+}
+
+/** One entry normalized to extraction-unavailable with the honest recorded reason. */
+function toExtractionUnavailable(
+  entry: MappingConformanceEntry,
+  recordedReason: string,
+): MappingConformanceEntry {
+  const next: MappingConformanceEntry = {
+    ...entry,
+    outcome: 'extraction-unavailable',
+    rationale: extractionUnavailableRationale(entry.rationale, recordedReason),
+    evidence: [...entry.evidence],
+  }
+  delete next.inapplicability
+  return next
+}
+
+function normalizeSlicePath(path: string): string {
+  return path.replaceAll('\\', '/').replace(/^\.\//, '')
+}
+
+/**
+ * Whether an inapplicability evidence pointer names real evidence present in
+ * this slice: a listed source or target file path (optionally with a line
+ * range), a graph node named in the slice cover or node index, or a File node
+ * id whose path is one of the slice files (D4). An invented node id or path
+ * is not available evidence and is refused by the builder.
+ */
+function sliceEvidenceAvailable(pointer: string, slice: PlannedSlice): boolean {
+  const trimmed = pointer.trim()
+  if (trimmed === '') return false
+  const files = new Set([
+    ...slice.files.map((file) => normalizeSlicePath(file.path)),
+    ...(slice.targetFiles ?? []).map((file) => normalizeSlicePath(file.path)),
+  ])
+  const nodeIds = new Set([
+    ...slice.nodeIds,
+    ...(slice.nodeIndex?.ids ?? []),
+    ...(slice.targetNodeIndex?.ids ?? []),
+  ])
+  const parsed = parseNodeId(trimmed)
+  if (parsed !== null && parsed.repo !== 'item') {
+    if (nodeIds.has(trimmed)) return true
+    const localPath = normalizeSlicePath(parsed.local)
+    if (parsed.local.startsWith('File/') && files.has(localPath.slice('File/'.length))) return true
+    if (files.has(localPath)) return true
+    return false
+  }
+  const withoutLine = trimmed.replace(/:\d+(?:-\d+)?$/, '')
+  return files.has(normalizeSlicePath(withoutLine))
+}
 
 /** One entry the builder coerced or dropped for an unavailable tier. */
 export interface UnavailableTierNote {
@@ -274,6 +351,37 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       },
     }
   }
+  const fabricatedInapplicabilityEvidence: Array<{
+    tier: MappingConformanceEntry['tier']
+    pointer: string
+  }> = []
+  for (const entry of input.answer.conformance) {
+    if (entry.outcome !== 'genuinely-not-applicable' || entry.inapplicability === undefined)
+      continue
+    for (const pointer of entry.inapplicability.evidence) {
+      if (!sliceEvidenceAvailable(pointer, input.slice)) {
+        fabricatedInapplicabilityEvidence.push({ tier: entry.tier, pointer })
+      }
+    }
+  }
+  if (fabricatedInapplicabilityEvidence.length > 0) {
+    const present = presentAnswerTiers(input.answer)
+    return {
+      proposal: null,
+      excluded: 0,
+      unavailableTiers: [],
+      fabricatedTargetPointers: [],
+      fabricatedSourcePointers: [],
+      droppedPointers: [],
+      answerRefusal: {
+        missingTiers: PROOF_TIERS.filter((tier) => !present.has(tier)),
+        issues: fabricatedInapplicabilityEvidence.map(
+          ({ tier, pointer }) =>
+            `Inapplicability evidence for ${tier} is not in this slice: ${pointer}`,
+        ),
+      },
+    }
+  }
   const excludedSet = input.excludedSignatures ?? new Set<string>()
   const itemId = input.answer.itemId
   const availability = input.slice.tierAvailability
@@ -349,42 +457,41 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     // excepted claim. A claim reusing the legacy Migration 1/2 extraction
     // reason as an excepted exception is also an extraction gap, never an
     // approved architectural match. Those claims are normalized in place
-    // to extraction-unavailable with a rationale naming the gap, never
-    // coerced to an approved match or exception and never silently kept.
-    // extraction-unavailable needs no target pointer, so no pointer is
+    // to extraction-unavailable with the recorded extraction reason (ticket
+    // #211: empty-target evidence when present, otherwise the recorded
+    // extraction-gap reason), never replaced by unrelated agent rationale,
+    // never coerced to an approved match or exception and never silently
+    // kept. extraction-unavailable needs no target pointer, so no pointer is
     // fabricated and the four-tier completeness (#189) is preserved. An
-    // entry already recorded extraction-unavailable, or genuinely-not-
-    // applicable with its required structural rationale, stays distinct
+    // entry already recorded extraction-unavailable also gets the recorded
+    // reason when its rationale is missing or unrelated; a genuinely-not-
+    // applicable entry with its required structured support stays distinct
     // and is kept as written.
+    const recordedExtractionReason = targetEvidenceUnavailable ?? UNAVAILABLE_TIER_REASON
+    if (entry.outcome === 'extraction-unavailable') {
+      conformance.push(toExtractionUnavailable(entry, recordedExtractionReason))
+      continue
+    }
     const legacyExtractionGap =
       entry.outcome === 'excepted' &&
       (input.answer.exceptions ?? []).some(
         (exception) => exception.tier === entry.tier && isLegacyExtractionGapException(exception),
       )
     if (
-      entry.outcome !== 'extraction-unavailable' &&
       entry.outcome !== 'genuinely-not-applicable' &&
       (tierUnavailable(entry.tier) ||
         targetEvidenceUnavailable !== undefined ||
         legacyExtractionGap)
     ) {
-      const unavailableReason =
-        tierUnavailable(entry.tier) || targetEvidenceUnavailable !== undefined
-      const reason = unavailableReason
-        ? (targetEvidenceUnavailable ?? UNAVAILABLE_TIER_REASON)
-        : UNAVAILABLE_TIER_REASON
       unavailableTiers.push({
         tier: entry.tier,
         fromOutcome: entry.outcome,
         toOutcome: 'extraction-unavailable',
-        ...(reason === UNAVAILABLE_TIER_REASON ? {} : { reason }),
+        ...(recordedExtractionReason === UNAVAILABLE_TIER_REASON
+          ? {}
+          : { reason: recordedExtractionReason }),
       })
-      conformance.push({
-        ...entry,
-        outcome: 'extraction-unavailable',
-        rationale: entry.rationale ?? reason,
-        evidence: [...entry.evidence],
-      })
+      conformance.push(toExtractionUnavailable(entry, recordedExtractionReason))
       continue
     }
     conformance.push({ ...entry, evidence: [...entry.evidence] })

@@ -799,6 +799,12 @@ export interface TierConformance {
   targetPointer?: string
   /** Required for genuinely-not-applicable; may explain an extraction gap. */
   rationale?: string
+  /** Structured support required for new genuinely-not-applicable claims. */
+  inapplicability?: { basis: string; evidence: string[] }
+  /** Owner gate approval of a structured genuinely-not-applicable claim. */
+  approver?: string
+  validationOnly?: boolean
+  gateRecord?: GateRecordView
 }
 
 /** The full proof record for one item, as GET /api/items/:id carries it. */
@@ -870,13 +876,19 @@ export interface ItemReadView {
 }
 
 /**
- * The three owner gate bodies (ticket #96): each carries the expected
+ * The owner gate bodies (ticket #96): each carries the expected
  * proof digest read from the item route. The digest excludes the owner
  * approval fields, so one read digest stays valid across the approvals.
  */
 export interface ApproveExceptionInput {
   by: string
   targetDifference: string
+  expectedProofDigest: string
+}
+
+export interface ApproveInapplicabilityInput {
+  by: string
+  tier: ProofTier
   expectedProofDigest: string
 }
 

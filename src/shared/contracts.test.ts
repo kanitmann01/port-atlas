@@ -6,6 +6,7 @@ import {
   nodeSchema,
   portItemSchema,
   proofRecordSchema,
+  proofRecordWriteSchema,
   ticketFactsSchema,
 } from './contracts.ts'
 import {
@@ -602,6 +603,40 @@ describe('tier conformance outcomes (decision D35)', () => {
         rationale,
       ).toBe(false)
     }
+  })
+
+  it('requires structured support on new proof writes while keeping historical vague records readable', () => {
+    const supported = {
+      tier: 'tier0',
+      outcome: 'genuinely-not-applicable',
+      sourcePointer: 'a',
+      rationale: 'the library ships no screens or user-facing capability layer',
+      inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
+    }
+    expect(proofRecordWriteSchema.safeParse(tierProof(supported)).success).toBe(true)
+    for (const entry of [
+      { ...supported, rationale: 'n/a' },
+      { ...supported, rationale: 'N/A' },
+      { ...supported, rationale: 'not applicable' },
+      { ...supported, rationale: 'tier not present in source/target extraction' },
+      { ...supported, rationale: 'the tier could not be extracted' },
+      { ...supported, inapplicability: undefined },
+      {
+        ...supported,
+        inapplicability: { basis: 'no-data-point-layer', evidence: ['package.json'] },
+      },
+      { ...supported, inapplicability: { basis: 'no-capability-layer', evidence: ['n/a'] } },
+    ]) {
+      expect(
+        proofRecordWriteSchema.safeParse(tierProof(entry)).success,
+        JSON.stringify(entry),
+      ).toBe(false)
+    }
+    // Historical stored records with a vague rationale stay readable, never rejected or rewritten.
+    const historical = proofRecordSchema.safeParse(
+      tierProof({ ...supported, rationale: 'n/a', inapplicability: undefined }),
+    )
+    expect(historical.success).toBe(true)
   })
 
   it('keeps historical stored proofs with legacy excepted outcomes and incomplete tiers readable', () => {
