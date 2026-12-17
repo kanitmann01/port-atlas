@@ -8,5 +8,5 @@
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true
   },
-  "include": ["src/**/*", "console/vite.config.ts", "vitest.config.ts"]
+  "include": ["src/**/*", "console/vite.config.ts", "vitest.config.ts", "vitest.setup.ts"]
 }

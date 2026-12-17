@@ -1,8 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHmac } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { asJson, canonicalJson } from '../../shared/json.ts'
 import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -16,9 +27,11 @@ import {
   PROOF_QUALIFICATION_KEY_FILE,
   proofQualificationBlockers,
   proofQualificationFilePath,
+  qualificationKeyFilePath,
   qualifyProductProofWrite,
 } from './qualification.ts'
 import { registryProofAssessment, registryProofBlockers } from './registry-blockers.ts'
+import { confirmItemDone } from './store.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const dirs: string[] = []
@@ -245,5 +258,138 @@ describe('proof qualification trust boundary', () => {
     expect(
       proofQualificationBlockers(registry, 'F-001', migrated.proof as ProofRecord).join(' '),
     ).toContain('could not be verified')
+  })
+
+  it('keeps the signing key outside the workspace and refuses workspace-file-only forgery', () => {
+    const registry = tempRegistry()
+    productItem(registry, 'F-000')
+    const keyPath = qualificationKeyFilePath(registry)
+    expect(existsSync(keyPath)).toBe(true)
+    expect(existsSync(join(registry, PROOF_QUALIFICATION_KEY_FILE))).toBe(false)
+    expect(relative(resolve(registry), resolve(keyPath)).startsWith('..')).toBe(true)
+    if (process.platform !== 'win32') {
+      expect(statSync(keyPath).mode & 0o077).toBe(0)
+    }
+    const key = readFileSync(keyPath, 'utf8').trim()
+    const workspaceFiles: string[] = []
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else if (entry.isFile()) workspaceFiles.push(full)
+      }
+    }
+    walk(registry)
+    for (const file of workspaceFiles) {
+      expect(readFileSync(file, 'utf8'), file).not.toContain(key)
+    }
+
+    const forgedProof = historicalProof({
+      ownerConfirmation: undefined,
+      qualification: {
+        schemaVersion: 3,
+        writtenBy: 'migration',
+        policy: 'legacy-trusted-migration',
+        entryId: 'PQ-forged-by-hand',
+      },
+    })
+    savePortItem(registry, item('F-999', forgedProof))
+    const guessedKey = 'Z'.repeat(43)
+    const payload = {
+      entryId: 'PQ-forged-by-hand',
+      itemId: 'F-999',
+      proofDigest: proofDigest(forgedProof),
+      policy: 'legacy-trusted-migration' as const,
+      writtenBy: 'migration' as const,
+      recordedAt: ISO,
+      actor: 'owner',
+    }
+    const signature = createHmac('sha256', guessedKey)
+      .update(canonicalJson(asJson(payload)), 'utf8')
+      .digest('hex')
+    const journalPath = proofQualificationFilePath(registry)
+    const existing = JSON.parse(readFileSync(journalPath, 'utf8')) as {
+      schemaVersion: number
+      entries: unknown[]
+    }
+    writeFileSync(
+      journalPath,
+      `${JSON.stringify({
+        schemaVersion: 2,
+        entries: [...existing.entries, { ...payload, signature }],
+      })}\n`,
+    )
+    expect(proofQualificationBlockers(registry, 'F-999', forgedProof).join(' ')).toContain(
+      'could not be verified',
+    )
+    const assessment = registryProofAssessment(registry, item('F-999', forgedProof))
+    expect(assessment.trustedLegacyQualification).toBe(false)
+    expect(() => confirmItemDone({ registryDir: registry, itemId: 'F-999', by: 'owner' })).toThrow(
+      /qualification/,
+    )
+  })
+
+  it('refuses a legacy workspace-held key clearly instead of trusting it', () => {
+    const registry = tempRegistry()
+    writeFileSync(join(registry, PROOF_QUALIFICATION_KEY_FILE), 'L'.repeat(43))
+    expect(() =>
+      qualifyProductProofWrite({
+        registryDir: registry,
+        itemId: 'F-001',
+        proof: historicalProof(),
+        actor: 'agent-a',
+      }),
+    ).toThrow(/legacy workspace-held proof qualification key/)
+    const handWritten = historicalProof({ qualification: legacyProofQualification() })
+    expect(proofQualificationBlockers(registry, 'F-001', handWritten).join(' ')).toContain(
+      'legacy workspace-held proof qualification key',
+    )
+  })
+
+  it('rolls back item, journal and event state when migration audit appending fails', () => {
+    const registry = tempRegistry()
+    const raw = historicalProof()
+    savePortItem(registry, item('F-001', raw))
+    const itemBefore = readFileSync(join(registry, 'items', 'F-001.json'))
+    const eventPath = join(registry, 'events.jsonl')
+    const failingLog = {
+      path: eventPath,
+      append() {
+        throw new Error('injected migration audit failure')
+      },
+    } as never
+    expect(() =>
+      migrateLegacyProofQualification({
+        registryDir: registry,
+        itemId: 'F-001',
+        identity: 'owner',
+        by: 'owner',
+        eventLog: failingLog,
+      }),
+    ).toThrow(/injected migration audit failure/)
+    expect(readFileSync(join(registry, 'items', 'F-001.json'))).toEqual(itemBefore)
+    expect(existsSync(proofQualificationFilePath(registry))).toBe(false)
+    expect(existsSync(eventPath)).toBe(false)
+    expect(
+      proofQualificationBlockers(
+        registry,
+        'F-001',
+        findPortItem(registry, 'F-001')?.proof as ProofRecord,
+      ).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('never seals a validation-only proof or appends a production qualification entry', () => {
+    const registry = tempRegistry()
+    const validationProof = historicalProof({ validationOnly: true })
+    expect(() =>
+      qualifyProductProofWrite({
+        registryDir: registry,
+        itemId: 'F-001',
+        proof: validationProof,
+        actor: 'validator',
+      }),
+    ).toThrow(/validation-only proof cannot receive/)
+    expect(existsSync(proofQualificationFilePath(registry))).toBe(false)
   })
 })

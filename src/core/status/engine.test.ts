@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord, TicketFacts } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
-import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
 import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
+import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
 import { countStatuses, deriveStatus, proofBlockers, rollUpStatus } from './engine.ts'
 
 const TRUST = { trustedLegacyQualification: true }
@@ -783,7 +783,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
       { tier: 'tier3', basis: 'no-data-point-layer' },
     ] as const
     for (const { tier, basis } of valid) {
-      const blockers = proofBlockers(
+      const blockers = trustedProofBlockers(
         withTier({
           tier,
           outcome: 'genuinely-not-applicable',
@@ -812,7 +812,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
       'n/a',
     ]
     for (const rationale of invalid) {
-      const blockers = proofBlockers(
+      const blockers = trustedProofBlockers(
         withTier({
           tier: 'tier0',
           outcome: 'genuinely-not-applicable',

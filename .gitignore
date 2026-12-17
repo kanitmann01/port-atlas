@@ -3,6 +3,8 @@ console/dist/
 coverage/
 .cache/
 .atlas/
+.proof-qualification.key
+registry/.proof-qualification.key
 playwright-report/
 test-results/
 *.log

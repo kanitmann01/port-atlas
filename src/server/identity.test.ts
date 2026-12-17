@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
+import {
+  migrateLegacyProofQualification,
+  proofQualificationFilePath,
+} from '../core/board/qualification.ts'
 import {
   addIdentity,
   ensureIdentityStore,
@@ -702,6 +705,10 @@ describe('the server identity binding (real builder, real handler)', () => {
       ),
     )
     expect(returned.status).toBe(200)
+    const validationReturn = findPortItem(workspace.registryDir, 'F-001')?.proof
+    expect(validationReturn?.validationOnly).toBe(true)
+    expect(validationReturn?.qualification).toBeUndefined()
+    expect(existsSync(proofQualificationFilePath(workspace.registryDir))).toBe(false)
     const itemRead = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
     const digest = ((await itemRead.json()) as { proofDigest: string }).proofDigest
     for (const [route, body] of [
@@ -722,6 +729,7 @@ describe('the server identity binding (real builder, real handler)', () => {
     const validationBody = (await validationView.json()) as {
       proof: {
         validationOnly?: boolean
+        qualification?: unknown
         exceptions: Array<{ gateRecord: { validationOnly?: boolean } }>
         leanness: { gateRecord: { validationOnly?: boolean } }
         ownerConfirmation: { gateRecord: { validationOnly?: boolean } }
@@ -730,6 +738,7 @@ describe('the server identity binding (real builder, real handler)', () => {
       gate: { passes: boolean; blockers: string[] }
       lifecycle: { status: string }
     }
+    expect(validationBody.proof.qualification).toBeUndefined()
     expect(validationBody.proof.exceptions[0]?.gateRecord.validationOnly).toBe(true)
     expect(validationBody.proof.leanness.gateRecord.validationOnly).toBe(true)
     expect(validationBody.proof.ownerConfirmation.gateRecord.validationOnly).toBe(true)

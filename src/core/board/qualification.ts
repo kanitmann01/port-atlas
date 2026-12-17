@@ -1,14 +1,20 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
+  chmodSync,
   closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import {
   type PortItem,
@@ -24,11 +30,16 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
 import { type Authorization, authorizeAction, type ResolvedIdentity } from '../identity/store.ts'
 import { proofDigest } from '../proof/digest.ts'
-import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { itemPath, requirePortItem, savePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 
 export const PROOF_QUALIFICATIONS_FILE = 'proof-qualifications.json'
+/**
+ * Legacy workspace-held key filename, ignored and no longer trusted. New keys
+ * live in the per-user key store outside the workspace.
+ */
 export const PROOF_QUALIFICATION_KEY_FILE = '.proof-qualification.key'
+export const QUALIFICATION_KEY_DIR_ENV = 'ATLAS_QUALIFICATION_KEY_DIR'
 
 const qualificationPayloadSchema = z.strictObject({
   entryId: proofQualificationEntryIdSchema,
@@ -56,22 +67,60 @@ export function proofQualificationFilePath(registryDir: string): string {
   return join(registryDir, PROOF_QUALIFICATIONS_FILE)
 }
 
-function keyFilePath(registryDir: string): string {
+function legacyKeyFilePath(registryDir: string): string {
   return join(registryDir, PROOF_QUALIFICATION_KEY_FILE)
 }
 
-function invalidQualification(message: string, why: string): AtlasError {
+function userQualificationKeyDirectory(): string {
+  const override = process.env[QUALIFICATION_KEY_DIR_ENV]?.trim()
+  if (override !== undefined && override !== '') return resolve(override)
+  if (process.platform === 'win32') {
+    const base =
+      process.env.LOCALAPPDATA ?? process.env.APPDATA ?? join(homedir(), 'AppData', 'Local')
+    return join(base, 'port-atlas', 'qualification-keys')
+  }
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'port-atlas', 'qualification-keys')
+  }
+  const base = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config')
+  return join(base, 'port-atlas', 'qualification-keys')
+}
+
+/** The per-user, outside-workspace key path for one workspace registry. */
+export function qualificationKeyFilePath(registryDir: string): string {
+  const workspace = resolve(registryDir)
+  const normalized = process.platform === 'win32' ? workspace.toLowerCase() : workspace
+  const workspaceId = createHash('sha256').update(normalized, 'utf8').digest('hex')
+  return join(userQualificationKeyDirectory(), `${workspaceId}.key`)
+}
+
+function invalidQualification(
+  message: string,
+  why: string,
+  fix = 'Restore registry/proof-qualifications.json, or re-qualify through an authorized product write or explicit owner migration',
+): AtlasError {
   return new AtlasError({
     code: ATLAS_CODES.proofQualificationInvalid,
     message,
     why,
-    fix: 'Restore registry/proof-qualifications.json and its key, or re-qualify through an authorized product write or explicit migration',
+    fix,
     preserved: 'nothing was changed: the qualification record was only read',
   })
 }
 
+function refuseLegacyWorkspaceKey(registryDir: string): void {
+  const path = legacyKeyFilePath(registryDir)
+  if (!existsSync(path)) return
+  throw invalidQualification(
+    'The legacy workspace-held proof qualification key is no longer accepted',
+    `${path} sits inside the workspace registry and could be read by any workspace file editor; the signed journal cannot be trusted under it`,
+    'Remove registry/.proof-qualification.key, then re-run authorized proof writes or owner migrate-proof so entries are signed under the user-scoped key store',
+  )
+}
+
 function readExistingKey(registryDir: string): string | null {
-  const path = keyFilePath(registryDir)
+  refuseLegacyWorkspaceKey(registryDir)
+  const path = qualificationKeyFilePath(registryDir)
   if (!existsSync(path)) return null
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.isSymbolicLink()) {
@@ -80,11 +129,18 @@ function readExistingKey(registryDir: string): string | null {
       `${path} is a symlink or non-file; refusing to use it`,
     )
   }
+  if (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) {
+    throw invalidQualification(
+      'The proof qualification key permissions are too open',
+      `${path} is readable or writable by group or others (mode ${(stat.mode & 0o7777).toString(8)})`,
+      'Restrict the user-scoped key file to mode 0600 and retry',
+    )
+  }
   const key = readFileSync(path, 'utf8').trim()
   if (!/^[A-Za-z0-9_-]{43,}$/.test(key)) {
     throw invalidQualification(
       'The proof qualification key is not valid',
-      `${path} does not carry a base64url workspace key`,
+      `${path} does not carry a base64url user-scoped key`,
     )
   }
   return key
@@ -93,9 +149,12 @@ function readExistingKey(registryDir: string): string | null {
 function ensureKey(registryDir: string): string {
   const existing = readExistingKey(registryDir)
   if (existing !== null) return existing
-  mkdirSync(registryDir, { recursive: true })
   const key = randomBytes(32).toString('base64url')
-  const path = keyFilePath(registryDir)
+  const path = qualificationKeyFilePath(registryDir)
+  const directory = dirname(path)
+  const directoryExisted = existsSync(directory)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  if (!directoryExisted && process.platform !== 'win32') chmodSync(directory, 0o700)
   try {
     const fd = openSync(path, 'wx', 0o600)
     try {
@@ -111,8 +170,10 @@ function ensureKey(registryDir: string): string {
     throw invalidQualification(
       'The proof qualification key could not be created',
       error instanceof Error ? error.message : String(error),
+      `Check that the user-scoped key directory ${directory} is writable, then retry`,
     )
   }
+  if (process.platform !== 'win32') chmodSync(path, 0o600)
   return key
 }
 
@@ -236,6 +297,15 @@ export function qualifyProductProofWrite(input: {
   actor: string
   now?: (() => Date) | undefined
 }): ProofRecord {
+  if (input.proof.validationOnly === true) {
+    throw new AtlasError({
+      code: ATLAS_CODES.proofQualificationInvalid,
+      message: 'A validation-only proof cannot receive a production qualification entry',
+      why: 'validation simulation evidence is not production evidence and is never sealed into the qualification journal',
+      fix: 'Run the proof in a production-classified workspace with a production identity',
+      preserved: 'nothing was changed: no qualification entry was written',
+    })
+  }
   return sealQualification({
     registryDir: input.registryDir,
     itemId: input.itemId,
@@ -315,34 +385,61 @@ export function migrateLegacyProofQualification(
   if (proofQualificationBlockers(input.registryDir, input.itemId, proof).length === 0) {
     return item
   }
-  const qualified = sealLegacyMigrationProof({
-    registryDir: input.registryDir,
-    itemId: input.itemId,
-    proof,
-    actor: authorization.identityId,
-    ...(input.now === undefined ? {} : { now: input.now }),
-  })
-  const saved = savePortItem(input.registryDir, { ...item, proof: qualified })
   const eventLog = input.eventLog ?? new EventLog(join(input.registryDir, 'events.jsonl'))
-  const at = (input.now ?? (() => new Date()))().toISOString()
-  eventLog.append({
-    kind: 'proof.qualificationMigrated',
-    subjectId: input.itemId,
-    actor: input.by,
-    identityId: authorization.identityId,
-    identityKind: authorization.identityKind,
-    decision: 'legacy proof qualification migrated',
-    workspaceClassification: authorization.workspaceClassification,
-    time: at,
-    after: asJson({
-      entryId: qualified.qualification?.entryId,
-      proofDigest: proofDigest(qualified),
-      policy: qualified.qualification?.policy,
-      writtenBy: qualified.qualification?.writtenBy,
+  const journalPath = proofQualificationFilePath(input.registryDir)
+  const journalBefore = existsSync(journalPath) ? readFileSync(journalPath) : null
+  const itemFilePath = itemPath(input.registryDir, input.itemId)
+  const itemBefore = readFileSync(itemFilePath)
+  const eventPath = eventLog.path
+  const eventSizeBefore = existsSync(eventPath) ? statSync(eventPath).size : null
+  try {
+    const qualified = sealLegacyMigrationProof({
+      registryDir: input.registryDir,
+      itemId: input.itemId,
+      proof,
       actor: authorization.identityId,
-    }),
-  })
-  return saved
+      ...(input.now === undefined ? {} : { now: input.now }),
+    })
+    const saved = savePortItem(input.registryDir, { ...item, proof: qualified })
+    const at = (input.now ?? (() => new Date()))().toISOString()
+    eventLog.append({
+      kind: 'proof.qualificationMigrated',
+      subjectId: input.itemId,
+      actor: input.by,
+      identityId: authorization.identityId,
+      identityKind: authorization.identityKind,
+      decision: 'legacy proof qualification migrated',
+      workspaceClassification: authorization.workspaceClassification,
+      time: at,
+      after: asJson({
+        entryId: qualified.qualification?.entryId,
+        proofDigest: proofDigest(qualified),
+        policy: qualified.qualification?.policy,
+        writtenBy: qualified.qualification?.writtenBy,
+        actor: authorization.identityId,
+      }),
+    })
+    return saved
+  } catch (error) {
+    try {
+      if (journalBefore === null) rmSync(journalPath, { force: true })
+      else writeFileSync(journalPath, journalBefore)
+      writeFileSync(itemFilePath, itemBefore)
+      if (eventSizeBefore === null) rmSync(eventPath, { force: true })
+      else if (existsSync(eventPath) && statSync(eventPath).size > eventSizeBefore) {
+        truncateSync(eventPath, eventSizeBefore)
+      }
+    } catch (rollbackError) {
+      throw new AtlasError({
+        code: ATLAS_CODES.proofQualificationInvalid,
+        message: `Legacy qualification for ${input.itemId} failed and rollback could not complete`,
+        why: `${error instanceof Error ? error.message : String(error)}; rollback: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`,
+        fix: 'Inspect the registry item, proof-qualifications.json and events.jsonl for partial migration state, restore them, then retry',
+        preserved: 'the migration did not complete and rollback failed; inspect the named files',
+      })
+    }
+    throw error
+  }
 }
 
 /**
@@ -370,7 +467,7 @@ export function proofQualificationBlockers(
     const key = readExistingKey(registryDir)
     if (key === null) {
       blockers.push(
-        'the workspace proof qualification key is missing so the qualification record cannot be authenticated',
+        'the user-scoped proof qualification key is missing so the qualification record cannot be authenticated',
       )
       return blockers
     }

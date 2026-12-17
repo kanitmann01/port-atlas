@@ -8,6 +8,7 @@ export default defineConfig({
     // A console test opts into jsdom with a `// @vitest-environment jsdom`
     // docblock as its first line.
     environment: 'node',
+    setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.{ts,tsx}', 'console/src/**/*.test.{ts,tsx}'],
     coverage: {
       provider: 'v8',

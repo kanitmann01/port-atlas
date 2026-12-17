@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
+  chmodSync,
   closeSync,
   copyFileSync,
   cpSync,
@@ -343,14 +344,24 @@ function assertReferenceBindings(spec: BehaviourSpec, manifest: AcceptanceSuiteM
 }
 
 type TreeEntry =
-  | { type: 'directory' }
-  | { type: 'file'; sha256: string }
+  | { type: 'directory'; mode: number }
+  | { type: 'file'; sha256: string; mode: number }
   | { type: 'symlink'; target: string; linkType: 'file' | 'dir' | 'junction' }
 
 interface TreeSnapshot {
   exists: boolean
   entries: Record<string, TreeEntry>
+  rootMode?: number | undefined
   error?: string
+}
+
+interface FileState {
+  digest: string
+  mode: number
+}
+
+function permissionMode(stat: { mode: number }): number {
+  return stat.mode & 0o7777
 }
 
 function linkEntry(fullPath: string): TreeEntry {
@@ -376,7 +387,11 @@ function snapshotTree(root: string): TreeSnapshot {
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     return {
       exists: true,
-      entries: { '': rootStat.isSymbolicLink() ? linkEntry(root) : { type: 'file', sha256: '' } },
+      entries: {
+        '': rootStat.isSymbolicLink()
+          ? linkEntry(root)
+          : { type: 'file', sha256: '', mode: permissionMode(rootStat) },
+      },
       error: 'root is not a plain directory',
     }
   }
@@ -394,15 +409,19 @@ function snapshotTree(root: string): TreeSnapshot {
       if (stat.isSymbolicLink()) {
         entries[rel] = linkEntry(full)
       } else if (stat.isDirectory()) {
-        entries[rel] = { type: 'directory' }
+        entries[rel] = { type: 'directory', mode: permissionMode(stat) }
         walk(rel)
       } else if (stat.isFile()) {
-        entries[rel] = { type: 'file', sha256: sha256Hex(readFileSync(full)) }
+        entries[rel] = {
+          type: 'file',
+          sha256: sha256Hex(readFileSync(full)),
+          mode: permissionMode(stat),
+        }
       }
     }
   }
   walk('')
-  return { exists: true, entries }
+  return { exists: true, entries, rootMode: permissionMode(rootStat) }
 }
 
 function snapshotTreeSafe(root: string): TreeSnapshot {
@@ -420,8 +439,12 @@ function snapshotTreeSafe(root: string): TreeSnapshot {
 function sameTreeEntry(left: TreeEntry | undefined, right: TreeEntry | undefined): boolean {
   if (left === undefined || right === undefined) return left === right
   if (left.type !== right.type) return false
-  if (left.type === 'directory') return right.type === 'directory'
-  if (left.type === 'file') return right.type === 'file' && left.sha256 === right.sha256
+  if (left.type === 'directory') {
+    return right.type === 'directory' && left.mode === right.mode
+  }
+  if (left.type === 'file') {
+    return right.type === 'file' && left.sha256 === right.sha256 && left.mode === right.mode
+  }
   return (
     right.type === 'symlink' && left.target === right.target && left.linkType === right.linkType
   )
@@ -430,6 +453,7 @@ function sameTreeEntry(left: TreeEntry | undefined, right: TreeEntry | undefined
 function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
   if (left.exists !== right.exists) return false
   if ((left.error ?? '') !== (right.error ?? '')) return false
+  if ((left.rootMode ?? null) !== (right.rootMode ?? null)) return false
   const leftKeys = Object.keys(left.entries).sort()
   const rightKeys = Object.keys(right.entries).sort()
   if (leftKeys.length !== rightKeys.length) return false
@@ -439,14 +463,19 @@ function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
   )
 }
 
-function fileDigestOrNull(path: string): string | null {
+function fileStateOrNull(path: string): FileState | null {
   try {
     const stat = lstatSync(path)
     if (stat.isSymbolicLink() || !stat.isFile()) return null
-    return sha256Hex(readFileSync(path))
+    return { digest: sha256Hex(readFileSync(path)), mode: permissionMode(stat) }
   } catch {
     return null
   }
+}
+
+function sameFileState(left: FileState | null, right: FileState | null): boolean {
+  if (left === null || right === null) return left === right
+  return left.digest === right.digest && left.mode === right.mode
 }
 
 function safeRemovePathNoFollow(path: string): void {
@@ -495,9 +524,54 @@ function backupTree(snapshot: TreeSnapshot, sourceRoot: string, backupRoot: stri
     } else if (entry.type === 'file') {
       ensureParentDirectory(target)
       copyFileSync(join(sourceRoot, ...path.split('/')), target)
+      chmodSync(target, entry.mode)
     }
   }
   return true
+}
+
+function applyDirectoryModes(root: string, snapshot: TreeSnapshot): void {
+  if (snapshot.rootMode !== undefined) {
+    try {
+      chmodSync(root, snapshot.rootMode)
+    } catch {
+      // The snapshot comparison after restore reports failures honestly.
+    }
+  }
+  const directories = Object.entries(snapshot.entries)
+    .filter(([, entry]) => entry.type === 'directory')
+    .sort((a, b) => b[0].split('/').length - a[0].split('/').length)
+  for (const [path, entry] of directories) {
+    if (entry.type !== 'directory') continue
+    try {
+      chmodSync(join(root, ...path.split('/')), entry.mode)
+    } catch {
+      // The snapshot comparison after restore reports failures honestly.
+    }
+  }
+}
+
+function makeDirectoriesWritable(root: string): void {
+  if (!existsSync(root)) return
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(root)
+  } catch {
+    return
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return
+  try {
+    chmodSync(root, 0o700)
+  } catch {
+    // Best effort; restore verification catches an unwritable tree.
+  }
+  let children: string[]
+  try {
+    children = readdirSync(root)
+  } catch {
+    return
+  }
+  for (const child of children) makeDirectoriesWritable(join(root, child))
 }
 
 function materializeTree(snapshot: TreeSnapshot, backupRoot: string, destination: string): boolean {
@@ -516,11 +590,13 @@ function materializeTree(snapshot: TreeSnapshot, backupRoot: string, destination
     } else if (entry.type === 'file') {
       ensureParentDirectory(target)
       copyFileSync(join(backupRoot, ...path.split('/')), target)
+      chmodSync(target, entry.mode)
     } else {
       ensureParentDirectory(target)
       symlinkSync(entry.target, target, entry.linkType)
     }
   }
+  applyDirectoryModes(destination, snapshot)
   return true
 }
 
@@ -532,6 +608,7 @@ function restoreTreeFromBackup(root: string, snapshot: TreeSnapshot, backupRoot:
     }
     if (snapshot.error !== undefined || !existsSync(backupRoot)) return false
     if (!existsSync(root)) mkdirSync(root, { recursive: true })
+    makeDirectoriesWritable(root)
     const current = snapshotTree(root)
     if (current.error !== undefined) {
       safeRemovePathNoFollow(root)
@@ -569,26 +646,42 @@ function restoreTreeFromBackup(root: string, snapshot: TreeSnapshot, backupRoot:
       } else if (entry.type === 'file') {
         if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
           safeRemovePathNoFollow(target)
+        } else if (existing !== null) {
+          try {
+            chmodSync(target, 0o600)
+          } catch {
+            // The verification below reports a file that cannot be restored.
+          }
         }
         ensureParentDirectory(target)
         copyFileSync(join(backupRoot, ...path.split('/')), target)
+        chmodSync(target, entry.mode)
       } else {
         if (existing !== null) safeRemovePathNoFollow(target)
         ensureParentDirectory(target)
         symlinkSync(entry.target, target, entry.linkType)
       }
     }
+    applyDirectoryModes(root, snapshot)
     return sameTreeSnapshot(snapshot, snapshotTree(root))
   } catch {
     return false
   }
 }
 
-function restoreConfigFile(path: string, bytes: Buffer): boolean {
+function restoreConfigFile(path: string, bytes: Buffer, mode: number): boolean {
   try {
     const temporary = `${path}.atlas-restore.${randomBytes(4).toString('hex')}`
     writeFileSync(temporary, bytes)
+    if (existsSync(path)) {
+      try {
+        chmodSync(path, 0o600)
+      } catch {
+        // Rename below is still attempted and reports failure honestly.
+      }
+    }
     renameSync(temporary, path)
+    chmodSync(path, mode)
     return true
   } catch {
     return false
@@ -1260,7 +1353,16 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     }
   }
   mkdirSync(cacheDir, { recursive: true })
-  const runFolderExisted = existsSync(runFolder)
+  if (existsSync(runFolder)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceEvidenceExists,
+      message: `Verification run folder ${plan.verifyRunId} already exists`,
+      why: `${runFolder} is already present; verification never writes into or deletes an existing run folder`,
+      fix: 'Use a fresh verify run id, or move the stale run folder out of .atlas/acceptance before verifying again',
+      preserved:
+        'nothing was changed: the existing run folder was left untouched and no acceptance evidence was recorded',
+    })
+  }
   let backupRoot = ''
   let runFolderCreated = false
   let keepRunFolder = false
@@ -1278,10 +1380,10 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       ? readFileSync(workspace.configPath)
       : null
     const protectedBefore = {
-      config: fileDigestOrNull(workspace.configPath),
-      item: fileDigestOrNull(itemFile),
-      spec: fileDigestOrNull(specFile),
-      freeze: fileDigestOrNull(freezeFile),
+      config: fileStateOrNull(workspace.configPath),
+      item: fileStateOrNull(itemFile),
+      spec: fileStateOrNull(specFile),
+      freeze: fileStateOrNull(freezeFile),
       registry: snapshotTreeSafe(registryDir),
       suiteVersion: snapshotTreeSafe(suite.versionDir),
       exportSnapshot:
@@ -1324,7 +1426,7 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       backupTree(protectedBefore.liveSourceSnapshot, liveSourcePath, liveSourceBackup)
     }
     mkdirSync(runFolder, { recursive: true })
-    runFolderCreated = !runFolderExisted
+    runFolderCreated = true
     if (!materializeTree(protectedBefore.worktreeSnapshot, pristinePath, sandboxPath)) {
       throw new AtlasError({
         code: ATLAS_CODES.verificationTreeChanged,
@@ -1509,17 +1611,21 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     const configBytesAfter = existsSync(workspace.configPath)
       ? readFileSync(workspace.configPath)
       : null
+    const configStateAfter = fileStateOrNull(workspace.configPath)
     const configChanged =
+      !sameFileState(protectedBefore.config, configStateAfter) ||
       (configBytesBefore === null) !== (configBytesAfter === null) ||
       (configBytesBefore !== null &&
         configBytesAfter !== null &&
         !configBytesBefore.equals(configBytesAfter))
     if (configChanged) changedInputs.push('workspace configuration')
-    if (fileDigestOrNull(itemFile) !== protectedBefore.item) changedInputs.push('registry item')
-    if (fileDigestOrNull(specFile) !== protectedBefore.spec) {
+    if (!sameFileState(protectedBefore.item, fileStateOrNull(itemFile))) {
+      changedInputs.push('registry item')
+    }
+    if (!sameFileState(protectedBefore.spec, fileStateOrNull(specFile))) {
       changedInputs.push('frozen specification')
     }
-    if (fileDigestOrNull(freezeFile) !== protectedBefore.freeze) {
+    if (!sameFileState(protectedBefore.freeze, fileStateOrNull(freezeFile))) {
       changedInputs.push('freeze record')
     }
     if (!sameTreeSnapshot(snapshotTreeSafe(suite.versionDir), protectedBefore.suiteVersion)) {
@@ -1564,13 +1670,17 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
           } catch {
             restoreErrors.push('workspace configuration')
           }
-        } else if (!restoreConfigFile(workspace.configPath, configBytesBefore)) {
+        } else if (
+          protectedBefore.config === null ||
+          !restoreConfigFile(workspace.configPath, configBytesBefore, protectedBefore.config.mode)
+        ) {
           restoreErrors.push('workspace configuration')
         }
         const configMatches =
           configBytesBefore === null
             ? !existsSync(workspace.configPath)
-            : fileDigestOrNull(workspace.configPath) === sha256Hex(configBytesBefore)
+            : sameFileState(protectedBefore.config, fileStateOrNull(workspace.configPath)) &&
+              fileStateOrNull(workspace.configPath)?.digest === sha256Hex(configBytesBefore)
         if (!configMatches) restoreErrors.push('workspace configuration')
       }
       if (registryChanged) {

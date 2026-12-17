@@ -165,15 +165,16 @@ function write(
   meta?: EventMeta,
   qualifyProductWrite = false,
 ): PortItem {
-  const nextProof = qualifyProductWrite
-    ? qualifyProductProofWrite({
-        registryDir: options.registryDir,
-        itemId: item.id,
-        proof,
-        actor: meta?.authorization?.identityId ?? actor,
-        ...(options.now === undefined ? {} : { now: options.now }),
-      })
-    : proof
+  const nextProof =
+    qualifyProductWrite && proof.validationOnly !== true
+      ? qualifyProductProofWrite({
+          registryDir: options.registryDir,
+          itemId: item.id,
+          proof,
+          actor: meta?.authorization?.identityId ?? actor,
+          ...(options.now === undefined ? {} : { now: options.now }),
+        })
+      : proof
   const saved = savePortItem(options.registryDir, { ...item, proof: nextProof })
   record(options, kind, item.id, actor, after, meta)
   return saved

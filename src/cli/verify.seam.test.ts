@@ -1,4 +1,12 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sha256Hex } from '../core/acceptance/specification.ts'
@@ -46,6 +54,8 @@ async function setupVerification(
       | 'mutates-combined'
       | 'empty-dirs'
       | 'escaping-links'
+      | 'mode-production'
+      | 'mode-protected'
       | 'log-conflict'
     suiteItems?: string[]
     referenceMode?: 'inferred' | 'observed' | 'unbound'
@@ -381,7 +391,7 @@ async function setupVerification(
   // Suite draft folder.
   const suiteDir = join(seam.root, `suite-${itemId}`)
   mkdirSync(suiteDir, { recursive: true })
-  const checkScript = `const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs')
+  const checkScript = `const { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const mode = process.argv[2] || 'positive'
 const source = readFileSync('src/ported.ts', 'utf8')
@@ -434,6 +444,11 @@ if (mode === 'tree-ops') {
   }
   process.exit(0)
 }
+if (mode === 'chmod-paths') {
+  const modeValue = Number.parseInt(process.argv[3], 8)
+  for (const target of process.argv.slice(4)) chmodSync(target, modeValue)
+  process.exit(0)
+}
 if (mode === 'write-sandbox') {
   writeFileSync('sandbox-marker.txt', 'sandbox only\\n')
   process.exit(0)
@@ -478,6 +493,12 @@ process.stdout.write('checked ' + mode + '\\n')
     'live-source': sourceFile,
     export: sourceExportFile,
   }
+  const mutationMode =
+    process.platform === 'win32'
+      ? '0444'
+      : (statSync(portedPath).mode & 0o7777) === 0o755
+        ? '0644'
+        : '0755'
   const mutationCase =
     options.mutationTargets === undefined || options.mutationTargets.length === 0
       ? []
@@ -581,88 +602,124 @@ process.stdout.write('checked ' + mode + '\\n')
                 ],
               },
             ]
-          : mode === 'log-conflict'
+          : mode === 'mode-production'
             ? [
                 {
-                  id: 'log-conflict',
-                  kind: 'error-contract',
+                  id: 'mode-production',
+                  kind: 'cross-module',
                   criterionRefs: allRefs,
                   command: [
                     process.execPath,
                     '{suiteFiles}/check.cjs',
-                    'precreate-log',
-                    sourceFile,
+                    'chmod-paths',
+                    mutationMode,
+                    portedPath,
                   ],
                 },
               ]
-            : [
-                {
-                  id: 'positive-both',
-                  kind: 'positive',
-                  criterionRefs: allRefs,
-                  command: ['node', '{suiteFiles}/check.cjs', 'positive'],
-                },
-                {
-                  id: 'negative-empty',
-                  kind: 'negative',
-                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'negative'],
-                },
-                {
-                  id: 'boundary-reference',
-                  kind: 'boundary',
-                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
-                  reference: referenceCase,
-                },
-                {
-                  id: 'state-transition',
-                  kind: 'state-transition',
-                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'state'],
-                },
-                {
-                  id: 'error-contract',
-                  kind: 'error-contract',
-                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'error'],
-                },
-                {
-                  id: 'cross-module',
-                  kind: 'cross-module',
-                  criterionRefs: allRefs,
-                  command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
-                },
-                {
-                  id: 'capability-both',
-                  kind: 'capability',
-                  criterionRefs: allRefs,
-                  command: ['node', '{suiteFiles}/check.cjs', 'capability'],
-                },
-                {
-                  id: 'suite-snapshot-write',
-                  kind: 'integration',
-                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
-                },
-                {
-                  id: 'env-isolation',
-                  kind: 'integration',
-                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                  command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
-                },
-                ...mutationCase,
-                ...(mode === 'fail'
-                  ? [
-                      {
-                        id: 'explodes',
-                        kind: 'integration',
-                        criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                        command: ['node', '{suiteFiles}/check.cjs', 'fail'],
-                      },
-                    ]
-                  : []),
-              ]
+            : mode === 'mode-protected'
+              ? [
+                  {
+                    id: 'mode-protected',
+                    kind: 'cross-module',
+                    criterionRefs: allRefs,
+                    command: [
+                      process.execPath,
+                      '{suiteFiles}/check.cjs',
+                      'chmod-paths',
+                      mutationMode,
+                      targetPathMap.config,
+                      targetPathMap.item,
+                      targetPathMap.spec,
+                      targetPathMap.freeze,
+                      targetPathMap['suite-file'],
+                      targetPathMap['live-source'],
+                      targetPathMap.export,
+                    ],
+                  },
+                ]
+              : mode === 'log-conflict'
+                ? [
+                    {
+                      id: 'log-conflict',
+                      kind: 'error-contract',
+                      criterionRefs: allRefs,
+                      command: [
+                        process.execPath,
+                        '{suiteFiles}/check.cjs',
+                        'precreate-log',
+                        sourceFile,
+                      ],
+                    },
+                  ]
+                : [
+                    {
+                      id: 'positive-both',
+                      kind: 'positive',
+                      criterionRefs: allRefs,
+                      command: ['node', '{suiteFiles}/check.cjs', 'positive'],
+                    },
+                    {
+                      id: 'negative-empty',
+                      kind: 'negative',
+                      criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'negative'],
+                    },
+                    {
+                      id: 'boundary-reference',
+                      kind: 'boundary',
+                      criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
+                      reference: referenceCase,
+                    },
+                    {
+                      id: 'state-transition',
+                      kind: 'state-transition',
+                      criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'state'],
+                    },
+                    {
+                      id: 'error-contract',
+                      kind: 'error-contract',
+                      criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'error'],
+                    },
+                    {
+                      id: 'cross-module',
+                      kind: 'cross-module',
+                      criterionRefs: allRefs,
+                      command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
+                    },
+                    {
+                      id: 'capability-both',
+                      kind: 'capability',
+                      criterionRefs: allRefs,
+                      command: ['node', '{suiteFiles}/check.cjs', 'capability'],
+                    },
+                    {
+                      id: 'suite-snapshot-write',
+                      kind: 'integration',
+                      criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
+                    },
+                    {
+                      id: 'env-isolation',
+                      kind: 'integration',
+                      criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
+                    },
+                    ...mutationCase,
+                    ...(mode === 'fail'
+                      ? [
+                          {
+                            id: 'explodes',
+                            kind: 'integration',
+                            criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                            command: ['node', '{suiteFiles}/check.cjs', 'fail'],
+                          },
+                        ]
+                      : []),
+                  ]
   writeFileSync(
     join(suiteDir, 'suite.json'),
     `${JSON.stringify(
@@ -1284,6 +1341,82 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(readFileSync(setup.portedPath)).toEqual(before.ported)
     expect(readFileSync(setup.sourceFile)).toEqual(before.source)
     expect(readFileSync(setup.sourceExportFile)).toEqual(before.exported)
+    expectNoVerifyLeftovers(setup.seam)
+  }, 120000)
+
+  it('detects and restores a mode-only mutation in the production worktree', async () => {
+    const setup = await setupVerification({ suiteCases: 'mode-production' })
+    const beforeContent = readFileSync(setup.portedPath)
+    const beforeMode = statSync(setup.portedPath).mode & 0o7777
+    const targetMode = process.platform === 'win32' ? 0o444 : 0o755
+    expect(beforeMode, 'fixture file mode must differ from the mutation mode').not.toBe(targetMode)
+    if (process.platform !== 'win32') {
+      expect(targetMode & 0o111).not.toBe(0)
+    } else {
+      expect(targetMode & 0o200).toBe(0)
+    }
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_VERIFICATION_TREE_CHANGED')
+    expect(result.stderr).toContain('restored byte-for-byte')
+    expect(readFileSync(setup.portedPath)).toEqual(beforeContent)
+    expect(statSync(setup.portedPath).mode & 0o7777).toBe(beforeMode)
+    expect(
+      requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
+        ?.independentAcceptance,
+    ).toBeUndefined()
+    expectNoVerifyLeftovers(setup.seam)
+  }, 120000)
+
+  it('detects and restores mode-only mutations in protected workspace, suite, source and export inputs', async () => {
+    const setup = await setupVerification({ suiteCases: 'mode-protected' })
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const paths = [
+      join(setup.seam.workspace, 'atlas.config.json'),
+      join(registryDir, 'items', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'specs', setup.itemId, 'v1.json'),
+      join(registryDir, 'acceptance', 'freezes', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'check.cjs'),
+      setup.sourceFile,
+      setup.sourceExportFile,
+    ]
+    const before = new Map(
+      paths.map((path) => [
+        path,
+        { content: readFileSync(path), mode: statSync(path).mode & 0o7777 },
+      ]),
+    )
+    const targetMode = process.platform === 'win32' ? 0o444 : 0o755
+    for (const [path, state] of before) {
+      expect(state.mode, `${path} fixture mode`).not.toBe(targetMode)
+    }
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
+    expect(result.stderr).toContain('workspace configuration')
+    expect(result.stderr).toContain('registry item')
+    expect(result.stderr).toContain('frozen specification')
+    expect(result.stderr).toContain('acceptance suite')
+    expect(result.stderr).toContain('pinned source')
+    expect(result.stderr).toContain('live source')
+    expect(result.stderr).toContain('restored byte-for-byte')
+    for (const [path, state] of before) {
+      expect(readFileSync(path), path).toEqual(state.content)
+      expect(statSync(path).mode & 0o7777, path).toBe(state.mode)
+    }
+    expect(requirePortItem(registryDir, setup.itemId).proof?.independentAcceptance).toBeUndefined()
     expectNoVerifyLeftovers(setup.seam)
   }, 120000)
 

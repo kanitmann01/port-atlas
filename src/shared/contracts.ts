@@ -1353,6 +1353,13 @@ const proofRecordFields = {
   authoritativeValidation: authoritativeValidationSchema.optional(),
   /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
   independentAcceptance: independentAcceptanceSchema.optional(),
+  /**
+   * Positive proof qualification boundary: product-written proofs carry a
+   * qualification marker bound to the registry qualification journal.
+   * Legacy trusted migration records use the explicit migration policy.
+   * Unmarked hand-written records are readable but never qualify for Done.
+   */
+  qualification: proofQualificationSchema.optional(),
   /** Marks a machine proof returned under a validation identity simulation (D42). */
   validationOnly: z.boolean().optional(),
   ownerConfirmation: ownerConfirmationSchema.optional(),
@@ -1384,34 +1391,6 @@ export const proofRecordSchema = z
   .object({
     ...proofRecordFields,
     tiers: z.array(tierConformanceSchema),
-    exceptions: z.array(proofExceptionSchema),
-    leanness: leannessSchema.optional(),
-    authoritativeValidation: authoritativeValidationSchema.optional(),
-    /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
-    independentAcceptance: independentAcceptanceSchema.optional(),
-    /**
-     * Positive proof qualification boundary: product-written proofs carry a
-     * qualification marker bound to the registry qualification journal.
-     * Legacy trusted migration records use the explicit migration policy.
-     * Unmarked hand-written records are readable but never qualify for Done.
-     */
-    qualification: proofQualificationSchema.optional(),
-    /** Marks a machine proof returned under a validation identity simulation (D42). */
-    validationOnly: z.boolean().optional(),
-    ownerConfirmation: ownerConfirmationSchema.optional(),
-  })
-  .superRefine((proof, ctx) => {
-    const seen = new Set<string>()
-    proof.tiers.forEach((entry, index) => {
-      if (seen.has(entry.tier)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Duplicate ${entry.tier} tier entry`,
-          path: ['tiers', index, 'tier'],
-        })
-      }
-      seen.add(entry.tier)
-    })
   })
   .superRefine(checkDistinctProofTiers)
 export type ProofRecord = z.infer<typeof proofRecordSchema>
