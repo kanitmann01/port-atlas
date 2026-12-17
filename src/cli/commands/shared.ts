@@ -51,6 +51,18 @@ export const VALUE_FLAGS = [
   'grant',
   'workspace',
   'select',
+  'capability',
+  'unit',
+  'file',
+  'include-unit',
+  'exclude-unit',
+  'exclude-reason',
+  'order',
+  'estimate-points',
+  'estimate-note',
+  'notes',
+  'plan',
+  'revision',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {

@@ -12,6 +12,7 @@ Commands:
   item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
   identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
   discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
+  scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list)
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
@@ -98,6 +99,28 @@ discover options:
                         Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
                         File holding the bound identity credential
+
+scope options:
+  --plan <plan id>       Stored scope plan id (amend, approve, create, show)
+  --revision <n>         Stored plan revision to approve or create
+  --capability <id>      Discovered capability id to derive the preview or draft from
+  --unit <unit id>       Explicit requested scope unit id (preview and amend; repeatable)
+  --file <path>          Explicit requested scope file path (preview and amend; repeatable)
+  --include-unit <unit id>  Unit id included beyond the selected capability (repeatable)
+  --exclude-unit <unit id>  Unit id excluded from the scope (repeatable)
+  --exclude-reason <text>   Reason for the matching --exclude-unit (repeatable)
+  --order <unit ids>     Comma-separated execution order; every dependency must precede its dependent
+  --estimate-points <n>  Owner estimate points (whole number 0 or more; needs --estimate-note)
+  --estimate-note <text> Basis note for the owner estimate
+  --title <text>         Plan metadata title (non-material)
+  --notes <text>         Plan metadata notes (non-material)
+  --non-material         Explicitly classify a metadata or estimate amendment as non-material
+  --identity <id>        Configured identity bound to the scope plan write (default: the workspace owner)
+  --identity-credential <token>
+                         Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                         File holding the bound identity credential
+  --by <actor>           Who acts, recorded in the event log (claims of owner from another identity are refused)
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one

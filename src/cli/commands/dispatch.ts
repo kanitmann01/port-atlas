@@ -30,7 +30,17 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     const parsed = parseArgs(argv, {
       valueFlags: VALUE_FLAGS,
-      repeatableFlags: [...importCli.IMPORT_VALUE_FLAGS, 'node', 'feature', 'test-command'],
+      repeatableFlags: [
+        ...importCli.IMPORT_VALUE_FLAGS,
+        'node',
+        'feature',
+        'test-command',
+        'unit',
+        'file',
+        'include-unit',
+        'exclude-unit',
+        'exclude-reason',
+      ],
     })
     if (parsed.help) {
       io.stdout(usageText())
@@ -54,6 +64,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       case 'discover': {
         const { discoverCommand } = await import('./discover.ts')
         return await discoverCommand(parsed, io)
+      }
+      case 'scope': {
+        const { scopeCommand } = await import('./scope.ts')
+        return await scopeCommand(parsed, io)
       }
       case 'issues':
         return await issuesCommand(parsed, io)
