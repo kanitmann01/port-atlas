@@ -166,9 +166,5 @@ function consumeError(state: CliStreamState, parsed: unknown, kind: string): voi
     failShape(state, 'Codex', kind, result.error.issues)
     return
   }
-  failStream(
-    state,
-    ATLAS_CODES.runnerFailed,
-    result.data.error?.message ?? result.data.message ?? 'Codex reported an error',
-  )
+  failStream(state, ATLAS_CODES.runnerFailed, 'Codex reported an error')
 }

@@ -256,7 +256,7 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
-  it('reports a non-zero exit as an error with the CLI output', async () => {
+  it('reports a non-zero exit as a coded error without echoing CLI output', async () => {
     const stub = createRunnerStub({
       behaviour: `console.error('provider exploded'); process.exit(3)`,
     })
@@ -269,7 +269,7 @@ setTimeout(() => {}, 60000)
     if (last?.type === 'error') {
       expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('3')
-      expect(last.message).toContain('provider exploded')
+      expect(last.message).not.toContain('provider exploded')
     }
   })
 
@@ -321,9 +321,9 @@ setTimeout(() => {}, 60000)
     expect(events[0]).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_MISSING' })
   })
 
-  it('turns an error event from the CLI into an error event with its message', async () => {
+  it('turns an error event from the CLI into a coded error without echoing its message', async () => {
     const stub = createRunnerStub({
-      behaviour: `console.log(JSON.stringify({ type: 'error', timestamp: 1, sessionID: 's', error: { message: 'provider exploded' } }))`,
+      behaviour: `console.log(JSON.stringify({ type: 'error', timestamp: 1, sessionID: 's', error: { message: 'provider exploded SECRET_TOKEN_ABC' } }))`,
     })
     const runner = new OpenCodeRunner({ env: stub.env })
     const events = await collect(
@@ -332,8 +332,9 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       code: 'ATLAS_RUNNER_FAILED',
-      message: 'provider exploded',
+      message: 'OpenCode reported an error',
     })
+    expect(JSON.stringify(events)).not.toContain('SECRET_TOKEN_ABC')
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 })

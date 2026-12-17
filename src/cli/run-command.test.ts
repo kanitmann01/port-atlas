@@ -891,8 +891,9 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(secondPayload.sliceResults[0]?.state).toBe('failed')
     expect(secondPayload.sliceResults[0]?.attempts).toBe(2)
     expect(secondPayload.sliceResults[0]?.proposalId).toBeUndefined()
-    expect(secondPayload.sliceResults[0]?.reason).toContain('mapping answer refused')
-    expect(secondPayload.sliceResults[0]?.reason).toContain('tier0')
+    expect(secondPayload.sliceResults[0]?.reason).toBe(
+      'ATLAS_RUNNER_OUTPUT_INVALID: mapping answer refused: missing tiers: tier2',
+    )
     expect(
       existsSync(join(s.workspace, '.atlas', 'proposals', 'ports_to', secondPayload.runId)),
     ).toBe(false)
@@ -1685,7 +1686,8 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('ATLAS_RUN_PARTIAL')
     expect(result.stderr).toContain('criteria-draft answer refused')
-    expect(result.stderr).toContain('agent-desk:File/src/fake.py')
+    expect(result.stderr).toContain('1 issue')
+    expect(result.stderr).not.toContain('agent-desk:File/src/fake.py')
     expect(stub.calls()).toHaveLength(2)
     expect(existsSync(join(s.workspace, '.atlas', 'proposals', 'criteria'))).toBe(false)
   })

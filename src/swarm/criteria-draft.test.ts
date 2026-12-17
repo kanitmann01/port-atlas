@@ -562,8 +562,10 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(result.outcome).toBe('partial')
     expect(result.slices[0]?.state).toBe('failed')
     expect(result.slices[0]?.attempts).toBe(2)
-    expect(result.slices[0]?.reason).toContain('criteria-draft answer refused')
-    expect(result.slices[0]?.reason).toContain('agent-desk:File/src/fake.py')
+    expect(result.slices[0]?.reason).toBe(
+      'ATLAS_RUNNER_OUTPUT_INVALID: criteria-draft answer refused: 1 issue',
+    )
+    expect(result.slices[0]?.reason).not.toContain('agent-desk:File/src/fake.py')
     expect(existsSync(join(cacheDir, 'proposals', 'criteria'))).toBe(false)
     expect(stub.calls()).toHaveLength(2)
     cache.close()

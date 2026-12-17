@@ -181,11 +181,7 @@ function consumeMessageEnd(state: CliStreamState, parsed: unknown): RunnerEvent 
   }
   const { message } = result.data
   if (message.stopReason === 'error' || message.stopReason === 'aborted') {
-    failStream(
-      state,
-      ATLAS_CODES.runnerFailed,
-      message.errorMessage ?? `pi reported a ${message.stopReason} stop reason`,
-    )
+    failStream(state, ATLAS_CODES.runnerFailed, 'pi reported an error stop reason')
     return null
   }
   const text = (message.content ?? [])

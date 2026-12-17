@@ -84,10 +84,10 @@ emit({ type: 'result', subtype: 'success', is_error: false, result: 'hello', tot
     ])
   })
 
-  it('turns an error result into an error event with its text', async () => {
+  it('turns an error result into a coded error without echoing its text', async () => {
     const stub = createRunnerStub({
       names: ['claude'],
-      behaviour: `console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'provider exploded' }))`,
+      behaviour: `console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'provider exploded SECRET_TOKEN_ABC' }))`,
     })
     const runner = new ClaudeRunner({ env: stub.env })
     const events = await collect(
@@ -96,8 +96,9 @@ emit({ type: 'result', subtype: 'success', is_error: false, result: 'hello', tot
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       code: 'ATLAS_RUNNER_FAILED',
-      message: 'provider exploded',
+      message: 'Claude Code reported an error result',
     })
+    expect(JSON.stringify(events)).not.toContain('SECRET_TOKEN_ABC')
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
@@ -208,7 +209,7 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
-  it('reports a non-zero exit as an error with the CLI output', async () => {
+  it('reports a non-zero exit as a coded error without echoing CLI output', async () => {
     const stub = createRunnerStub({
       names: ['claude'],
       behaviour: `console.error('provider exploded'); process.exit(3)`,
@@ -222,7 +223,7 @@ setTimeout(() => {}, 60000)
     if (last?.type === 'error') {
       expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('3')
-      expect(last.message).toContain('provider exploded')
+      expect(last.message).not.toContain('provider exploded')
     }
   })
 })

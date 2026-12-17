@@ -181,11 +181,7 @@ function consumeResult(state: CliStreamState, parsed: unknown): RunnerEvent | nu
     result.data.is_error === true ||
     (result.data.subtype !== undefined && result.data.subtype !== 'success')
   ) {
-    failStream(
-      state,
-      ATLAS_CODES.runnerFailed,
-      result.data.result ?? `Claude Code reported a ${result.data.subtype ?? 'failed'} result`,
-    )
+    failStream(state, ATLAS_CODES.runnerFailed, 'Claude Code reported an error result')
     return null
   }
   if (result.data.result === undefined) {

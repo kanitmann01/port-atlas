@@ -67,10 +67,10 @@ emit({ type: 'result', timestamp: 5, session_id: 's1', exit_code: 0, text: 'hell
     ])
   })
 
-  it('turns a result record that failed into an error event', async () => {
+  it('turns a result record that failed into a coded error without echoing its text', async () => {
     const stub = createRunnerStub({
       names: ['hermes'],
-      behaviour: `console.log(JSON.stringify({ type: 'result', timestamp: 1, exit_code: 1, error: 'provider exploded' }))`,
+      behaviour: `console.log(JSON.stringify({ type: 'result', timestamp: 1, exit_code: 1, error: 'provider exploded SECRET_TOKEN_ABC' }))`,
     })
     const runner = new HermesRunner({ env: stub.env })
     const events = await collect(
@@ -79,8 +79,9 @@ emit({ type: 'result', timestamp: 5, session_id: 's1', exit_code: 0, text: 'hell
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       code: 'ATLAS_RUNNER_FAILED',
-      message: 'provider exploded',
+      message: 'Hermes reported an error (exit code 1)',
     })
+    expect(JSON.stringify(events)).not.toContain('SECRET_TOKEN_ABC')
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
@@ -197,7 +198,7 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
-  it('reports a non-zero exit as an error with the CLI output', async () => {
+  it('reports a non-zero exit as a coded error without echoing CLI output', async () => {
     const stub = createRunnerStub({
       names: ['hermes'],
       behaviour: `console.error('provider exploded'); process.exit(2)`,
@@ -211,7 +212,7 @@ setTimeout(() => {}, 60000)
     if (last?.type === 'error') {
       expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('2')
-      expect(last.message).toContain('provider exploded')
+      expect(last.message).not.toContain('provider exploded')
     }
   })
 })

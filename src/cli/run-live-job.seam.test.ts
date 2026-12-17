@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import Database from 'better-sqlite3'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type JobRecord, JobStore } from '../core/jobs/store.ts'
 import { DB_FILE, loadWorkspace } from '../core/workspace/config.ts'
 import { statusReport } from '../extract/status.ts'
@@ -385,6 +386,101 @@ describe('live swarm job records (ticket #204)', { timeout: 60_000 }, () => {
     }
   })
 
+  it('persists only sanitized coded summaries and never leaks answer or runner stderr secrets', async () => {
+    const s = seam()
+    prepare(s)
+    const behaviour = `
+let key = ''
+try { key = JSON.parse(stdin || '{}').slice || '' } catch {}
+if (key.includes('/alpha')) {
+  console.log('SECRET_TOKEN_ABC not json output')
+  console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: 'SECRET_TOKEN_ABC' } }))
+} else {
+  console.error('STDERR_SECRET_XYZ SECRET_TOKEN_ABC')
+  process.exit(3)
+}
+`
+    const stub = createRunnerStub({ behaviour })
+    const env = withRunner(s, stub)
+    const result = await runInProcess(
+      s,
+      ['run', 'ontology', '--yes', '--concurrency', '1', '--json'],
+      env,
+    )
+    expect(result.code).toBe(1)
+    const combined = result.stdout + result.stderr
+    expect(combined).not.toContain('SECRET_TOKEN_ABC')
+    expect(combined).not.toContain('STDERR_SECRET_XYZ')
+    const jobs = new JobStore(join(s.workspace, '.atlas', DB_FILE))
+    let job: JobRecord
+    try {
+      const found = jobs.list().find((entry) => entry.type === 'swarm')
+      if (found === undefined) throw new Error('swarm job missing')
+      job = found
+      const serialized = JSON.stringify(job)
+      expect(serialized).not.toContain('SECRET_TOKEN_ABC')
+      expect(serialized).not.toContain('STDERR_SECRET_XYZ')
+      const alpha = job.slices.find((slice) => slice.key.includes('/alpha'))
+      const beta = job.slices.find((slice) => slice.key.includes('/beta'))
+      expect(alpha).toMatchObject({
+        state: 'failed',
+        attempts: 2,
+        errorCode: 'ATLAS_RUNNER_OUTPUT_INVALID',
+        reason: 'ATLAS_RUNNER_OUTPUT_INVALID: the answer is not valid JSON',
+      })
+      expect(beta).toMatchObject({
+        state: 'failed',
+        attempts: 2,
+        errorCode: 'ATLAS_RUNNER_FAILED',
+        reason: 'ATLAS_RUNNER_FAILED: the runner exited without a valid answer',
+      })
+      expect(job).toMatchObject({
+        state: 'partial',
+        error: {
+          code: 'ATLAS_RUN_PARTIAL',
+          message: 'The run finished with 2 failed slices',
+        },
+        failedSlices: [alpha?.key, beta?.key],
+      })
+      expect(job.error?.why).toContain('see each slice error code')
+      expect(job.error?.why).not.toContain('SECRET_TOKEN_ABC')
+    } finally {
+      jobs.close()
+    }
+    const raw = new Database(join(s.workspace, '.atlas', DB_FILE))
+    try {
+      const row = raw.prepare('SELECT * FROM jobs WHERE id = ?').get(job.id) as unknown
+      const rowText = JSON.stringify(row)
+      expect(rowText).not.toContain('SECRET_TOKEN_ABC')
+      expect(rowText).not.toContain('STDERR_SECRET_XYZ')
+    } finally {
+      raw.close()
+    }
+    const eventsText = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+    expect(eventsText).not.toContain('SECRET_TOKEN_ABC')
+    expect(eventsText).not.toContain('STDERR_SECRET_XYZ')
+    expect(eventsText).toContain(
+      'malformed-line: a line of output is not valid JSON for the runner',
+    )
+    const workspace = loadWorkspace(s.workspace)
+    const server = createServerApp({
+      workspace,
+      version: '0.1.0',
+      port: 4364,
+      env: s.env,
+      status: () => statusReport(workspace, { env: s.env }),
+    })
+    servers.push(server)
+    const cookie = await sessionCookie(server)
+    for (const path of ['/api/jobs', `/api/jobs/${job.id}`, '/api/jobs/active', '/api/status']) {
+      const response = await call(server, cookie, path)
+      expect(response.status, path).toBe(200)
+      const text = await response.text()
+      expect(text, path).not.toContain('SECRET_TOKEN_ABC')
+      expect(text, path).not.toContain('STDERR_SECRET_XYZ')
+    }
+  })
+
   it('cancels a live run through the server, watches its state and lands the honest cancelled record', async () => {
     const s = seam()
     prepare(s)
@@ -482,6 +578,69 @@ describe('live swarm job records (ticket #204)', { timeout: 60_000 }, () => {
       expect(listed?.slices).toHaveLength(2)
       expect(listed?.state).toBe('cancelled')
     } finally {
+      writeFileSync(join(gates, '1'), 'go')
+      writeFileSync(join(gates, '2'), 'go')
+      if (running !== undefined) await running.catch(() => undefined)
+      jobs.close()
+    }
+  })
+
+  it('cancels a live run cooperatively when SIGINT fires', async () => {
+    const s = seam()
+    prepare(s)
+    const gates = tempDir()
+    const stub = createRunnerStub({ behaviour: gatedBehaviour(gates) })
+    const env = withRunner(s, stub)
+    const jobs = new JobStore(join(s.workspace, '.atlas', DB_FILE))
+    let captured: (() => void) | undefined
+    const originalOnce = process.once.bind(process)
+    const onceSpy = vi.spyOn(process, 'once').mockImplementation(((
+      event: string | symbol,
+      listener: (...args: unknown[]) => void,
+    ) => {
+      if (event === 'SIGINT') {
+        captured = listener as () => void
+        return process
+      }
+      return originalOnce(event, listener as never)
+    }) as typeof process.once)
+    let running: Promise<CommandResult> | undefined
+    try {
+      running = runInProcess(s, ['run', 'ontology', '--yes', '--concurrency', '1'], env)
+      const live = await waitForSwarm(
+        jobs,
+        (job) => job.state === 'running' && job.slices.some((slice) => slice.state === 'running'),
+        'live running slice before SIGINT',
+      )
+      await waitForStubCalls(stub, 1)
+      expect(captured).toBeDefined()
+      captured?.()
+      const result = await running
+      expect(result.code).toBe(1)
+      const settled = jobs.get(live.id)
+      expect(settled).toMatchObject({
+        state: 'cancelled',
+        phase: 'Cancelled',
+        done: 0,
+        total: 2,
+        failedSlices: [settled?.slices[0]?.key],
+        error: { code: 'ATLAS_RUN_CANCELLED' },
+      })
+      expect(settled?.slices[0]).toMatchObject({
+        state: 'failed',
+        phase: 'Cancelled',
+        reason: 'cancelled',
+        errorCode: 'ATLAS_RUN_CANCELLED',
+      })
+      expect(settled?.slices[1]).toMatchObject({
+        state: 'skipped',
+        phase: 'Skipped',
+        reason: 'not started: run cancelled',
+        errorCode: 'ATLAS_RUN_CANCELLED',
+      })
+      expect(stub.calls()).toHaveLength(1)
+    } finally {
+      onceSpy.mockRestore()
       writeFileSync(join(gates, '1'), 'go')
       writeFileSync(join(gates, '2'), 'go')
       if (running !== undefined) await running.catch(() => undefined)

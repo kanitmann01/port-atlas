@@ -478,9 +478,5 @@ function consumeError(state: CliStreamState, parsed: unknown): void {
     failShape(state, 'OpenCode', 'error', result.error.issues)
     return
   }
-  failStream(
-    state,
-    ATLAS_CODES.runnerFailed,
-    result.data.error?.message ?? result.data.part?.error?.message ?? 'OpenCode reported an error',
-  )
+  failStream(state, ATLAS_CODES.runnerFailed, 'OpenCode reported an error')
 }

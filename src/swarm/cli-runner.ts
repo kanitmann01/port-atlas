@@ -430,8 +430,6 @@ function spawnCli(
   }
 }
 
-const STDERR_LIMIT = 8 * 1024
-
 function killTree(child: ChildProcess): void {
   if (child.exitCode !== null || child.signalCode !== null) return
   if (process.platform === 'win32' && child.pid !== undefined) {
@@ -450,7 +448,6 @@ interface Session {
   timeoutMs: number
   cancelled(): boolean
   timedOut(): boolean
-  stderr(): string
   send(input: string): void
   finish(): void
 }
@@ -473,11 +470,9 @@ function beginSession(child: ChildProcess, options: RunnerOptions): Session {
   }, timeoutMs)
   timer.unref()
 
-  let stderr = ''
-  child.stderr?.setEncoding('utf8')
-  child.stderr?.on('data', (chunk: string) => {
-    if (stderr.length < STDERR_LIMIT) stderr += chunk
-  })
+  // Runner stderr is never captured into messages, job records or events:
+  // only the exit code and a fixed category reach the caller.
+  child.stderr?.resume()
   const closed = new Promise<number | null>((resolve) => {
     child.on('error', () => resolve(null))
     child.on('close', (code) => resolve(code))
@@ -488,7 +483,6 @@ function beginSession(child: ChildProcess, options: RunnerOptions): Session {
     timeoutMs,
     cancelled: () => cancelled,
     timedOut: () => timedOut,
-    stderr: () => stderr,
     send: (input) => {
       child.stdin?.on('error', () => {})
       child.stdin?.end(input, 'utf8')
@@ -528,15 +522,14 @@ function endingEvent(
     return {
       type: 'error',
       code: ATLAS_CODES.runnerOutputInvalid,
-      message: `${display} produced ${state.warningCount} malformed line(s) and no validated result: ${state.warnings[0]?.message ?? 'malformed output'}`,
+      message: `${display} produced ${state.warningCount} malformed line(s) and no validated result`,
     }
   }
   if (exitCode !== 0) {
-    const detail = session.stderr().trim()
     return {
       type: 'error',
       code: ATLAS_CODES.runnerFailed,
-      message: `${display} exited with code ${exitCode ?? 'unknown'}${detail === '' ? '' : `: ${detail.slice(0, 2000)}`}`,
+      message: `${display} exited with code ${exitCode ?? 'unknown'}`,
     }
   }
   return {

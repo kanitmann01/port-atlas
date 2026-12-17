@@ -1,4 +1,4 @@
-import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { ATLAS_CODES } from '../core/errors.ts'
 import {
   canonicalSlices,
   completedSliceCount,
@@ -10,6 +10,14 @@ import type { AdvisorScope } from './advisor.ts'
 import type { PlannedSlice } from './planning.ts'
 import { MAX_ATTEMPTS } from './rules.ts'
 import type { RunProgress, RunResult, SliceResult, TaskName } from './run.ts'
+import {
+  safeErrorCode,
+  safeRunError,
+  safeSliceFailureReason,
+  safeThrownRunError,
+  sanitizePersistedSliceReason,
+  sliceReasonCode,
+} from './safe-failure.ts'
 
 /**
  * What a live swarm job needs to be created and updated: the job store, the
@@ -85,14 +93,6 @@ function elapsedMs(startedAt: string | null, finishedAt: string | null): number 
   return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null
 }
 
-/** The machine code a failed slice's reason names, when it names one. */
-export function sliceErrorCode(reason: string | undefined): string | null {
-  if (reason === undefined) return null
-  if (reason === 'cancelled') return ATLAS_CODES.runCancelled
-  const match = /^(ATLAS_[A-Z0-9_]+):/.exec(reason)
-  return match?.[1] ?? null
-}
-
 function nextSlice(entry: JobSlice, result: SliceResult, at: string): JobSlice {
   if (result.state === 'running') {
     const startedAt = entry.startedAt ?? at
@@ -146,16 +146,17 @@ function nextSlice(entry: JobSlice, result: SliceResult, at: string): JobSlice {
   if (result.state === 'failed') {
     const startedAt = entry.startedAt ?? at
     const finishedAt = entry.finishedAt ?? at
+    const reason = sanitizePersistedSliceReason(result.reason)
     return {
       ...entry,
       state: 'failed',
-      phase: result.reason === 'cancelled' ? 'Cancelled' : 'Failed',
+      phase: reason === 'cancelled' ? 'Cancelled' : 'Failed',
       attempts: result.attempts,
       startedAt,
       finishedAt,
       durationMs: elapsedMs(startedAt, finishedAt),
-      errorCode: sliceErrorCode(result.reason),
-      reason: result.reason ?? 'failed',
+      errorCode: sliceReasonCode(reason),
+      reason,
     }
   }
   // Still queued: no attempt has started, so the pending record stands.
@@ -171,30 +172,6 @@ function livePhase(slices: readonly JobSlice[], done: number, total: number): st
   if (running.length === 0) return done >= total ? 'Finishing slices' : 'Running slices'
   if (running.length === 1) return `Running ${running[0]?.key}`
   return `Running ${running.length} slices`
-}
-
-function failureError(error: unknown): {
-  code: string
-  message: string
-  why?: string
-  fix?: string
-  preserved?: string
-} {
-  if (error instanceof AtlasError) {
-    return {
-      code: error.code,
-      message: error.message,
-      ...(error.why === undefined ? {} : { why: error.why }),
-      ...(error.fix === undefined ? {} : { fix: error.fix }),
-      ...(error.preserved === undefined ? {} : { preserved: error.preserved }),
-    }
-  }
-  return {
-    code: 'ATLAS_INTERNAL',
-    message: error instanceof Error ? error.message : String(error),
-    why: 'An unexpected error escaped the run',
-    fix: 'Check the console or CLI output, then run again',
-  }
 }
 
 /**
@@ -254,7 +231,7 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
         result.outcome === 'cancelled'
           ? ATLAS_CODES.runCancelled
           : result.outcome === 'failed'
-            ? (result.error?.code ?? ATLAS_CODES.runFailed)
+            ? safeErrorCode(result.error?.code)
             : null
       const finalized = result.slices.map((slice, index) => {
         const entry =
@@ -273,12 +250,15 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
         }
         return nextSlice(entry, slice, at)
       })
-      const adjusted = finalized.map((slice) =>
-        slice.state === 'failed' &&
-        slice.errorCode === null &&
-        result.outcome === 'failed' &&
-        result.error !== undefined
-          ? { ...slice, errorCode: result.error.code }
+      const base = canonicalSlices(finalized)
+      const safeError = safeRunError({
+        outcome: result.outcome,
+        code: result.error?.code,
+        slices: base,
+      })
+      const adjusted = base.map((slice) =>
+        slice.state === 'failed' && slice.errorCode === null && safeError !== null
+          ? { ...slice, errorCode: safeError.code }
           : slice,
       )
       const canonical = canonicalSlices(adjusted)
@@ -288,24 +268,26 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
         state: result.outcome,
         done,
         total: canonical.length,
-        phase: `Run ${result.outcome}`,
+        phase: result.outcome === 'cancelled' ? 'Cancelled' : `Run ${result.outcome}`,
         endedAt: result.endedAt,
-        error: result.error ?? null,
-        preserved: result.error?.preserved ?? null,
+        error: safeError,
+        preserved: safeError?.preserved ?? null,
         slices: canonical,
       })
     },
     fail(error: unknown, endedAt?: string): JobRecord {
       const at = endedAt ?? now().toISOString()
-      const details = failureError(error)
+      const details = safeThrownRunError(error)
+      const code = safeErrorCode(details.code)
+      const reason = safeSliceFailureReason(code)
       const finalized = current.map((entry) => {
         if (entry.state === 'running') {
           return {
             ...entry,
             state: 'failed' as const,
             phase: 'Failed',
-            errorCode: details.code,
-            reason: details.message,
+            errorCode: code,
+            reason,
             finishedAt: at,
             durationMs: elapsedMs(entry.startedAt, at),
           }
@@ -315,7 +297,7 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
             ...entry,
             state: 'skipped' as const,
             phase: 'Skipped',
-            errorCode: details.code,
+            errorCode: code,
             reason: 'not started: run failed',
             finishedAt: at,
             durationMs: null,

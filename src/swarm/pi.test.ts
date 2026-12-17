@@ -100,11 +100,11 @@ emit({ type: 'agent_end', messages: [] })
     ])
   })
 
-  it('fails the run when message_end stopped in error', async () => {
+  it('fails the run with a coded error when message_end stopped in error', async () => {
     const stub = createRunnerStub({
       names: ['pi'],
       behaviour: `
-console.log(JSON.stringify({ type: 'message_end', message: { content: [], stopReason: 'error', errorMessage: 'provider exploded' } }))
+console.log(JSON.stringify({ type: 'message_end', message: { content: [], stopReason: 'error', errorMessage: 'provider exploded SECRET_TOKEN_ABC' } }))
 `,
     })
     const runner = new PiRunner({ env: stub.env })
@@ -114,8 +114,9 @@ console.log(JSON.stringify({ type: 'message_end', message: { content: [], stopRe
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       code: 'ATLAS_RUNNER_FAILED',
-      message: 'provider exploded',
+      message: 'pi reported an error stop reason',
     })
+    expect(JSON.stringify(events)).not.toContain('SECRET_TOKEN_ABC')
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
@@ -217,7 +218,7 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
-  it('reports a non-zero exit as an error with the CLI output', async () => {
+  it('reports a non-zero exit as a coded error without echoing CLI output', async () => {
     const stub = createRunnerStub({
       names: ['pi'],
       behaviour: `console.error('provider exploded'); process.exit(3)`,
@@ -231,7 +232,7 @@ setTimeout(() => {}, 60000)
     if (last?.type === 'error') {
       expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('3')
-      expect(last.message).toContain('provider exploded')
+      expect(last.message).not.toContain('provider exploded')
     }
   })
 })

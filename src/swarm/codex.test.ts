@@ -83,10 +83,10 @@ emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 
     ])
   })
 
-  it('turns a failed turn into an error event with its message', async () => {
+  it('turns a failed turn into a coded error without echoing its message', async () => {
     const stub = createRunnerStub({
       names: ['codex'],
-      behaviour: `console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'provider exploded' } }))`,
+      behaviour: `console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'provider exploded SECRET_TOKEN_ABC' } }))`,
     })
     const runner = new CodexRunner({ env: stub.env })
     const events = await collect(
@@ -95,8 +95,9 @@ emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       code: 'ATLAS_RUNNER_FAILED',
-      message: 'provider exploded',
+      message: 'Codex reported an error',
     })
+    expect(JSON.stringify(events)).not.toContain('SECRET_TOKEN_ABC')
     expect(events.some((event) => event.type === 'result')).toBe(false)
   })
 
@@ -198,7 +199,7 @@ setTimeout(() => {}, 60000)
     expect(events.at(-1)).toMatchObject({ type: 'error', code: 'ATLAS_RUNNER_TIMEOUT' })
   })
 
-  it('reports a non-zero exit as an error with the CLI output', async () => {
+  it('reports a non-zero exit as a coded error without echoing CLI output', async () => {
     const stub = createRunnerStub({
       names: ['codex'],
       behaviour: `console.error('provider exploded'); process.exit(3)`,
@@ -212,7 +213,7 @@ setTimeout(() => {}, 60000)
     if (last?.type === 'error') {
       expect(last.code).toBe('ATLAS_RUNNER_FAILED')
       expect(last.message).toContain('3')
-      expect(last.message).toContain('provider exploded')
+      expect(last.message).not.toContain('provider exploded')
     }
   })
 })

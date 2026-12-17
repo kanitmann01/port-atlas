@@ -58,6 +58,14 @@ import {
   sliceInputDigest,
 } from './rules.ts'
 import type { Runner } from './runner.ts'
+import {
+  safeErrorCode,
+  safeParseFailureReason,
+  safeRunnerWarning,
+  safeSliceFailureReason,
+  safeThrownRunError,
+  sanitizePersistedSliceReason,
+} from './safe-failure.ts'
 
 export type TaskName = 'ontology' | 'advisor' | 'mining' | 'mapping' | 'criteria-draft'
 
@@ -352,18 +360,18 @@ async function worker(context: RunContext): Promise<void> {
 
 /** A slice threw instead of settling: the run fails, keeping what it has. */
 function recordRunError(context: RunContext, index: number, error: unknown): void {
-  const code = error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed
+  const safe = safeThrownRunError(error)
   context.runError ??= {
-    code,
-    message: error instanceof Error ? error.message : String(error),
-    ...(error instanceof AtlasError && error.why !== undefined ? { why: error.why } : {}),
-    ...(error instanceof AtlasError && error.fix !== undefined ? { fix: error.fix } : {}),
+    code: safe.code,
+    message: safe.message,
+    ...(safe.why === undefined ? {} : { why: safe.why }),
+    ...(safe.fix === undefined ? {} : { fix: safe.fix }),
     preserved: 'completed slices are kept in the cache and their proposals are written',
   }
   const entry = context.slices[index]
   if (entry !== undefined && entry.state !== 'succeeded' && entry.state !== 'cached') {
     entry.state = 'failed'
-    if (entry.reason === undefined) entry.reason = context.runError.message
+    if (entry.reason === undefined) entry.reason = safeSliceFailureReason(safe.code)
   }
 }
 
@@ -500,7 +508,7 @@ function saveSlice(
 interface SliceAttempt {
   text: string
   tokens: TokenUsage | undefined
-  failure: { code: string; message: string } | undefined
+  failure: { code: string } | undefined
   warnings: string[]
 }
 
@@ -511,7 +519,7 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
   context.running.add(runner)
   let text = ''
   let tokens: TokenUsage | undefined
-  let failure: { code: string; message: string } | undefined
+  let failure: { code: string } | undefined
   const warnings: string[] = []
   try {
     for await (const event of runner.run(
@@ -532,15 +540,14 @@ async function runAttempt(context: RunContext, slice: PlannedSlice): Promise<Sli
         text = event.text
         if (event.tokens !== undefined) tokens = event.tokens
       } else if (event.type === 'error') {
-        failure ??= { code: event.code ?? ATLAS_CODES.runFailed, message: event.message }
+        failure ??= { code: safeErrorCode(event.code ?? ATLAS_CODES.runFailed) }
       } else if (event.type === 'warning') {
-        appendBoundedRunnerWarning(warnings, event)
+        appendBoundedRunnerWarning(warnings, safeRunnerWarning(event))
       }
     }
   } catch (error) {
     failure ??= {
-      code: error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed,
-      message: error instanceof Error ? error.message : String(error),
+      code: safeErrorCode(error instanceof AtlasError ? error.code : ATLAS_CODES.runFailed),
     }
   } finally {
     context.running.delete(runner)
@@ -584,10 +591,11 @@ async function attemptSlice(
       }
       continue
     }
-    const reason =
+    const rawReason =
       parsed !== null
         ? `${ATLAS_CODES.runnerOutputInvalid}: ${parsed.reason}`
-        : `${attempt.failure?.code}: ${attempt.failure?.message}`
+        : safeSliceFailureReason(attempt.failure?.code)
+    const reason = sanitizePersistedSliceReason(rawReason)
     if (!failOrRetry(context, entry, slice.key, digest, reason, attempt.tokens, time)) return
   }
 }
@@ -670,10 +678,12 @@ function succeedSlice(
     }
     if (built.answerRefusal !== undefined) {
       const detail =
-        built.answerRefusal.issues.length > 0
-          ? built.answerRefusal.issues.join('; ')
-          : `missing tiers ${built.answerRefusal.missingTiers.join(', ')}`
-      const reason = `${ATLAS_CODES.runnerOutputInvalid}: mapping answer refused: ${detail}`
+        built.answerRefusal.missingTiers.length > 0
+          ? `missing tiers: ${built.answerRefusal.missingTiers.join(', ')}`
+          : `${built.answerRefusal.issues.length} issue${built.answerRefusal.issues.length === 1 ? '' : 's'}`
+      const reason = sanitizePersistedSliceReason(
+        `${ATLAS_CODES.runnerOutputInvalid}: mapping answer refused: ${detail}`,
+      )
       return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
     }
     if (built.proposal !== null) {
@@ -702,8 +712,10 @@ function succeedSlice(
       createdAt: time,
     })
     if (built.answerRefusal !== undefined) {
-      const detail = built.answerRefusal.issues.join('; ')
-      const reason = `${ATLAS_CODES.runnerOutputInvalid}: criteria-draft answer refused: ${detail}`
+      const detail = `${built.answerRefusal.issues.length} issue${built.answerRefusal.issues.length === 1 ? '' : 's'}`
+      const reason = sanitizePersistedSliceReason(
+        `${ATLAS_CODES.runnerOutputInvalid}: criteria-draft answer refused: ${detail}`,
+      )
       return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
     }
     if (built.proposal !== null) {
@@ -793,10 +805,8 @@ function parseAnswer(task: TaskName, text: string): { answer: SliceAnswer } | { 
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
-  } catch (error) {
-    return {
-      reason: `the answer is not JSON: ${error instanceof Error ? error.message : String(error)}`,
-    }
+  } catch {
+    return { reason: safeParseFailureReason('json') }
   }
   const result =
     task === 'advisor'
@@ -809,11 +819,14 @@ function parseAnswer(task: TaskName, text: string): { answer: SliceAnswer } | { 
             ? criteriaDraftAnswerSchema.safeParse(parsed)
             : ontologyAnswerSchema.safeParse(parsed)
   if (!result.success) {
-    return {
-      reason: `the answer does not match the proposal schema: ${result.error.issues
-        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-        .join('; ')}`,
-    }
+    const missingTiers = result.error.issues.flatMap((issue) => {
+      const match =
+        issue.code === 'custom' && issue.path[0] === 'conformance'
+          ? /^Missing (tier[0-3]) conformance entry/.exec(issue.message)
+          : null
+      return match?.[1] === undefined ? [] : [match[1]]
+    })
+    return { reason: safeParseFailureReason('schema', result.error.issues.length, missingTiers) }
   }
   return { answer: result.data as SliceAnswer }
 }

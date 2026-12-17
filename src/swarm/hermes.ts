@@ -167,9 +167,7 @@ function consumeResult(state: CliStreamState, parsed: unknown): RunnerEvent | nu
     failStream(
       state,
       ATLAS_CODES.runnerFailed,
-      typeof error === 'string'
-        ? error
-        : (error?.message ?? `Hermes reported exit code ${result.data.exit_code ?? 'unknown'}`),
+      `Hermes reported an error (exit code ${result.data.exit_code ?? 'unknown'})`,
     )
     return null
   }
