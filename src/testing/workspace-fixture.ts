@@ -18,6 +18,10 @@ export interface SeamOptions {
   withGhStub?: boolean
   /** Put the workspace and the stub directory under paths containing spaces. */
   spacedPaths?: boolean
+  /** Files the throwaway source repository holds instead of the default fixture. */
+  sourceFiles?: Record<string, string>
+  /** Files the throwaway target repository holds instead of the default fixture. */
+  targetFiles?: Record<string, string>
 }
 
 export interface Seam {
@@ -245,14 +249,20 @@ export function createSeam(options: SeamOptions = {}): Seam {
   const callsFile = join(root, 'calls.jsonl')
   mkdirSync(workspace, { recursive: true })
   mkdirSync(stubDir, { recursive: true })
-  initRepo(source, {
-    'src/app.py': 'def hello(name):\n    return "hi " + name\n',
-    'src/util.py': 'def add(a, b):\n    return a + b\n',
-  })
-  initRepo(target, {
-    'src/app.ts': `export function hello(name: string): string {\n  return \`hi \${name}\`\n}\n`,
-    'src/route.ts': 'export function route(path: string): string {\n  return path\n}\n',
-  })
+  initRepo(
+    source,
+    options.sourceFiles ?? {
+      'src/app.py': 'def hello(name):\n    return "hi " + name\n',
+      'src/util.py': 'def add(a, b):\n    return a + b\n',
+    },
+  )
+  initRepo(
+    target,
+    options.targetFiles ?? {
+      'src/app.ts': `export function hello(name: string): string {\n  return \`hi \${name}\`\n}\n`,
+      'src/route.ts': 'export function route(path: string): string {\n  return path\n}\n',
+    },
+  )
   if (options.withStub !== false) writeStub(stubDir, options.substrate ?? 'graphify')
   if (options.withGhStub === true) writeStub(stubDir, 'gh')
   const env: NodeJS.ProcessEnv = {

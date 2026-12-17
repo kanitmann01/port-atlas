@@ -125,6 +125,8 @@ export const ATLAS_CODES = {
   itemDeriveInvalid: 'ATLAS_ITEM_DERIVE_INVALID',
   itemDeriveConflict: 'ATLAS_ITEM_DERIVE_CONFLICT',
   featuresInvalid: 'ATLAS_FEATURES_INVALID',
+  discoveryInvalid: 'ATLAS_DISCOVERY_INVALID',
+  discoveryUnknown: 'ATLAS_DISCOVERY_UNKNOWN',
   queueSourceOverlap: 'ATLAS_QUEUE_SOURCE_OVERLAP',
   itemSkipReferenceRequired: 'ATLAS_ITEM_SKIP_REFERENCE_REQUIRED',
   itemWhoInvalid: 'ATLAS_ITEM_WHO_INVALID',
