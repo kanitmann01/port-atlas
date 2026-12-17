@@ -1,3 +1,4 @@
+import { loadIdentityStore } from '../../core/identity/store.ts'
 import {
   type PortingPlan,
   type PortingResult,
@@ -8,6 +9,7 @@ import { loadWorkspace } from '../../core/workspace/config.ts'
 import { createRunner } from '../../swarm/adapters.ts'
 import { selectRunner } from '../../swarm/detect.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
+import { verifyHolderCredential } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
@@ -30,6 +32,9 @@ export async function runPortCommand(parsed: ParsedArgs, io: CliIo): Promise<num
     'dry-run',
     'json',
     'help',
+    'identity-credential',
+    'credential',
+    'credential-file',
   ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run port: --${name}`)
@@ -52,15 +57,27 @@ export async function runPortCommand(parsed: ParsedArgs, io: CliIo): Promise<num
   })
   const model = stringFlag(parsed, 'model')
   const agentId = stringFlag(parsed, 'agent')
-
-  if (parsed.flags.get('dry-run') === true) {
-    const plan = planPorting({
-      workspace,
-      itemId,
-      ...(agentId === undefined ? {} : { agentId }),
-      runnerName: entry.name,
-      ...(model === undefined ? {} : { model }),
+  // The plan resolves the holder and validates queue concurrency before
+  // anything is created; the holder credential is checked when the holder
+  // is a configured identity (decision D38, ticket #206).
+  const plan = planPorting({
+    workspace,
+    itemId,
+    ...(agentId === undefined ? {} : { agentId }),
+    runnerName: entry.name,
+    ...(model === undefined ? {} : { model }),
+  })
+  const store = loadIdentityStore(workspace.registryDir)
+  if (store.identities.some((identity) => identity.id === plan.agentId)) {
+    verifyHolderCredential({
+      registryDir: workspace.registryDir,
+      identityId: plan.agentId,
+      parsed,
+      io,
+      store,
     })
+  }
+  if (parsed.flags.get('dry-run') === true) {
     io.stdout(parsed.json ? planJson(plan) : planText(plan))
     return EXIT_OK
   }

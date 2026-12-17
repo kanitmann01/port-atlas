@@ -42,7 +42,10 @@ import { isQueueReady, orderQueuedItems, type QueueBlocker, queueBlockers } from
  * #149) is extended in one place only: the porting service
  * (`src/core/porting/run-port.ts`) may launch native porting execution for
  * the assignment holder, in an isolated target worktree, consuming this
- * record; claim semantics here are otherwise unchanged.
+ * record; claim semantics here are otherwise unchanged. Each assignment
+ * records the concurrency limit it was admitted under (ticket #206), and
+ * port launch re-checks active assignments against the recorded limit
+ * before creating anything (`assertLaunchWithinConcurrencyLimit`).
  */
 
 /** The tracked queue file inside the registry folder. */
@@ -654,7 +657,7 @@ function assertLimit(limit: number | undefined): number {
 function assertAssignable(
   input: AssignInput,
   authorization: Authorization | null,
-): { entry: QueueEntry; handOff: QueueHandOff; validationOnly: boolean } {
+): { entry: QueueEntry; handOff: QueueHandOff; validationOnly: boolean; limit: number } {
   const agentId = input.agentId.trim()
   if (agentId === '') {
     throw new AtlasError({
@@ -713,6 +716,7 @@ function assertAssignable(
   return {
     entry,
     validationOnly,
+    limit,
     handOff: {
       itemId: entry.itemId,
       jobSheet: entry.jobSheet,
@@ -747,7 +751,7 @@ export interface AssignResult {
  */
 export function assignQueuedItem(input: AssignInput): AssignResult {
   const authorization = authorizeQueueWrite(input)
-  const { entry, handOff, validationOnly } = assertAssignable(input, authorization)
+  const { entry, handOff, validationOnly, limit } = assertAssignable(input, authorization)
   const at = clock(input)
   const mark =
     validationOnly && authorization !== null
@@ -758,6 +762,7 @@ export function assignQueuedItem(input: AssignInput): AssignResult {
     assignedAt: at,
     targetPath: handOff.targetPath,
     sourcePath: handOff.sourcePath,
+    concurrencyLimit: limit,
     ...mark,
   }
   const assigned: QueueEntry = { ...entry, state: 'assigned', assignment, ...mark }
@@ -785,6 +790,51 @@ export function assignQueuedItem(input: AssignInput): AssignResult {
     authorization,
   )
   return { entry: assigned, handOff }
+}
+
+/**
+ * The active assignment count and effective recorded concurrency limit:
+ * the highest limit recorded on an active assignment, with legacy
+ * assignments without one counting as {@link DEFAULT_CONCURRENCY_LIMIT}.
+ */
+function activeConcurrency(recordValue: QueueRecord): {
+  active: QueueEntry[]
+  limit: number
+} {
+  const active = recordValue.entries.filter(
+    (entry) => entry.state === 'assigned' && entry.assignment !== undefined,
+  )
+  const limit = Math.max(
+    DEFAULT_CONCURRENCY_LIMIT,
+    ...active.map((entry) => entry.assignment?.concurrencyLimit ?? DEFAULT_CONCURRENCY_LIMIT),
+  )
+  return { active, limit }
+}
+
+/**
+ * Launch-time queue concurrency guard (ticket #206): assignment enforces
+ * the limit when a job sheet is handed out, and port launch re-checks the
+ * recorded limit before any worktree, run folder, lock or event exists, so
+ * a concurrent or direct launch cannot exceed it. The effective limit is
+ * the highest limit recorded among active assignments; active assignments
+ * above that limit are refused coded naming the limit and every holder,
+ * preserving all state. Read-only.
+ */
+export function assertLaunchWithinConcurrencyLimit(recordValue: QueueRecord, itemId: string): void {
+  const { active, limit } = activeConcurrency(recordValue)
+  if (active.length <= limit) return
+  const holders = active
+    .map((entry) => `${entry.itemId} to ${entry.assignment?.agentId ?? 'an agent'}`)
+    .join(', ')
+  const releaseable = active.map((entry) => entry.itemId).join(', ')
+  throw new AtlasError({
+    code: ATLAS_CODES.queueLimitReached,
+    message: `The queue concurrency limit ${limit} is exceeded at port launch for item ${itemId} (${active.length} assigned: ${holders})`,
+    why: `at most ${limit} job sheet(s) may be held and ported at once, but ${active.length} assignments are active`,
+    fix: `Release a held assignment first (POST /api/queue/<itemId>/release for one of ${releaseable}) so no more than ${limit} remain, then retry`,
+    preserved:
+      'nothing was changed: no worktree was created, no run folder or job was written, no agent ran and the queue is unchanged',
+  })
 }
 
 export interface ReleaseInput extends QueueWriteOptions {

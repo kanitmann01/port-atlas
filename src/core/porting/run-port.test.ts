@@ -13,6 +13,7 @@ import type { Runner, RunnerBundle, RunnerEvent, RunnerOptions } from '../../swa
 import { createRunnerStub } from '../../swarm/stub.test-utils.ts'
 import { AtlasError } from '../errors.ts'
 import { GraphStore } from '../graph/store.ts'
+import { addIdentity, ensureIdentityStore } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import {
   assignQueuedItem,
@@ -158,6 +159,7 @@ function seedGraph(
   if (options.exportDir !== false) {
     mkdirSync(join(exportDir, 'src'), { recursive: true })
     writeFileSync(join(exportDir, 'src', 'app.py'), options.content ?? PINNED_CONTENT)
+    writeFileSync(join(exportDir, 'src', 'other.py'), 'def other():\n    return "pinned other"\n')
   }
   const store = new GraphStore(join(cacheDir, 'graph.db'))
   try {
@@ -167,8 +169,7 @@ function seedGraph(
       repos: { 'agent-desk': { commit: PIN, exportedAt: ISO } },
     })
     store.setCurrentBuild(build.id)
-    store.writeGraph(
-      build.id,
+    const nodes =
       options.nodes === false
         ? []
         : [
@@ -179,15 +180,67 @@ function seedGraph(
               label: 'app.py',
               file: 'src/app.py',
               props: {},
-              provenance: 'parsed',
+              provenance: 'parsed' as const,
               extractor: 'test',
             },
-          ],
-      [],
-    )
+            {
+              id: 'agent-desk:File/src/other.py',
+              repo: 'agent-desk',
+              kind: 'File',
+              label: 'other.py',
+              file: 'src/other.py',
+              props: {},
+              provenance: 'parsed' as const,
+              extractor: 'test',
+            },
+          ]
+    store.writeGraph(build.id, nodes, [])
   } finally {
     store.close()
   }
+}
+
+/** A second queued, assigned item on a disjoint source node (two assignments/worktrees). */
+function addSecondItem(
+  s: Setup,
+  options: { agentId?: string; concurrencyLimit?: number } = {},
+): void {
+  const itemId = 'F-002'
+  savePortItem(s.registryDir, {
+    schemaVersion: 1,
+    id: itemId,
+    title: 'Port other',
+    area: 'Ask',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:File/src/other.py'],
+    links: [],
+    tickets: [],
+    criteria: {
+      revision: 1,
+      entries: [
+        {
+          id: 'other-works',
+          tier: 'tier2',
+          currentBehaviour: 'other returns a value',
+          expectedBehaviour: 'other returns a value',
+          evidence: ['agent-desk:File/src/other.py'],
+        },
+      ],
+      advisorNotes: [],
+      approval: { revision: 1, by: 'owner', at: ISO },
+    },
+  })
+  enqueueItem({ registryDir: s.registryDir, itemId })
+  assignQueuedItem({
+    registryDir: s.registryDir,
+    itemId,
+    agentId: options.agentId ?? 'agent-2',
+    targetPath: s.target,
+    sourcePath: s.source,
+    ...(options.concurrencyLimit === undefined
+      ? {}
+      : { concurrencyLimit: options.concurrencyLimit }),
+  })
 }
 
 interface StubRun {
@@ -243,6 +296,8 @@ describe('native porting execution', () => {
     const s = setup()
     const targetHead = git(s.target, 'rev-parse', 'HEAD')
     const sourceHead = git(s.source, 'rev-parse', 'HEAD')
+    const sourceBefore = readFileSync(join(s.source, 'src', 'app.py'), 'utf8')
+    const targetBefore = readFileSync(join(s.target, 'src', 'app.ts'), 'utf8')
     const { runner, calls } = stubRunner((cwd) => {
       writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
       git(cwd, 'add', 'src/ported.ts')
@@ -286,6 +341,17 @@ describe('native porting execution', () => {
     expect(git(s.target, 'status', '--porcelain')).toBe('')
     expect(git(s.source, 'status', '--porcelain')).toBe('')
     expect(existsSync(join(s.target, 'src', 'ported.ts'))).toBe(false)
+    // The source stays byte-identical and the target main checkout is untouched.
+    expect(readFileSync(join(s.source, 'src', 'app.py'), 'utf8')).toBe(sourceBefore)
+    expect(readFileSync(join(s.target, 'src', 'app.ts'), 'utf8')).toBe(targetBefore)
+    // The ticket worktree is a real git worktree of the target checkout.
+    expect(git(s.target, 'worktree', 'list', '--porcelain')).toContain(
+      `branch refs/heads/${result.branch}`,
+    )
+    const worktreeTop = git(result.worktreePath, 'rev-parse', '--show-toplevel')
+    expect(worktreeTop).not.toBe(resolve(s.target))
+    expect(worktreeTop.replace(/\\/g, '/')).toContain('/.atlas/port-worktrees/')
+    expect(git(result.worktreePath, 'rev-parse', '--is-inside-work-tree')).toBe('true')
 
     const entry = entryOf(s)
     expect(entry?.state).toBe('assigned')
@@ -735,6 +801,158 @@ describe('native porting execution', () => {
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_QUEUE_TARGET_IN_SOURCE' })
     expectNothingCreated(inside)
+  })
+
+  it('refuses launch over the recorded queue concurrency limit preserving state, and admits after release (ticket #206)', async () => {
+    const s = setup()
+    addSecondItem(s, { agentId: 'agent-2', concurrencyLimit: 2 })
+    const queuePath = join(s.registryDir, QUEUE_FILE)
+    const record = JSON.parse(readFileSync(queuePath, 'utf8')) as {
+      entries: Array<{
+        itemId: string
+        assignment?: { agentId: string; concurrencyLimit?: number }
+      }>
+    }
+    // Simulate a legacy or directly written queue where both assignments
+    // carry the default limit of 1, so two active assignments exceed it.
+    for (const entry of record.entries) {
+      if (entry.assignment !== undefined) entry.assignment.concurrencyLimit = 1
+    }
+    writeFileSync(queuePath, `${JSON.stringify(record, null, 2)}\n`)
+    const queueBefore = readFileSync(queuePath, 'utf8')
+    const eventsBefore = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+    const targetHead = git(s.target, 'rev-parse', 'HEAD')
+    const sourceHead = git(s.source, 'rev-parse', 'HEAD')
+    const { runner, calls } = stubRunner((cwd) => {
+      writeFileSync(join(cwd, 'src', 'ported.ts'), 'export const ported = true\n')
+    })
+
+    expect(() =>
+      planPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runnerName: 'claude',
+      }),
+    ).toThrow(/limit 1/)
+
+    let failure: unknown
+    try {
+      await runPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runner,
+      })
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).toBeInstanceOf(AtlasError)
+    const refusal = failure as AtlasError
+    expect(refusal.code).toBe('ATLAS_QUEUE_LIMIT_REACHED')
+    expect(refusal.message).toContain('limit 1')
+    expect(refusal.message).toContain('F-001 to agent-1')
+    expect(refusal.message).toContain('F-002 to agent-2')
+    expect(refusal.why).toContain('at most 1')
+    expect(refusal.fix).toContain('/api/queue/<itemId>/release')
+    expect(refusal.preserved).toContain('no worktree was created')
+    expect(calls).toHaveLength(0)
+    expect(readFileSync(queuePath, 'utf8')).toBe(queueBefore)
+    expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
+    expect(existsSync(join(s.cacheDir, 'port-worktrees'))).toBe(false)
+    expect(existsSync(join(s.cacheDir, 'runs'))).toBe(false)
+    expect(entryOf(s)?.state).toBe('assigned')
+    expect(loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === 'F-002')?.state).toBe(
+      'assigned',
+    )
+    const jobs = new JobStore(join(s.cacheDir, 'graph.db'))
+    try {
+      expect(jobs.list().filter((job) => job.type === 'porting')).toHaveLength(0)
+    } finally {
+      jobs.close()
+    }
+
+    // Releasing one held assignment brings the queue back under the limit
+    // and the remaining assignment launches a worktree normally.
+    releaseQueuedItem({ registryDir: s.registryDir, itemId: 'F-002', by: 'owner' })
+    const result = await runPorting({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      runner,
+    })
+    expect(result.outcome).toBe('succeeded')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.options.cwd).toBe(result.worktreePath)
+    expect(entryOf(s)?.state).toBe('assigned')
+    expect(loadQueueRecord(s.registryDir).entries.find((e) => e.itemId === 'F-002')?.state).toBe(
+      'waiting',
+    )
+    expect(git(s.target, 'rev-parse', 'HEAD')).toBe(targetHead)
+    expect(git(s.source, 'rev-parse', 'HEAD')).toBe(sourceHead)
+    expect(git(s.target, 'status', '--porcelain')).toBe('')
+    expect(git(s.source, 'status', '--porcelain')).toBe('')
+  })
+
+  it('refuses configured verifier and production validation holders at launch, creating nothing (D4)', async () => {
+    const s = setup()
+    const ensured = ensureIdentityStore(s.registryDir)
+    expect(ensured.ownerCredential).toBeTruthy()
+    addIdentity({
+      registryDir: s.registryDir,
+      credential: ensured.ownerCredential as string,
+      id: 'verifier-1',
+      kind: 'verifier',
+    })
+    addIdentity({
+      registryDir: s.registryDir,
+      credential: ensured.ownerCredential as string,
+      id: 'validator-1',
+      kind: 'validation',
+    })
+    const queuePath = join(s.registryDir, QUEUE_FILE)
+    const setHolder = (holder: string): void => {
+      const record = JSON.parse(readFileSync(queuePath, 'utf8')) as {
+        entries: Array<{ assignment?: { agentId: string } }>
+      }
+      const assignment = record.entries[0]?.assignment
+      if (assignment === undefined) throw new Error('fixture has no assignment')
+      assignment.agentId = holder
+      writeFileSync(queuePath, `${JSON.stringify(record, null, 2)}\n`)
+    }
+
+    setHolder('verifier-1')
+    const queueBeforeVerifier = readFileSync(queuePath, 'utf8')
+    const eventsBefore = readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')
+    const verifierStub = stubRunner(() => {})
+    await expect(
+      runPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runner: verifierStub.runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_VERIFIER_CANNOT_IMPLEMENT' })
+    expect(verifierStub.calls).toHaveLength(0)
+    expect(readFileSync(queuePath, 'utf8')).toBe(queueBeforeVerifier)
+    expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
+    expectNothingCreated(s)
+
+    setHolder('validator-1')
+    const queueBeforeValidator = readFileSync(queuePath, 'utf8')
+    const validationStub = stubRunner(() => {})
+    await expect(
+      runPorting({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        runner: validationStub.runner,
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED' })
+    expect(validationStub.calls).toHaveLength(0)
+    expect(readFileSync(queuePath, 'utf8')).toBe(queueBeforeValidator)
+    expect(readFileSync(join(s.registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
+    expectNothingCreated(s)
   })
 
   it('refuses a second launch under a held lock and leaves the foreign lock untouched', async () => {

@@ -22,10 +22,14 @@ import {
   type TokenUsage,
 } from '../events/log.ts'
 import { GraphStore } from '../graph/store.ts'
-import { assertNotVerifierIdentity } from '../identity/store.ts'
+import { assertNotVerifierIdentity, authorizeAction, loadIdentityStore } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
-import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
+import {
+  assertLaunchWithinConcurrencyLimit,
+  loadQueueRecord,
+  releaseQueuedItem,
+} from '../queue/store.ts'
 import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
 import { parseNulPaths, parsePorcelainZ, statusLinesFromPorcelainZ } from './git-status.ts'
 import { computeTreeHash } from './prove.ts'
@@ -40,9 +44,16 @@ import { computeTreeHash } from './prove.ts'
  * Boundaries held here:
  * - The holder check is the gate: the item must be assigned, and the caller
  *   must be the assignment holder, or the run is refused writing nothing.
- *   A per-item launch lock (created before the worktree, removed only by
- *   its owner) refuses a second concurrent launch, and the holder is
- *   re-verified after acquiring it.
+ *   A configured holder is authorized for implementation work (verifier
+ *   refused, validation refused outside a validation workspace) and the CLI
+ *   requires its credential before planning. A per-item launch lock (created
+ *   before the worktree, removed only by its owner) refuses a second
+ *   concurrent launch, and the holder is re-verified after acquiring it.
+ * - The queue concurrency limit (ticket #206) is re-checked at launch
+ *   before the lock or any worktree/run artifact: active assignments must
+ *   not exceed the limit recorded on them when admitted (legacy assignments
+ *   count as the default 1), or the run is refused coded naming the limit
+ *   and every holder, preserving all state.
  * - Disjoint roots: neither the target inside the source nor the source
  *   inside the target is accepted, the worktree/cache path must not sit
  *   inside the source, and the target must be a git worktree root (its
@@ -111,6 +122,31 @@ export function portingCapabilities(runnerName: string): PortingAgentCapabilitie
       canCommit: false,
     }
   )
+}
+
+/**
+ * Holder authorization for a port launch (decision D38, ticket #206): a
+ * configured holder must be allowed to act as the implementation agent.
+ * Verifier identities are refused with the specific verifier code; a
+ * validation identity is refused outside a validation-classified workspace
+ * (and reads only the base queue, never a validation overlay). Legacy
+ * unconfigured agent ids keep their pre-identity behaviour.
+ */
+function assertPortHolderAllowed(input: {
+  registryDir: string
+  holder: string
+  itemId: string
+}): void {
+  const store = loadIdentityStore(input.registryDir)
+  const identity = store.identities.find((candidate) => candidate.id === input.holder)
+  if (identity === undefined) return
+  authorizeAction({
+    registryDir: input.registryDir,
+    identity: input.holder,
+    action: 'board.return',
+    by: input.holder,
+    store,
+  })
 }
 
 /** The unique bundle transport file name for one run (review C3). */
@@ -715,6 +751,8 @@ function resolvePorting(input: RunPortingInput): Resolved {
     identityId: holder,
     subject: `port item ${input.itemId}`,
   })
+  assertPortHolderAllowed({ registryDir, holder, itemId: input.itemId })
+  assertLaunchWithinConcurrencyLimit(record, input.itemId)
 
   const targetPath = resolve(entry.assignment.targetPath)
   const sourcePath =

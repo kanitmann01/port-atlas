@@ -17,6 +17,7 @@ import { findPortItem, savePortItem } from '../registry/items.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { orderQueuedItems, queueBlockers } from './ordering.ts'
 import {
+  assertLaunchWithinConcurrencyLimit,
   assignQueuedItem,
   DEFAULT_CONCURRENCY_LIMIT,
   enqueueItem,
@@ -504,6 +505,112 @@ describe('queue store', () => {
     const registry = tempRegistry()
     writeFileSync(join(registry, QUEUE_FILE), '{broken')
     expect(() => loadQueueRecord(registry)).toThrow(/queue\.json/)
+  })
+})
+
+describe('launch concurrency rule table (ticket #206)', () => {
+  const paths = (registry: string) => ({
+    sourcePath: join(registry, 'source'),
+    targetPath: join(registry, 'target'),
+  })
+
+  it('records the admission limit on each assignment and admits launch within it', () => {
+    const registry = tempRegistry()
+    writeItem(registry, { id: 'F-001', criteria: criteria() })
+    writeItem(registry, { id: 'F-002', criteria: criteria() })
+    enqueueItem({ registryDir: registry, itemId: 'F-001', now: () => new Date(ISO) })
+    enqueueItem({ registryDir: registry, itemId: 'F-002', now: () => new Date(ISO) })
+
+    const first = assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-001',
+      agentId: 'agent-a',
+      ...paths(registry),
+    })
+    expect(first.entry.assignment?.concurrencyLimit).toBe(DEFAULT_CONCURRENCY_LIMIT)
+    expect(() =>
+      assertLaunchWithinConcurrencyLimit(loadQueueRecord(registry), 'F-001'),
+    ).not.toThrow()
+
+    // A released item can be reassigned under a raised limit; the second
+    // active assignment records the same limit, and both stay launchable.
+    releaseQueuedItem({ registryDir: registry, itemId: 'F-001' })
+    assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-001',
+      agentId: 'agent-a',
+      ...paths(registry),
+      concurrencyLimit: 2,
+    })
+    const second = assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-002',
+      agentId: 'agent-b',
+      ...paths(registry),
+      concurrencyLimit: 2,
+    })
+    expect(second.entry.assignment?.concurrencyLimit).toBe(2)
+    const record = loadQueueRecord(registry)
+    expect(() => assertLaunchWithinConcurrencyLimit(record, 'F-001')).not.toThrow()
+    expect(() => assertLaunchWithinConcurrencyLimit(record, 'F-002')).not.toThrow()
+  })
+
+  it('refuses launch naming the limit and holders when active assignments exceed it, writing nothing', () => {
+    const registry = tempRegistry()
+    writeItem(registry, { id: 'F-001', criteria: criteria() })
+    writeItem(registry, { id: 'F-002', criteria: criteria() })
+    enqueueItem({ registryDir: registry, itemId: 'F-001', now: () => new Date(ISO) })
+    enqueueItem({ registryDir: registry, itemId: 'F-002', now: () => new Date(ISO) })
+    assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-001',
+      agentId: 'agent-a',
+      ...paths(registry),
+      concurrencyLimit: 2,
+    })
+    assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-002',
+      agentId: 'agent-b',
+      ...paths(registry),
+      concurrencyLimit: 2,
+    })
+    const record = loadQueueRecord(registry)
+    // Simulate a legacy or directly written queue where both assignments
+    // carry the default limit of 1 (no recorded raised limit).
+    const overLimit = {
+      ...record,
+      entries: record.entries.map((entry) =>
+        entry.assignment === undefined
+          ? entry
+          : {
+              ...entry,
+              assignment: {
+                agentId: entry.assignment.agentId,
+                assignedAt: entry.assignment.assignedAt,
+                targetPath: entry.assignment.targetPath,
+                sourcePath: entry.assignment.sourcePath,
+                concurrencyLimit: 1,
+              },
+            },
+      ),
+    }
+    const before = readFileSync(join(registry, QUEUE_FILE), 'utf8')
+    let refusal: unknown
+    try {
+      assertLaunchWithinConcurrencyLimit(overLimit, 'F-001')
+    } catch (error) {
+      refusal = error
+    }
+    expect(refusal).toMatchObject({ code: 'ATLAS_QUEUE_LIMIT_REACHED' })
+    expect((refusal as Error).message).toContain('limit 1')
+    expect((refusal as Error).message).toContain('F-001 to agent-a')
+    expect((refusal as Error).message).toContain('F-002 to agent-b')
+    expect((refusal as { why?: string }).why).toContain('at most 1')
+    expect((refusal as { fix?: string }).fix).toContain('/api/queue/<itemId>/release')
+    expect((refusal as { preserved?: string }).preserved).toContain('no worktree was created')
+    // The pure rule reads only; the stored queue is unchanged.
+    expect(readFileSync(join(registry, QUEUE_FILE), 'utf8')).toBe(before)
   })
 })
 

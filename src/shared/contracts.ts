@@ -1810,6 +1810,13 @@ export const queueAssignmentSchema = z.object({
   assignedAt: z.iso.datetime({ offset: true }),
   targetPath: z.string().min(1),
   sourcePath: z.string().min(1),
+  /**
+   * The queue concurrency limit in force when this assignment was admitted
+   * (ticket #206). Optional for legacy assignments, which read as the
+   * default limit of 1; port launch re-checks active assignments against
+   * the recorded limit before creating anything.
+   */
+  concurrencyLimit: z.number().int().positive().optional(),
   /** True when a validation identity simulated this assignment. */
   validationOnly: z.boolean().optional(),
   gateRecord: gateRecordSchema.optional(),
