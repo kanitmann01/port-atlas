@@ -1114,7 +1114,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
   // Target implementation worktree resolution: exact canonical worktree for
   // the proof-bound porting run, git branch and HEAD matching the proof, and
   // a recomputed tree hash equal to the proof binding.
-  const candidate = scanPortingOutcomes(cacheDir, item.id)
+  const candidate = scanPortingOutcomes(cacheDir, item.id, { validationOnly: validationSimulation })
   if (candidate === null) {
     throw new AtlasError({
       code: ATLAS_CODES.provingNoPortingOutcome,

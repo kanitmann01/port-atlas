@@ -522,7 +522,12 @@ export interface OutcomeCandidate {
  * outcome anywhere refuses coded: run history that cannot be read cannot
  * be trusted to steer a test run into a worktree.
  */
-export function scanPortingOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null {
+export function scanPortingOutcomes(
+  cacheDir: string,
+  itemId: string,
+  options: { validationOnly?: boolean | undefined } = {},
+): OutcomeCandidate | null {
+  const wantValidation = options.validationOnly === true
   const runsDir = join(cacheDir, 'runs')
   if (!existsSync(runsDir)) return null
   const folders = readdirSync(runsDir, { withFileTypes: true })
@@ -559,7 +564,12 @@ export function scanPortingOutcomes(cacheDir: string, itemId: string): OutcomeCa
         `outcome runId "${record.runId}" does not equal its folder name "${folder}"`,
       )
     }
-    if (selected === null && record.itemId === itemId && record.outcome === 'succeeded') {
+    if (
+      selected === null &&
+      record.itemId === itemId &&
+      record.outcome === 'succeeded' &&
+      (record.validationOnly === true) === wantValidation
+    ) {
       selected = { folder, record }
     }
   }
@@ -759,12 +769,14 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     holder,
     input.now === undefined ? undefined : input.now(),
   )
-  const candidate = scanPortingOutcomes(cacheDir, input.itemId)
+  const candidate = scanPortingOutcomes(cacheDir, input.itemId, {
+    validationOnly: validationWorkspace,
+  })
   if (candidate === null) {
     throw new AtlasError({
       code: ATLAS_CODES.provingNoPortingOutcome,
       message: `Item ${input.itemId} has no successful porting outcome to prove`,
-      why: `no outcome.json under ${join(cacheDir, 'runs')} records a succeeded run for ${input.itemId}`,
+      why: `no outcome.json under ${join(cacheDir, 'runs')} records a succeeded ${validationWorkspace ? 'validation-only' : 'production'} run for ${input.itemId}`,
       fix: 'Port the item first (atlas run port), then retry',
       preserved: 'nothing was changed: no proof was recorded and no test ran',
     })

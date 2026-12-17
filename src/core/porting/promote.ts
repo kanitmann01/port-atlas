@@ -229,7 +229,12 @@ interface OutcomeCandidate {
  * pattern: selection is by folder run id, never by a field inside the
  * JSON, and a malformed outcome anywhere refuses coded.
  */
-function scanOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null {
+function scanOutcomes(
+  cacheDir: string,
+  itemId: string,
+  options: { validationOnly?: boolean | undefined } = {},
+): OutcomeCandidate | null {
+  const wantValidation = options.validationOnly === true
   const runsDir = join(cacheDir, 'runs')
   if (!existsSync(runsDir)) return null
   const folders = readdirSync(runsDir, { withFileTypes: true })
@@ -266,7 +271,12 @@ function scanOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null
         `outcome runId "${record.runId}" does not equal its folder name "${folder}"`,
       )
     }
-    if (selected === null && record.itemId === itemId && record.outcome === 'succeeded') {
+    if (
+      selected === null &&
+      record.itemId === itemId &&
+      record.outcome === 'succeeded' &&
+      (record.validationOnly === true) === wantValidation
+    ) {
       selected = { folder, record }
     }
   }
@@ -300,13 +310,14 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
   const registryDir = registryDirOf(input)
   const cacheDir = cacheDirOf(input, registryDir)
   const item = requirePortItem(registryDir, input.itemId)
+  const validationOnly = isValidationWorkspace(registryDir)
 
-  const candidate = scanOutcomes(cacheDir, input.itemId)
+  const candidate = scanOutcomes(cacheDir, input.itemId, { validationOnly })
   if (candidate === null) {
     throw new AtlasError({
       code: ATLAS_CODES.portingPromoteNoOutcome,
       message: `Item ${input.itemId} has no successful porting outcome to promote`,
-      why: `no outcome.json under ${join(cacheDir, 'runs')} records a succeeded run for ${input.itemId}`,
+      why: `no outcome.json under ${join(cacheDir, 'runs')} records a succeeded ${validationOnly ? 'validation-only' : 'production'} run for ${input.itemId}`,
       fix: 'Port the item first (atlas run port), then retry',
       preserved: 'nothing was changed: no commit was made and the target was not touched',
     })
@@ -324,7 +335,6 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
     )
   }
 
-  const validationOnly = isValidationWorkspace(registryDir)
   const queueRecord = validationOnly
     ? loadQueueRecordForActor(registryDir, { validationOnly: true })
     : loadQueueRecord(registryDir)

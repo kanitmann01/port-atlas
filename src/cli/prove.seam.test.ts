@@ -30,7 +30,10 @@ interface ProveSetup {
  * shape `atlas run port` records. The ported file uses its only helper,
  * so leanness reports no single-use helper.
  */
-async function setupProveSeam(holderAgentId = 'agent-1'): Promise<ProveSetup> {
+async function setupProveSeam(
+  holderAgentId = 'agent-1',
+  options: { validationOutcome?: boolean } = {},
+): Promise<ProveSetup> {
   const seam = createSeam()
   seams.push(seam)
   const init = await runInProcess(seam, [
@@ -129,6 +132,7 @@ async function setupProveSeam(holderAgentId = 'agent-1'): Promise<ProveSetup> {
         sourceFiles: [],
         transcriptPath: join(runFolder, 'transcript.jsonl'),
         runFolder,
+        ...(options.validationOutcome === true ? { validationOnly: true } : {}),
       },
       null,
       2,
@@ -476,8 +480,10 @@ describe('atlas run prove (seam)', () => {
   })
 
   it('requires the holder credential and refuses a validation holder in production', async () => {
-    const { seam, passScript, ownerCredential, validatorCredential } =
-      await setupProveSeam('validator')
+    const { seam, passScript, ownerCredential, validatorCredential } = await setupProveSeam(
+      'validator',
+      { validationOutcome: true },
+    )
     const argsBase = [
       'run',
       'prove',
@@ -511,8 +517,10 @@ describe('atlas run prove (seam)', () => {
   })
 
   it('proves from a validation overlay assignment and keeps production prove ignoring it', async () => {
-    const { seam, passScript, ownerCredential, validatorCredential } =
-      await setupProveSeam('validator')
+    const { seam, passScript, ownerCredential, validatorCredential } = await setupProveSeam(
+      'validator',
+      { validationOutcome: true },
+    )
     const registryDir = join(seam.workspace, 'registry')
     const queueFile = join(registryDir, 'queue.json')
     rmSync(queueFile)
@@ -577,7 +585,9 @@ describe('atlas run prove (seam)', () => {
   })
 
   it('proves a validation overlay assignment held by a configured agent identity', async () => {
-    const { seam, passScript, ownerCredential } = await setupProveSeam('agent-1')
+    const { seam, passScript, ownerCredential } = await setupProveSeam('agent-1', {
+      validationOutcome: true,
+    })
     const registryDir = join(seam.workspace, 'registry')
     const queueFile = join(registryDir, 'queue.json')
     rmSync(queueFile)
@@ -620,7 +630,7 @@ describe('atlas run prove (seam)', () => {
   })
 
   it('refuses an uncredentialed prove against a validation overlay held by an unconfigured identity before any test runs', async () => {
-    const { seam, ownerCredential } = await setupProveSeam('validator')
+    const { seam, ownerCredential } = await setupProveSeam('validator', { validationOutcome: true })
     const registryDir = join(seam.workspace, 'registry')
     const queueFile = join(registryDir, 'queue.json')
     const overlayFile = join(registryDir, 'queue.validation.json')
