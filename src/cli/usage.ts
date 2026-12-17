@@ -170,6 +170,8 @@ run options:
   --yes                 Start without asking
   --dry-run             Print the preflight (slices, cached, estimate) and stop; for port, print the worktree plan and write nothing; for prove, print the proving plan and write nothing; for verify, print the verification plan and write nothing; for promote, print the promotion plan and write nothing
 
+A real swarm run records a live job with canonical per-slice state that Runs and the status tray read; Stop job in the console cancels it cooperatively, and a server restart marks an unfinished job interrupted while keeping its slice state.
+
 An --import path is resolved against the workspace root, and its commit must
 exist in that repository. Each import is merged beside the pinned extraction,
 never instead of it.

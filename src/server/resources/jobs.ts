@@ -2,7 +2,7 @@ import type { Hono } from 'hono'
 import { JOB_STATES } from '../../core/jobs/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
-import { refuseValidationWriter } from '../identity.ts'
+import { refuseValidationReader, refuseValidationWriter } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 // The page caps follow the map list route: default 100, maximum 500, offset
@@ -31,7 +31,11 @@ function parseIndex(
  *                         job of either kind is queued or running the same
  *                         job comes back, so syncs never run beside a build
  *                         or each other. Answers { "job": JobRecord }
- * - GET  /api/jobs/active  The queued or running job, or { "job": null }
+ * - GET  /api/jobs/active  The queued or running job, or { "job": null };
+ *                         a live swarm job carries its phase, progress and
+ *                         canonical per-slice state. Validation identities are
+ *                         refused (403 ATLAS_IDENTITY_VALIDATION_READ_UNSUPPORTED)
+ *                         so production job state never leaks into a simulation.
  * - GET  /api/jobs?limit=&offset=&state=
  *                         Stored job history, newest first (created_at and
  *                         rowid descending, the JobStore.list order), filtered
@@ -43,19 +47,26 @@ function parseIndex(
  *                         page exists, and states counts every stored job by
  *                         state over the whole history. limit defaults to 100
  *                         and refuses values past 500; offset defaults to 0.
- * - GET  /api/jobs/:id     One job, or 404 CONSOLE_JOB_NOT_FOUND
+ *                         Validation identities are refused like the active read.
+ * - GET  /api/jobs/:id     One job, or 404 CONSOLE_JOB_NOT_FOUND; validation
+ *                         identities are refused like the active read.
  * - POST /api/jobs/:id/cancel
  *                         Stop a queued or running job: its signal aborts and
- *                         it lands cancelled. A terminal job comes back
- *                         unchanged. An unknown id is 404
- *                         CONSOLE_JOB_NOT_FOUND. Answers { "job": JobRecord }
+ *                         it lands cancelled. A live swarm job lands cancelled
+ *                         with code ATLAS_RUN_CANCELLED and settles its running
+ *                         slice, which its CLI process observes as the cancel
+ *                         signal. A terminal job comes back unchanged. An
+ *                         unknown id is 404 CONSOLE_JOB_NOT_FOUND. Validation
+ *                         identities are refused. Answers { "job": JobRecord }
  *
  * JobRecord is { id, name, type, state, startedBy, done, total, phase,
- * runner, model, createdAt, startedAt, endedAt, error, preserved }: runner
- * and model name the coding agent a swarm job ran under, null when the job
- * has none; state is one of queued,
- * running, succeeded, failed, partial, cancelled; total is null until a real
- * one exists; error carries the code, message, why, fix and preserved.
+ * runner, model, createdAt, startedAt, endedAt, error, preserved, slices,
+ * failedSlices }: runner and model name the coding agent a swarm job ran
+ * under, null when the job has none; state is one of queued, running,
+ * succeeded, failed, partial, cancelled; total is null until a real one
+ * exists; error carries the code, message, why, fix and preserved; slices is
+ * the canonical ordered per-slice state of a swarm run (empty for other kinds
+ * and historical rows) and failedSlices names its failed slice keys.
  */
 export function jobsResource(app: Hono, context: ResourceContext): void {
   app.post('/api/jobs/build', (c) => {
@@ -68,8 +79,14 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
     if (refused !== null) return refused
     return c.json({ job: context.jobs.startSync('console') })
   })
-  app.get('/api/jobs/active', (c) => c.json({ job: context.jobs.active() }))
+  app.get('/api/jobs/active', (c) => {
+    const refused = refuseValidationReader(c, context)
+    if (refused !== null) return refused
+    return c.json({ job: context.jobs.active() })
+  })
   app.get('/api/jobs', (c) => {
+    const refused = refuseValidationReader(c, context)
+    if (refused !== null) return refused
     const limit = parseIndex(c.req.query('limit'), DEFAULT_LIMIT, MAX_LIMIT)
     const offset = parseIndex(c.req.query('offset'), 0, null)
     if (limit === null || offset === null) {
@@ -115,6 +132,8 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
     return c.json({ job })
   })
   app.get('/api/jobs/:id', (c) => {
+    const refused = refuseValidationReader(c, context)
+    if (refused !== null) return refused
     const job = context.jobs.get(c.req.param('id'))
     if (job === null) {
       return failWithCode(c, {

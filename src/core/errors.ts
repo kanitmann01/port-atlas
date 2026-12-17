@@ -174,6 +174,7 @@ export const ATLAS_CODES = {
   identityDenied: 'ATLAS_IDENTITY_DENIED',
   validationWorkspaceRequired: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
   validationWriteUnsupported: 'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
+  validationReadUnsupported: 'ATLAS_IDENTITY_VALIDATION_READ_UNSUPPORTED',
   identityAnnotationInvalid: 'ATLAS_IDENTITY_ANNOTATION_INVALID',
   scopePlanInvalid: 'ATLAS_SCOPE_PLAN_INVALID',
   scopePlanUnknown: 'ATLAS_SCOPE_PLAN_UNKNOWN',

@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import type { ResourceContext } from '../context.ts'
+import { requestIdentity } from '../identity.ts'
 
 /**
  * GET /api/status
@@ -8,14 +9,16 @@ import type { ResourceContext } from '../context.ts'
  * null, and "runner": the workspace preferred runner from settings, so
  * the queue form can say plainly whether that runner can port at all
  * (ticket #155). The status provider is wired by the CLI, so this
- * resource only renders it.
+ * resource only renders it. A validation identity never receives the active
+ * production job: its answer carries job null instead.
  */
 export function statusResource(app: Hono, context: ResourceContext): void {
   app.get('/api/status', async (c) => {
     const report = await context.status()
+    const identity = requestIdentity(c, context)
     return c.json({
       ...report,
-      job: context.jobs.active(),
+      job: identity.kind === 'validation' ? null : context.jobs.active(),
       runner: context.workspace.config.runner,
     })
   })

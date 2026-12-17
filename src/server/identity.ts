@@ -156,6 +156,37 @@ export function refuseValidationWriter(
   return refuseValidationIdentity(c, context, identity, subject)
 }
 
+/**
+ * Refuse a validation identity from reading production job state. Job records
+ * have no validation-only overlay, so a validation session or identity is
+ * refused instead of letting production runs leak into a simulation.
+ */
+export function refuseValidationReader(c: Context, context: ResourceContext): Response | null {
+  let identity: ResolvedIdentity
+  try {
+    identity = requestIdentity(c, context)
+  } catch (error) {
+    return failIdentity(c, error)
+  }
+  if (identity.kind !== 'validation') return null
+  try {
+    authorizeAction({
+      registryDir: context.workspace.registryDir,
+      identity: identity.id,
+      action: 'item.edit',
+    })
+  } catch (error) {
+    return failIdentity(c, error)
+  }
+  return failWithCode(c, {
+    code: ATLAS_CODES.validationReadUnsupported,
+    message: `Validation identity ${identity.id} cannot read production job state`,
+    why: 'job records are production state with no validation-only overlay, so a validation session is refused instead of reading production runs',
+    fix: 'Act with the owner identity to read jobs, or keep simulations in a separate validation workspace',
+    preserved: 'nothing was changed: the request was refused before any read',
+  })
+}
+
 /** Convert an AtlasError into the server's coded refusal anatomy. */
 export function failIdentity(c: Context, error: unknown): Response {
   if (error instanceof AtlasError) {
