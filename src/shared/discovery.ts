@@ -223,6 +223,10 @@ export const discoveryRecordSchema = z
     capabilities: z.array(discoveryCapabilitySchema),
     supportUnits: z.array(discoveryUnitSchema),
     unassignedFiles: z.array(discoveryExclusionSchema),
+    /** Record-level unresolved contradictions (for example dangling AI groups). */
+    contradictions: z.array(contradictionSchema).optional(),
+    /** Source files the structural extractor could not parse (extraction gaps). */
+    extractionGaps: z.array(discoveryExclusionSchema).optional(),
   })
   .superRefine((record, ctx) => {
     const tiers = new Set(record.tierOutcomes.map((entry) => entry.tier))
@@ -314,6 +318,14 @@ export const capabilitySelectionSchema = z.object({
   capabilityId: z.string().min(1),
   capabilityName: z.string().min(1),
   description: z.string().min(1),
+  runId: z.string().min(1),
+  method: discoveryMethodSchema,
+  sourceRepo: z.string().min(1),
+  sourceCommit: z.string().min(1),
+  inputDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  recordGeneratedAt: z.iso.datetime({ offset: true }),
+  sourceEvidence: z.array(discoveryEvidenceSchema).min(1),
+  extractionGaps: z.array(discoveryExclusionSchema),
   units: z.array(discoveryUnitSchema).min(1),
   requiredFiles: z.array(z.string().min(1)),
   dependencyUnits: z.array(discoveryUnitSchema),
@@ -362,13 +374,23 @@ export function discoveryTierBlocksConformance(outcome: DiscoveryTierOutcome): b
 /** The blockers a discovery record exposes for complete conformance. */
 export function discoveryConformanceBlockers(record: DiscoveryRecord): string[] {
   const blockers: string[] = []
+  let hasUnavailableTier = false
   for (const entry of record.tierOutcomes) {
     if (discoveryTierBlocksConformance(entry.outcome)) {
+      hasUnavailableTier = true
       const label = entry.tier === 'tier0' ? 'Tier 0 capability' : 'Tier 1 component'
       blockers.push(
         `${label} (${entry.tier}) is extraction-unavailable${entry.rationale === undefined ? '' : `: ${entry.rationale}`}; unresolved extraction gaps block complete capability conformance and Done`,
       )
     }
+  }
+  const gaps = record.extractionGaps ?? []
+  if (gaps.length > 0 && !hasUnavailableTier) {
+    const named = gaps.slice(0, 5).map((gap) => gap.ref)
+    const more = gaps.length > named.length ? ` and ${gaps.length - named.length} more` : ''
+    blockers.push(
+      `extraction gap: ${gaps.length} source file${gaps.length === 1 ? '' : 's'} could not be parsed (${named.join(', ')}${more}); unresolved extraction gaps block complete capability conformance and Done`,
+    )
   }
   return blockers
 }

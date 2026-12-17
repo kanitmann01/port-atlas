@@ -61,6 +61,8 @@ export interface StructuralExtractionResult {
   candidates: StructuralCandidate[]
   supportUnits: DiscoveryUnit[]
   unassignedFiles: DiscoveryExclusion[]
+  /** Source files that could not be parsed (unsupported formats, binary, oversized). */
+  extractionGaps: DiscoveryExclusion[]
   contradictions: Contradiction[]
 }
 
@@ -924,6 +926,12 @@ export function extractStructuralCandidates(
   const allFiles = walkFiles(input.exportDir)
   const parsedFiles = new Map<string, SourceFile>()
   const unassignedFiles: DiscoveryExclusion[] = []
+  const extractionGaps: DiscoveryExclusion[] = []
+  const addExtractionGap = (ref: string, reason: string): void => {
+    const entry = { ref, reason }
+    if (!extractionGaps.some((gap) => gap.ref === ref)) extractionGaps.push(entry)
+    if (!unassignedFiles.some((item) => item.ref === ref)) unassignedFiles.push(entry)
+  }
   let unsupportedSourceCount = 0
   let docConfigCount = 0
 
@@ -931,25 +939,33 @@ export function extractStructuralCandidates(
     const ext = extensionOf(file)
     const language = languageOfFile(file)
     if (language === null) {
-      if (ext === '.json' || ext === '') {
-        // JSON here may be a navigation manifest, read below.
-      }
-      if (DOC_CONFIG_EXTENSIONS.has(ext) || ext === '') {
+      const dotfile = basename(file).startsWith('.')
+      if (DOC_CONFIG_EXTENSIONS.has(ext) || (ext === '' && dotfile)) {
         docConfigCount += 1
       } else {
         unsupportedSourceCount += 1
+        const format = ext === '' ? '(extensionless)' : ext
+        addExtractionGap(
+          file,
+          `unsupported source format ${format}; the structural extractor cannot parse this file (extraction-unavailable)`,
+        )
       }
       continue
     }
     const text = readTextFile(input.exportDir, file)
     if (text === null) {
-      unassignedFiles.push({
-        ref: file,
-        reason:
-          statSync(join(input.exportDir, ...file.split('/'))).size > MAX_FILE_BYTES
-            ? 'source file exceeds the structural extractor read limit'
-            : 'source file is unreadable or binary text',
-      })
+      let oversized = false
+      try {
+        oversized = statSync(join(input.exportDir, ...file.split('/'))).size > MAX_FILE_BYTES
+      } catch {
+        oversized = false
+      }
+      addExtractionGap(
+        file,
+        oversized
+          ? 'source file exceeds the structural extractor read limit (extraction-unavailable)'
+          : 'source file is unreadable or binary text (extraction-unavailable)',
+      )
       continue
     }
     parsedFiles.set(file, {
@@ -1032,6 +1048,7 @@ export function extractStructuralCandidates(
     candidates: [],
     supportUnits: [],
     unassignedFiles,
+    extractionGaps,
     contradictions: [],
   })
 
@@ -1526,6 +1543,15 @@ export function extractStructuralCandidates(
       uncertainty.push('contradictory structural evidence is recorded and unresolved')
     if (unresolvedDependencies.length > 0)
       uncertainty.push('some dependencies are unresolved in the pinned export')
+    if (extractionGaps.length > 0) {
+      const named = extractionGaps
+        .slice(0, 3)
+        .map((gap) => gap.ref)
+        .join(', ')
+      uncertainty.push(
+        `extraction gap: ${extractionGaps.length} source file${extractionGaps.length === 1 ? '' : 's'} could not be parsed (${named}${extractionGaps.length > 3 ? ', ...' : ''}); tiers may be incomplete and complete conformance is blocked`,
+      )
+    }
     const excludedFiles = unassignedFiles
       .filter((entry) => entry.reason === 'test file excluded from capability units')
       .filter((entry) => anchorOfPath(entry.ref) === anchor)
@@ -1548,14 +1574,23 @@ export function extractStructuralCandidates(
     .map(finalUnit)
     .sort((a, b) => a.id.localeCompare(b.id))
 
+  const allUnits = [...candidates.flatMap((candidate) => candidate.units), ...supportUnits]
   const tier0Evidence = uniqueStrings(
     candidates.flatMap((candidate) => candidate.evidence.map((entry) => entry.pointer)),
   ).slice(0, 40)
+  const tier1Units = allUnits.filter((unit) => unit.tier === 'tier1')
   const tier1Evidence = uniqueStrings(
-    [...candidates.flatMap((candidate) => candidate.units), ...supportUnits].map(
-      (unit) => unit.provenance.evidence[0]?.pointer ?? unit.file,
-    ),
+    tier1Units.map((unit) => unit.provenance.evidence[0]?.pointer ?? unit.file),
   ).slice(0, 40)
+  const gapReason =
+    extractionGaps.length === 0
+      ? undefined
+      : `partial extraction: ${extractionGaps.length} source file${extractionGaps.length === 1 ? '' : 's'} could not be parsed (${extractionGaps
+          .slice(0, 3)
+          .map((gap) => gap.ref)
+          .join(
+            ', ',
+          )}${extractionGaps.length > 3 ? ', ...' : ''}); extraction gaps block complete capability conformance`
 
   if (candidates.length === 0) {
     return {
@@ -1578,20 +1613,41 @@ export function extractStructuralCandidates(
       candidates: [],
       supportUnits,
       unassignedFiles,
+      extractionGaps,
       contradictions: allContradictions,
     }
   }
 
+  const tier1Outcome: DiscoveryTierStatus =
+    tier1Units.length > 0
+      ? {
+          tier: 'tier1',
+          outcome: 'discovered',
+          evidence: tier1Evidence,
+          ...(gapReason === undefined ? {} : { rationale: gapReason }),
+        }
+      : tierOutcomesFrom(
+          'tier1',
+          'genuinely-not-applicable',
+          'The extracted source exposes only user-facing route, screen or command units with no entry, component, service, handler or data modules, so Tier 1 component architecture structurally does not apply to this structural candidate set.',
+          tier1Evidence,
+        )
   return {
     sourceRepo: input.sourceRepo,
     sourceCommit: input.sourceCommit,
     tierOutcomes: [
-      { tier: 'tier0', outcome: 'discovered', evidence: tier0Evidence },
-      { tier: 'tier1', outcome: 'discovered', evidence: tier1Evidence },
+      {
+        tier: 'tier0',
+        outcome: 'discovered',
+        evidence: tier0Evidence,
+        ...(gapReason === undefined ? {} : { rationale: gapReason }),
+      },
+      tier1Outcome,
     ],
     candidates,
     supportUnits,
     unassignedFiles,
+    extractionGaps,
     contradictions: allContradictions,
   }
 }

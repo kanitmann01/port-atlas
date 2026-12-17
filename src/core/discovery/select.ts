@@ -76,9 +76,33 @@ function topologicalOrder(
 export interface SelectCapabilityInput {
   registryDir: string
   capabilityId: string
+  /** The configured source repository name expected to own the capability. */
+  sourceRepo?: string | undefined
+  /** The current build's pinned source commit, when a build exists. */
+  pinnedSourceCommit?: string | undefined
 }
 
-/** Select one capability from the newest record naming it, read-only. */
+function staleRefusal(message: string, why: string, fix: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.discoveryStale,
+    message,
+    why,
+    fix,
+    preserved: 'nothing was changed: selection is read-only',
+  })
+}
+
+function sourceMismatchRefusal(message: string, why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.discoverySourceMismatch,
+    message,
+    why,
+    fix: 'Select a capability from the configured source repository, or run atlas discover in this workspace',
+    preserved: 'nothing was changed: selection is read-only',
+  })
+}
+
+/** Select one capability from the current record naming it, read-only. */
 export function selectCapability(input: SelectCapabilityInput): CapabilitySelection {
   const records = loadDiscoveryRecords(input.registryDir)
   let record: DiscoveryRecord | null = null
@@ -107,6 +131,44 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
       fix: 'Read the latest discovery record and retry with a known capability id',
       preserved: 'nothing was changed: selection is read-only',
     })
+  }
+  const expectedRepo = input.sourceRepo ?? capability.sourceRepo
+  const idRepo = capability.id.startsWith('cap:')
+    ? capability.id.slice('cap:'.length, capability.id.indexOf(':', 'cap:'.length))
+    : ''
+  if (
+    capability.sourceRepo !== expectedRepo ||
+    record.sourceRepo !== expectedRepo ||
+    idRepo !== expectedRepo
+  ) {
+    throw sourceMismatchRefusal(
+      `Capability ${capability.id} belongs to source repository ${capability.sourceRepo}, not ${expectedRepo}`,
+      `the capability id, capability record and discovery record name ${capability.sourceRepo}/${record.sourceRepo}/${idRepo || '(none)'} while the workspace source repository is ${expectedRepo}`,
+    )
+  }
+  let latestForSource: DiscoveryRecord | null = null
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const candidate = records[index]
+    if (candidate?.sourceRepo === expectedRepo) {
+      latestForSource = candidate
+      break
+    }
+  }
+  if (latestForSource !== null && latestForSource.runId !== record.runId) {
+    if (!latestForSource.capabilities.some((entry) => entry.id === input.capabilityId)) {
+      throw staleRefusal(
+        `Capability ${input.capabilityId} comes from stale discovery record ${record.runId}`,
+        `newer discovery record ${latestForSource.runId} at commit ${latestForSource.sourceCommit} no longer names ${input.capabilityId}`,
+        'Run atlas discover again and select a capability id from the newest record',
+      )
+    }
+  }
+  if (input.pinnedSourceCommit !== undefined && record.sourceCommit !== input.pinnedSourceCommit) {
+    throw staleRefusal(
+      `Discovery record ${record.runId} does not match the current pinned source commit`,
+      `the record was made at commit ${record.sourceCommit}, but the current build pins ${input.pinnedSourceCommit}`,
+      'Run atlas discover again on the current build, then select a capability id from the new record',
+    )
   }
   const allUnits = new Map<string, DiscoveryUnit>()
   for (const entry of [
@@ -164,6 +226,9 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
     .map((id) => allUnits.get(id))
     .filter((unit): unit is DiscoveryUnit => unit !== undefined)
     .sort((a, b) => a.id.localeCompare(b.id))
+  for (const unit of dependencyUnits) {
+    unresolved.push(...unit.unresolvedDependencies)
+  }
 
   // Shared dependencies: referenced more than once inside the closure, or owned by another capability.
   const referenceCount = new Map<string, number>()
@@ -236,12 +301,14 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
   exclusions.sort((a, b) => a.ref.localeCompare(b.ref) || a.reason.localeCompare(b.reason))
 
   const contradictions = uniqueContradictions([
+    ...(record.contradictions ?? []),
     ...capability.contradictions,
     ...requiredUnits.flatMap((unit) => unit.contradictions),
     ...dependencyUnits.flatMap((unit) => unit.contradictions),
   ])
   const unresolvedDependencies = uniqueDependencies(unresolved)
   const conformanceBlockers = discoveryConformanceBlockers(record)
+  const extractionGaps = record.extractionGaps ?? []
   const blockers: string[] = []
   for (const dependency of unresolvedDependencies) {
     blockers.push(
@@ -262,10 +329,29 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
     contradictions.length > 0 ||
     execution.cycle.length > 0
 
+  const uncertainty = [
+    ...capability.uncertainty,
+    ...(extractionGaps.length === 0
+      ? []
+      : [
+          `extraction gaps: ${extractionGaps
+            .slice(0, 5)
+            .map((gap) => gap.ref)
+            .join(', ')}${extractionGaps.length > 5 ? ', ...' : ''}`,
+        ]),
+  ]
   return capabilitySelectionSchema.parse({
     capabilityId: capability.id,
     capabilityName: capability.name,
     description: capability.description,
+    runId: record.runId,
+    method: record.method,
+    sourceRepo: record.sourceRepo,
+    sourceCommit: record.sourceCommit,
+    inputDigest: record.inputDigest,
+    recordGeneratedAt: record.generatedAt,
+    sourceEvidence: capability.provenance.evidence,
+    extractionGaps,
     units: requiredUnits,
     requiredFiles,
     dependencyUnits,
@@ -276,7 +362,7 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
     executionOrder,
     provenance: capability.provenance,
     confidence: capability.confidence,
-    uncertainty: capability.uncertainty,
+    uncertainty: [...new Set(uncertainty)],
     unresolvedDependencies,
     contradictions,
     blockers,

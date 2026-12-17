@@ -89,19 +89,3 @@ export function appendDiscoveryRecord(
   }
   return saveDiscoveryRecords(registryDir, [...existing, record])
 }
-
-/** One record naming a capability id, newest first; null when none does. */
-export function findCapabilityRecord(
-  registryDir: string,
-  capabilityId: string,
-): { record: DiscoveryRecord; capabilityId: string } | null {
-  const records = loadDiscoveryRecords(registryDir)
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index]
-    if (record === undefined) continue
-    if (record.capabilities.some((capability) => capability.id === capabilityId)) {
-      return { record, capabilityId }
-    }
-  }
-  return null
-}

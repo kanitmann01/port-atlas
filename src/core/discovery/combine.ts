@@ -69,6 +69,14 @@ function uniqueUnresolved<T extends { ref: string; kind: string; reason: string 
   return [...seen.values()].sort((a, b) => a.ref.localeCompare(b.ref))
 }
 
+function uniqueExclusions(
+  values: readonly { ref: string; reason: string }[],
+): { ref: string; reason: string }[] {
+  const seen = new Map<string, { ref: string; reason: string }>()
+  for (const entry of values) if (!seen.has(entry.ref)) seen.set(entry.ref, entry)
+  return [...seen.values()].sort((a, b) => a.ref.localeCompare(b.ref))
+}
+
 function structuralCapability(
   candidate: StructuralCandidate,
   sourceRepo: string,
@@ -116,12 +124,14 @@ function cloneUnitWithContradictions(
  *
  * Structural evidence grounds every unit, entry point and dependency; AI
  * grouping may name, describe and group structural anchors only. Unknown
- * anchors, entry points the structure does not support, and an anchor placed
- * in more than one capability are recorded as unresolved contradictions and
- * never silently resolved. A structural candidate omitted by the AI grouping
- * stays as a deterministic capability with an uncertainty note, and every
- * capability id derives from its sorted structural anchors, so re-running
- * with the same inputs produces the same ids and digest.
+ * anchors, entry points the structure does not support, overlapping groups,
+ * duplicate capability ids and dangling groups are recorded as unresolved
+ * contradictions and never silently resolved or discarded: contradictions
+ * that cannot attach to a structural capability live on the record. A
+ * structural candidate omitted by the AI grouping stays as a deterministic
+ * capability with an uncertainty note, and every capability id derives from
+ * its sorted structural anchors, so re-running with the same inputs
+ * produces the same ids and digest.
  */
 export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord {
   const { structural, grouping, runId, generatedAt } = input
@@ -131,23 +141,40 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
   )
   const method = grouping === undefined ? 'structural' : 'hybrid'
   const capabilities: DiscoveryCapability[] = []
+  const recordContradictions: Contradiction[] = []
 
   if (grouping === undefined) {
     for (const candidate of structural.candidates) {
       capabilities.push(structuralCapability(candidate, sourceRepo))
     }
   } else {
-    const anchorOwners = new Map<string, string[]>()
-    for (const group of grouping.capabilities) {
+    interface GroupOwner {
+      index: number
+      name: string
+      label: string
+    }
+    const anchorOwners = new Map<string, GroupOwner[]>()
+    grouping.capabilities.forEach((group, index) => {
+      const owner: GroupOwner = {
+        index,
+        name: group.name,
+        label: `group #${index + 1} "${group.name}"`,
+      }
+      const seenForGroup = new Set<string>()
       for (const rawAnchor of group.anchors) {
         const anchor = discoverySlug(rawAnchor)
+        if (seenForGroup.has(anchor)) continue
+        seenForGroup.add(anchor)
         const list = anchorOwners.get(anchor) ?? []
-        if (!list.includes(group.name)) list.push(group.name)
+        list.push(owner)
         anchorOwners.set(anchor, list)
       }
-    }
+    })
     const assignedAnchors = new Set<string>()
-    for (const group of grouping.capabilities) {
+    const builtById = new Map<string, DiscoveryCapability>()
+
+    for (const [groupIndex, group] of grouping.capabilities.entries()) {
+      const identity = `group #${groupIndex + 1} "${group.name}"`
       const aiContradictions: Contradiction[] = []
       const validAnchors: string[] = []
       for (const rawAnchor of group.anchors) {
@@ -155,12 +182,12 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
         const candidate = structuralByAnchor.get(anchor)
         if (candidate === undefined) {
           aiContradictions.push({
-            id: `contradiction:ai-anchor:${discoverySlug(group.name)}:${anchor}`,
-            summary: `AI grouping named structural anchor "${rawAnchor}" in "${group.name}", which no structural candidate supports`,
+            id: `contradiction:ai-anchor:${groupIndex}:${anchor}`,
+            summary: `AI grouping ${identity} named structural anchor "${rawAnchor}", which no structural candidate supports`,
             claims: [
               {
                 source: 'ai-grouping',
-                statement: `capability "${group.name}" lists anchor ${rawAnchor}`,
+                statement: `${identity} lists anchor ${rawAnchor}`,
                 evidence: [],
               },
             ],
@@ -171,7 +198,22 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
         if (!validAnchors.includes(anchor)) validAnchors.push(anchor)
       }
       if (validAnchors.length === 0) {
-        // An AI group with no structurally backed anchor is dropped, never invented.
+        // A dangling group is not invented as a capability, but its contradictions survive.
+        if (aiContradictions.length === 0) {
+          aiContradictions.push({
+            id: `contradiction:ai-dropped:${groupIndex}`,
+            summary: `AI grouping ${identity} had no structurally supported anchors and was not turned into a capability`,
+            claims: [
+              {
+                source: 'ai-grouping',
+                statement: `${identity} lists anchors ${group.anchors.join(', ')}`,
+                evidence: [],
+              },
+            ],
+            unresolved: true,
+          })
+        }
+        recordContradictions.push(...aiContradictions)
         continue
       }
       const sortedAnchors = [...validAnchors].sort()
@@ -187,14 +229,12 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
         const candidate = structuralByAnchor.get(anchor)
         aiContradictions.push({
           id: `contradiction:ai-overlap:${anchor}`,
-          summary: `AI grouping places structural anchor "${anchor}" in more than one capability (${owners.join(', ')})`,
-          claims: [
-            {
-              source: 'ai-grouping',
-              statement: `anchor ${anchor} is listed under ${owners.join(', ')}`,
-              evidence: candidate?.evidence.map((entry) => entry.pointer) ?? [],
-            },
-          ],
+          summary: `AI grouping places structural anchor "${anchor}" in more than one capability (${owners.map((owner) => owner.label).join(', ')})`,
+          claims: owners.map((owner) => ({
+            source: 'ai-grouping' as const,
+            statement: `${owner.label} lists anchor ${anchor}`,
+            evidence: candidate?.evidence.map((entry) => entry.pointer) ?? [],
+          })),
           unresolved: true,
         })
       }
@@ -207,12 +247,12 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
       )
       for (const entryPoint of invalidEntryPoints) {
         aiContradictions.push({
-          id: `contradiction:ai-entry:${discoverySlug(group.name)}:${discoverySlug(entryPoint)}`,
-          summary: `AI grouping names entry point "${entryPoint}" for "${group.name}", which structural evidence does not support`,
+          id: `contradiction:ai-entry:${groupIndex}:${discoverySlug(entryPoint)}`,
+          summary: `AI grouping ${identity} names entry point "${entryPoint}", which structural evidence does not support`,
           claims: [
             {
               source: 'ai-grouping',
-              statement: `entry point ${entryPoint}`,
+              statement: `${identity} lists entry point ${entryPoint}`,
               evidence: [],
             },
           ],
@@ -241,7 +281,6 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
         }
       }
       const baseUnits = [...unitsById.values()].sort((a, b) => a.id.localeCompare(b.id))
-      // AI grouping can conflict with itself; record contradictions on units of affected anchors.
       const affectedAnchors = new Set(overlapping)
       const units = baseUnits.map((unit) => {
         if (!affectedAnchors.has(unit.structuralAnchor)) return unit
@@ -280,8 +319,42 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
           : []),
       ])
       const evidence = uniqueEvidence(candidates.flatMap((candidate) => candidate.evidence))
-      capabilities.push({
-        id: discoveryCapabilityId(sourceRepo, sortedAnchors),
+      const exclusions = uniqueExclusions(candidates.flatMap((candidate) => candidate.exclusions))
+      const capabilityId = discoveryCapabilityId(sourceRepo, sortedAnchors)
+      const existing = builtById.get(capabilityId)
+      if (existing !== undefined) {
+        const duplicateContradiction: Contradiction = {
+          id: `contradiction:ai-duplicate:${capabilityId}`,
+          summary: `AI grouping defines capability ${capabilityId} more than once ("${existing.name}" and "${group.name}")`,
+          claims: [
+            {
+              source: 'ai-grouping',
+              statement: `"${existing.name}" defines anchors ${existing.structuralKeys.join(', ')}`,
+              evidence: existing.provenance.evidence.map((entry) => entry.pointer),
+            },
+            {
+              source: 'ai-grouping',
+              statement: `"${group.name}" defines anchors ${sortedAnchors.join(', ')}`,
+              evidence: candidates.flatMap((candidate) =>
+                candidate.evidence.map((entry) => entry.pointer),
+              ),
+            },
+          ],
+          unresolved: true,
+        }
+        const combinedAi = uniqueContradictions([...aiContradictions, duplicateContradiction])
+        existing.contradictions = uniqueContradictions([...existing.contradictions, ...combinedAi])
+        existing.units = existing.units.map((unit) => cloneUnitWithContradictions(unit, combinedAi))
+        existing.uncertainty = uniqueStrings([
+          ...existing.uncertainty,
+          `AI grouping defined capability ${capabilityId} more than once; names "${existing.name}" and "${group.name}" are unresolved`,
+        ])
+        existing.entryPoints = uniqueStrings([...existing.entryPoints, ...entryPoints]).sort()
+        existing.exclusions = uniqueExclusions([...existing.exclusions, ...exclusions])
+        continue
+      }
+      const capability: DiscoveryCapability = {
+        id: capabilityId,
         sourceRepo,
         name: group.name,
         description: group.description,
@@ -297,14 +370,16 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
         unresolvedDependencies,
         contradictions: baseContradictions,
         units,
-        exclusions: uniqueExclusions(candidates.flatMap((candidate) => candidate.exclusions)),
-      })
+        exclusions,
+      }
+      capabilities.push(capability)
+      builtById.set(capabilityId, capability)
     }
     // Every structural candidate is preserved; an omitted anchor stays deterministic.
     for (const candidate of structural.candidates) {
       if (assignedAnchors.has(candidate.anchor)) continue
       const fallback = structuralCapability(candidate, sourceRepo)
-      capabilities.push({
+      const enriched = {
         ...fallback,
         uncertainty: uniqueStrings([
           ...fallback.uncertainty.filter(
@@ -314,47 +389,48 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
           ),
           `AI grouping omitted structural anchor "${candidate.anchor}"; deterministic structural grouping kept`,
         ]),
-      })
+      }
+      const existing = builtById.get(enriched.id)
+      if (existing === undefined) {
+        capabilities.push(enriched)
+        builtById.set(enriched.id, enriched)
+      }
     }
     const globalAiContradictions = grouping.contradictions ?? []
-    if (globalAiContradictions.length > 0 && capabilities.length > 0) {
-      const mapped = globalAiContradictions.map((entry) => ({
-        id: `contradiction:ai:${discoverySlug(entry.summary).slice(0, 80)}`,
+    for (const [index, entry] of globalAiContradictions.entries()) {
+      const contradiction: Contradiction = {
+        id: `contradiction:ai:${index}:${discoverySlug(entry.summary).slice(0, 60)}`,
         summary: entry.summary,
         claims: [
           {
-            source: 'ai-grouping' as const,
+            source: 'ai-grouping',
             statement: entry.summary,
             evidence: entry.evidence ?? [],
           },
         ],
-        unresolved: true as const,
-      }))
+        unresolved: true,
+      }
+      const anchors = (entry.anchors ?? []).map(discoverySlug)
+      let matchedAny = false
       for (const capability of capabilities) {
-        const relevant = mapped.filter((contradiction) =>
-          globalAiContradictions.some(
-            (entry) =>
-              `contradiction:ai:${discoverySlug(entry.summary).slice(0, 80)}` ===
-                contradiction.id &&
-              ((entry.anchors ?? []).length === 0 ||
-                entry.anchors?.some((anchor) =>
-                  capability.structuralKeys.includes(discoverySlug(anchor)),
-                )),
-          ),
-        )
-        if (relevant.length === 0) continue
+        const matches =
+          anchors.length === 0 ||
+          anchors.some((anchor) => capability.structuralKeys.includes(anchor))
+        if (!matches) continue
+        matchedAny = true
         capability.contradictions = uniqueContradictions([
           ...capability.contradictions,
-          ...relevant,
+          contradiction,
         ])
         capability.units = capability.units.map((unit) =>
-          cloneUnitWithContradictions(unit, relevant),
+          cloneUnitWithContradictions(unit, [contradiction]),
         )
         capability.uncertainty = uniqueStrings([
           ...capability.uncertainty,
           'AI-reported contradictory evidence is recorded and unresolved',
         ])
       }
+      if (!matchedAny) recordContradictions.push(contradiction)
     }
   }
 
@@ -389,17 +465,11 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
     tierOutcomes,
     capabilities,
     supportUnits: structural.supportUnits,
-    unassignedFiles: sortExclusions(structural.unassignedFiles),
+    unassignedFiles: uniqueExclusions(structural.unassignedFiles),
+    contradictions: uniqueContradictions(recordContradictions),
+    extractionGaps: uniqueExclusions(structural.extractionGaps),
   }
   return discoveryRecordSchema.parse(record)
-}
-
-function uniqueExclusions(
-  values: readonly { ref: string; reason: string }[],
-): { ref: string; reason: string }[] {
-  const seen = new Map<string, { ref: string; reason: string }>()
-  for (const entry of values) if (!seen.has(entry.ref)) seen.set(entry.ref, entry)
-  return [...seen.values()].sort((a, b) => a.ref.localeCompare(b.ref))
 }
 
 function sortExclusions(
@@ -416,6 +486,7 @@ function sortStructuralForDigest(structural: StructuralExtractionResult): Json {
     contradictions: [...structural.contradictions].sort((a, b) => a.id.localeCompare(b.id)),
     supportUnits: [...structural.supportUnits].sort((a, b) => a.id.localeCompare(b.id)),
     unassignedFiles: sortExclusions(structural.unassignedFiles),
+    extractionGaps: sortExclusions(structural.extractionGaps),
   }
   return sorted as unknown as Json
 }
