@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { inapplicabilityApprovalRefusal } from '../../../src/shared/gate-authority.ts'
 import {
   inapplicabilitySupportIssue,
   isLegacyExtractionGapException,
@@ -773,6 +774,10 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                   entry?.outcome === 'genuinely-not-applicable'
                     ? inapplicabilitySupportIssue(entry)
                     : undefined
+                const inapplicabilityApprovalIssue =
+                  entry?.outcome === 'genuinely-not-applicable' && entry.approver !== undefined
+                    ? inapplicabilityApprovalRefusal(entry)
+                    : undefined
                 return (
                   <li
                     key={tier}
@@ -821,6 +826,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                             <span className="text-body-sm text-bad">
                               Inapplicability support present; owner approval pending. This tier
                               does not pass until the owner approves its structured support below.
+                            </span>
+                          ) : inapplicabilityApprovalIssue !== undefined ? (
+                            <span className="text-body-sm text-bad">
+                              Inapplicability approval invalid: {inapplicabilityApprovalIssue}. This
+                              tier does not pass until the owner re-ratifies it below.
                             </span>
                           ) : (
                             <>
@@ -1422,6 +1432,8 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               <ul className="flex list-none flex-col gap-2 p-0">
                 {inapplicableTiers.map((entry) => {
                   const issue = inapplicabilitySupportIssue(entry)
+                  const approvalIssue =
+                    entry.approver === undefined ? undefined : inapplicabilityApprovalRefusal(entry)
                   const label = TIER_LABELS[entry.tier]
                   return (
                     <li key={entry.tier} className="flex flex-col gap-1">
@@ -1435,7 +1447,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                           <Icon name="lock" /> Cannot approve: {issue}. Next step: the holding agent
                           returns valid structured support grounded in the mapped slice.
                         </p>
-                      ) : entry.approver !== undefined ? (
+                      ) : entry.approver !== undefined && approvalIssue === undefined ? (
                         <>
                           <p className="text-body-sm text-text-2">
                             <Icon name="check" /> Approved by {entry.approver}. The recorded
@@ -1445,6 +1457,12 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                         </>
                       ) : (
                         <div>
+                          {approvalIssue === undefined ? null : (
+                            <p className="text-body-sm text-bad">
+                              <Icon name="lock" /> Existing approval invalid: {approvalIssue}. The
+                              owner must approve again.
+                            </p>
+                          )}
                           <Button
                             pending={pendingKey === `inapplicability:${entry.tier}`}
                             aria-label={`Approve inapplicability ${label}`}

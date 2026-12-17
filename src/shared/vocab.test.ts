@@ -23,6 +23,8 @@ describe('inapplicability rationale classification', () => {
     'a library repository has no user-facing capability layer',
     'the parser holds no data points inside functions',
     'the repository exports a parser library and ships no screens',
+    'the library contains no data points at tier3',
+    'this library contains no component layer at tier1',
   ])('accepts a substantive structural rationale: %s', (rationale) => {
     expect(isVagueInapplicabilityRationale(rationale)).toBe(false)
     expect(isExtractionFailureRationale(rationale)).toBe(false)
@@ -39,15 +41,24 @@ describe('inapplicability rationale classification', () => {
     'extraction failed for this tier',
     'unsupported language: Ruby',
     'scanner skipped Ruby files',
+    'the extractor cannot read Ruby files',
+    'the scanner lacks Ruby support',
+    'the extraction tool was unable to parse Ruby files',
+    'this tier was omitted because Ruby is not supported',
+    'tier 3 could not be retrieved because the Ruby grammar is missing',
+    'the parser failed to read Ruby files',
+    'this tier was not built because the parser crashes on Ruby files',
   ])('detects extraction-failure language including paraphrases: %s', (rationale) => {
     expect(isExtractionFailureRationale(rationale)).toBe(true)
   })
 
-  it('recognizes short specific extraction reasons but not generic or unrelated text', () => {
+  it('recognizes concrete specific extraction reasons but not generic or unrelated text', () => {
     for (const rationale of [
       'scanner skipped Ruby files',
       'unsupported language: Ruby',
       'tier3 scanner skipped .rb files',
+      'tier 3 not extracted because Ruby unsupported',
+      'scanner skipped Ruby files; tier not extracted',
     ]) {
       expect(isSpecificExtractionReason(rationale), rationale).toBe(true)
     }
@@ -56,6 +67,8 @@ describe('inapplicability rationale classification', () => {
       'The tier is not present in source/target extraction',
       'no target nodes for this item in the current build',
       'the extractor output was ignored because the target team chose a different design for this screen',
+      'the extractor output was not used because the target team implemented a different design in v2.0',
+      'Extraction of this tier did not run because we will go with the default design',
     ]) {
       expect(isSpecificExtractionReason(rationale), rationale).toBe(false)
     }
@@ -69,7 +82,18 @@ describe('inapplicability rationale classification', () => {
       inapplicability: { basis: 'no-capability-layer', evidence: ['agent-desk:File/src/lib.py'] },
     }
     expect(inapplicabilitySupportIssue(base)).toBeUndefined()
-    for (const pointer of ['n/a', 'x', 'the', '   ']) {
+    for (const pointer of [
+      'n/a',
+      'x',
+      'the',
+      '   ',
+      'placeholder',
+      'todo',
+      'fabricated',
+      'xxxx',
+      'abcd',
+      'file.txt',
+    ]) {
       expect(
         inapplicabilitySupportIssue({
           ...base,
@@ -77,6 +101,15 @@ describe('inapplicability rationale classification', () => {
         }),
         pointer,
       ).toContain('concrete pointer')
+    }
+    for (const pointer of ['package.json', 'src/ask.py:1', 'agent-desk:File/src/lib.py']) {
+      expect(
+        inapplicabilitySupportIssue({
+          ...base,
+          inapplicability: { basis: 'no-capability-layer', evidence: [pointer] },
+        }),
+        pointer,
+      ).toBeUndefined()
     }
     expect(
       inapplicabilitySupportIssue({

@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { REGISTRY_DIR } from '../core/workspace/config.ts'
+import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
 import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createSeam, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
 
@@ -155,6 +156,7 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
             evidence: ['agent-desk:File/src/lib.py'],
           },
           approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
         },
         {
           tier: 'tier1',

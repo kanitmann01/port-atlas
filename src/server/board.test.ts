@@ -619,7 +619,7 @@ describe('the board HTTP surface (real builder, real handler)', () => {
           rationale: 'a library repository has no user-facing capability layer',
           inapplicability: {
             basis: 'no-capability-layer',
-            evidence: ['agent-desk:File/src/lib.py'],
+            evidence: ['agent-desk:File/zoom.py'],
           },
           approver: 'agent-a',
         },
@@ -679,6 +679,12 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       proof: { tiers: Array<Record<string, unknown>> }
     }
     expect(afterApproval.proof.tiers[0]?.approver).toBe('Dana')
+    expect(afterApproval.proof.tiers[0]?.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+      action: 'inapplicability.approve',
+      decision: 'inapplicability approved',
+    })
     const boardAfter = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
     const cardAfter = boardAfter.cards.find((candidate) => candidate.itemId === 'F-001')
     expect(cardAfter?.blockers.join(' ')).not.toContain('Tier 0 capability')

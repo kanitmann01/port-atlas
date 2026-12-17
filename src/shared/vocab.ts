@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isConcreteEvidencePointer } from './evidence.ts'
 
 /**
  * Where a fact came from. `parsed` facts come from deterministic extractors
@@ -332,51 +333,33 @@ const EXTRACTION_FAILURE_PHRASES = [
   'unsupported extension',
 ]
 
-const NEGATION_OR_FAILURE_PATTERN =
-  /\b(?:not|no|never|none|nothing|missing|absent|absence|unavailable|failed|failure|empty|zero|without|unsupported|skipped|only (?:supports?|handles?|parses?|scans?|reads?))\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
-const EXTRACTION_MECHANISM_PATTERN =
-  /\b(?:extract[a-z]*|scanner[a-z]*|substrate|tree sitter|pipeline)\b/
-const PARSER_MECHANISM_PATTERN = /\b(?:parsers?|scanners?|extractors?|substrate)\b/
+const LANGUAGE_NAMES =
+  'python|typescript|javascript|ruby|rust|java|kotlin|swift|golang|php|scala|elixir|haskell|dart|perl|lua|c\\+\\+|c#'
+const LANGUAGE_TOKEN_PATTERN = new RegExp(`\\b(?:${LANGUAGE_NAMES})\\b`)
+const LANGUAGE_SUPPORT_FAILURE_PATTERNS = [
+  new RegExp(
+    `\\b(?:${LANGUAGE_NAMES})\\b[^.]{0,30}\\b(?:not supported|unsupported|support\\s+(?:is\\s+)?missing|lacks?\\s+support|missing|omitted|ignored|skipped|failed|cannot|unable)\\b`,
+  ),
+  new RegExp(
+    `\\b(?:lacks?|without|missing|unsupported|not supported)\\s+(?:support\\s+for\\s+)?(?:${LANGUAGE_NAMES})\\b`,
+  ),
+  /\b(?:unsupported|not supported)\s+language\b/,
+  /\blanguage\s+(?:is\s+)?not\s+supported\b/,
+]
+const TOOLING_PATTERN =
+  /\b(?:extract[a-z]*|scanners?|parsers?|parsing|grammar|pipeline|substrate|tree[- ]sitter|graph builder|node builder)\b/
+const TOOLING_FAILURE_PATTERN =
+  /\b(?:cannot|can t|could not|couldn t|unable|lacks?|lacking|fail(?:s|ed|ure|ing)?|crash(?:es|ed|ing)?|omitted|omits?|ignored|ignores?|unsupported|not supported|missing|absent|unavailable|skipped|not (?:read|parsed|scanned|built|retrieved|captured|extracted|generated|yielded|produced|emitted|returned|found|included|present|run|used)|did not|was not|were not|no support|only (?:supports?|handles?|parses?|scans?|reads?))\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
 const OUTPUT_ACTION_PATTERN =
-  /\b(?:generat(?:e|es|ed|ing)|yield(?:s|ed|ing)?|produc(?:e|es|ed|ing)|captur(?:e|es|ed|ing)|emit(?:s|ted|ting)?|return(?:s|ed|ing)?|pars(?:e|es|ed|ing)|scan(?:s|ned|ning)?|found|finds?|includ(?:e|es|ed|ing)|contain(?:s|ed|ing)|report(?:s|ed)?)\b/
-const OUTPUT_OBJECT_PATTERN = /\b(?:nodes?|graph|tier ?[0-3]|extraction)\b/
-const STRONG_ABSENCE_PATTERN =
-  /\b(?:no|missing|absent|unavailable|not present|does not|do not|has no|have no|contains no)\b/
-const EXTRACTION_CONTEXT_PATTERN =
-  /\b(?:for this tier|in the graph|from the source|in source|in target|source|target|tier ?[0-3])\b/
+  /\b(?:generat(?:e|es|ed|ing)|yield(?:s|ed|ing)?|produc(?:e|es|ed|ing)|captur(?:e|es|ed|ing)|emit(?:s|ted|ting)?|return(?:s|ed|ing)?|retriev(?:e|es|ed|ing)|buil(?:d|ds|t|ding)|extract[a-z]*|pars(?:e|es|ed|ing)|scan(?:s|ned|ning)?|found|finds?)\b/
+const OUTPUT_OBJECT_PATTERN = /\b(?:nodes?|graph|extraction|tier ?(?:[0-3]|zero|one|two|three))\b/
+const OUTPUT_FAILURE_PATTERN =
+  /\b(?:not|never|no|zero|cannot|can t|could not|couldn t|unable|fail(?:s|ed|ure)?|missing|absent|omitted|ignored|lacks?|did not|was not|were not|is not|are not|without|unsupported)\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
+const NO_NODES_PATTERN =
+  /\b(?:no|zero)\s+(?:tier\s*(?:[0-3]|zero|one|two|three)\s+)?(?:source\s+|target\s+)?nodes?\b/
 
-const SPECIFIC_EXTRACTION_DETAIL_PATTERN =
-  /\b(?:python|typescript|javascript|ruby|rust|java|kotlin|swift|c\+\+|c#|golang|go|php|scala|elixir|haskell|dart|perl|lua)\b|\.[a-z0-9]{1,5}\b|\b(?:unsupported|not supported)\s+language\b|\blanguage\s+(?:is\s+)?not\s+supported\b/
-
-/** Generic extraction restatements, tolerant of prefixes, articles and casing. */
-function isGenericExtractionRestatement(compact: string): boolean {
-  const stripped = compact
-    .replace(/^(?:the|this|that)\s+/, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (
-    stripped === '' ||
-    stripped === 'not extracted' ||
-    stripped === 'tier not extracted' ||
-    stripped === 'extraction unavailable' ||
-    stripped === 'extraction failed' ||
-    stripped === 'extraction failure' ||
-    stripped === 'extraction gap' ||
-    stripped === 'no target nodes' ||
-    stripped === 'no source nodes' ||
-    stripped === 'not present in extraction' ||
-    stripped === 'not present in source/target extraction'
-  ) {
-    return true
-  }
-  return (
-    /^(?:tier\s*[0-3]\s+)?(?:is\s+|was\s+|were\s+)?(?:not|never)\s+(?:extracted|present|available|found|captured)\b/.test(
-      stripped,
-    ) ||
-    /^(?:no|zero)\s+(?:target\s+|source\s+)?nodes?\b/.test(stripped) ||
-    /\b(?:not|never)\s+(?:extracted|present|available|found|captured)\b/.test(stripped)
-  )
-}
+const SPECIFIC_EXTRACTION_EXTENSION_PATTERN =
+  /\b[a-z0-9_-]+\.(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rb|rs|java|kt|kts|swift|php|scala|ex|exs|hs|dart|pl|lua|c|h|cc|cpp|cxx|hpp|cs)\b|(?:^|[^a-z0-9])\.(?:py|pyi|ts|tsx|js|jsx|go|rb|rs|java|kt|swift|php|scala|ex|hs|dart|pl|lua)\b/
 
 /** Whether a rationale is empty or only a placeholder such as "n/a" or "not applicable". */
 export function isVagueInapplicabilityRationale(rationale: string | undefined): boolean {
@@ -390,9 +373,10 @@ export function isVagueInapplicabilityRationale(rationale: string | undefined): 
 }
 
 /**
- * Whether a rationale describes an extraction failure rather than structural
- * inapplicability. Used to refuse `genuinely-not-applicable` claims that are
- * only re-labelled extraction gaps.
+ * Whether a rationale describes an extraction/tooling failure rather than
+ * structural inapplicability. Refusal is driven by extraction-tool or
+ * language-support failure indicators, never by broad absence words around
+ * structural statements such as "contains no data points at tier3".
  */
 export function isExtractionFailureRationale(rationale: string | undefined): boolean {
   if (rationale === undefined) return false
@@ -406,23 +390,28 @@ export function isExtractionFailureRationale(rationale: string | undefined): boo
   ) {
     return true
   }
-  if (!NEGATION_OR_FAILURE_PATTERN.test(compact) && !NEGATION_OR_FAILURE_PATTERN.test(lower)) {
-    return false
+  if (
+    LANGUAGE_SUPPORT_FAILURE_PATTERNS.some(
+      (pattern) => pattern.test(lower) || pattern.test(compact),
+    )
+  ) {
+    return true
   }
-  if (EXTRACTION_MECHANISM_PATTERN.test(compact)) return true
-  if (PARSER_MECHANISM_PATTERN.test(compact) && OUTPUT_ACTION_PATTERN.test(compact)) return true
-  if (OUTPUT_ACTION_PATTERN.test(compact) && OUTPUT_OBJECT_PATTERN.test(compact)) return true
-  return (
-    /\b(?:nodes?|graph)\b/.test(compact) &&
-    STRONG_ABSENCE_PATTERN.test(compact) &&
-    EXTRACTION_CONTEXT_PATTERN.test(compact)
-  )
+  const tooling = TOOLING_PATTERN.test(compact) || TOOLING_PATTERN.test(lower)
+  if (tooling && (TOOLING_FAILURE_PATTERN.test(compact) || TOOLING_FAILURE_PATTERN.test(lower))) {
+    return true
+  }
+  const outputAction = OUTPUT_ACTION_PATTERN.test(compact) || OUTPUT_ACTION_PATTERN.test(lower)
+  const outputObject = OUTPUT_OBJECT_PATTERN.test(compact) || OUTPUT_OBJECT_PATTERN.test(lower)
+  const outputFailure = OUTPUT_FAILURE_PATTERN.test(compact) || OUTPUT_FAILURE_PATTERN.test(lower)
+  if (outputAction && outputObject && outputFailure) return true
+  return NO_NODES_PATTERN.test(compact) || NO_NODES_PATTERN.test(lower)
 }
 
 /**
- * A specific extraction reason is more precise than the generic recorded
- * extraction-gap phrases (for example a scanner language limitation). Unrelated
- * rationales and generic "not extracted" restatements are not specific.
+ * A specific extraction reason names concrete extraction evidence (a language
+ * or source file extension) backed by extraction-failure language. Unrelated
+ * rationales mentioning ordinary words or version numbers are not specific.
  */
 export function isSpecificExtractionReason(rationale: string | undefined): boolean {
   if (rationale === undefined) return false
@@ -430,9 +419,10 @@ export function isSpecificExtractionReason(rationale: string | undefined): boole
   if (trimmed === '') return false
   if (VAGUE_RATIONALE_PHRASES.has(normalizeRationaleText(trimmed))) return false
   if (!isExtractionFailureRationale(rationale)) return false
-  const compact = normalizeRationaleText(rationale)
-  if (isGenericExtractionRestatement(compact)) return false
-  return SPECIFIC_EXTRACTION_DETAIL_PATTERN.test(rationale.toLowerCase())
+  const lower = rationale.toLowerCase()
+  if (LANGUAGE_TOKEN_PATTERN.test(lower)) return true
+  if (SPECIFIC_EXTRACTION_EXTENSION_PATTERN.test(lower)) return true
+  return /\bgo\s+(?:files?|sources?|code|module|package)\b/.test(lower)
 }
 
 /** Whether a rationale is specific enough to support structural inapplicability. */
@@ -462,13 +452,7 @@ export function isGenuineInapplicabilityRationale(rationale: string | undefined)
 }
 
 function isConcreteInapplicabilityEvidence(pointer: string): boolean {
-  const trimmed = pointer.trim()
-  if (trimmed === '') return false
-  const text = normalizeRationaleText(trimmed)
-  if (VAGUE_RATIONALE_PHRASES.has(text) || VAGUE_RATIONALE_FILLERS.has(text)) return false
-  if (['n a', 'na', 'none', 'nil', 'tbd', 'unknown'].includes(text)) return false
-  if (/[./:\\]/.test(trimmed)) return true
-  return trimmed.length >= 4 && /^[A-Za-z0-9_-]+$/.test(trimmed)
+  return isConcreteEvidencePointer(pointer)
 }
 
 interface InapplicabilitySupportEntry {

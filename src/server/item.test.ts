@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
+import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
 import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -533,6 +534,7 @@ describe('the item read route (real builder, real handler)', () => {
               evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
             },
             approver: 'Dana',
+            gateRecord: ownerInapplicabilityGateRecord(),
           },
           {
             tier: 'tier1',
@@ -568,6 +570,7 @@ describe('the item read route (real builder, real handler)', () => {
           evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
         },
         approver: 'Dana',
+        gateRecord: ownerInapplicabilityGateRecord(),
       },
       {
         tier: 'tier1',
@@ -601,6 +604,45 @@ describe('the item read route (real builder, real handler)', () => {
     expect(counts.overview.needsYou.find((entry) => entry.itemId === 'F-001')?.detail).toContain(
       'extraction-unavailable',
     )
+  })
+
+  it('blocks a hand-written approver without a D38 gate record on read, status and board', async () => {
+    const { workspace, server, cookie } = await boot()
+    const tiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+      tier === 'tier0'
+        ? {
+            tier,
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'a library repository has no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/src/lib.py'],
+            },
+            approver: 'handwritten',
+          }
+        : {
+            tier,
+            outcome: 'matched',
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          },
+    )
+    writeItem(workspace.root, 'F-001', {
+      proof: {
+        ...returnedProof(),
+        tiers,
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+        ownerConfirmation: { by: 'Dana', at: ISO },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.board.column).toBe('blocked')
+    expect(read.board.proofBlockers.join(' ')).toContain(
+      'Tier 0 capability (tier0) inapplicability approval has no D38 gate record',
+    )
+    expect(read.lifecycle.status).not.toBe('verified')
   })
 
   it('keeps a historical vague genuinely-not-applicable proof readable and blocks it instead of auto-passing', async () => {

@@ -65,6 +65,7 @@ function seedItem(registryDir: string): void {
     area: 'ask',
     parity: 'partial',
     sourceNodeIds: ['agent-desk:Screen/main'],
+    evidence: ['agent-desk:File/src/ask.py'],
     links: [],
     tickets: [],
   })

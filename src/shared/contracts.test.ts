@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
 import {
   buildMetadataSchema,
   edgeSchema,
@@ -637,6 +638,67 @@ describe('tier conformance outcomes (decision D35)', () => {
       tierProof({ ...supported, rationale: 'n/a', inapplicability: undefined }),
     )
     expect(historical.success).toBe(true)
+  })
+
+  it('requires a D38 inapplicability gate record on approvers and rejects placeholder evidence', () => {
+    const supported = {
+      tier: 'tier0',
+      outcome: 'genuinely-not-applicable',
+      sourcePointer: 'a',
+      rationale: 'the library ships no screens or user-facing capability layer',
+      inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
+    }
+    expect(proofRecordSchema.safeParse(tierProof(supported)).success).toBe(true)
+    expect(
+      proofRecordSchema.safeParse(tierProof({ ...supported, approver: 'handwritten' })).success,
+    ).toBe(false)
+    expect(
+      proofRecordSchema.safeParse(
+        tierProof({
+          ...supported,
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord({ action: 'exception.approve' }),
+        }),
+      ).success,
+    ).toBe(false)
+    expect(
+      proofRecordSchema.safeParse(
+        tierProof({
+          ...supported,
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord({ identityKind: 'agent' }),
+        }),
+      ).success,
+    ).toBe(false)
+    expect(
+      proofRecordSchema.safeParse(
+        tierProof({
+          ...supported,
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord({ validationOnly: true }),
+        }),
+      ).success,
+    ).toBe(false)
+    expect(
+      proofRecordSchema.safeParse(
+        tierProof({
+          ...supported,
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
+        }),
+      ).success,
+    ).toBe(true)
+    for (const evidence of ['placeholder', 'todo', 'fabricated', 'xxxx', 'abcd', 'file.txt']) {
+      expect(
+        proofRecordWriteSchema.safeParse(
+          tierProof({
+            ...supported,
+            inapplicability: { basis: 'no-capability-layer', evidence: [evidence] },
+          }),
+        ).success,
+        evidence,
+      ).toBe(false)
+    }
   })
 
   it('keeps historical stored proofs with legacy excepted outcomes and incomplete tiers readable', () => {

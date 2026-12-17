@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord, TicketFacts } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
+import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
 import { countStatuses, deriveStatus, proofBlockers, rollUpStatus } from './engine.ts'
 
 const ISO = '2026-12-10T09:30:00.000Z'
@@ -189,6 +190,7 @@ const STATUS_ROWS: StatusRow[] = [
                   evidence: ['agent-desk:File/src/lib.py'],
                 },
                 approver: 'Dana',
+                gateRecord: ownerInapplicabilityGateRecord(),
               }
             : tier,
         ),
@@ -594,6 +596,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
             evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
           },
           approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
         }),
       ),
     ).toEqual([])
@@ -712,10 +715,100 @@ describe('proofBlockers distinct D35 outcomes', () => {
             evidence: ['agent-desk:File/src/lib.py'],
           },
           approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
         }),
       )
       expect(blockers.join('; '), rationale).toContain('structured support required')
       expect(blockers.join('; '), rationale).toContain('describes an extraction failure')
+    }
+  })
+
+  it('blocks a handwritten approver without a D38 gate record and accepts a valid owner gate record', () => {
+    const tier = {
+      tier: 'tier0' as const,
+      outcome: 'genuinely-not-applicable' as const,
+      sourcePointer: 'agent-desk:File/src/lib.py',
+      rationale: 'a library repository has no user-facing capability layer',
+      inapplicability: {
+        basis: 'no-capability-layer' as const,
+        evidence: ['agent-desk:File/src/lib.py'],
+      },
+    }
+    const forged = proofBlockers(withTier({ ...tier, approver: 'handwritten' }))
+    expect(forged.join('; ')).toContain('inapplicability approval has no D38 gate record')
+    const wrongAction = proofBlockers(
+      withTier({
+        ...tier,
+        approver: 'Dana',
+        gateRecord: ownerInapplicabilityGateRecord({ action: 'exception.approve' }),
+      }),
+    )
+    expect(wrongAction.join('; ')).toContain('not inapplicability.approve')
+    const delegated = proofBlockers(
+      withTier({
+        ...tier,
+        approver: 'Dana',
+        gateRecord: ownerInapplicabilityGateRecord({ delegatedAuthority: 'grant-1' }),
+      }),
+    )
+    expect(delegated.join('; ')).toContain('delegated authority')
+    const validation = proofBlockers(
+      withTier({
+        ...tier,
+        approver: 'Dana',
+        gateRecord: ownerInapplicabilityGateRecord({ validationOnly: true }),
+      }),
+    )
+    expect(validation.length).toBeGreaterThan(0)
+  })
+
+  it('accepts structural absence rationales and rejects extraction tooling paraphrases', () => {
+    const valid = [
+      'the library contains no data points at tier3',
+      'this library contains no component layer at tier1',
+    ]
+    for (const rationale of valid) {
+      const blockers = proofBlockers(
+        withTier({
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale,
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py'],
+          },
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
+        }),
+      )
+      expect(blockers, rationale).toEqual([])
+    }
+    const invalid = [
+      'the extractor cannot read Ruby files',
+      'the scanner lacks Ruby support',
+      'the extraction tool was unable to parse Ruby files',
+      'this tier was omitted because Ruby is not supported',
+      'tier 3 could not be retrieved because the Ruby grammar is missing',
+      'the parser failed to read Ruby files',
+      'this tier was not built because the parser crashes on Ruby files',
+    ]
+    for (const rationale of invalid) {
+      const blockers = proofBlockers(
+        withTier({
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale,
+          inapplicability: {
+            basis: 'no-capability-layer',
+            evidence: ['agent-desk:File/src/lib.py'],
+          },
+          approver: 'Dana',
+          gateRecord: ownerInapplicabilityGateRecord(),
+        }),
+      )
+      expect(blockers.join('; '), rationale).toContain('structured support required')
     }
   })
 

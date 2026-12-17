@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { inapplicabilityApprovalRefusal } from './gate-authority.ts'
 import { itemIdSchema, nodeIdSchema, parseNodeId } from './ids.ts'
 import { jsonObjectSchema } from './json.ts'
 import { isRepositoryToken } from './repos.ts'
@@ -41,6 +42,8 @@ export const gateRecordSchema = z.object({
   validationOnly: z.boolean().optional(),
   at: z.iso.datetime({ offset: true }),
   evidenceRevision: z.string().min(1).optional(),
+  /** The authority scope this decision exercised, e.g. inapplicability.approve. */
+  action: z.string().min(1).optional(),
   criteriaRevision: z.number().int().nonnegative().optional(),
   decision: z.string().min(1),
   /** Workspace classification in force when the decision was recorded (D42). */
@@ -242,14 +245,10 @@ function checkTierPointers(
   }
 }
 
-/**
- * One stored tier conformance entry. The read schema stays tolerant of
- * historical genuinely-not-applicable entries that carry only a rationale:
- * they remain readable and are never rewritten, while new proof writes use
- * `tierConformanceWriteSchema` and the status engine validates structured
- * support so such a claim blocks instead of silently passing.
- */
-export const tierConformanceSchema = z.object(tierConformanceFields).superRefine((entry, ctx) => {
+function checkTierConformanceBase(
+  entry: z.infer<z.ZodObject<typeof tierConformanceFields>>,
+  ctx: z.RefinementCtx,
+): void {
   checkTierPointers(entry, ctx)
   if (
     entry.outcome === 'genuinely-not-applicable' &&
@@ -260,6 +259,47 @@ export const tierConformanceSchema = z.object(tierConformanceFields).superRefine
       message:
         'A genuinely-not-applicable tier entry needs a non-empty supporting rationale that is not an extraction failure',
       path: ['rationale'],
+    })
+  }
+}
+
+/**
+ * The tolerant stored tier entry: historical or hand-written records load so
+ * status and the owner repair gate can see and block or replace an invalid
+ * approval. Production proof validation uses `tierConformanceSchema` below.
+ */
+export const tierConformanceStoredSchema = z
+  .object(tierConformanceFields)
+  .superRefine(checkTierConformanceBase)
+export type StoredTierConformance = z.infer<typeof tierConformanceStoredSchema>
+
+/**
+ * One validated tier conformance entry. The read schema stays tolerant of
+ * historical genuinely-not-applicable rationales, but any approval on the new
+ * inapplicability outcome must carry a valid D38 owner gate record for
+ * `inapplicability.approve`; a hand-written approver without that record is
+ * invalid, not a legacy exemption.
+ */
+export const tierConformanceSchema = z.object(tierConformanceFields).superRefine((entry, ctx) => {
+  checkTierConformanceBase(entry, ctx)
+  if (entry.outcome !== 'genuinely-not-applicable') return
+  if (entry.inapplicability !== undefined) {
+    const supportIssue = inapplicabilitySupportIssue(entry)
+    if (supportIssue !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `A genuinely-not-applicable tier entry has invalid structured support: ${supportIssue}`,
+        path: ['inapplicability'],
+      })
+    }
+  }
+  if (entry.approver === undefined) return
+  const refusal = inapplicabilityApprovalRefusal(entry)
+  if (refusal !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `A genuinely-not-applicable tier entry approval is invalid: ${refusal}`,
+      path: ['gateRecord'],
     })
   }
 })
@@ -605,10 +645,10 @@ function checkDistinctProofTiers(
 }
 
 /**
- * The read shape of the typed proof record for an item. It stays tolerant of
- * historical stored records (including genuinely-not-applicable claims made
- * before structured support was required), so stored content is readable and
- * untouched; new returns validate through `proofRecordWriteSchema`.
+ * The strict read shape of the typed proof record. It stays tolerant of
+ * historical genuinely-not-applicable rationales, but refuses an invalid
+ * inapplicability approval; stored items load through
+ * `proofRecordStoredSchema` so status and the owner repair gate can see it.
  */
 export const proofRecordSchema = z
   .object({
@@ -617,6 +657,14 @@ export const proofRecordSchema = z
   })
   .superRefine(checkDistinctProofTiers)
 export type ProofRecord = z.infer<typeof proofRecordSchema>
+
+/** Tolerant stored proof shape used by port items so invalid approvals can be blocked or repaired. */
+export const proofRecordStoredSchema = z
+  .object({
+    ...proofRecordFields,
+    tiers: z.array(tierConformanceStoredSchema),
+  })
+  .superRefine(checkDistinctProofTiers)
 
 /** The write shape for a new proof return: new genuinely-not-applicable claims need structured support. */
 export const proofRecordWriteSchema = z
@@ -781,7 +829,7 @@ export const portItemSchema = z.object({
   /** Who works this item (ticket #16); absent until set with `A`. */
   who: itemWhoSchema.optional(),
   statusOverride: statusOverrideSchema.optional(),
-  proof: proofRecordSchema.optional(),
+  proof: proofRecordStoredSchema.optional(),
   criteria: acceptanceCriteriaSchema.optional(),
   /** Item ids this item must follow in the queue (dependencies, ticket #71). */
   dependsOn: z.array(itemIdSchema).optional(),

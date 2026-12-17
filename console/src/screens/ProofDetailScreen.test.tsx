@@ -16,6 +16,7 @@ import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
 import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
+import { ownerInapplicabilityGateRecord } from '../../../src/testing/inapplicability-fixture.ts'
 import { normalizedLeannessFixture } from '../../../src/testing/leanness-fixture.ts'
 import { type BootOptions, bootConsole, type ConsoleFixture } from '../test/harness.tsx'
 import { ProofDetailScreen } from './ProofDetailScreen.tsx'
@@ -182,6 +183,7 @@ function seed(workspace: Workspace): void {
               evidence: ['agent-desk:File/src/lib.py'],
             },
             approver: 'owner',
+            gateRecord: ownerInapplicabilityGateRecord(),
           },
           {
             tier: 'tier1',
@@ -313,7 +315,7 @@ function seed(workspace: Workspace): void {
             rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer',
-              evidence: ['agent-desk:File/src/lib.py'],
+              evidence: ['agent-desk:File/F-013.py'],
             },
           },
           {
@@ -359,6 +361,56 @@ function seed(workspace: Workspace): void {
               basis: 'no-data-point-layer',
               evidence: ['x'],
             },
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier1',
+            targetPointer: 'nexuus-bot:tier1',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier2',
+            targetPointer: 'nexuus-bot:tier2',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier3',
+            targetPointer: 'nexuus-bot:tier3',
+          },
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+      },
+    }),
+  )
+  // F-015: non-owner gate record on a genuine-not-applicable claim, repairable by the owner.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-015',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/F-015.py',
+            rationale: 'the repository is a library with no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: ['agent-desk:File/F-015.py'],
+            },
+            approver: 'delegate-dana',
+            gateRecord: ownerInapplicabilityGateRecord({
+              identityId: 'delegate-dana',
+              identityKind: 'delegated-operator',
+              delegatedAuthority: 'grant-1',
+            }),
           },
           {
             tier: 'tier1',
@@ -645,6 +697,29 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(bodyText()).not.toContain(
         'Tier 0 capability (tier0) is genuinely-not-applicable without owner approval',
       )
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows an invalid non-owner approval as unapproved and lets the owner re-ratify it', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-015')
+      expect(await screen.findByText('Outcome: genuinely-not-applicable')).toBeVisible()
+      expect(bodyText()).toContain(
+        'Inapplicability approval invalid: inapplicability approval was recorded by delegated-operator identity delegate-dana, not the human owner',
+      )
+      expect(bodyText()).toContain('Existing approval invalid')
+      const button = await screen.findByRole('button', {
+        name: 'Approve inapplicability Tier 0 capability',
+      })
+      fireEvent.click(button)
+      expect(
+        await screen.findByText(/Tier 0 capability inapplicability approved by owner/),
+      ).toBeVisible()
+      expect(bodyText()).not.toContain('Inapplicability approval invalid')
+      expect((await screen.findAllByText(/Approved by owner/)).length).toBeGreaterThan(0)
     } finally {
       fixture.cleanup()
     }

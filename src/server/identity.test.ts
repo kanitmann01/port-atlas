@@ -521,6 +521,84 @@ describe('the server identity binding (real builder, real handler)', () => {
     })
   })
 
+  it('enforces owner-only authority on the inapplicability gate route and records its gate record', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Item F-001',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/ask.py'],
+      links: [],
+      tickets: [],
+      proof: {
+        behaviourChecks: [
+          {
+            kind: 'unit' as const,
+            name: 'zoom works',
+            result: 'passed' as const,
+            evidence: 'pr-1',
+          },
+        ],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+          tier === 'tier0'
+            ? {
+                tier,
+                outcome: 'genuinely-not-applicable' as const,
+                sourcePointer: 'agent-desk:File/ask.py',
+                rationale: 'a library repository has no user-facing capability layer',
+                inapplicability: {
+                  basis: 'no-capability-layer' as const,
+                  evidence: ['agent-desk:File/ask.py'],
+                },
+              }
+            : {
+                tier,
+                outcome: 'matched' as const,
+                sourcePointer: `agent-desk:${tier}`,
+                targetPointer: `nexuus-bot:${tier}`,
+              },
+        ),
+        exceptions: [],
+      },
+    })
+    const read = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
+    const digest = ((await read.json()) as { proofDigest: string }).proofDigest
+    for (const [identity, credential, expectedCode] of [
+      ['delegate-dana', credentials.delegate, 'ATLAS_IDENTITY_OWNER_REQUIRED'],
+      ['agent-a', credentials.agent, 'ATLAS_IDENTITY_DENIED'],
+    ] as const) {
+      const refused = await server.app.request(
+        `${ORIGIN}/api/board/F-001/approve-inapplicability`,
+        post(
+          cookie,
+          { by: identity, tier: 'tier0', expectedProofDigest: digest },
+          identity,
+          credential,
+        ),
+      )
+      expect(refused.status).toBe(403)
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(expectedCode)
+    }
+    const approved = await server.app.request(
+      `${ORIGIN}/api/board/F-001/approve-inapplicability`,
+      post(cookie, { by: 'owner', tier: 'tier0', expectedProofDigest: digest }),
+    )
+    expect(approved.status).toBe(200)
+    const after = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
+    const body = (await after.json()) as {
+      proof: { tiers: Array<{ gateRecord?: Record<string, unknown> }> }
+    }
+    expect(body.proof.tiers[0]?.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+      action: 'inapplicability.approve',
+      decision: 'inapplicability approved',
+      workspaceClassification: 'production',
+    })
+  })
+
   it('marks validation simulation validation-only and never qualifies Done before or after reclassification', async () => {
     const { workspace, server, cookie, credentials } = await boot(true)
     seedItem(workspace)

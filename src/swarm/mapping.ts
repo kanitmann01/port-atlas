@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { evidencePointerAvailable, normalizeEvidencePath } from '../shared/evidence.ts'
 import { parseNodeId } from '../shared/ids.ts'
 import type { Json } from '../shared/json.ts'
 import {
@@ -215,38 +216,44 @@ function toExtractionUnavailable(
 }
 
 function normalizeSlicePath(path: string): string {
-  return path.replaceAll('\\', '/').replace(/^\.\//, '')
+  return normalizeEvidencePath(path)
 }
 
 /**
  * Whether an inapplicability evidence pointer names real evidence present in
- * this slice: a listed source or target file path (optionally with a line
- * range), a graph node named in the slice cover or node index, or a File node
- * id whose path is one of the slice files (D4). An invented node id or path
- * is not available evidence and is refused by the builder.
+ * this slice: a listed source or target file path (optionally within its real
+ * line count), a graph node named in the slice cover or node index, or a File
+ * node id whose repository token and path both belong to the slice (D4). An
+ * invented node id, repository token or out-of-range line pointer is refused.
  */
 function sliceEvidenceAvailable(pointer: string, slice: PlannedSlice): boolean {
-  const trimmed = pointer.trim()
-  if (trimmed === '') return false
-  const files = new Set([
-    ...slice.files.map((file) => normalizeSlicePath(file.path)),
-    ...(slice.targetFiles ?? []).map((file) => normalizeSlicePath(file.path)),
-  ])
   const nodeIds = new Set([
     ...slice.nodeIds,
     ...(slice.nodeIndex?.ids ?? []),
     ...(slice.targetNodeIndex?.ids ?? []),
   ])
-  const parsed = parseNodeId(trimmed)
-  if (parsed !== null && parsed.repo !== 'item') {
-    if (nodeIds.has(trimmed)) return true
-    const localPath = normalizeSlicePath(parsed.local)
-    if (parsed.local.startsWith('File/') && files.has(localPath.slice('File/'.length))) return true
-    if (files.has(localPath)) return true
-    return false
+  const repos = new Set<string>()
+  for (const id of nodeIds) {
+    const parsed = parseNodeId(id)
+    if (parsed !== null && parsed.repo !== 'item') repos.add(parsed.repo)
   }
-  const withoutLine = trimmed.replace(/:\d+(?:-\d+)?$/, '')
-  return files.has(normalizeSlicePath(withoutLine))
+  for (const segment of slice.key.split(':')) {
+    if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(segment)) repos.add(segment)
+  }
+  repos.delete('mapping')
+  repos.delete('mining')
+  repos.delete('ontology')
+  const fileLineCounts = new Map<string, number>()
+  for (const file of [...slice.files, ...(slice.targetFiles ?? [])]) {
+    const path = normalizeSlicePath(file.path)
+    fileLineCounts.set(path, (fileLineCounts.get(path) ?? 0) + file.text.split('\n').length)
+  }
+  return evidencePointerAvailable(pointer, {
+    repos,
+    nodeIds,
+    filePaths: new Set(fileLineCounts.keys()),
+    fileLineCounts,
+  })
 }
 
 /** One entry the builder coerced or dropped for an unavailable tier. */

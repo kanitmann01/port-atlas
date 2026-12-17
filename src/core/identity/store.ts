@@ -854,6 +854,7 @@ export function gateRecordFor(
   input: {
     at: string
     decision: string
+    action?: string | undefined
     criteriaRevision?: number | undefined
     evidenceRevision?: string | undefined
   },
@@ -868,6 +869,7 @@ export function gateRecordFor(
     ...(authorization.validationOnly ? { validationOnly: true } : {}),
     at: input.at,
     ...(evidenceRevision === undefined ? {} : { evidenceRevision }),
+    ...(input.action === undefined ? {} : { action: input.action }),
     ...(input.criteriaRevision === undefined ? {} : { criteriaRevision: input.criteriaRevision }),
     decision: input.decision,
     workspaceClassification: authorization.workspaceClassification,

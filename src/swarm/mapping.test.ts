@@ -557,6 +557,33 @@ describe('the mapping answer schema', () => {
     expect(built.answerRefusal?.issues.join(' ')).toContain('does-not-exist.ts')
   })
 
+  it('refuses an invented repository token or out-of-range line pointer in inapplicability evidence', () => {
+    const entry = (evidence: string) => ({
+      tier: 'tier0' as const,
+      outcome: 'genuinely-not-applicable' as const,
+      sourcePointer: 'alpha:File/src/ask.py',
+      evidence: ['src/ask.py:1'],
+      rationale: 'a library repository structurally has no applicable layer for this tier',
+      inapplicability: { basis: 'no-capability-layer' as const, evidence: [evidence] },
+    })
+    for (const evidence of ['bogus:File/src/ask.py', 'src/ask.py:999999']) {
+      const built = buildMappingProposal({
+        id: 'P-001',
+        runId: 'run-1',
+        slice: SLICE,
+        answer: {
+          itemId: 'F-001',
+          conformance: completeConformance({ tier0: entry(evidence) }),
+        } as MappingAnswer,
+        createdAt: '2026-12-13T10:00:00.000Z',
+      })
+      expect(built.proposal, evidence).toBeNull()
+      expect(built.answerRefusal?.issues.join(' '), evidence).toContain(
+        'Inapplicability evidence for tier0 is not in this slice',
+      )
+    }
+  })
+
   it('keeps a historical incomplete stored content readable while refusing it as a new answer', () => {
     const historical = {
       itemId: 'F-004',
@@ -780,30 +807,33 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(tier0?.rationale).not.toContain('different design')
   })
 
-  it('does not retain an unrelated agent rationale that merely mentions an extractor', () => {
-    const answer: MappingAnswer = {
-      itemId: 'F-001',
-      conformance: completeConformance({
-        tier0: {
-          ...missingEntry('tier0'),
-          rationale:
-            'the extractor output was ignored because the target team chose a different design for this screen',
-        },
-      }),
+  it('does not retain unrelated agent rationale that merely mentions an extractor, version or go', () => {
+    for (const rationale of [
+      'the extractor output was ignored because the target team chose a different design for this screen',
+      'the extractor output was not used because the target team implemented a different design in v2.0',
+      'Extraction of this tier did not run because we will go with the default design',
+    ]) {
+      const answer: MappingAnswer = {
+        itemId: 'F-001',
+        conformance: completeConformance({
+          tier0: { ...missingEntry('tier0'), rationale },
+        }),
+      }
+      const built = buildMappingProposal({
+        id: 'P-001',
+        runId: 'run-1',
+        slice: librarySlice,
+        answer,
+        createdAt: '2026-12-13T10:00:00.000Z',
+      })
+      if (built.proposal === null) throw new Error('expected a normalized proposal')
+      const content = mappingContentSchema.parse(built.proposal.content)
+      const tier0 = content.conformance.find((entry) => entry.tier === 'tier0')
+      expect(tier0?.outcome, rationale).toBe('extraction-unavailable')
+      expect(tier0?.rationale, rationale).toBe(UNAVAILABLE_TIER_REASON)
+      expect(tier0?.rationale, rationale).not.toContain('different design')
+      expect(tier0?.rationale, rationale).not.toContain('default design')
     }
-    const built = buildMappingProposal({
-      id: 'P-001',
-      runId: 'run-1',
-      slice: librarySlice,
-      answer,
-      createdAt: '2026-12-13T10:00:00.000Z',
-    })
-    if (built.proposal === null) throw new Error('expected a normalized proposal')
-    const content = mappingContentSchema.parse(built.proposal.content)
-    const tier0 = content.conformance.find((entry) => entry.tier === 'tier0')
-    expect(tier0?.outcome).toBe('extraction-unavailable')
-    expect(tier0?.rationale).toBe(UNAVAILABLE_TIER_REASON)
-    expect(tier0?.rationale).not.toContain('different design')
   })
 
   it('fills the recorded extraction reason on an existing extraction-unavailable claim with no rationale', () => {
@@ -840,9 +870,11 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(tier0?.rationale).toBe(UNAVAILABLE_TIER_REASON)
   })
 
-  it('keeps a specific more precise extraction reason already recorded on an extraction-unavailable entry', () => {
+  it('keeps concrete specific extraction reasons already recorded on an extraction-unavailable entry', () => {
     const precise = 'scanner skipped Ruby files'
     const unsupported = 'unsupported language: Ruby'
+    const concrete = 'tier 3 not extracted because Ruby unsupported'
+    const compound = 'scanner skipped Ruby files; tier not extracted'
     const answer: MappingAnswer = {
       itemId: 'F-001',
       conformance: completeConformance({
@@ -852,6 +884,20 @@ describe('unavailable tiers (ticket #148)', () => {
           sourcePointer: 'alpha:File/src/ask.py',
           evidence: ['src/ask.py:1'],
           rationale: precise,
+        },
+        tier1: {
+          tier: 'tier1',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'alpha:File/src/ask.py',
+          evidence: ['src/ask.py:1'],
+          rationale: concrete,
+        },
+        tier2: {
+          tier: 'tier2',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'alpha:File/src/ask.py',
+          evidence: ['src/ask.py:1'],
+          rationale: compound,
         },
         tier3: {
           tier: 'tier3',
@@ -872,6 +918,8 @@ describe('unavailable tiers (ticket #148)', () => {
     if (built.proposal === null) throw new Error('expected a proposal')
     const content = mappingContentSchema.parse(built.proposal.content)
     expect(content.conformance.find((entry) => entry.tier === 'tier0')?.rationale).toBe(precise)
+    expect(content.conformance.find((entry) => entry.tier === 'tier1')?.rationale).toBe(concrete)
+    expect(content.conformance.find((entry) => entry.tier === 'tier2')?.rationale).toBe(compound)
     expect(content.conformance.find((entry) => entry.tier === 'tier3')?.rationale).toBe(unsupported)
   })
 

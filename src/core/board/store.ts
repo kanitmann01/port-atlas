@@ -5,7 +5,16 @@ import {
   type ProofRecord,
   proofRecordWriteSchema,
 } from '../../shared/contracts.ts'
-import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
+import {
+  type EvidenceAvailabilityContext,
+  evidencePointerAvailable,
+  parseEvidencePointer,
+} from '../../shared/evidence.ts'
+import {
+  gateRecordRefusalReason,
+  INAPPLICABILITY_APPROVAL_ACTION,
+  inapplicabilityApprovalRefusal,
+} from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import {
   inapplicabilitySupportIssue,
@@ -21,6 +30,7 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  loadIdentityStore,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { loadQueueRecordForActor } from '../queue/store.ts'
@@ -78,6 +88,55 @@ function authorizeBoard(
     by,
     ...(options.now === undefined ? {} : { now: options.now() }),
   })
+}
+
+/**
+ * Authorize the new inapplicability gate action. Direct core callers with no
+ * bound identity use the workspace's implicit owner identity (local-first
+ * default), so this new action always carries a D38 owner gate record and
+ * never falls back to a bare approver string.
+ */
+function authorizeInapplicabilityGate(options: BoardWriteOptions, by: string): Authorization {
+  const explicit = authorizeBoard(options, 'inapplicability.approve', by)
+  if (explicit !== null) return explicit
+  const store = loadIdentityStore(options.registryDir)
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: store.ownerIdentityId,
+    action: 'inapplicability.approve',
+    by,
+    store,
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
+}
+
+/** Recorded source evidence on an item, used to verify inapplicability pointers before approval. */
+function itemEvidenceContext(item: PortItem): EvidenceAvailabilityContext {
+  const nodeIds = new Set<string>()
+  const filePaths = new Set<string>()
+  const addPointer = (pointer: string): void => {
+    const parsed = parseEvidencePointer(pointer)
+    if (parsed === null) return
+    if (parsed.kind === 'node') {
+      nodeIds.add(pointer.trim())
+      if (parsed.filePath !== undefined) filePaths.add(parsed.filePath)
+    } else {
+      filePaths.add(parsed.path)
+    }
+  }
+  for (const nodeId of item.sourceNodeIds) {
+    nodeIds.add(nodeId)
+    addPointer(nodeId)
+  }
+  for (const pointer of item.tierPointers ?? []) {
+    addPointer(pointer.pointer)
+    if (pointer.sourceNodeId !== undefined) {
+      nodeIds.add(pointer.sourceNodeId)
+      addPointer(pointer.sourceNodeId)
+    }
+  }
+  for (const pointer of item.evidence ?? []) addPointer(pointer)
+  return { nodeIds, filePaths }
 }
 
 interface EventMeta {
@@ -333,10 +392,10 @@ export interface ApproveProofInapplicabilityInput extends BoardWriteOptions {
  * basis and concrete evidence pointer); nothing is written on refusal.
  */
 export function approveProofInapplicability(input: ApproveProofInapplicabilityInput): PortItem {
-  const authorization = authorizeBoard(input, 'inapplicability.approve', input.by)
+  const authorization = authorizeInapplicabilityGate(input, input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
+  if (authorization.validationOnly && proof.validationOnly !== true) return item
   const index = proof.tiers.findIndex((entry) => entry.tier === input.tier)
   if (index < 0) {
     throw gateBlocked(
@@ -354,13 +413,7 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'Approve inapplicability only for a tier entry recorded as genuinely-not-applicable',
     )
   }
-  if (
-    existing.approver !== undefined &&
-    gateRecordRefusalReason(
-      existing.gateRecord,
-      `${label} (${input.tier}) inapplicability approval`,
-    ) === undefined
-  ) {
+  if (existing.approver !== undefined && inapplicabilityApprovalRefusal(existing) === undefined) {
     throw gateBlocked(
       item.id,
       [`${label} (${input.tier}) inapplicability is already approved by ${existing.approver}`],
@@ -375,6 +428,19 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'Have the holding agent return valid structured support (substantive rationale, tier-matching basis and concrete evidence), then approve again',
     )
   }
+  const evidenceContext = itemEvidenceContext(item)
+  const missingEvidence = existing.inapplicability?.evidence.find(
+    (pointer) => !evidencePointerAvailable(pointer, evidenceContext),
+  )
+  if (missingEvidence !== undefined) {
+    throw gateBlocked(
+      item.id,
+      [
+        `${label} (${input.tier}) inapplicability evidence is not recorded on this item: ${missingEvidence}`,
+      ],
+      'Have the holding agent return evidence present in the mapped slice or this item source evidence, then approve again',
+    )
+  }
   const at = clock(input)
   const gateRecord: GateRecord | undefined =
     authorization === null
@@ -382,6 +448,7 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       : gateRecordFor(authorization, {
           at,
           decision: 'inapplicability approved',
+          action: INAPPLICABILITY_APPROVAL_ACTION,
           ...(item.criteria?.revision === undefined
             ? {}
             : { criteriaRevision: item.criteria.revision }),

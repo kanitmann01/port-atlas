@@ -1,5 +1,8 @@
 import type { GateRecord } from './contracts.ts'
 
+/** D38 gate-record action scope for genuine-inapplicability approval (ticket #211). */
+export const INAPPLICABILITY_APPROVAL_ACTION = 'inapplicability.approve'
+
 /** True when an approval record came from a validation-only simulation or validation identity. */
 export function gateRecordIsValidationOnly(record: GateRecord | undefined): boolean {
   return record?.validationOnly === true || record?.identityKind === 'validation'
@@ -24,7 +27,35 @@ export function gateRecordRefusalReason(
   return undefined
 }
 
-/** True when a record carries a validation-only marker directly or in gateRecord. */
+/**
+ * Why a genuine-inapplicability approval is not a valid production owner
+ * decision, or undefined when it is. Unlike legacy exceptions, this approval
+ * was introduced with ticket #211 and has no pre-gateRecord historical shape:
+ * every approver must carry a D38 gate record with the
+ * `inapplicability.approve` action, direct owner identity and no delegated or
+ * validation-only status.
+ */
+export function inapplicabilityApprovalRefusal(entry: {
+  approver?: string | undefined
+  gateRecord?: GateRecord | undefined
+}): string | undefined {
+  if (entry.approver === undefined) return 'inapplicability approval has no approver'
+  const record = entry.gateRecord
+  if (record === undefined) {
+    return 'inapplicability approval has no D38 gate record'
+  }
+  const refusal = gateRecordRefusalReason(record, 'inapplicability approval')
+  if (refusal !== undefined) return refusal
+  if (record.action !== INAPPLICABILITY_APPROVAL_ACTION) {
+    return `inapplicability approval gate record action is ${record.action ?? '(missing)'}, not ${INAPPLICABILITY_APPROVAL_ACTION}`
+  }
+  if (record.delegatedAuthority !== undefined && record.delegatedAuthority !== null) {
+    return 'inapplicability approval was recorded under delegated authority, not direct owner authority'
+  }
+  return undefined
+}
+
+/** Whether a record carries a validation-only marker directly or in gateRecord. */
 export function isValidationOnlyAttribution(
   record: { validationOnly?: boolean | undefined; gateRecord?: GateRecord | undefined } | undefined,
 ): boolean {

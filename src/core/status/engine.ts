@@ -2,6 +2,7 @@ import type { PortItem, ProofRecord, TicketFacts, TicketKind } from '../../share
 import {
   gateRecordIsValidationOnly,
   gateRecordRefusalReason,
+  inapplicabilityApprovalRefusal,
   isValidationOnlyAttribution,
 } from '../../shared/gate-authority.ts'
 import type { ProofTier, Status } from '../../shared/vocab.ts'
@@ -143,11 +144,8 @@ export function proofBlockers(proof: ProofRecord): string[] {
           `${label} (${tier}) is genuinely-not-applicable without owner approval of its structured support`,
         )
       } else {
-        const refusal = gateRecordRefusalReason(
-          entry.gateRecord,
-          `${label} (${tier}) inapplicability approval`,
-        )
-        if (refusal !== undefined) blockers.push(refusal)
+        const refusal = inapplicabilityApprovalRefusal(entry)
+        if (refusal !== undefined) blockers.push(`${label} (${tier}) ${refusal}`)
       }
     } else if (entry.outcome === 'extraction-unavailable') {
       const why = entry.rationale === undefined ? '' : `: ${entry.rationale}`

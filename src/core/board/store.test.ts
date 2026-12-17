@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
 import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
@@ -297,7 +298,7 @@ describe('owner gate actions', () => {
             rationale: 'a library repository has no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer' as const,
-              evidence: ['agent-desk:File/src/lib.py'],
+              evidence: ['agent-desk:File/zoom.py'],
             },
             approver: 'agent-a',
           }
@@ -345,6 +346,87 @@ describe('owner gate actions', () => {
         tier: 'tier0',
       }),
     ).toThrow(/already approved/)
+  })
+
+  it('repairs an invalid handwritten approver through the owner gate and rejects fabricated evidence', () => {
+    const registry = tempRegistry()
+    const tiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+      tier === 'tier0'
+        ? {
+            tier,
+            outcome: 'genuinely-not-applicable' as const,
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'a library repository has no user-facing capability layer',
+            inapplicability: {
+              basis: 'no-capability-layer' as const,
+              evidence: ['agent-desk:File/zoom.py'],
+            },
+            approver: 'handwritten',
+          }
+        : {
+            tier,
+            outcome: 'matched' as const,
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+          },
+    )
+    savePortItem(registry, {
+      ...item({ id: 'F-001' }),
+      proof: {
+        behaviourChecks: [],
+        tiers,
+        exceptions: [],
+      },
+    })
+    const forged = findPortItem(registry, 'F-001') as PortItem
+    expect(proofBlockers(forged.proof as ProofRecord).join('; ')).toContain(
+      'inapplicability approval has no D38 gate record',
+    )
+    expect(deriveBoardState(forged, undefined).column).toBe('blocked')
+    const repaired = approveProofInapplicability({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'Dana',
+      tier: 'tier0',
+      now: () => new Date(LATER),
+    })
+    const tier0 = repaired.proof?.tiers.find((entry) => entry.tier === 'tier0')
+    expect(tier0?.approver).toBe('Dana')
+    expect(tier0?.gateRecord).toMatchObject(
+      ownerInapplicabilityGateRecord({ at: LATER, identityId: 'owner' }),
+    )
+    expect(proofBlockers(repaired.proof as ProofRecord).join('; ')).not.toContain(
+      'Tier 0 capability',
+    )
+
+    const fabricatedRegistry = tempRegistry()
+    savePortItem(fabricatedRegistry, {
+      ...item({ id: 'F-001' }),
+      proof: {
+        behaviourChecks: [],
+        tiers: tiers.map((entry) =>
+          entry.tier === 'tier0'
+            ? {
+                ...entry,
+                approver: undefined,
+                inapplicability: {
+                  basis: 'no-capability-layer' as const,
+                  evidence: ['agent-desk:File/does-not-exist.ts'],
+                },
+              }
+            : entry,
+        ),
+        exceptions: [],
+      },
+    })
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: fabricatedRegistry,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
+      }),
+    ).toThrow(/not recorded on this item/)
   })
 
   it('refuses inapplicability approval for a non-inapplicable tier or unsupported historical claim', () => {
