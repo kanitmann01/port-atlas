@@ -10,6 +10,16 @@ import {
  * assignment (#71) reads. `passes` is the predicate; `blockers` names every
  * reason it does not, in the order a reader meets them.
  */
+export interface CriteriaGateOptions {
+  /**
+   * Evaluate an isolated validation-only item in a validation-classified
+   * workspace. Validation-only criteria and approvals from the validation
+   * workspace are accepted for simulation, while production views never set
+   * this flag and keep blocking them.
+   */
+  validation?: boolean | undefined
+}
+
 export interface CriteriaGateState {
   present: boolean
   revision: number | null
@@ -33,7 +43,10 @@ export interface CriteriaGateState {
  * An empty blocker list is a pass. The reason for a pending note names the
  * note by id, so the refusal can be acted on without hunting.
  */
-function prerequisiteBlockers(criteria: AcceptanceCriteria): {
+function prerequisiteBlockers(
+  criteria: AcceptanceCriteria,
+  options: CriteriaGateOptions = {},
+): {
   blockers: string[]
   pendingNotes: string[]
 } {
@@ -43,11 +56,17 @@ function prerequisiteBlockers(criteria: AcceptanceCriteria): {
     blockers.push('no criteria entries are recorded')
   }
   const entryIds = new Set(criteria.entries.map((entry) => entry.id))
-  for (const note of criteria.advisorNotes) {
-    if (isValidationOnlyAttribution(note)) continue
+  const notes =
+    options.validation === true
+      ? [...criteria.advisorNotes, ...(criteria.validationAdvisorNotes ?? [])]
+      : criteria.advisorNotes
+  for (const note of notes) {
+    if (options.validation !== true && isValidationOnlyAttribution(note)) continue
     const disposition = note.disposition
     const dispositionRefusal =
-      disposition !== undefined && gateRecordIsValidationOnly(disposition.gateRecord)
+      options.validation !== true &&
+      disposition !== undefined &&
+      gateRecordIsValidationOnly(disposition.gateRecord)
         ? `advisor note "${note.id}" disposition is validation-only`
         : undefined
     if (disposition === undefined || dispositionRefusal !== undefined) {
@@ -65,11 +84,17 @@ function prerequisiteBlockers(criteria: AcceptanceCriteria): {
 }
 
 /** Content and advisor-note prerequisites, excluding approval state blockers. */
-export function criteriaPrerequisiteBlockers(criteria: AcceptanceCriteria): string[] {
-  return prerequisiteBlockers(criteria).blockers
+export function criteriaPrerequisiteBlockers(
+  criteria: AcceptanceCriteria,
+  options: CriteriaGateOptions = {},
+): string[] {
+  return prerequisiteBlockers(criteria, options).blockers
 }
 
-export function criteriaGate(criteria: AcceptanceCriteria | undefined): CriteriaGateState {
+export function criteriaGate(
+  criteria: AcceptanceCriteria | undefined,
+  options: CriteriaGateOptions = {},
+): CriteriaGateState {
   if (criteria === undefined) {
     return {
       present: false,
@@ -80,9 +105,9 @@ export function criteriaGate(criteria: AcceptanceCriteria | undefined): Criteria
       pendingNotes: [],
     }
   }
-  const { blockers, pendingNotes } = prerequisiteBlockers(criteria)
+  const { blockers, pendingNotes } = prerequisiteBlockers(criteria, options)
   let approved = criteria.approval?.revision === criteria.revision
-  if (criteria.validationOnly === true) {
+  if (criteria.validationOnly === true && options.validation !== true) {
     approved = false
     blockers.push(
       `criteria revision ${criteria.revision} is validation-only and is not production criteria`,
@@ -94,6 +119,7 @@ export function criteriaGate(criteria: AcceptanceCriteria | undefined): Criteria
     const refusal = gateRecordRefusalReason(
       criteria.approval.gateRecord,
       `criteria revision ${criteria.approval.revision} approval`,
+      { validation: options.validation },
     )
     if (refusal !== undefined) {
       approved = false
@@ -119,6 +145,6 @@ export function criteriaGate(criteria: AcceptanceCriteria | undefined): Criteria
  * This is the predicate ticket #71 consumes; it reads the stored record
  * only and never writes.
  */
-export function isCriteriaGatePassed(item: PortItem): boolean {
-  return criteriaGate(item.criteria).passes
+export function isCriteriaGatePassed(item: PortItem, options: CriteriaGateOptions = {}): boolean {
+  return criteriaGate(item.criteria, options).passes
 }

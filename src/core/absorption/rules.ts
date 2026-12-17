@@ -59,6 +59,8 @@ export interface AbsorptionContext {
   trustedLegacyQualificationById?: ReadonlySet<string> | undefined
   /** Current owner identity id from the registry identity store when available. */
   ownerIdentityId?: string | undefined
+  /** Evaluate an isolated validation-only item in a validation-classified workspace. */
+  validation?: boolean | undefined
 }
 
 const OWNER_CONFIRMATION_BLOCKER = 'owner confirmation is missing'
@@ -160,6 +162,7 @@ function absorptionCyclePath(
 export function assessAbsorption(item: PortItem, context: AbsorptionContext): AbsorptionState {
   const record = item.absorbedBy
   if (record === undefined) return absentState()
+  const validation = context.validation === true
   const byId = new Map(context.items.map((entry) => [entry.id, entry]))
   if (!byId.has(item.id)) byId.set(item.id, item)
   const recordBlockers: string[] = []
@@ -171,9 +174,11 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
     record.gateRecord,
     ABSORPTION_RECORD_ACTION,
     'absorption record',
+    { validation },
   )
   if (gateRefusal !== undefined) recordBlockers.push(gateRefusal)
   if (
+    !validation &&
     context.ownerIdentityId !== undefined &&
     record.gateRecord.identityId !== context.ownerIdentityId
   ) {
@@ -231,7 +236,7 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
         `absorbing criteria revision is stale: absorption is bound to revision ${record.absorbingCriteriaRevision}, current revision is ${currentAbsorbingRevision}`,
       )
     }
-    const gateBlockers = criteriaGate(absorbing.criteria).blockers
+    const gateBlockers = criteriaGate(absorbing.criteria, { validation }).blockers
     for (const blocker of gateBlockers) {
       recordBlockers.push(`absorbing item ${absorbing.id} criteria gate: ${blocker}`)
     }
@@ -245,7 +250,7 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
           `absorbing proof digest is stale: absorption is bound to ${record.proofDigest}, current proof digest is ${currentDigest}`,
         )
       }
-      if (proof.validationOnly === true) {
+      if (proof.validationOnly === true && !validation) {
         recordBlockers.push(`absorbing item ${absorbing.id} proof is validation-only`)
       }
       const implementation = proof.authoritativeValidation?.implementationRevision
@@ -267,6 +272,7 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
       const trustOptions: ProofTrustOptions = {
         trustedLegacyQualification:
           context.trustedLegacyQualificationById?.has(absorbing.id) ?? false,
+        validation,
       }
       for (const blocker of proofBlockers(proof, absorbing, trustOptions)) {
         if (blocker === OWNER_CONFIRMATION_BLOCKER) continue
@@ -379,9 +385,11 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
       disposition.gateRecord,
       ABSORPTION_DISPOSE_ACTION,
       'absorption disposal',
+      { validation },
     )
     if (disposalRefusal !== undefined) dispositionBlockers.push(disposalRefusal)
     if (
+      !validation &&
       context.ownerIdentityId !== undefined &&
       disposition.gateRecord.identityId !== context.ownerIdentityId
     ) {
@@ -447,6 +455,7 @@ export function absorptionBlockersFor(
     registryProofBlockersById: options?.registryProofBlockersById,
     trustedLegacyQualificationById: options?.trustedLegacyQualificationById,
     ownerIdentityId: options?.ownerIdentityId,
+    validation: options?.validation,
   }).blockers
 }
 
@@ -460,5 +469,6 @@ export function absorptionStateFor(
     registryProofBlockersById: options?.registryProofBlockersById,
     trustedLegacyQualificationById: options?.trustedLegacyQualificationById,
     ownerIdentityId: options?.ownerIdentityId,
+    validation: options?.validation,
   })
 }

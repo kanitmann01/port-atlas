@@ -2,6 +2,7 @@ import type { PortItem, QueueEntry } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
 import { type AbsorptionState, absorptionStateFor } from '../absorption/rules.ts'
 import { criteriaGate } from '../criteria/gate.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 import { loadPortItems } from '../registry/items.ts'
 import {
   deriveStatus,
@@ -43,18 +44,20 @@ import { registryProofAssessment, registryProofContextForItems } from './registr
  */
 export function isProofVerifiedDone(item: PortItem, registryDir?: string): boolean {
   if (registryDir === undefined) return false
-  const assessment = registryProofAssessment(registryDir, item)
+  const validation = item.validationOnly === true && isValidationWorkspace(registryDir)
+  const assessment = registryProofAssessment(registryDir, item, { validation })
   const absorptionContext =
     item.absorbedBy === undefined
-      ? {}
+      ? { validation }
       : (() => {
           const items = loadPortItems(registryDir)
-          const context = registryProofContextForItems(registryDir, items)
+          const context = registryProofContextForItems(registryDir, items, { validation })
           return {
             absorptionItems: items,
             registryProofBlockersById: context.registryProofBlockersById,
             trustedLegacyQualificationById: context.trustedLegacyQualificationById,
             ownerIdentityId: context.ownerIdentityId,
+            validation,
           }
         })()
   return (
@@ -121,8 +124,9 @@ export function deriveBoardState(
   extraProofBlockers: readonly string[] = [],
   options?: ProofTrustOptions,
 ): BoardDerivation {
+  const validation = options?.validation === true
   const derived = deriveStatus(item, [], extraProofBlockers, options)
-  const gate = criteriaGate(item.criteria)
+  const gate = criteriaGate(item.criteria, { validation })
   const absorption: AbsorptionState | null = absorptionStateFor(item, options)
   const absorptionBlockers = absorption?.blockers ?? []
   const allProofBlockers = [

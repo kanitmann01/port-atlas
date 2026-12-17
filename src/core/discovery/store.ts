@@ -7,6 +7,7 @@ import {
 } from '../../shared/discovery.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 
 /**
@@ -30,8 +31,7 @@ function discoveryInvalid(message: string, why: string): AtlasError {
   })
 }
 
-/** Read every stored discovery record, oldest first. Missing means empty. */
-export function loadDiscoveryRecords(registryDir: string): DiscoveryRecord[] {
+function loadAllDiscoveryRecords(registryDir: string): DiscoveryRecord[] {
   const path = discoveryPath(registryDir)
   if (!existsSync(path)) return []
   let raw: unknown
@@ -54,6 +54,21 @@ export function loadDiscoveryRecords(registryDir: string): DiscoveryRecord[] {
     )
   }
   return parsed.data.records
+}
+
+/**
+ * Read the stored discovery records, oldest first. Missing means empty.
+ * Production-classified workspaces never see validation-only simulation
+ * records; a validation-classified workspace sees its simulation records by
+ * default. Pass `includeValidationOnly` to override.
+ */
+export function loadDiscoveryRecords(
+  registryDir: string,
+  options: { includeValidationOnly?: boolean } = {},
+): DiscoveryRecord[] {
+  const includeValidation = options.includeValidationOnly ?? isValidationWorkspace(registryDir)
+  const records = loadAllDiscoveryRecords(registryDir)
+  return includeValidation ? records : records.filter((record) => record.validationOnly !== true)
 }
 
 /** The newest stored discovery record, or null when none exists yet. */
@@ -80,7 +95,7 @@ export function appendDiscoveryRecord(
   registryDir: string,
   record: DiscoveryRecord,
 ): DiscoveryRecord[] {
-  const existing = loadDiscoveryRecords(registryDir)
+  const existing = loadAllDiscoveryRecords(registryDir)
   if (existing.some((entry) => entry.runId === record.runId)) {
     throw discoveryInvalid(
       `Discovery run ${record.runId} is already recorded`,

@@ -5,6 +5,7 @@ import {
   registryProofContextForItems,
 } from '../board/registry-blockers.ts'
 import { criteriaGate } from '../criteria/gate.ts'
+import { isValidationSimulationItem } from '../registry/items.ts'
 import { deriveStatus, isSkippedByEngineRules } from '../status/engine.ts'
 
 /**
@@ -82,7 +83,9 @@ function absorptionOptions(
   ownerIdentityId?: string
 } {
   if (registryDir === undefined) return { absorptionItems: items }
-  const context = registryProofContextForItems(registryDir, items)
+  const context = registryProofContextForItems(registryDir, items, {
+    validationForItem: (entry) => isValidationSimulationItem(registryDir, entry),
+  })
   return {
     absorptionItems: items,
     registryProofBlockersById: context.registryProofBlockersById,
@@ -96,9 +99,13 @@ function isDependencySatisfied(
   registryDir?: string,
   items: readonly PortItem[] = [item],
 ): boolean {
+  const validation = registryDir !== undefined && isValidationSimulationItem(registryDir, item)
   return (
     isProofVerifiedDone(item, registryDir) ||
-    isSkippedByEngineRules(item, [], absorptionOptions(items, registryDir))
+    isSkippedByEngineRules(item, [], {
+      ...absorptionOptions(items, registryDir),
+      validation,
+    })
   )
 }
 
@@ -115,13 +122,16 @@ export function queueBlockers(
 ): QueueBlocker[] {
   const blockers: QueueBlocker[] = []
   const allItems = [...itemsById.values()]
-  for (const message of criteriaGate(item.criteria).blockers) {
+  const validation = registryDir !== undefined && isValidationSimulationItem(registryDir, item)
+  for (const message of criteriaGate(item.criteria, { validation }).blockers) {
     blockers.push({ kind: 'criteria-gate', message })
   }
   for (const dependencyId of item.dependsOn ?? []) {
     const dependency = itemsById.get(dependencyId)
     if (dependency === undefined) continue
     if (isDependencySatisfied(dependency, registryDir, allItems)) continue
+    const dependencyValidation =
+      registryDir !== undefined && isValidationSimulationItem(registryDir, dependency)
     const assessment =
       registryDir === undefined
         ? {
@@ -131,9 +141,10 @@ export function queueBlockers(
                 : ['proof qualification requires the workspace qualification record'],
             trustedLegacyQualification: false,
           }
-        : registryProofAssessment(registryDir, dependency)
+        : registryProofAssessment(registryDir, dependency, { validation: dependencyValidation })
     const { status } = deriveStatus(dependency, [], assessment.blockers, {
       trustedLegacyQualification: assessment.trustedLegacyQualification,
+      validation: dependencyValidation,
       ...absorptionOptions(allItems, registryDir),
     })
     const proofBlockersText =

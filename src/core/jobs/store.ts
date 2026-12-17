@@ -102,6 +102,8 @@ export interface JobRecord {
   preserved: string | null
   slices: JobSlice[]
   failedSlices: string[]
+  /** True when this job ran in an isolated validation-classified workspace simulation. */
+  validationOnly?: boolean
 }
 
 export interface NewJob {
@@ -118,6 +120,8 @@ export interface NewJob {
   parentJobId?: string | null
   /** The run id a swarm run writes under, when it has one. */
   runId?: string | null
+  /** True when a validation-classified workspace simulation started this job. */
+  validationOnly?: boolean
 }
 
 export interface JobPatch {
@@ -194,6 +198,7 @@ interface JobRow {
   preserved: string | null
   slices: string | null
   failed_slices: string | null
+  validation_only?: number | null
 }
 
 /**
@@ -254,6 +259,7 @@ function rowToJob(row: JobRow): JobRecord {
     preserved: row.preserved,
     slices: parseJson(row.slices, jobSlicesSchema, []),
     failedSlices: parseJson(row.failed_slices, failedSlicesSchema, []),
+    ...(row.validation_only === 1 ? { validationOnly: true } : {}),
   }
   return job
 }
@@ -347,8 +353,8 @@ export class JobStore {
     this.db
       .prepare(
         `INSERT INTO jobs
-           (id, name, type, state, started_by, done, total, phase, runner, model, task, parent_job_id, run_id, created_at)
-         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
+           (id, name, type, state, started_by, done, total, phase, runner, model, task, parent_job_id, run_id, created_at, validation_only)
+         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -361,6 +367,7 @@ export class JobStore {
         job.parentJobId ?? null,
         job.runId ?? null,
         createdAt,
+        job.validationOnly === true ? 1 : 0,
       )
     const created = this.get(id)
     if (created === null) throw new Error(`The job ${id} was not stored`)
@@ -383,8 +390,8 @@ export class JobStore {
         .prepare(
           `INSERT INTO jobs
              (id, name, type, state, started_by, done, total, phase, runner, model, task, parent_job_id, run_id,
-              created_at, started_at, slices, failed_slices)
-           VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              created_at, started_at, slices, failed_slices, validation_only)
+           VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -402,6 +409,7 @@ export class JobStore {
           start.startedAt,
           JSON.stringify(slices),
           JSON.stringify(failedSliceKeys(slices)),
+          job.validationOnly === true ? 1 : 0,
         )
       const created = this.get(id)
       if (created === null) throw new Error(`The job ${id} was not stored`)

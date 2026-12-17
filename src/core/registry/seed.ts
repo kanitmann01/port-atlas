@@ -1,4 +1,4 @@
-import type { Node, PortItem } from '../../shared/contracts.ts'
+import type { GateRecord, Node, PortItem } from '../../shared/contracts.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { loadPortItems, savePortItem } from './items.ts'
 
@@ -63,6 +63,9 @@ export interface SeedTier0Input {
    * service stays testable over fixture nodes at the core seam.
    */
   capabilities: readonly Node[] | null
+  /** True when a validation-classified workspace simulation seeds the items. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
 }
 
 function isTier0Capability(node: Node, sourceRepo: string): boolean {
@@ -111,7 +114,11 @@ export function nextItemNumber(items: readonly PortItem[]): number {
   return highest + 1
 }
 
-function seededItem(id: string, node: Node): PortItem {
+function seededItem(
+  id: string,
+  node: Node,
+  provenance: { validationOnly?: boolean | undefined; gateRecord?: GateRecord | undefined } = {},
+): PortItem {
   const section = typeof node.props.section === 'string' ? node.props.section.trim() : ''
   const title = node.label.trim() === '' ? node.id : node.label
   return {
@@ -123,6 +130,8 @@ function seededItem(id: string, node: Node): PortItem {
     sourceNodeIds: [node.id],
     links: [],
     tickets: [],
+    ...(provenance.validationOnly === true ? { validationOnly: true } : {}),
+    ...(provenance.gateRecord === undefined ? {} : { gateRecord: provenance.gateRecord }),
   }
 }
 
@@ -163,7 +172,13 @@ export function seedTier0Items(input: SeedTier0Input): SeedTier0Result {
     }
     const id = `F-${String(next).padStart(3, '0')}`
     next += 1
-    savePortItem(input.registryDir, seededItem(id, node))
+    savePortItem(
+      input.registryDir,
+      seededItem(id, node, {
+        validationOnly: input.validationOnly,
+        gateRecord: input.gateRecord,
+      }),
+    )
     covered.add(node.id)
     createdIds.push(id)
   }

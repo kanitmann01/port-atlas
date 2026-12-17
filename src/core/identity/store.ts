@@ -288,6 +288,11 @@ export function loadIdentityStore(registryDir: string): IdentityStore {
   return parsed.data
 }
 
+/** True when the workspace is classified for isolated validation simulation. */
+export function isValidationWorkspace(registryDir: string): boolean {
+  return loadIdentityStore(registryDir).workspaceClassification === 'validation'
+}
+
 /** Validate and write the identity store (tracked registry state). */
 export function saveIdentityStore(registryDir: string, store: IdentityStore): IdentityStore {
   const parsed = identityStoreSchema.parse(store)
@@ -778,8 +783,8 @@ export function authorizeAction(input: {
   const identityId = typeof input.identity === 'string' ? input.identity : input.identity.id
   const identity = resolveIdentity(input.registryDir, identityId, store)
   const now = input.now ?? new Date()
-  const isValidationSimulation =
-    identity.kind === 'validation' && store.workspaceClassification === 'validation'
+  const validationWorkspace = store.workspaceClassification === 'validation'
+  const isValidationSimulation = validationWorkspace
   if (claimsOwner(store, input.by) && identity.kind !== 'owner' && !isValidationSimulation) {
     throw refusal(
       ATLAS_CODES.identitySpoofRefused,
@@ -797,20 +802,12 @@ export function authorizeAction(input: {
         'Add a verifier identity (atlas identity add --kind verifier) and act with its credential',
       )
     }
-    if (store.workspaceClassification === 'validation') {
-      throw refusal(
-        ATLAS_CODES.validationWorkspaceRequired,
-        `Verifier identity ${identity.id} cannot run production acceptance verification in a validation-classified workspace`,
-        `this workspace is classified ${store.workspaceClassification}; independent acceptance evidence is production evidence and validation simulation never qualifies`,
-        'Classify the workspace production, or use validation identities for simulated workflow checks only',
-      )
-    }
     return {
       identityId: identity.id,
       identityKind: identity.kind,
       delegatedAuthority: null,
       evidenceRevision: null,
-      validationOnly: false,
+      validationOnly: validationWorkspace,
       workspaceClassification: store.workspaceClassification,
       ...classificationFields(store),
     }
@@ -848,7 +845,7 @@ export function authorizeAction(input: {
       identityKind: identity.kind,
       delegatedAuthority: null,
       evidenceRevision: null,
-      validationOnly: false,
+      validationOnly: validationWorkspace,
       workspaceClassification: store.workspaceClassification,
       ...classificationFields(store),
     }
@@ -910,7 +907,7 @@ export function authorizeAction(input: {
     identityKind: identity.kind,
     delegatedAuthority: active.id,
     evidenceRevision: active.evidenceRevision,
-    validationOnly: false,
+    validationOnly: validationWorkspace,
     workspaceClassification: store.workspaceClassification,
     ...classificationFields(store),
   }

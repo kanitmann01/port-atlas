@@ -20,11 +20,17 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  isValidationWorkspace,
   loadIdentityStore,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { proofDigest } from '../proof/digest.ts'
-import { loadPortItems, requirePortItem, savePortItem } from '../registry/items.ts'
+import {
+  isValidationSimulationItem,
+  loadPortItems,
+  requirePortItem,
+  savePortItem,
+} from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
 import { type AbsorptionContext, absorbingEvidencePointers, assessAbsorption } from './rules.ts'
 
@@ -89,17 +95,22 @@ function authorizeAbsorptionOwner(
     store,
     ...(options.now === undefined ? {} : { now: options.now() }),
   })
-  if (
-    authorization.identityKind !== 'owner' ||
-    authorization.delegatedAuthority !== null ||
-    authorization.validationOnly ||
-    authorization.workspaceClassification !== 'production'
-  ) {
+  const validationSimulation =
+    authorization.validationOnly && authorization.workspaceClassification === 'validation'
+  const simulationAuthorityOk =
+    validationSimulation &&
+    (authorization.identityKind === 'owner' || authorization.identityKind === 'validation')
+  const productionAuthorityOk =
+    !authorization.validationOnly &&
+    authorization.identityKind === 'owner' &&
+    authorization.delegatedAuthority === null &&
+    authorization.workspaceClassification === 'production'
+  if (!simulationAuthorityOk && !productionAuthorityOk) {
     throw new AtlasError({
       code: ATLAS_CODES.absorptionOwnerRequired,
       message: `Absorption ${action === ABSORPTION_RECORD_ACTION ? 'recording' : 'disposal'} requires the human owner`,
-      why: 'absorption provenance and disposal are owner gates: agents, delegated operators and validation simulations cannot approve or dispose work',
-      fix: 'Act with the owner identity in a production-classified workspace, then retry',
+      why: 'absorption provenance and disposal are owner gates: agents, delegated operators and production views cannot approve or dispose work; a validation-classified workspace accepts only validation-only owner or validation simulation',
+      fix: 'Act with the owner identity in a production-classified workspace, or simulate as a validation identity in a validation-classified workspace',
       preserved: 'nothing was changed: no absorption record or disposition was written',
     })
   }
@@ -114,12 +125,17 @@ function fail(code: string, message: string, why: string, fix: string, preserved
   throw new AtlasError({ code, message, why, fix, preserved })
 }
 
-function absorptionContextFor(registryDir: string, items: readonly PortItem[]): AbsorptionContext {
+function absorptionContextFor(
+  registryDir: string,
+  items: readonly PortItem[],
+  options: { validationForItem?: ((item: PortItem) => boolean) | undefined } = {},
+): AbsorptionContext {
   const registryProofBlockersById = new Map<string, string[]>()
   const trustedLegacyQualificationById = new Set<string>()
   for (const item of items) {
     if (item.proof === undefined) continue
-    const assessment = registryProofAssessment(registryDir, item)
+    const validation = options.validationForItem?.(item) ?? false
+    const assessment = registryProofAssessment(registryDir, item, { validation })
     if (assessment.blockers.length > 0) {
       registryProofBlockersById.set(item.id, assessment.blockers)
     }
@@ -194,6 +210,15 @@ export function recordAbsorption(input: RecordAbsorptionInput): PortItem {
       `No port item ${input.itemId}`,
       `No file under the registry items folder carries the id ${input.itemId}`,
       'Read the item ids from the registry, then retry',
+      'nothing was changed: no absorption record was written',
+    )
+  }
+  if (authorization.validationOnly && item.validationOnly !== true) {
+    fail(
+      ATLAS_CODES.validationWriteUnsupported,
+      `Validation simulation cannot record absorption on production item ${item.id}`,
+      'validation absorption writes only to validation-created simulation items; production items keep their own absorption state',
+      'Replay absorption against a validation-created item, or act in a production-classified workspace as the owner',
       'nothing was changed: no absorption record was written',
     )
   }
@@ -400,13 +425,15 @@ export function recordAbsorption(input: RecordAbsorptionInput): PortItem {
       'nothing was changed: no absorption record was written',
     )
   }
-  const assessment = registryProofAssessment(input.registryDir, absorbing)
+  const validation = authorization.validationOnly
+  const assessment = registryProofAssessment(input.registryDir, absorbing, { validation })
   const supportBlockers = [
     ...proofBlockers(proof, absorbing, {
       trustedLegacyQualification: assessment.trustedLegacyQualification,
+      validation,
     }).filter((blocker) => blocker !== 'owner confirmation is missing'),
     ...assessment.blockers,
-    ...criteriaGate(absorbing.criteria).blockers,
+    ...criteriaGate(absorbing.criteria, { validation }).blockers,
   ]
   if (supportBlockers.length > 0) {
     fail(
@@ -473,6 +500,7 @@ export function recordAbsorption(input: RecordAbsorptionInput): PortItem {
     recordedAt: at,
     gateRecord,
     decisionRef,
+    ...(validation ? { validationOnly: true } : {}),
   })
   const saved = savePortItem(input.registryDir, { ...item, absorbedBy: record })
   eventLogFor(input).append({
@@ -523,9 +551,17 @@ export function disposeAbsorbedItem(input: DisposeAbsorbedItemInput): PortItem {
       'nothing was changed: no disposal was recorded',
     )
   }
-  requirePortItem(input.registryDir, input.itemId)
+  const item = requirePortItem(input.registryDir, input.itemId)
+  if (authorization.validationOnly && item.validationOnly !== true) {
+    fail(
+      ATLAS_CODES.validationWriteUnsupported,
+      `Validation simulation cannot dispose production item ${item.id}`,
+      'validation absorption disposal writes only to validation-created simulation items; production items keep their own absorption state',
+      'Replay absorption disposal against a validation-created item, or act in a production-classified workspace as the owner',
+      'nothing was changed: no disposal was recorded',
+    )
+  }
   const items = loadPortItems(input.registryDir)
-  const item = items.find((candidate) => candidate.id === input.itemId) as PortItem
   const record = item.absorbedBy
   if (record === undefined) {
     fail(
@@ -536,8 +572,12 @@ export function disposeAbsorbedItem(input: DisposeAbsorbedItemInput): PortItem {
       'nothing was changed: no disposal was recorded',
     )
   }
-  const context = absorptionContextFor(input.registryDir, items)
-  const assessment = assessAbsorption(item, context)
+  const validation = authorization.validationOnly
+  const context = absorptionContextFor(input.registryDir, items, {
+    validationForItem: (entry) =>
+      entry.validationOnly === true && isValidationWorkspace(input.registryDir),
+  })
+  const assessment = assessAbsorption(item, { ...context, validation })
   if (record.disposition !== undefined && assessment.dispositionValid && assessment.complete) {
     fail(
       ATLAS_CODES.absorptionAlreadyDisposed,
@@ -613,5 +653,11 @@ export function assessRegistryAbsorption(
   const all = items ?? loadPortItems(registryDir)
   const item = all.find((candidate) => candidate.id === itemId)
   if (item === undefined) return null
-  return assessAbsorption(item, absorptionContextFor(registryDir, all))
+  const validation = isValidationSimulationItem(registryDir, item)
+  return assessAbsorption(item, {
+    ...absorptionContextFor(registryDir, all, {
+      validationForItem: (entry) => isValidationSimulationItem(registryDir, entry),
+    }),
+    validation,
+  })
 }

@@ -24,7 +24,7 @@ import {
   loadIdentityStore,
   type ResolvedIdentity,
 } from '../identity/store.ts'
-import { loadPortItems, requirePortItem } from '../registry/items.ts'
+import { isValidationSimulationItem, loadPortItems, requirePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
@@ -351,14 +351,22 @@ function assertNoSourceOverlap(
   registryDir: string,
 ): void {
   const allItems = [...byId.values()]
-  const proofContext = registryProofContextForItems(registryDir, allItems)
-  const skipOptions = {
+  const proofContext = registryProofContextForItems(registryDir, allItems, {
+    validationForItem: (item) => isValidationSimulationItem(registryDir, item),
+  })
+  const baseSkipOptions = {
     absorptionItems: allItems,
     registryProofBlockersById: proofContext.registryProofBlockersById,
     trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
     ownerIdentityId: proofContext.ownerIdentityId,
   }
-  if (isSkippedByEngineRules(candidate, [], skipOptions)) return
+  if (
+    isSkippedByEngineRules(candidate, [], {
+      ...baseSkipOptions,
+      validation: isValidationSimulationItem(registryDir, candidate),
+    })
+  )
+    return
   const queuedIds = new Set(recordValue.entries.map((entry) => entry.itemId))
   const candidateNodes = new Set(candidate.sourceNodeIds)
   const candidateAncestors = ancestorIdsOf(candidate, byId)
@@ -366,7 +374,13 @@ function assertNoSourceOverlap(
   const sorted = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   for (const other of sorted) {
     if (other.id === candidate.id) continue
-    if (isSkippedByEngineRules(other, [], skipOptions)) continue
+    if (
+      isSkippedByEngineRules(other, [], {
+        ...baseSkipOptions,
+        validation: isValidationSimulationItem(registryDir, other),
+      })
+    )
+      continue
     if (!queuedIds.has(other.id) && !isProofVerifiedDone(other, registryDir)) continue
     const overlap = other.sourceNodeIds.filter((nodeId) => candidateNodes.has(nodeId)).sort()
     const related = candidateAncestors.has(other.id) || ancestorIdsOf(other, byId).has(candidate.id)
@@ -406,7 +420,8 @@ export interface EnqueueItemInput extends QueueWriteOptions {
 export function enqueueItem(input: EnqueueItemInput): QueueEntry {
   const authorization = authorizeQueueWrite(input)
   const item = requirePortItem(input.registryDir, input.itemId)
-  const gate = criteriaGate(item.criteria)
+  const validation = isValidationSimulationItem(input.registryDir, item)
+  const gate = criteriaGate(item.criteria, { validation })
   if (!gate.passes) {
     throw new AtlasError({
       code: ATLAS_CODES.criteriaGateBlocked,

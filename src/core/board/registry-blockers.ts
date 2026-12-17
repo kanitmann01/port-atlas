@@ -13,12 +13,14 @@ export interface RegistryProofAssessment {
 export function registryProofAssessment(
   registryDir: string,
   item: { id: string; proof?: ProofRecord | undefined },
+  options: { validation?: boolean | undefined } = {},
 ): RegistryProofAssessment {
   if (item.proof === undefined) {
     return { blockers: [], trustedLegacyQualification: false }
   }
+  const validation = options.validation === true
   const blockers = [
-    ...proofQualificationBlockers(registryDir, item.id, item.proof),
+    ...(validation ? [] : proofQualificationBlockers(registryDir, item.id, item.proof)),
     ...(item.proof.independentAcceptance === undefined
       ? []
       : suiteOnDiskBlockers(registryDir, item.proof.independentAcceptance)),
@@ -34,14 +36,19 @@ export function registryProofAssessment(
 export function registryProofBlockers(
   registryDir: string,
   item: { id: string; proof?: ProofRecord | undefined },
+  options: { validation?: boolean | undefined } = {},
 ): string[] {
-  return registryProofAssessment(registryDir, item).blockers
+  return registryProofAssessment(registryDir, item, options).blockers
 }
 
 /** Per-item registry proof blockers and authenticated legacy trust flags for absorption revalidation. */
 export function registryProofContextForItems(
   registryDir: string,
   items: readonly PortItem[],
+  options: {
+    validation?: boolean | undefined
+    validationForItem?: ((item: PortItem) => boolean) | undefined
+  } = {},
 ): {
   registryProofBlockersById: Map<string, string[]>
   trustedLegacyQualificationById: Set<string>
@@ -51,7 +58,8 @@ export function registryProofContextForItems(
   const trustedLegacyQualificationById = new Set<string>()
   for (const item of items) {
     if (item.proof === undefined) continue
-    const assessment = registryProofAssessment(registryDir, item)
+    const validation = options.validationForItem?.(item) ?? options.validation
+    const assessment = registryProofAssessment(registryDir, item, { validation })
     if (assessment.blockers.length > 0) {
       registryProofBlockersById.set(item.id, assessment.blockers)
     }
@@ -65,6 +73,10 @@ export function registryProofContextForItems(
 export function absorptionOptionsForRegistry(
   registryDir: string,
   items: readonly PortItem[],
+  options: {
+    validation?: boolean | undefined
+    validationForItem?: ((item: PortItem) => boolean) | undefined
+  } = {},
 ): {
   absorptionItems: readonly PortItem[]
   registryProofBlockersById: Map<string, string[]>
@@ -73,6 +85,6 @@ export function absorptionOptionsForRegistry(
 } {
   return {
     absorptionItems: items,
-    ...registryProofContextForItems(registryDir, items),
+    ...registryProofContextForItems(registryDir, items, options),
   }
 }

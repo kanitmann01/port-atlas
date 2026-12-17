@@ -333,7 +333,8 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   if (
     authorization?.validationOnly === true &&
     item.proof !== undefined &&
-    item.proof.validationOnly !== true
+    item.proof.validationOnly !== true &&
+    item.validationOnly !== true
   ) {
     return item
   }
@@ -403,7 +404,9 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
   const authorization = authorizeInapplicabilityGate(input, input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (authorization.validationOnly && proof.validationOnly !== true) return item
+  if (authorization.validationOnly && proof.validationOnly !== true && item.validationOnly !== true)
+    return item
+  const validation = authorization.validationOnly === true
   const index = proof.tiers.findIndex((entry) => entry.tier === input.tier)
   if (index < 0) {
     throw gateBlocked(
@@ -429,7 +432,10 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'Have the holding agent return valid structured support (substantive rationale, tier-matching basis and concrete evidence), then approve again',
     )
   }
-  if (existing.approver !== undefined && inapplicabilityApprovalRefusal(existing) === undefined) {
+  if (
+    existing.approver !== undefined &&
+    inapplicabilityApprovalRefusal(existing, { validation }) === undefined
+  ) {
     throw gateBlocked(
       item.id,
       [`${label} (${input.tier}) inapplicability is already approved by ${existing.approver}`],
@@ -537,7 +543,13 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
   const authorization = authorizeBoard(input, 'exception.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
+  if (
+    authorization?.validationOnly === true &&
+    proof.validationOnly !== true &&
+    item.validationOnly !== true
+  )
+    return item
+  const validation = authorization?.validationOnly === true
   const index = proof.exceptions.findIndex(
     (exception) => exception.targetDifference === input.targetDifference,
   )
@@ -553,7 +565,7 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
   const existing = proof.exceptions[index] as ProofRecord['exceptions'][number]
   if (
     existing.approver !== undefined &&
-    gateRecordRefusalReason(existing.gateRecord, 'exception approval') === undefined
+    gateRecordRefusalReason(existing.gateRecord, 'exception approval', { validation }) === undefined
   ) {
     throw gateBlocked(
       item.id,
@@ -620,7 +632,13 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
   const authorization = authorizeBoard(input, 'leanness.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
+  if (
+    authorization?.validationOnly === true &&
+    proof.validationOnly !== true &&
+    item.validationOnly !== true
+  )
+    return item
+  const validation = authorization?.validationOnly === true
   if (proof.leanness === undefined) {
     throw gateBlocked(
       item.id,
@@ -637,7 +655,9 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
   }
   if (
     proof.leanness.breachApprover !== undefined &&
-    gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval') === undefined
+    gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval', {
+      validation,
+    }) === undefined
   ) {
     throw gateBlocked(
       item.id,
@@ -699,10 +719,18 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   const authorization = authorizeBoard(input, 'done.confirm', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
+  if (
+    authorization?.validationOnly === true &&
+    proof.validationOnly !== true &&
+    item.validationOnly !== true
+  )
+    return item
+  const validation = authorization?.validationOnly === true && item.validationOnly === true
   if (
     proof.ownerConfirmation !== undefined &&
-    gateRecordRefusalReason(proof.ownerConfirmation.gateRecord, 'owner confirmation') === undefined
+    gateRecordRefusalReason(proof.ownerConfirmation.gateRecord, 'owner confirmation', {
+      validation,
+    }) === undefined
   ) {
     throw new AtlasError({
       code: ATLAS_CODES.boardAlreadyConfirmed,
@@ -714,20 +742,26 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   }
   const proofForBlockers = { ...proof }
   if (proofForBlockers.ownerConfirmation !== undefined) delete proofForBlockers.ownerConfirmation
-  const assessment = registryProofAssessment(input.registryDir, {
-    ...item,
-    proof: proofForBlockers,
-  })
+  const assessment = registryProofAssessment(
+    input.registryDir,
+    { ...item, proof: proofForBlockers },
+    { validation },
+  )
   const allItems = loadPortItems(input.registryDir)
-  const absorptionContext = registryProofContextForItems(input.registryDir, allItems)
+  const absorptionContext = registryProofContextForItems(input.registryDir, allItems, {
+    validationForItem: (entry) =>
+      entry.validationOnly === true || entry.proof?.validationOnly === true,
+  })
   const absorption = assessAbsorption(item, {
     items: allItems,
     registryProofBlockersById: absorptionContext.registryProofBlockersById,
     trustedLegacyQualificationById: absorptionContext.trustedLegacyQualificationById,
     ownerIdentityId: absorptionContext.ownerIdentityId,
+    validation,
   })
   const trustOptions = {
     trustedLegacyQualification: assessment.trustedLegacyQualification,
+    validation,
   }
   const blockers = [
     ...new Set([
@@ -741,10 +775,13 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
             `item ${item.id} is absorbed by ${absorption.absorbingItemId} and disposed under owner decision ${absorption.disposition?.decisionRef ?? '(recorded)'}; owner confirmation does not apply`,
           ]
         : []),
-      ...criteriaGate(item.criteria).blockers,
+      ...criteriaGate(item.criteria, { validation }).blockers,
     ]),
   ]
-  if (blockers.length > 0 && authorization?.validationOnly !== true) {
+  // Validation-only items must genuinely pass every simulation gate. A
+  // validation approval over a base item's validation proof keeps the earlier
+  // lenient behaviour because production views always block that proof.
+  if (blockers.length > 0 && !(authorization?.validationOnly === true && !validation)) {
     throw gateBlocked(
       item.id,
       blockers,
@@ -807,38 +844,53 @@ export function recordIndependentAcceptance(input: RecordIndependentAcceptanceIn
   if (
     authorization === null ||
     authorization.identityKind !== 'verifier' ||
-    authorization.validationOnly
+    (authorization.validationOnly && authorization.workspaceClassification !== 'validation')
   ) {
     throw new AtlasError({
       code: ATLAS_CODES.verifierRequired,
       message: `Independent acceptance evidence for ${input.itemId} requires a verifier identity`,
-      why: 'implementation agents, delegated operators, validation simulations and the owner cannot manufacture independent verification',
+      why: 'implementation agents, delegated operators and the owner cannot manufacture independent verification',
       fix: 'Run verification as a verifier identity with its credential',
       preserved: 'the item is unchanged, with no acceptance evidence recorded',
     })
   }
+  const validation = authorization.validationOnly === true
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  const qualificationBlockers = proofQualificationBlockers(input.registryDir, item.id, proof)
-  if (qualificationBlockers.length > 0) {
+  if (validation && item.validationOnly !== true && proof.validationOnly !== true) {
     throw gateBlocked(
       item.id,
-      qualificationBlockers,
-      'Run the item through an authorized product proof write before attaching independent acceptance evidence',
+      ['a validation simulation cannot replace production proof evidence'],
+      'Run verification in a production-classified workspace, or verify a validation-only simulated proof',
     )
   }
-  if (
-    proof.qualification?.policy !== 'both-evidence-required' ||
-    proof.qualification.writtenBy !== 'atlas'
-  ) {
-    throw gateBlocked(
-      item.id,
-      ['proof qualification policy is not both-evidence-required'],
-      'Re-prove the item as the assignment holder so current both-evidence policy applies before independent acceptance',
-    )
+  if (!validation) {
+    const qualificationBlockers = proofQualificationBlockers(input.registryDir, item.id, proof)
+    if (qualificationBlockers.length > 0) {
+      throw gateBlocked(
+        item.id,
+        qualificationBlockers,
+        'Run the item through an authorized product proof write before attaching independent acceptance evidence',
+      )
+    }
+    if (
+      proof.qualification?.policy !== 'both-evidence-required' ||
+      proof.qualification.writtenBy !== 'atlas'
+    ) {
+      throw gateBlocked(
+        item.id,
+        ['proof qualification policy is not both-evidence-required'],
+        'Re-prove the item as the assignment holder so current both-evidence policy applies before independent acceptance',
+      )
+    }
   }
   const at = clock(input)
-  const nextProof: ProofRecord = { ...proof, independentAcceptance: input.evidence }
+  const nextProof: ProofRecord = {
+    ...proof,
+    independentAcceptance: validation
+      ? { ...input.evidence, validationOnly: true }
+      : input.evidence,
+  }
   return write(
     input,
     item,

@@ -11,7 +11,8 @@ import { checklistRecordSchema } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
-import { loadQueueRecord } from '../queue/store.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
+import { loadQueueRecord, loadQueueRecordForActor } from '../queue/store.ts'
 import { loadPortItems, requirePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import { checklistDepthMap, checklistTreeOrder } from './tree.ts'
@@ -41,6 +42,8 @@ import { checklistDepthMap, checklistTreeOrder } from './tree.ts'
 
 /** The tracked checklist file inside the registry folder. */
 export const CHECKLIST_FILE = 'checklist.json'
+/** Isolated validation-simulation checklist file; production views never read it. */
+export const CHECKLIST_VALIDATION_FILE = 'checklist.validation.json'
 
 export interface ChecklistWriteOptions {
   registryDir: string
@@ -68,17 +71,24 @@ function record(
   subjectId: string,
   after: Record<string, unknown>,
 ): void {
+  const validationOnly = isValidationWorkspace(options.registryDir)
   eventLogFor(options).append({
     kind,
     subjectId,
     actor: actorOf(options),
+    ...(validationOnly
+      ? { validationOnly: true, workspaceClassification: 'validation' as const }
+      : {}),
     time: clock(options),
     after: asJson(after),
   })
 }
 
 function checklistPath(registryDir: string): string {
-  return join(registryDir, CHECKLIST_FILE)
+  return join(
+    registryDir,
+    isValidationWorkspace(registryDir) ? CHECKLIST_VALIDATION_FILE : CHECKLIST_FILE,
+  )
 }
 
 /**
@@ -635,9 +645,12 @@ export function tickChecklistEntry(input: TickChecklistEntryInput): ChecklistEnt
         preserved: 'the checklist entry is unchanged',
       })
     }
-    const assignment = loadQueueRecord(input.registryDir).entries.find(
-      (candidate) => candidate.itemId === item?.id,
-    )
+    const validationSimulation =
+      item.validationOnly === true && isValidationWorkspace(input.registryDir)
+    const queueRecord = validationSimulation
+      ? loadQueueRecordForActor(input.registryDir, { validationOnly: true })
+      : loadQueueRecord(input.registryDir)
+    const assignment = queueRecord.entries.find((candidate) => candidate.itemId === item?.id)
     if (assignment?.state !== 'assigned' || assignment.assignment === undefined) {
       throw new AtlasError({
         code: ATLAS_CODES.queueNotAssigned,

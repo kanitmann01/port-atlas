@@ -791,6 +791,8 @@ const suiteIdSchema = z
 export const acceptanceSuiteManifestSchema = z
   .object({
     schemaVersion: z.literal(1),
+    /** True when a validation-workspace verifier authored this suite in simulation. */
+    validationOnly: z.boolean().optional(),
     suiteId: suiteIdSchema,
     version: z.number().int().positive(),
     title: z.string().min(1),
@@ -799,7 +801,6 @@ export const acceptanceSuiteManifestSchema = z
     files: z.array(fileHashSchema),
     authoredBy: gateRecordSchema,
     createdAt: z.iso.datetime({ offset: true }),
-    validationOnly: z.boolean().optional(),
   })
   .superRefine((manifest, ctx) => {
     const caseIds = new Set<string>()
@@ -1079,6 +1080,8 @@ export const behaviourSpecFreezeRecordSchema = z.object({
   }),
   frozenAt: z.iso.datetime({ offset: true }),
   frozenBy: gateRecordSchema,
+  /** True when a validation-workspace verifier froze this specification in simulation. */
+  validationOnly: z.boolean().optional(),
 })
 export type BehaviourSpecFreezeRecord = z.infer<typeof behaviourSpecFreezeRecordSchema>
 
@@ -1629,6 +1632,8 @@ export const absorptionRecordSchema = z
     gateRecord: gateRecordSchema,
     decisionRef: z.string().min(1),
     disposition: absorptionDispositionSchema.optional(),
+    /** True when a validation simulation recorded this absorption; production ignores it. */
+    validationOnly: z.boolean().optional(),
   })
   .superRefine((record, ctx) => {
     const seen = new Set<string>()
@@ -1729,6 +1734,10 @@ export const portItemSchema = z.object({
       unitId: z.string().min(1),
     })
     .optional(),
+  /** True when a validation simulation created this item; production views ignore it. */
+  validationOnly: z.boolean().optional(),
+  /** Gate attribution for the validation simulation that created this item. */
+  gateRecord: gateRecordSchema.optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>
 

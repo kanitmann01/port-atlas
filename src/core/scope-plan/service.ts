@@ -27,6 +27,7 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  isValidationWorkspace,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { orderQueuedItems } from '../queue/ordering.ts'
@@ -351,16 +352,11 @@ function authorizeScopeWrite(
     }
     throw error
   }
-  if (authorization.identityKind === 'validation' || authorization.validationOnly) {
-    throw scopeRefusal(
-      ATLAS_CODES.validationWriteUnsupported,
-      `Validation identity ${authorization.identityId} cannot write a scope plan`,
-      'registry/scope-plans.json is tracked production state without a validation-only overlay, so simulation is refused instead of leaking after reclassification',
-      'Act with the owner identity or an authorised non-validation identity; preview remains read-only',
-      preserved,
-    )
-  }
   return authorization
+}
+
+function validationStoreOptions(registryDir: string): { validationOnly: boolean } {
+  return { validationOnly: isValidationWorkspace(registryDir) }
 }
 
 function recordEvent(
@@ -394,7 +390,8 @@ function previewOf(derived: DerivedScopePlan, nextRevision: number): ScopePlanPr
 /** Read-only preview of a derived scope plan; writes nothing. */
 export function previewScopePlan(input: PreviewScopePlanInput): ScopePlanPreview {
   const request = buildRequest(input)
-  const store = loadScopePlanStore(input.registryDir)
+  const options = validationStoreOptions(input.registryDir)
+  const store = loadScopePlanStore(input.registryDir, options)
   const derived = deriveScopePlan({
     registryDir: input.registryDir,
     sourceRepo: input.sourceRepo,
@@ -407,7 +404,7 @@ export function previewScopePlan(input: PreviewScopePlanInput): ScopePlanPreview
     targetFiles: input.targetFiles,
     request,
   })
-  verifyScopePlan(store, derived.planId)
+  verifyScopePlan(store, derived.planId, options)
   const existing = latestRevisionForPlan(store, derived.planId)
   const nextRevision = (existing?.revision ?? 0) + 1
   return previewOf(derived, nextRevision)
@@ -424,7 +421,8 @@ export function amendScopePlan(input: AmendScopePlanInput): ScopePlanRevision {
 }
 
 function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
-  const store = loadScopePlanStore(input.registryDir)
+  const options = validationStoreOptions(input.registryDir)
+  const store = loadScopePlanStore(input.registryDir, options)
   const authorization = authorizeScopeWrite(
     input,
     'scope.prepare',
@@ -445,14 +443,14 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
       )
     }
     planId = input.planId
-    verifyScopePlan(store, planId)
+    verifyScopePlan(store, planId, options)
     latest = latestRevisionForPlan(store, planId)
     request = latest === null ? buildRequest(input) : patchRequest(latest.request, input)
   } else {
     const capabilityId = trimOrNull(input.capabilityId)
     if (capabilityId !== null) {
       planId = scopePlanIdForCapability(input.sourceRepo, capabilityId)
-      verifyScopePlan(store, planId)
+      verifyScopePlan(store, planId, options)
       latest = latestRevisionForPlan(store, planId)
       request = latest === null ? buildRequest(input) : patchRequest(latest.request, input)
     } else {
@@ -462,7 +460,7 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
         initialRequest.unitIds,
         initialRequest.files,
       )
-      verifyScopePlan(store, planId)
+      verifyScopePlan(store, planId, options)
       latest = latestRevisionForPlan(store, planId)
       request = latest === null ? initialRequest : patchRequest(latest.request, input)
     }
@@ -537,10 +535,14 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
     ...revisionBase,
     contentDigest: scopePlanRevisionDigest(revisionBase),
   })
-  saveScopePlanStore(input.registryDir, {
-    ...store,
-    revisions: [...store.revisions, revision],
-  })
+  saveScopePlanStore(
+    input.registryDir,
+    {
+      ...store,
+      revisions: [...store.revisions, revision],
+    },
+    options,
+  )
   recordEvent(
     input.registryDir,
     input.eventLog,
@@ -570,23 +572,32 @@ export function resolveValidApproval(
   store: ScopePlanStore,
   planId: string,
   target: ScopePlanRevision,
+  options: { validationOnly?: boolean | undefined } = {},
 ): ValidApprovalResult {
   const revisions = revisionsForPlan(store, planId)
   const approvals = approvalsForPlan(store, planId)
   if (approvals.length === 0) {
     return { state: 'none', approval: null, approvedRevision: null, reason: 'none' }
   }
+  const validation = options.validationOnly === true
   const exact = approvals.find((approval) => approval.revision === target.revision)
   if (exact !== undefined) {
-    const valid =
-      gateRecordRefusalReason(exact.gateRecord, 'scope plan approval') === undefined &&
-      exact.gateRecord.identityKind === 'owner' &&
-      exact.gateRecord.validationOnly !== true &&
-      exact.validationOnly !== true &&
-      exact.identityKind === 'owner' &&
-      exact.gateRecord.workspaceClassification === 'production' &&
-      exact.contentDigest === target.contentDigest &&
-      exact.materialFingerprint === target.materialFingerprint
+    const valid = validation
+      ? gateRecordRefusalReason(exact.gateRecord, 'scope plan approval', { validation: true }) ===
+          undefined &&
+        exact.validationOnly === true &&
+        (exact.identityKind === 'owner' || exact.identityKind === 'validation') &&
+        exact.gateRecord.workspaceClassification === 'validation' &&
+        exact.contentDigest === target.contentDigest &&
+        exact.materialFingerprint === target.materialFingerprint
+      : gateRecordRefusalReason(exact.gateRecord, 'scope plan approval') === undefined &&
+        exact.gateRecord.identityKind === 'owner' &&
+        exact.gateRecord.validationOnly !== true &&
+        exact.validationOnly !== true &&
+        exact.identityKind === 'owner' &&
+        exact.gateRecord.workspaceClassification === 'production' &&
+        exact.contentDigest === target.contentDigest &&
+        exact.materialFingerprint === target.materialFingerprint
     if (valid) {
       return {
         state: 'valid',
@@ -647,8 +658,9 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
   revision: ScopePlanRevision
 } {
   const preserved = 'nothing was changed: the plan revision is still unapproved'
-  const store = loadScopePlanStore(input.registryDir)
-  verifyScopePlan(store, input.planId)
+  const options = validationStoreOptions(input.registryDir)
+  const store = loadScopePlanStore(input.registryDir, options)
+  verifyScopePlan(store, input.planId, options)
   const revisions = revisionsForPlan(store, input.planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -691,7 +703,11 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
     )
   }
   const authorization = authorizeScopeWrite(input, 'scope.approve', preserved)
-  if (authorization.identityKind !== 'owner') {
+  const validation = authorization.validationOnly === true
+  const validApprover = validation
+    ? authorization.identityKind === 'owner' || authorization.identityKind === 'validation'
+    : authorization.identityKind === 'owner'
+  if (!validApprover) {
     throw scopeRefusal(
       ATLAS_CODES.identityOwnerRequired,
       `Identity ${authorization.identityId} cannot approve a scope plan; owner ratification is required`,
@@ -704,7 +720,10 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
     (entry) => entry.planId === input.planId && entry.revision === target.revision,
   )
   if (existing !== undefined) {
-    if (gateRecordRefusalReason(existing.gateRecord, 'scope plan approval') === undefined) {
+    if (
+      gateRecordRefusalReason(existing.gateRecord, 'scope plan approval', { validation }) ===
+      undefined
+    ) {
       return { approval: existing, revision: target }
     }
     throw scopeRefusal(
@@ -721,6 +740,8 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
     at,
     decision: 'scope plan approved',
   })
+  const approvalIdentityKind: ScopePlanApproval['identityKind'] =
+    authorization.identityKind === 'validation' ? 'validation' : 'owner'
   const approval: ScopePlanApproval = {
     planId: input.planId,
     revision: target.revision,
@@ -728,16 +749,20 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
     contentDigest: target.contentDigest,
     decision: 'approved',
     identityId: authorization.identityId,
-    identityKind: authorization.identityKind,
+    identityKind: approvalIdentityKind,
     delegatedAuthority: authorization.delegatedAuthority,
     ...(authorization.validationOnly ? { validationOnly: true } : {}),
     at,
     gateRecord,
   }
-  saveScopePlanStore(input.registryDir, {
-    ...store,
-    approvals: [...store.approvals, approval],
-  })
+  saveScopePlanStore(
+    input.registryDir,
+    {
+      ...store,
+      approvals: [...store.approvals, approval],
+    },
+    options,
+  )
   recordEvent(
     input.registryDir,
     input.eventLog,
@@ -831,8 +856,9 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
   revision: ScopePlanRevision
 } {
   const preserved = 'nothing was changed: no items were created'
-  const store = loadScopePlanStore(input.registryDir)
-  verifyScopePlan(store, input.planId)
+  const options = validationStoreOptions(input.registryDir)
+  const store = loadScopePlanStore(input.registryDir, options)
+  verifyScopePlan(store, input.planId, options)
   const revisions = revisionsForPlan(store, input.planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -884,7 +910,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
       preserved,
     )
   }
-  const valid = resolveValidApproval(store, input.planId, target)
+  const valid = resolveValidApproval(store, input.planId, target, options)
   if (valid.state === 'none' || (valid.state === 'stale' && valid.reason !== 'material-change')) {
     throw scopeRefusal(
       ATLAS_CODES.scopePlanApprovalRequired,
@@ -908,6 +934,12 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
     )
   }
   const authorization = authorizeScopeWrite(input, 'scope.prepare', preserved)
+  const validation = authorization.validationOnly === true
+  const at = clock(input)
+  const creationGateRecord = gateRecordFor(authorization, {
+    at,
+    decision: 'scope plan created',
+  })
   const derived = deriveScopePlan({
     registryDir: input.registryDir,
     sourceRepo: input.sourceRepo,
@@ -1013,6 +1045,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
       tickets: [],
       ...(dependencyItemIds.length === 0 ? {} : { dependsOn: dependencyItemIds }),
       scopePlan: { planId: input.planId, revision: target.revision, unitId },
+      ...(validation ? { validationOnly: true, gateRecord: creationGateRecord } : {}),
     })
     itemsToWrite.push(item)
   }
@@ -1053,11 +1086,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
       existing: reusedItemIds.includes(itemId),
     }
   })
-  const at = clock(input)
-  const gateRecord = gateRecordFor(authorization, {
-    at,
-    decision: 'scope plan created',
-  })
+  const gateRecord = creationGateRecord
   const creation: ScopePlanCreation = {
     planId: input.planId,
     revision: target.revision,
@@ -1083,7 +1112,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
         value: asJson(item),
       })),
       storeWrite: {
-        path: scopePlansPath(input.registryDir),
+        path: scopePlansPath(input.registryDir, options),
         value: scopePlanStoreDocument({
           ...store,
           creations: [...store.creations, creation],
@@ -1128,8 +1157,9 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
 
 /** Stored revision history and approval/creation blockers for one scope plan. */
 export function scopePlanDetail(registryDir: string, planId: string): ScopePlanDetail {
-  const store = loadScopePlanStore(registryDir)
-  verifyScopePlan(store, planId)
+  const options = validationStoreOptions(registryDir)
+  const store = loadScopePlanStore(registryDir, options)
+  verifyScopePlan(store, planId, options)
   const revisions = revisionsForPlan(store, planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -1143,7 +1173,7 @@ export function scopePlanDetail(registryDir: string, planId: string): ScopePlanD
   const latest = revisions[revisions.length - 1] as ScopePlanRevision
   const approvals = approvalsForPlan(store, planId)
   const creations = store.creations.filter((creation) => creation.planId === planId)
-  const valid = resolveValidApproval(store, planId, latest)
+  const valid = resolveValidApproval(store, planId, latest, options)
   const creation = creationForRevision(store, planId, latest.revision)
   const blockers: string[] = [...latest.blockers]
   if (valid.state === 'none') {
@@ -1194,9 +1224,10 @@ export interface CurrentScopePlanDrift {
 export function currentScopePlanDrift(
   input: ScopePlanContext & { planId: string },
 ): CurrentScopePlanDrift {
-  const store = loadScopePlanStore(input.registryDir)
+  const options = validationStoreOptions(input.registryDir)
+  const store = loadScopePlanStore(input.registryDir, options)
   const latestRaw = latestRevisionForPlan(store, input.planId)
-  if (latestRaw !== null) verifyScopePlan(store, input.planId)
+  if (latestRaw !== null) verifyScopePlan(store, input.planId, options)
   const latest = latestRaw
   if (latest === null) {
     return {
@@ -1251,7 +1282,7 @@ export function currentScopePlanDrift(
 }
 
 export function listScopePlans(registryDir: string): string[] {
-  return knownPlanIds(loadScopePlanStore(registryDir))
+  return knownPlanIds(loadScopePlanStore(registryDir, validationStoreOptions(registryDir)))
 }
 
 export { gateRecordRefusalReason }

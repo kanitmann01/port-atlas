@@ -131,6 +131,8 @@ const proposalBaseFields = {
   decidedBy: z.string().min(1).optional(),
   /** Truthful attribution of the recorded decision (D38); absent on legacy records. */
   gateRecord: gateRecordSchema.optional(),
+  /** True when a validation-classified workspace simulation generated this proposal. */
+  validationOnly: z.boolean().optional(),
   /** For a duplicate decision: the key of the proposal this one duplicates. */
   duplicateOf: z.string().min(1).optional(),
   createdAt: z.iso.datetime({ offset: true }),

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { type PortItem, portItemSchema } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 import { writeJsonAtomic } from './write.ts'
 
 /** The tracked folder holding one JSON file per port item. */
@@ -13,14 +14,24 @@ export const ITEMS_DIR = 'items'
  * order. A missing folder means an empty registry, not an error. A file that
  * is not valid JSON or does not match the item schema is refused by name, so
  * a corrupt item never silently vanishes from status or counts.
+ *
+ * Items marked `validationOnly` belong to an isolated validation simulation.
+ * Production-classified workspaces never see them; a validation-classified
+ * workspace sees both its simulation items and any base items by default.
+ * Pass `includeValidationOnly: false` to read production items only, or true
+ * to include simulation items explicitly.
  */
-export function loadPortItems(registryDir: string): PortItem[] {
+export function loadPortItems(
+  registryDir: string,
+  options: { includeValidationOnly?: boolean } = {},
+): PortItem[] {
   const dir = join(registryDir, ITEMS_DIR)
   if (!existsSync(dir)) return []
   const names = readdirSync(dir)
     .filter((name) => name.endsWith('.json'))
     .sort()
   const items: PortItem[] = []
+  const includeValidation = options.includeValidationOnly ?? isValidationWorkspace(registryDir)
   for (const name of names) {
     let raw: unknown
     try {
@@ -47,9 +58,18 @@ export function loadPortItems(registryDir: string): PortItem[] {
         preserved: 'nothing was changed',
       })
     }
+    if (parsed.data.validationOnly === true && !includeValidation) continue
     items.push(parsed.data)
   }
   return items
+}
+
+/** True when this item is an isolated validation simulation item in a validation workspace. */
+export function isValidationSimulationItem(
+  registryDir: string,
+  item: Pick<PortItem, 'validationOnly'>,
+): boolean {
+  return item.validationOnly === true && isValidationWorkspace(registryDir)
 }
 
 /** The file one item lives in: `<registryDir>/items/<id>.json`. */
@@ -58,8 +78,12 @@ export function itemPath(registryDir: string, itemId: string): string {
 }
 
 /** One item by id, or null when no item file carries that id. */
-export function findPortItem(registryDir: string, itemId: string): PortItem | null {
-  return loadPortItems(registryDir).find((item) => item.id === itemId) ?? null
+export function findPortItem(
+  registryDir: string,
+  itemId: string,
+  options: { includeValidationOnly?: boolean } = {},
+): PortItem | null {
+  return loadPortItems(registryDir, options).find((item) => item.id === itemId) ?? null
 }
 
 /**
@@ -67,8 +91,12 @@ export function findPortItem(registryDir: string, itemId: string): PortItem | nu
  * item (criteria drafts, dispositions, approvals) refuse an unknown item
  * instead of inventing one.
  */
-export function requirePortItem(registryDir: string, itemId: string): PortItem {
-  const item = findPortItem(registryDir, itemId)
+export function requirePortItem(
+  registryDir: string,
+  itemId: string,
+  options: { includeValidationOnly?: boolean } = {},
+): PortItem {
+  const item = findPortItem(registryDir, itemId, options)
   if (item !== null) return item
   throw new AtlasError({
     code: ATLAS_CODES.itemUnknown,

@@ -205,6 +205,8 @@ export interface ProvingPlan {
   criteriaRevision: number
   validationConfigDigest: string
   validationConfig: EffectiveValidationConfig
+  /** True when validation-classified workspace simulation runs this proof. */
+  validationOnly?: boolean
 }
 
 /** Legacy leanness fields plus the D41 normalized measurement when computed. */
@@ -243,6 +245,8 @@ export interface ProvingResult {
   validationConfigDigest: string
   validationResults: ValidationCommandResult[]
   generatedArtifacts: GeneratedArtifactRecord[]
+  /** True when validation-classified workspace simulation runs this proof. */
+  validationOnly?: boolean
   /** The authoritative implementation validation binding stored on the proof record. */
   authoritativeValidation: AuthoritativeValidation
   leanness: ComputedLeanness
@@ -874,6 +878,7 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     criteriaRevision: item.criteria?.revision ?? 0,
     validationConfigDigest: configDigest,
     validationConfig,
+    ...(authorization.validationOnly ? { validationOnly: true } : {}),
   }
   return {
     plan,
@@ -1650,6 +1655,7 @@ function landStoppedRun(
       startedBy: landed.plan.holderAgentId,
       runner: null,
       model: null,
+      ...(landed.plan.validationOnly === true ? { validationOnly: true } : {}),
     })
     jobs.update(job.id, {
       state: stopped.code === ATLAS_CODES.runCancelled ? 'cancelled' : 'failed',
@@ -1675,6 +1681,9 @@ function landStoppedRun(
       kind: 'porting.proofGenerated',
       subjectId: landed.plan.itemId,
       actor: landed.plan.holderAgentId,
+      ...(landed.plan.validationOnly === true
+        ? { validationOnly: true, workspaceClassification: 'validation' as const }
+        : {}),
       time: now().toISOString(),
       after: {
         proveRunId: landed.plan.proveRunId,
@@ -1750,6 +1759,7 @@ function landFailedValidationRun(
       startedBy: landed.plan.holderAgentId,
       runner: null,
       model: null,
+      ...(landed.plan.validationOnly === true ? { validationOnly: true } : {}),
     })
     jobs.update(job.id, {
       state: failure.code === ATLAS_CODES.runCancelled ? 'cancelled' : 'failed',
@@ -1771,6 +1781,9 @@ function landFailedValidationRun(
       kind: 'porting.proofGenerated',
       subjectId: landed.plan.itemId,
       actor: landed.plan.holderAgentId,
+      ...(landed.plan.validationOnly === true
+        ? { validationOnly: true, workspaceClassification: 'validation' as const }
+        : {}),
       time: now().toISOString(),
       after: {
         proveRunId: landed.plan.proveRunId,
@@ -2360,6 +2373,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       startedBy: plan.holderAgentId,
       runner: null,
       model: null,
+      ...(plan.validationOnly === true ? { validationOnly: true } : {}),
     })
     jobs.update(job.id, {
       state: passed ? 'succeeded' : 'failed',
@@ -2383,11 +2397,15 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     jobs.close()
   }
 
-  const savedAssessment = registryProofAssessment(registryDir, saved)
+  const validation = item.validationOnly === true && plan.validationOnly === true
+  const savedAssessment = registryProofAssessment(registryDir, saved, { validation })
   const allItems = loadPortItems(registryDir)
   const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
     trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
-    ...absorptionOptionsForRegistry(registryDir, allItems),
+    validation,
+    ...absorptionOptionsForRegistry(registryDir, allItems, {
+      validationForItem: (entry) => validation && entry.validationOnly === true,
+    }),
   })
   return {
     proveRunId: plan.proveRunId,
@@ -2420,5 +2438,6 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     leanness,
     item: saved,
     card,
+    ...(plan.validationOnly === true ? { validationOnly: true } : {}),
   }
 }

@@ -76,6 +76,7 @@ import {
   type Workspace,
 } from '../workspace/config.ts'
 import {
+  acceptanceDir,
   freezesFilePath,
   loadFrozenSpec,
   referenceProvenanceOf,
@@ -133,6 +134,7 @@ export interface VerificationPlan {
   validationConfig: EffectiveValidationConfig
   criterionCoverage: AcceptanceCriterionCoverage[]
   sourceEquivalence: 'not-claimed' | 'inferred-from-specification' | 'observed-from-source'
+  validationOnly?: boolean
 }
 
 export interface VerificationCaseResult extends AcceptanceCaseResult {}
@@ -159,6 +161,7 @@ export interface VerificationResult {
   logFolder: string
   item: PortItem
   card: ReturnType<typeof deriveBoardState>
+  validationOnly?: boolean
 }
 
 interface ResolvedVerification {
@@ -801,7 +804,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
     identity: input.identity,
     ...(input.now === undefined ? {} : { now: input.now }),
   })
-  if (authorization.identityKind !== 'verifier' || authorization.validationOnly) {
+  if (authorization.identityKind !== 'verifier') {
     throw new AtlasError({
       code: ATLAS_CODES.verifierRequired,
       message: `Independent verification requires a verifier identity, not ${authorization.identityId}`,
@@ -810,6 +813,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
+  const validationSimulation = authorization.validationOnly === true
   const item = requirePortItem(registryDir, input.itemId)
   const criteria = item.criteria
   if (criteria === undefined) {
@@ -821,7 +825,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
-  const gate = criteriaGate(criteria)
+  const gate = criteriaGate(criteria, { validation: validationSimulation })
   if (!gate.passes) {
     throw new AtlasError({
       code: ATLAS_CODES.acceptanceScopeUnapproved,
@@ -844,20 +848,32 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
-  const qualificationBlockers = registryProofAssessment(registryDir, item).blockers
-  if (
-    proof.qualification === undefined ||
-    proof.qualification.policy !== 'both-evidence-required' ||
-    proof.qualification.writtenBy !== 'atlas' ||
-    qualificationBlockers.length > 0
-  ) {
-    throw new AtlasError({
-      code: ATLAS_CODES.verificationImplementationEvidenceMissing,
-      message: `Item ${input.itemId} has no product-qualified implementation proof to verify`,
-      why: `independent acceptance binds only to a product-written proof carrying an authenticated both-evidence qualification; ${qualificationBlockers.length > 0 ? qualificationBlockers.join('; ') : 'unmarked or legacy-trusted records cannot be verified under current policy'}`,
-      fix: 'Run atlas run prove as the assignment holder to produce a product-written implementation proof, then verify',
-      preserved: 'nothing was changed: no acceptance evidence was recorded',
-    })
+  if (validationSimulation) {
+    if (item.validationOnly !== true && proof.validationOnly !== true) {
+      throw new AtlasError({
+        code: ATLAS_CODES.verificationImplementationEvidenceMissing,
+        message: `Item ${input.itemId} has no validation-only simulation proof to verify`,
+        why: 'a validation-classified workspace verifies only validation-only simulated proof; production proof evidence stays untouched until verified in a production-classified workspace',
+        fix: 'Prove the item in the validation workspace as a validation identity, or verify in a production-classified workspace as a verifier',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
+  } else {
+    const qualificationBlockers = registryProofAssessment(registryDir, item).blockers
+    if (
+      proof.qualification === undefined ||
+      proof.qualification.policy !== 'both-evidence-required' ||
+      proof.qualification.writtenBy !== 'atlas' ||
+      qualificationBlockers.length > 0
+    ) {
+      throw new AtlasError({
+        code: ATLAS_CODES.verificationImplementationEvidenceMissing,
+        message: `Item ${input.itemId} has no product-qualified implementation proof to verify`,
+        why: `independent acceptance binds only to a product-written proof carrying an authenticated both-evidence qualification; ${qualificationBlockers.length > 0 ? qualificationBlockers.join('; ') : 'unmarked or legacy-trusted records cannot be verified under current policy'}`,
+        fix: 'Run atlas run prove as the assignment holder to produce a product-written implementation proof, then verify',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
   }
   const authoritative = proof.authoritativeValidation
   const validation = currentValidationConfig(workspace, authoritative)
@@ -886,7 +902,13 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
-  if (freeze.frozenBy.identityKind !== 'verifier' || freeze.frozenBy.validationOnly === true) {
+  if (
+    freeze.frozenBy.identityKind !== 'verifier' ||
+    (!validationSimulation && freeze.frozenBy.validationOnly === true) ||
+    (validationSimulation &&
+      freeze.frozenBy.validationOnly === true &&
+      freeze.frozenBy.workspaceClassification !== 'validation')
+  ) {
     throw new AtlasError({
       code: ATLAS_CODES.verifierRequired,
       message: `Specification v${freeze.specRevision} was not frozen by a verifier identity`,
@@ -907,6 +929,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
   const approvalRefusal = gateRecordRefusalReason(
     spec.approval.gateRecord,
     'behavioural specification approval',
+    { validation: validationSimulation },
   )
   if (approvalRefusal !== undefined) {
     throw new AtlasError({
@@ -930,6 +953,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
     const refusal = gateRecordRefusalReason(
       decision.approval.gateRecord,
       `material business decision ${decision.id} approval`,
+      { validation: validationSimulation },
     )
     if (refusal !== undefined) {
       throw new AtlasError({
@@ -1028,7 +1052,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
         preserved: 'nothing was changed: no acceptance evidence was recorded',
       })
     }
-    const scopeGate = criteriaGate(scopedItem.criteria)
+    const scopeGate = criteriaGate(scopedItem.criteria, { validation: validationSimulation })
     if (!scopeGate.passes) {
       throw new AtlasError({
         code: ATLAS_CODES.acceptanceScopeUnapproved,
@@ -1215,7 +1239,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
   ]
   const sourceEquivalence = sourceEquivalenceOf(referenceProvenance)
   const verifyRunId = input.runId ?? newVerificationRunId((input.now ?? (() => new Date()))())
-  const evidencePath = join(registryDir, 'acceptance', EVIDENCE_DIR, `${verifyRunId}.json`)
+  const evidencePath = join(acceptanceDir(registryDir), EVIDENCE_DIR, `${verifyRunId}.json`)
   if (existsSync(evidencePath)) {
     throw new AtlasError({
       code: ATLAS_CODES.acceptanceEvidenceExists,
@@ -1249,6 +1273,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
     validationConfig: validation.config,
     criterionCoverage: coverage,
     sourceEquivalence,
+    ...(validationSimulation ? { validationOnly: true } : {}),
   }
   return {
     plan,
@@ -1833,10 +1858,11 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       })),
       referenceProvenance,
       sourceEquivalence,
+      ...(authorization.validationOnly ? { validationOnly: true } : {}),
     }
     // Validate the full bound record before writing anything.
     const validatedEvidence = independentAcceptanceSchema.parse(evidence)
-    const evidencePath = join(registryDir, 'acceptance', EVIDENCE_DIR, `${plan.verifyRunId}.json`)
+    const evidencePath = join(acceptanceDir(registryDir), EVIDENCE_DIR, `${plan.verifyRunId}.json`)
     writeJsonAtomic(evidencePath, asJson(validatedEvidence))
     const saved = recordIndependentAcceptance({
       registryDir,
@@ -1847,11 +1873,16 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       ...(input.now === undefined ? {} : { now: input.now }),
       ...(input.eventLog === undefined ? {} : { eventLog: input.eventLog }),
     })
-    const savedAssessment = registryProofAssessment(registryDir, saved)
+    const validation = authorization.validationOnly === true
+    const savedAssessment = registryProofAssessment(registryDir, saved, { validation })
     const allItems = loadPortItems(registryDir)
     const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
       trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
-      ...absorptionOptionsForRegistry(registryDir, allItems),
+      validation,
+      ...absorptionOptionsForRegistry(registryDir, allItems, {
+        validationForItem: (entry) =>
+          entry.validationOnly === true && entry.proof?.validationOnly === true,
+      }),
     })
     keepRunFolder = true
     return {
@@ -1876,6 +1907,7 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       logFolder: runFolder,
       item: saved,
       card,
+      ...(authorization.validationOnly ? { validationOnly: true } : {}),
     }
   } finally {
     if (backupRoot !== '') {

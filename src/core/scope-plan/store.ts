@@ -60,8 +60,18 @@ export type ScopePlanStoreInput =
   | LoadedScopePlanStore
   | (ScopePlanStore & { quarantine?: readonly QuarantinedScopePlanRecord[] | undefined })
 
-export function scopePlansPath(registryDir: string): string {
-  return join(registryDir, SCOPE_PLANS_FILE)
+export interface ScopePlanStoreOptions {
+  /** Read and write the isolated validation-simulation scope plan overlay. */
+  validationOnly?: boolean | undefined
+}
+
+export const SCOPE_PLANS_VALIDATION_FILE = 'scope-plans.validation.json'
+
+export function scopePlansPath(registryDir: string, options: ScopePlanStoreOptions = {}): string {
+  return join(
+    registryDir,
+    options.validationOnly === true ? SCOPE_PLANS_VALIDATION_FILE : SCOPE_PLANS_FILE,
+  )
 }
 
 function storeInvalid(message: string, why: string): AtlasError {
@@ -141,8 +151,11 @@ function parseRecordArray<T>(
   return { valid, quarantine }
 }
 
-export function loadScopePlanStore(registryDir: string): LoadedScopePlanStore {
-  const path = scopePlansPath(registryDir)
+export function loadScopePlanStore(
+  registryDir: string,
+  options: ScopePlanStoreOptions = {},
+): LoadedScopePlanStore {
+  const path = scopePlansPath(registryDir, options)
   if (!existsSync(path)) return emptyScopePlanStore()
   let raw: unknown
   try {
@@ -240,9 +253,10 @@ export function acquireScopePlanLock(registryDir: string, subject: string): () =
 export function saveScopePlanStore(
   registryDir: string,
   store: ScopePlanStoreInput,
+  options: ScopePlanStoreOptions = {},
 ): ScopePlanStore {
   const document = scopePlanStoreDocument(store)
-  writeJsonAtomic(scopePlansPath(registryDir), document)
+  writeJsonAtomic(scopePlansPath(registryDir, options), document)
   return scopePlanStoreSchema.parse({
     schemaVersion: 2,
     revisions: store.revisions,

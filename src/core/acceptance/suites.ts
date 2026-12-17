@@ -356,6 +356,7 @@ export function authorAcceptanceSuite(input: AuthorAcceptanceSuiteInput): Loaded
   })
   const manifest = acceptanceSuiteManifestSchema.safeParse({
     schemaVersion: 1,
+    ...(authorization.validationOnly ? { validationOnly: true } : {}),
     suiteId: input.suiteId,
     version,
     title: input.title ?? `Acceptance suite ${input.suiteId}`,
@@ -435,6 +436,7 @@ export interface AcceptanceSuiteSummary {
   manifestDigest: string
   authoredBy: AcceptanceSuiteManifest['authoredBy']
   createdAt: string
+  validationOnly?: boolean
 }
 
 /** Every authored suite version with its manifest summary, ordered by id and version. */
@@ -458,6 +460,7 @@ export function listAcceptanceSuites(registryDir: string): AcceptanceSuiteSummar
         manifestDigest: loaded.manifestDigest,
         authoredBy: loaded.manifest.authoredBy,
         createdAt: loaded.manifest.createdAt,
+        ...(loaded.manifest.validationOnly === true ? { validationOnly: true } : {}),
       })
     }
   }

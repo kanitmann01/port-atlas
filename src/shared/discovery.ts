@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { gateRecordSchema } from './contracts.ts'
 import { nodeIdSchema } from './ids.ts'
 
 /**
@@ -214,6 +215,10 @@ export const discoveryRecordSchema = z
     contradictions: z.array(contradictionSchema).optional(),
     /** Source files the structural extractor could not parse (extraction gaps). */
     extractionGaps: z.array(discoveryExclusionSchema).optional(),
+    /** True when a validation-classified workspace simulation wrote this record. */
+    validationOnly: z.boolean().optional(),
+    /** Gate attribution for the validation simulation that wrote this record. */
+    gateRecord: gateRecordSchema.optional(),
   })
   .superRefine((record, ctx) => {
     const tiers = new Set(record.tierOutcomes.map((entry) => entry.tier))

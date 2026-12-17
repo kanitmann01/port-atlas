@@ -189,6 +189,13 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX jobs_by_parent ON jobs (parent_job_id, state);
     `,
   },
+  {
+    version: 12,
+    name: 'job validation simulation marker',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN validation_only INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

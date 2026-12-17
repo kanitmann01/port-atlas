@@ -22,12 +22,18 @@ import {
   type TokenUsage,
 } from '../events/log.ts'
 import { GraphStore } from '../graph/store.ts'
-import { assertNotVerifierIdentity, authorizeAction, loadIdentityStore } from '../identity/store.ts'
+import {
+  assertNotVerifierIdentity,
+  authorizeAction,
+  loadIdentityStore,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import {
   assertLaunchWithinConcurrencyLimit,
   loadQueueRecord,
+  loadQueueRecordForActor,
   releaseQueuedItem,
 } from '../queue/store.ts'
 import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
@@ -195,6 +201,7 @@ export interface PortingPlan {
   sourcePointers: string[]
   runFolder: string
   bundleFileName: string
+  validationOnly?: boolean
 }
 
 export interface PortingResult {
@@ -238,6 +245,7 @@ export interface PortingResult {
    * the run. Absent when none occurred; never a proof or outcome input.
    */
   warnings?: string[]
+  validationOnly?: boolean
   error?: { code: string; message: string }
 }
 
@@ -249,6 +257,8 @@ export interface RunPortingInput {
   itemId: string
   /** The caller identity; must equal the assignment holder. Defaults to the holder. */
   agentId?: string | undefined
+  /** Optional acting identity resolved from a presented credential. */
+  identity?: string | ResolvedIdentity | undefined
   /** A runner instance, or a factory as `startRun` takes; one is required to execute. */
   runner?: Runner | undefined
   createRunner?: (() => Runner) | undefined
@@ -715,7 +725,26 @@ function resolvePorting(input: RunPortingInput): Resolved {
   }
   assertWorktreeRunnerAllowed(runnerName)
 
-  const record = loadQueueRecord(registryDir)
+  const identityStore = loadIdentityStore(registryDir)
+  const actingIdentityId = typeof input.identity === 'string' ? input.identity : input.identity?.id
+  if (actingIdentityId !== undefined) {
+    const actingEntry = identityStore.identities.find(
+      (identity) => identity.id === actingIdentityId,
+    )
+    if (actingEntry?.kind === 'verifier') {
+      throw new AtlasError({
+        code: ATLAS_CODES.verifierCannotImplement,
+        message: `Verifier identity ${actingEntry.id} cannot launch porting for item ${input.itemId}`,
+        why: 'porting execution is implementation work, separate from the verifier acceptance role',
+        fix: 'Act with the assignment holder implementation identity for porting',
+        preserved: 'nothing was changed: no worktree was created',
+      })
+    }
+  }
+  const validationOnly = identityStore.workspaceClassification === 'validation'
+  const record = validationOnly
+    ? loadQueueRecordForActor(registryDir, { validationOnly: true })
+    : loadQueueRecord(registryDir)
   const entry = record.entries.find((candidate) => candidate.itemId === input.itemId)
   if (entry === undefined) {
     throw new AtlasError({
@@ -857,6 +886,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
     sourcePointers: [...entry.jobSheet.sourcePointers],
     runFolder: join(cacheDir, 'runs', runId),
     bundleFileName: portingBundleFileName(runId),
+    ...(validationOnly ? { validationOnly: true } : {}),
   }
   return { plan, registryDir, cacheDir, sourceContents: source.contents }
 }
@@ -1034,9 +1064,11 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       runId: first.plan.runId,
     })
     const eventLog = eventLogOf(input, registryDir)
-    const entry = loadQueueRecord(registryDir).entries.find(
-      (candidate) => candidate.itemId === plan.itemId,
-    )
+    const effectiveQueue =
+      plan.validationOnly === true
+        ? loadQueueRecordForActor(registryDir, { validationOnly: true })
+        : loadQueueRecord(registryDir)
+    const entry = effectiveQueue.entries.find((candidate) => candidate.itemId === plan.itemId)
     if (entry === undefined) throw new Error(`queue entry vanished for ${plan.itemId}`)
 
     mkdirSync(join(cacheDir, 'port-worktrees'), { recursive: true })
@@ -1072,6 +1104,9 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       kind: 'porting.started',
       subjectId: plan.itemId,
       actor: plan.agentId,
+      ...(plan.validationOnly === true
+        ? { validationOnly: true, workspaceClassification: 'validation' as const }
+        : {}),
       time: startedAt,
       after: {
         runId: plan.runId,
@@ -1093,6 +1128,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
         startedBy: 'cli',
         runner: plan.runnerName,
         model: plan.model,
+        ...(plan.validationOnly === true ? { validationOnly: true } : {}),
       })
       jobs.update(job.id, {
         state: 'running',
@@ -1125,6 +1161,9 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
             kind: 'porting.finished',
             subjectId: plan.itemId,
             actor: plan.agentId,
+            ...(plan.validationOnly === true
+              ? { validationOnly: true, workspaceClassification: 'validation' as const }
+              : {}),
             time: endedAt,
             ...(finishedTokens === undefined ? {} : { tokens: finishedTokens }),
             after: {
@@ -1336,7 +1375,11 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
         let skippedRelease = false
         if (outcome !== 'succeeded') {
           try {
-            const current = loadQueueRecord(registryDir).entries.find(
+            const currentQueue =
+              plan.validationOnly === true
+                ? loadQueueRecordForActor(registryDir, { validationOnly: true })
+                : loadQueueRecord(registryDir)
+            const current = currentQueue.entries.find(
               (candidate) => candidate.itemId === plan.itemId,
             )
             if (current?.assignment?.agentId === plan.agentId) {
@@ -1344,6 +1387,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
                 registryDir,
                 itemId: plan.itemId,
                 by: plan.agentId,
+                ...(plan.validationOnly === true ? { identity: plan.agentId } : {}),
                 eventLog,
                 ...(input.now === undefined ? {} : { now: input.now }),
               })
@@ -1382,6 +1426,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           ...(bundleCommitted ? { bundleCommitted: true } : {}),
           ...(recordedTokens === undefined ? {} : { tokens: recordedTokens }),
           ...(runnerWarnings.length === 0 ? {} : { warnings: [...runnerWarnings] }),
+          ...(plan.validationOnly === true ? { validationOnly: true } : {}),
           ...(outcome === 'succeeded' || failure === undefined ? {} : { error: failure }),
         }
       } catch (error) {
@@ -1413,6 +1458,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
           // Spend already streamed before the failure still counts (ticket #163).
           ...(recordedTokensOnFailure === undefined ? {} : { tokens: recordedTokensOnFailure }),
           ...(runnerWarnings.length === 0 ? {} : { warnings: [...runnerWarnings] }),
+          ...(plan.validationOnly === true ? { validationOnly: true } : {}),
           ...(failure === undefined ? {} : { error: failure }),
         }
       } finally {

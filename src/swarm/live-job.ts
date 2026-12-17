@@ -38,6 +38,8 @@ export interface StartLiveSwarmJobInput {
   parentJobId?: string | null | undefined
   /** Who started the job: cli (a run command) or console (a server retry). */
   startedBy?: string | undefined
+  /** True when a validation-classified workspace simulation runs this job. */
+  validationOnly?: boolean | undefined
   now?: (() => Date) | undefined
 }
 
@@ -203,6 +205,7 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
       task: input.task,
       parentJobId: input.parentJobId ?? null,
       runId: input.runId,
+      ...(input.validationOnly === true ? { validationOnly: true } : {}),
     },
     {
       phase: total === 1 ? 'Starting 1 slice' : `Starting ${total} slices`,

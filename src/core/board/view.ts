@@ -15,7 +15,7 @@ import type { Status } from '../../shared/vocab.ts'
 import { type AbsorptionState, absorptionStateFor } from '../absorption/rules.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
 import { loadQueueRecordForView } from '../queue/store.ts'
-import { loadPortItems } from '../registry/items.ts'
+import { isValidationSimulationItem, loadPortItems } from '../registry/items.ts'
 import type { ProofTrustOptions } from '../status/engine.ts'
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
 import { registryProofAssessment, registryProofContextForItems } from './registry-blockers.ts'
@@ -117,12 +117,17 @@ export function buildWorkView(
   const byId = new Map(items.map((item) => [item.id, item]))
   const entriesById = new Map(queue.entries.map((entry) => [entry.itemId, entry]))
   const absorptionContext =
-    registryDir === undefined ? undefined : registryProofContextForItems(registryDir, items)
+    registryDir === undefined
+      ? undefined
+      : registryProofContextForItems(registryDir, items, {
+          validationForItem: (item) => isValidationSimulationItem(registryDir, item),
+        })
 
   const rows: WorkRow[] = [...items]
     .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
     .map((item) => {
       const entry = entriesById.get(item.id)
+      const validation = registryDir !== undefined && isValidationSimulationItem(registryDir, item)
       const ready = entry === undefined ? [] : queueBlockers(item, byId, registryDir)
       const assessment =
         registryDir === undefined
@@ -135,10 +140,11 @@ export function buildWorkView(
                     : ['proof qualification requires the workspace qualification record'],
               trustedLegacyQualification: trustOptions?.trustedLegacyQualification === true,
             }
-          : registryProofAssessment(registryDir, item)
+          : registryProofAssessment(registryDir, item, { validation })
       const derivedOptions: ProofTrustOptions = {
         trustedLegacyQualification: assessment.trustedLegacyQualification,
         absorptionItems: items,
+        ...(validation ? { validation: true } : {}),
         ...(absorptionContext === undefined
           ? {}
           : {
@@ -179,7 +185,9 @@ export function buildWorkView(
         absorption: absorbedView(absorption),
         queueBlockers: ready,
         queueState: entry?.state ?? 'not-queued',
-        ...(entry?.validationOnly === true ? { validationOnly: true } : {}),
+        ...(validation || item.proof?.validationOnly === true || entry?.validationOnly === true
+          ? { validationOnly: true }
+          : {}),
         position: positions.get(item.id) ?? Number.MAX_SAFE_INTEGER,
         assignee: entry?.assignment?.agentId ?? null,
         assignedAt: entry?.assignment?.assignedAt ?? null,

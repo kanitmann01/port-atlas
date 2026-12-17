@@ -44,6 +44,7 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  isValidationWorkspace,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { findPortItem } from '../registry/items.ts'
@@ -101,6 +102,12 @@ function authorizeReview(options: ReviewDecisionOptions, by?: string): Authoriza
     action: 'proposal.review',
     ...(by === undefined ? {} : { by }),
     ...(options.now === undefined ? {} : { now: options.now() }),
+  })
+}
+
+function reviewDecisions(options: ReviewReadOptions) {
+  return recordedDecisions(options.eventLog, {
+    includeValidationOnly: isValidationWorkspace(options.registryDir),
   })
 }
 
@@ -218,7 +225,7 @@ function pendingProposal(
 ): { stored: ReturnType<typeof findProposal>; before: ProposalRecord } {
   const stored = findProposal(options.cacheDir, key)
   const before = stored.proposal
-  const decisions = recordedDecisions(options.eventLog)
+  const decisions = reviewDecisions(options)
   const current = effectiveDecision(before, decisions)
   if (isDecided(current)) {
     const recorded = decisions.get(key)
@@ -398,8 +405,13 @@ function missingParts(
  * missing. Reads never write; completeProposal repairs what this reports.
  */
 export function reviewQueue(options: ReviewReadOptions): ReviewQueue {
-  const decisions = recordedDecisions(options.eventLog)
-  const proposals = loadProposals(options.cacheDir).map((stored) => stored.proposal)
+  const validationWorkspace = isValidationWorkspace(options.registryDir)
+  const decisions = recordedDecisions(options.eventLog, {
+    includeValidationOnly: validationWorkspace,
+  })
+  const proposals = loadProposals(options.cacheDir)
+    .map((stored) => stored.proposal)
+    .filter((proposal) => (proposal.validationOnly === true) === validationWorkspace)
   const pending = proposals.filter(
     (proposal) => effectiveDecision(proposal, decisions) === 'pending',
   )
@@ -738,7 +750,7 @@ function completeRecorded(
 export function completeProposal(options: ReviewDecisionOptions, key: string): CompletionResult {
   authorizeReview(options)
   const stored = findProposal(options.cacheDir, key)
-  const recorded = recordedDecisions(options.eventLog).get(key)
+  const recorded = reviewDecisions(options).get(key)
   if (recorded === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.proposalPending,
@@ -964,7 +976,7 @@ export function decideProposal(
 ): DecisionResult {
   authorizeReview(options, request.by)
   const stored = findProposal(options.cacheDir, key)
-  const recorded = recordedDecisions(options.eventLog).get(key)
+  const recorded = reviewDecisions(options).get(key)
   return (
     existingDecision(options, key, stored, recorded, request) ??
     recordDecision(options, key, stored, request)

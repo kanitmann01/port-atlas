@@ -17,11 +17,14 @@ import {
 } from '../../shared/proposal.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog } from '../events/log.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 
 /** The options every review read takes. */
 export interface ReviewQueueOptions {
   cacheDir: string
   eventLog: EventLog
+  /** When supplied, reads are filtered to the workspace's classification. */
+  registryDir?: string | undefined
 }
 
 /** A proposal file as the queue reads it. */
@@ -293,5 +296,23 @@ export function findProposal(cacheDir: string, key: string): StoredProposal {
 /** One proposal with everything the screen shows, decided or not. */
 export function getProposal(options: ReviewQueueOptions, key: string): ReviewItem {
   const stored = findProposal(options.cacheDir, key)
-  return reviewItem(stored.proposal, recordedDecisions(options.eventLog))
+  if (options.registryDir !== undefined) {
+    const validationWorkspace = isValidationWorkspace(options.registryDir)
+    if ((stored.proposal.validationOnly === true) !== validationWorkspace) {
+      throw new AtlasError({
+        code: ATLAS_CODES.proposalUnknown,
+        message: `Unknown proposal: ${key}`,
+        why: 'the proposal belongs to the other workspace classification, so it is hidden here',
+        fix: 'Check the Review queue for this workspace, or reclassify to read its simulation',
+        preserved: 'nothing was changed: the review queue and the event log are unchanged',
+      })
+    }
+  }
+  return reviewItem(
+    stored.proposal,
+    recordedDecisions(options.eventLog, {
+      includeValidationOnly:
+        options.registryDir !== undefined && isValidationWorkspace(options.registryDir),
+    }),
+  )
 }

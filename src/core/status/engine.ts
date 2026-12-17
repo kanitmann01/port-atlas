@@ -110,6 +110,12 @@ export interface ProofTrustOptions {
   trustedLegacyQualificationById?: ReadonlySet<string> | undefined
   /** Current owner identity id, cross-checked against stored absorption gate records. */
   ownerIdentityId?: string | undefined
+  /**
+   * Evaluate an isolated validation-only item in a validation-classified
+   * workspace. Validation-only proof, approvals and evidence are accepted for
+   * simulation; production views never set this flag and keep blocking them.
+   */
+  validation?: boolean | undefined
 }
 
 function independentAcceptanceBlockers(
@@ -118,22 +124,25 @@ function independentAcceptanceBlockers(
   options?: ProofTrustOptions,
 ): string[] {
   const blockers: string[] = []
+  const validation = options?.validation === true
   const qualification = proof.qualification
-  if (qualification === undefined) {
-    blockers.push('proof record has no product-written qualification and cannot qualify for Done')
-    return blockers
-  }
-  const parsedQualification = proofQualificationSchema.safeParse(qualification)
-  if (!parsedQualification.success) {
-    blockers.push('proof qualification marker is not valid')
-    return blockers
-  }
-  if (parsedQualification.data.policy === 'legacy-trusted-migration') {
-    if (options?.trustedLegacyQualification === true) return blockers
-    blockers.push(
-      'legacy-trusted-migration qualification is not verified against the workspace proof qualification record',
-    )
-    return blockers
+  if (!validation) {
+    if (qualification === undefined) {
+      blockers.push('proof record has no product-written qualification and cannot qualify for Done')
+      return blockers
+    }
+    const parsedQualification = proofQualificationSchema.safeParse(qualification)
+    if (!parsedQualification.success) {
+      blockers.push('proof qualification marker is not valid')
+      return blockers
+    }
+    if (parsedQualification.data.policy === 'legacy-trusted-migration') {
+      if (options?.trustedLegacyQualification === true) return blockers
+      blockers.push(
+        'legacy-trusted-migration qualification is not verified against the workspace proof qualification record',
+      )
+      return blockers
+    }
   }
   const evidence = proof.independentAcceptance
   if (proof.authoritativeValidation === undefined) {
@@ -143,7 +152,7 @@ function independentAcceptanceBlockers(
     blockers.push('independent acceptance evidence is missing')
     return blockers
   }
-  if (evidence.validationOnly === true) {
+  if (evidence.validationOnly === true && !validation) {
     blockers.push(
       'independent acceptance evidence is validation-only and is not production evidence',
     )
@@ -152,7 +161,7 @@ function independentAcceptanceBlockers(
     evidence.verifier.identityKind !== 'verifier' ||
     evidence.verifier.gateRecord.identityKind !== 'verifier' ||
     evidence.verifier.gateRecord.identityId !== evidence.verifier.identityId ||
-    evidence.verifier.gateRecord.validationOnly === true
+    (evidence.verifier.gateRecord.validationOnly === true && !validation)
   ) {
     blockers.push(
       `independent acceptance evidence is not attributed to a verifier identity (recorded ${evidence.verifier.identityId})`,
@@ -433,7 +442,8 @@ function productionExceptions(proof: ProofRecord): ProofRecord['exceptions'] {
   return proof.exceptions.filter((exception) => !isValidationOnlyAttribution(exception))
 }
 
-function productionDecisionRefs(item: PortItem): string[] {
+function productionDecisionRefs(item: PortItem, validation = false): string[] {
+  if (validation) return [...(item.decisionRefs ?? [])]
   const records = item.decisionRefRecords ?? []
   return (item.decisionRefs ?? []).filter((ref) => {
     const matching = records.filter((record) => record.decisionRef === ref)
@@ -446,12 +456,16 @@ function productionDecisionRefs(item: PortItem): string[] {
   })
 }
 
-function productionTickets(item: PortItem): PortItem['tickets'] {
-  return item.tickets.filter((ticket) => !isValidationOnlyAttribution(ticket))
+function productionTickets(item: PortItem, validation = false): PortItem['tickets'] {
+  return validation
+    ? [...item.tickets]
+    : item.tickets.filter((ticket) => !isValidationOnlyAttribution(ticket))
 }
 
-function productionLinks(item: PortItem): PortItem['links'] {
-  return item.links.filter((link) => !isValidationOnlyAttribution(link))
+function productionLinks(item: PortItem, validation = false): PortItem['links'] {
+  return validation
+    ? [...item.links]
+    : item.links.filter((link) => !isValidationOnlyAttribution(link))
 }
 
 export function proofBlockers(
@@ -460,11 +474,12 @@ export function proofBlockers(
   options?: ProofTrustOptions,
 ): string[] {
   const blockers: string[] = []
-  if (proof.validationOnly === true) {
+  const validation = options?.validation === true
+  if (proof.validationOnly === true && !validation) {
     blockers.push('proof record is validation-only and is not production evidence')
   }
-  const tiers = productionTiers(proof)
-  const exceptions = productionExceptions(proof)
+  const tiers = validation ? proof.tiers : productionTiers(proof)
+  const exceptions = validation ? proof.exceptions : productionExceptions(proof)
   if (proof.behaviourChecks.length === 0) {
     blockers.push('no behaviour checks recorded')
   }
@@ -497,7 +512,7 @@ export function proofBlockers(
           `${label} (${tier}) is genuinely-not-applicable without owner approval of its structured support`,
         )
       } else {
-        const refusal = inapplicabilityApprovalRefusal(entry)
+        const refusal = inapplicabilityApprovalRefusal(entry, { validation })
         if (refusal !== undefined) blockers.push(`${label} (${tier}) ${refusal}`)
       }
     } else if (entry.outcome === 'extraction-unavailable') {
@@ -521,6 +536,7 @@ export function proofBlockers(
             gateRecordRefusalReason(
               exception.gateRecord,
               `exception "${exception.targetDifference}" approval`,
+              { validation },
             ) === undefined,
         )
         if (!approved) {
@@ -529,7 +545,7 @@ export function proofBlockers(
               exception.approver !== undefined && gateRecordIsValidationOnly(exception.gateRecord),
           )
           blockers.push(
-            validationOnly
+            validationOnly && !validation
               ? `${label} (${tier}) approval is validation-only and is not production owner authorization`
               : `${label} (${tier}) is excepted without an approved exception for ${tier}`,
           )
@@ -544,6 +560,7 @@ export function proofBlockers(
       const refusal = gateRecordRefusalReason(
         exception.gateRecord,
         `exception "${exception.targetDifference}" approval`,
+        { validation },
       )
       if (refusal !== undefined) blockers.push(refusal)
     }
@@ -556,7 +573,11 @@ export function proofBlockers(
         `unapproved leanness breach: single-use helper(s) ${proof.leanness.singleUseHelpers.join(', ')}`,
       )
     } else {
-      const refusal = gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval')
+      const refusal = gateRecordRefusalReason(
+        proof.leanness.gateRecord,
+        'leanness breach approval',
+        { validation },
+      )
       if (refusal !== undefined) blockers.push(refusal)
     }
   }
@@ -569,6 +590,7 @@ export function proofBlockers(
     const refusal = gateRecordRefusalReason(
       proof.ownerConfirmation.gateRecord,
       'owner confirmation',
+      { validation },
     )
     if (refusal !== undefined) blockers.push(refusal)
   }
@@ -603,12 +625,13 @@ export function isSkippedByEngineRules(
   tickets: readonly TicketFacts[] = [],
   options?: ProofTrustOptions | undefined,
 ): boolean {
+  const validation = options?.validation === true
   if (item.parity === 'replaced') return true
   if (item.absorbedBy !== undefined) return absorptionStateFor(item, options)?.disposed === true
-  if (productionLinks(item).some((link) => link.parity === 'full')) return false
-  if (productionDecisionRefs(item).length > 0) return true
+  if (productionLinks(item, validation).some((link) => link.parity === 'full')) return false
+  if (productionDecisionRefs(item, validation).length > 0) return true
   const facts = new Map(tickets.map((ticket) => [ticket.number, ticket]))
-  return productionTickets(item).some((ref) => {
+  return productionTickets(item, validation).some((ref) => {
     const fact = facts.get(ref.number)
     return (
       ref.kind === 'issue' &&
@@ -630,9 +653,10 @@ export function deriveStatus(
   extraProofBlockers: readonly string[] = [],
   options?: ProofTrustOptions,
 ): StatusResult {
+  const validation = options?.validation === true
   const facts = new Map<number, TicketFacts>()
   for (const ticket of tickets) facts.set(ticket.number, ticket)
-  const linked: LinkedTicket[] = productionTickets(item).map((ref) => {
+  const linked: LinkedTicket[] = productionTickets(item, validation).map((ref) => {
     const fact = facts.get(ref.number)
     if (fact === undefined) {
       return { number: ref.number, kind: ref.kind, state: 'open', labels: [] }
@@ -646,7 +670,7 @@ export function deriveStatus(
     if (fact.stateReason !== undefined) ticket.stateReason = fact.stateReason
     return ticket
   })
-  const links = productionLinks(item)
+  const links = productionLinks(item, validation)
   const hasFullLink = links.some((link) => link.parity === 'full')
 
   // A stored legacy status override derives nothing (ticket #16): it is
@@ -667,7 +691,7 @@ export function deriveStatus(
   if (absorption !== null && item.proof === undefined && absorptionBlockers.length > 0) {
     return { status: 'inreview', reason: `Not done: ${absorptionBlockers.join('; ')}.` }
   }
-  const decisions = productionDecisionRefs(item)
+  const decisions = productionDecisionRefs(item, validation)
   const notPlanned = linked.find(
     (ticket) =>
       ticket.kind === 'issue' && ticket.state === 'closed' && ticket.stateReason === 'not_planned',

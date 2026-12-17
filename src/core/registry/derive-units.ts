@@ -1,8 +1,9 @@
-import type { Edge, Node, NodeRepo, PortItem } from '../../shared/contracts.ts'
+import type { Edge, GateRecord, Node, NodeRepo, PortItem } from '../../shared/contracts.ts'
 import { moduleArea } from '../../shared/module-area.ts'
 import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EdgeDirection, NodePage } from '../graph/store.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { loadFeatures } from './features.ts'
@@ -98,7 +99,9 @@ function resolveSelectedIds(
   for (const id of selectedNodeIds ?? []) add(id)
   const uniqueFeatureIds = [...new Set(featureIds ?? [])]
   if (uniqueFeatureIds.length > 0) {
-    const features = loadFeatures(registryDir)
+    const features = loadFeatures(registryDir, {
+      includeValidationOnly: isValidationWorkspace(registryDir),
+    })
     const byId = new Map(features.map((feature) => [feature.id, feature]))
     const unknownFeatures = uniqueFeatureIds.filter((id) => !byId.has(id))
     if (unknownFeatures.length > 0) {
@@ -310,6 +313,9 @@ export interface DeriveMigrationUnitInput {
   selectedNodeIds?: readonly string[] | undefined
   /** Discovered feature ids the owner selected, when selecting by feature. */
   featureIds?: readonly string[] | undefined
+  /** True when a validation-classified workspace simulation derives the item. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
 }
 
 /** One per-file candidate when a selection spans several files. */
@@ -647,6 +653,8 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
     evidence: [pointer],
     links,
     tickets: [],
+    ...(input.validationOnly === true ? { validationOnly: true } : {}),
+    ...(input.gateRecord === undefined ? {} : { gateRecord: input.gateRecord }),
   })
   return { kind: 'unit', itemId: id, unitKey: group.unitKey, sourceNodeIds: owned }
 }

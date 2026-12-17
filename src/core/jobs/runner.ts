@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { isValidationWorkspace } from '../identity/store.ts'
 import { DB_FILE, type Workspace } from '../workspace/config.ts'
 import type { JobError, JobRecord } from './store.ts'
 import { JobStore } from './store.ts'
@@ -133,6 +134,7 @@ export class JobRunner {
   private readonly swarmRetryHandler: SwarmRetryHandler | undefined
   private readonly running = new Map<string, Promise<JobRecord>>()
   private readonly controllers = new Map<string, AbortController>()
+  private readonly registryDir: string
   private closed = false
 
   constructor(options: JobRunnerOptions) {
@@ -140,28 +142,38 @@ export class JobRunner {
     this.runSyncHandler = options.runSync
     this.swarmRetryHandler = options.runSwarmRetry
     this.store = new JobStore(join(options.workspace.cacheDir, DB_FILE))
+    this.registryDir = options.workspace.registryDir
     this.store.interruptUnfinished()
   }
 
+  private currentValidationOnly(): boolean {
+    return isValidationWorkspace(this.registryDir)
+  }
+
+  private belongsToWorkspace(job: JobRecord): boolean {
+    return (job.validationOnly === true) === this.currentValidationOnly()
+  }
+
   get(id: string): JobRecord | null {
-    return this.store.get(id)
+    const job = this.store.get(id)
+    return job !== null && this.belongsToWorkspace(job) ? job : null
   }
 
   active(): JobRecord | null {
     const active = this.store.active()
-    if (active !== null) return active
+    if (active !== null && this.belongsToWorkspace(active)) return active
     // A cancelled job whose handler has not settled yet is still the one
     // build in flight, so it stays reported until the handler lands.
     for (const id of this.running.keys()) {
       const job = this.store.get(id)
-      if (job !== null && job.state === 'cancelled') return job
+      if (job !== null && job.state === 'cancelled' && this.belongsToWorkspace(job)) return job
     }
     return null
   }
 
-  /** Every stored job, newest first (the history the Runs list route pages). */
+  /** Every stored job in this workspace classification, newest first. */
   list(): JobRecord[] {
-    return this.store.list()
+    return this.store.list().filter((job) => this.belongsToWorkspace(job))
   }
 
   /** Start the build job, or return the one already queued or running. */
@@ -273,14 +285,19 @@ export class JobRunner {
     run: (job: JobRecord, signal: AbortSignal) => Promise<JobRecord>,
   ): JobRecord {
     const active = this.store.active()
-    if (active !== null) return active
+    if (active !== null && this.belongsToWorkspace(active)) return active
     // A cancelled job whose handler is still settling is still in flight:
     // starting another job beside it would run two handlers at once.
     for (const id of this.running.keys()) {
       const job = this.store.get(id)
-      if (job !== null && job.state === 'cancelled') return job
+      if (job !== null && job.state === 'cancelled' && this.belongsToWorkspace(job)) return job
     }
-    const job = this.store.create({ name, type, startedBy })
+    const job = this.store.create({
+      name,
+      type,
+      startedBy,
+      ...(this.currentValidationOnly() ? { validationOnly: true } : {}),
+    })
     const controller = new AbortController()
     this.controllers.set(job.id, controller)
     const running = run(job, controller.signal)
@@ -303,7 +320,7 @@ export class JobRunner {
    */
   cancel(id: string): JobRecord | null {
     const job = this.store.get(id)
-    if (job === null) return null
+    if (job === null || !this.belongsToWorkspace(job)) return null
     if (job.state !== 'queued' && job.state !== 'running') return job
     this.controllers.get(id)?.abort()
     const cancelledError =
@@ -327,7 +344,7 @@ export class JobRunner {
   waitFor(id: string): Promise<JobRecord> {
     const run = this.running.get(id)
     if (run !== undefined) return run
-    const job = this.store.get(id)
+    const job = this.get(id)
     if (job === null) return Promise.reject(new Error(`Unknown job: ${id}`))
     return Promise.resolve(job)
   }

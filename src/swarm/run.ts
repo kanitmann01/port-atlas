@@ -166,6 +166,8 @@ export interface StartRunInput {
   runnerName: string
   /** The settings-named pair the ontology instruction and digest cover. */
   pair?: OntologyPair | undefined
+  /** True when a validation-classified workspace simulation runs these slices. */
+  validationOnly?: boolean | undefined
   /** The item and module an advisor run is scoped to; required for `advisor`. */
   advisor?: AdvisorScope | undefined
   /**
@@ -330,6 +332,9 @@ async function executeRun(context: RunContext): Promise<RunResult> {
     subjectId: input.runId,
     actor: ACTOR,
     time: context.startedAt,
+    ...(input.validationOnly === true
+      ? { validationOnly: true, workspaceClassification: 'validation' as const }
+      : {}),
     after: {
       task: input.task,
       runner: input.runnerName,
@@ -399,6 +404,9 @@ function finishRun(context: RunContext): RunResult {
     subjectId: input.runId,
     actor: ACTOR,
     time: endedAt,
+    ...(input.validationOnly === true
+      ? { validationOnly: true, workspaceClassification: 'validation' as const }
+      : {}),
     after: {
       outcome,
       slices: slices.length,
@@ -646,6 +654,9 @@ function succeedSlice(
   tokens: TokenUsage | undefined,
   time: string,
 ): boolean {
+  const validationOnly = context.input.validationOnly === true
+  const markProposal = <T extends object>(proposal: T): T =>
+    validationOnly ? ({ ...proposal, validationOnly: true } as T) : proposal
   if (context.input.task === 'advisor') {
     const proposal = buildAdvisorProposal({
       id: proposalId(index),
@@ -655,7 +666,7 @@ function succeedSlice(
       scope: context.input.advisor ?? { itemId: '', module: slice.title },
       createdAt: time,
     })
-    writeAdvisorProposal(context.input.cacheDir, context.input.runId, proposal)
+    writeAdvisorProposal(context.input.cacheDir, context.input.runId, markProposal(proposal))
     entry.proposalId = proposal.id
   } else if (context.input.task === 'mapping') {
     const built = buildMappingProposal({
@@ -687,7 +698,11 @@ function succeedSlice(
       return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
     }
     if (built.proposal !== null) {
-      writeMappingProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      writeMappingProposal(
+        context.input.cacheDir,
+        context.input.runId,
+        markProposal(built.proposal),
+      )
       entry.proposalId = built.proposal.id
     }
   } else if (context.input.task === 'mining') {
@@ -700,7 +715,7 @@ function succeedSlice(
       excludedSignatures: context.input.excludedMinedEntries,
     })
     if (built.proposal !== null) {
-      writeMiningProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      writeMiningProposal(context.input.cacheDir, context.input.runId, markProposal(built.proposal))
       entry.proposalId = built.proposal.id
     }
   } else if (context.input.task === 'criteria-draft') {
@@ -719,7 +734,11 @@ function succeedSlice(
       return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
     }
     if (built.proposal !== null) {
-      writeCriteriaDraftProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      writeCriteriaDraftProposal(
+        context.input.cacheDir,
+        context.input.runId,
+        markProposal(built.proposal),
+      )
       entry.proposalId = built.proposal.id
     }
   } else {
@@ -730,7 +749,7 @@ function succeedSlice(
       answer: answer as OntologyAnswer,
       createdAt: time,
     })
-    writeProposal(context.input.cacheDir, context.input.runId, proposal)
+    writeProposal(context.input.cacheDir, context.input.runId, markProposal(proposal))
     entry.proposalId = proposal.id
   }
   entry.state = 'succeeded'
@@ -796,6 +815,9 @@ function logCall(
     subjectId: sliceKey,
     actor: ACTOR,
     time,
+    ...(context.input.validationOnly === true
+      ? { validationOnly: true, workspaceClassification: 'validation' as const }
+      : {}),
     after: { runId: context.input.runId, attempt, outcome, ...details },
     ...(tokens === undefined ? {} : { tokens }),
   })

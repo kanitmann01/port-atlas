@@ -353,11 +353,18 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
           [...existingRecords, ...newRecords].map((record) => [recordKey(record), record]),
         ).values(),
       ]
+  const proofValidationOnly =
+    validationOnly && (item.validationOnly === true || proof.validationOnly === true)
   savePortItem(input.registryDir, {
     ...item,
     tickets,
     ...(mappingEvidence === undefined ? {} : { mappingEvidence }),
-    proof: { ...proofWithoutConfirmation, tiers, exceptions },
+    proof: {
+      ...proofWithoutConfirmation,
+      tiers,
+      exceptions,
+      ...(proofValidationOnly ? { validationOnly: true } : {}),
+    },
   })
   const acceptedFlowIds: string[] = []
   for (const flow of content.flows ?? []) {

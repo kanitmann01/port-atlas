@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import { EventLog } from '../core/events/log.ts'
 import type { GraphStore } from '../core/graph/store.ts'
+import { isValidationWorkspace } from '../core/identity/store.ts'
 import {
   canonicalSlices,
   isRetryableSwarmJob,
@@ -80,6 +81,7 @@ export interface StartSwarmRetryRunOptions {
   signal?: AbortSignal | undefined
   now?: (() => Date) | undefined
   runId?: string | undefined
+  validationOnly?: boolean | undefined
   onProgress?: ((progress: RunProgress) => void) | undefined
 }
 
@@ -203,15 +205,21 @@ export function planSwarmRetry(options: PlanSwarmRetryOptions): PlannedSwarmRetr
   }
   let original: JobRecord | null
   const reader = new JobStore(dbPath, { readonly: true })
+  const validationWorkspace = isValidationWorkspace(options.workspace.registryDir)
   try {
     original = reader.get(options.parentJobId)
+    if (original !== null && (original.validationOnly === true) !== validationWorkspace) {
+      original = null
+    }
     if (original !== null) {
       assertRetryableJob(original)
       const activeChild = reader
         .list()
         .find(
           (job) =>
-            job.parentJobId === original?.id && (job.state === 'queued' || job.state === 'running'),
+            job.parentJobId === original?.id &&
+            (job.state === 'queued' || job.state === 'running') &&
+            (job.validationOnly === true) === validationWorkspace,
         )
       if (activeChild !== undefined) {
         throw retryError(
@@ -347,6 +355,7 @@ export function startSwarmRetryRun(
   const cache = new SliceCache(join(workspace.cacheDir, DB_FILE))
   const jobs = new JobStore(join(workspace.cacheDir, DB_FILE))
   const runFolder = join(workspace.cacheDir, 'runs', runId)
+  const validationOnly = options.validationOnly ?? isValidationWorkspace(workspace.registryDir)
   try {
     const live = startLiveSwarmJob({
       store: jobs,
@@ -358,6 +367,7 @@ export function startSwarmRetryRun(
       advisor: planned.prepared.advisorScope,
       parentJobId: planned.original.id,
       startedBy: options.startedBy ?? 'cli',
+      validationOnly,
       now,
     })
     const initialJob = jobs.get(live.jobId)
@@ -385,6 +395,7 @@ export function startSwarmRetryRun(
         excludedMappingEntries: planned.prepared.excludedMappingEntries,
         cacheBustDigests: planned.prepared.cacheBustDigests,
         advisor: planned.prepared.advisorScope,
+        validationOnly,
         onProgress: (progress) => {
           live.progress(progress)
           options.onProgress?.(progress)

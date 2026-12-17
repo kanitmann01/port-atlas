@@ -3,9 +3,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
-import { assertNotVerifierIdentity } from '../identity/store.ts'
+import { assertNotVerifierIdentity, isValidationWorkspace } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
-import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
+import { loadQueueRecord, loadQueueRecordForActor, releaseQueuedItem } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
 import { parseNulPaths, parsePorcelainZ, statusEntryLine } from './git-status.ts'
@@ -105,6 +105,7 @@ export interface PromotionPlan {
   changedFiles: string[]
   bundleFileName: string
   agentCommitted: boolean
+  validationOnly?: boolean
 }
 
 export interface PromotionResult {
@@ -129,6 +130,10 @@ export interface PromotionResult {
   queueReleased: boolean
   /** Present and true when the landed promotion skipped queue release (reassigned holder or release failure). */
   skippedQueueRelease?: boolean
+  /** True when validation-classified workspace simulation recorded this promotion without touching the target. */
+  validationOnly?: boolean
+  /** True when the promotion was only simulated and no git commit or target fast-forward happened. */
+  simulated?: boolean
 }
 
 const FALLBACK_NAME = 'kanitmann01'
@@ -310,9 +315,11 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
     )
   }
 
-  const entry = loadQueueRecord(registryDir).entries.find(
-    (candidateEntry) => candidateEntry.itemId === input.itemId,
-  )
+  const validationOnly = isValidationWorkspace(registryDir)
+  const queueRecord = validationOnly
+    ? loadQueueRecordForActor(registryDir, { validationOnly: true })
+    : loadQueueRecord(registryDir)
+  const entry = queueRecord.entries.find((candidateEntry) => candidateEntry.itemId === input.itemId)
   const holder =
     entry?.state === 'assigned' && entry.assignment !== undefined ? entry.assignment.agentId : null
   const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
@@ -350,6 +357,15 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
   const targetPath = resolve(assignment?.targetPath ?? '')
 
   const checks = item.proof?.behaviourChecks ?? []
+  if (!validationOnly && item.proof?.validationOnly === true) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingNotProven,
+      message: `Item ${input.itemId} has only validation-only proof and cannot be promoted in production`,
+      why: 'validation simulation evidence never qualifies a production promotion',
+      fix: 'Prove the item in a production-classified workspace as the assignment holder, then retry',
+      preserved: 'nothing was changed: no commit was made and the target was not touched',
+    })
+  }
   if (checks.length === 0 || checks.some((check) => check.result !== 'passed')) {
     throw new AtlasError({
       code: ATLAS_CODES.portingNotProven,
@@ -435,6 +451,7 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
     changedFiles: statusEntries.map((entry) => entry.path),
     bundleFileName: portingBundleFileName(outcome.runId),
     agentCommitted: outcome.agentCommitted,
+    ...(validationOnly ? { validationOnly: true } : {}),
   }
   return { plan, registryDir, cacheDir, outcome }
 }
@@ -469,6 +486,10 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
       fix: `Remove ${plan.bundleFileName} from ${plan.worktreePath}, then retry`,
       preserved: 'nothing was changed: no commit was made and the target was not touched',
     })
+  }
+
+  if (plan.validationOnly === true) {
+    return simulatePromotion(input, resolved, startedAt)
   }
 
   const targetHeadBefore = plan.targetHead
@@ -661,6 +682,118 @@ export function promotePortedItem(input: PromotePortedItemInput): PromotionResul
     targetHeadAfter,
     changedFiles,
     queueReleased,
+    ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
+  }
+}
+
+/**
+ * Validation-classified workspace promotion simulation: every gate above ran
+ * unchanged, but no commit is made on the worktree branch and the target HEAD
+ * is never touched. The event and job are recorded validation-only so
+ * production views ignore them after reclassification.
+ */
+function simulatePromotion(
+  input: PromotePortedItemInput,
+  resolved: Resolved,
+  startedAt: string,
+): PromotionResult {
+  const { plan, registryDir, cacheDir } = resolved
+  const now = input.now ?? (() => new Date())
+  const endedAt = now().toISOString()
+  const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
+  let queueReleased = false
+  let skippedQueueRelease = false
+  try {
+    const current = loadQueueRecordForActor(registryDir, { validationOnly: true }).entries.find(
+      (candidate) => candidate.itemId === plan.itemId,
+    )
+    if (current?.assignment?.agentId === plan.holderAgentId) {
+      releaseQueuedItem({
+        registryDir,
+        itemId: plan.itemId,
+        by: plan.holderAgentId,
+        identity: plan.holderAgentId,
+        eventLog,
+        ...(input.now === undefined ? {} : { now: input.now }),
+      })
+      queueReleased = true
+    } else {
+      skippedQueueRelease = true
+    }
+  } catch {
+    skippedQueueRelease = true
+  }
+  try {
+    eventLog.append({
+      kind: 'porting.promoted',
+      subjectId: plan.itemId,
+      actor: plan.holderAgentId,
+      validationOnly: true,
+      workspaceClassification: 'validation',
+      time: endedAt,
+      after: {
+        itemId: plan.itemId,
+        runId: plan.portingRunId,
+        simulated: true,
+        commit: plan.headCommit,
+        branch: plan.branch,
+        targetHeadBefore: plan.targetHead,
+        targetHeadAfter: plan.targetHead,
+        baseCommit: plan.baseCommit,
+        worktreePath: plan.worktreePath,
+        targetPath: plan.targetPath,
+        committedByPromote: false,
+        changedFiles: plan.changedFiles,
+        queueReleased,
+        ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
+      },
+    })
+  } catch {
+    // The simulated promotion result stands without this event.
+  }
+  const jobs = new JobStore(join(cacheDir, DB_FILE))
+  try {
+    const job = jobs.create({
+      name: `Promotion ${plan.itemId}`,
+      type: 'promote',
+      startedBy: plan.holderAgentId,
+      runner: null,
+      model: null,
+      validationOnly: true,
+    })
+    jobs.update(job.id, {
+      state: 'succeeded',
+      phase: 'Promotion simulated (validation-only)',
+      done: 1,
+      total: 1,
+      startedAt,
+      endedAt,
+      error: null,
+      preserved: null,
+    })
+  } catch {
+    // The simulated result is the record.
+  } finally {
+    jobs.close()
+  }
+  return {
+    itemId: plan.itemId,
+    itemTitle: plan.itemTitle,
+    holderAgentId: plan.holderAgentId,
+    portingRunId: plan.portingRunId,
+    worktreePath: plan.worktreePath,
+    targetPath: plan.targetPath,
+    branch: plan.branch,
+    baseCommit: plan.baseCommit,
+    headCommit: plan.headCommit,
+    commit: plan.headCommit,
+    committedByPromote: false,
+    targetHeadBefore: plan.targetHead,
+    targetHeadAfter: plan.targetHead,
+    changedFiles: plan.changedFiles,
+    queueReleased,
+    validationOnly: true,
+    simulated: true,
     ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
   }
 }

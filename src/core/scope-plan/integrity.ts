@@ -210,6 +210,7 @@ function verifyCreation(
   creation: ScopePlanCreation,
   revisions: ReadonlyMap<number, ScopePlanRevision>,
   approvals: ReadonlyMap<number, ScopePlanApproval>,
+  options: { validationOnly?: boolean | undefined } = {},
 ): void {
   const revision = revisions.get(creation.revision)
   if (revision === undefined) {
@@ -246,7 +247,19 @@ function verifyCreation(
       `creation for ${creation.planId} revision ${creation.revision} does not match the approval linked to approvedRevision ${creation.approvedRevision}`,
     )
   }
-  if (
+  if (options.validationOnly === true) {
+    if (
+      approval.validationOnly !== true ||
+      approval.gateRecord.validationOnly !== true ||
+      (approval.gateRecord.identityKind !== 'owner' &&
+        approval.gateRecord.identityKind !== 'validation') ||
+      approval.gateRecord.workspaceClassification !== 'validation'
+    ) {
+      throw tampered(
+        `creation for ${creation.planId} revision ${creation.revision} is linked to an approval that is not validation-only simulation`,
+      )
+    }
+  } else if (
     approval.validationOnly === true ||
     approval.gateRecord.validationOnly === true ||
     approval.gateRecord.identityKind !== 'owner' ||
@@ -282,6 +295,7 @@ export function verifyScopePlan(
       | undefined
   },
   planId: string,
+  options: { validationOnly?: boolean | undefined } = {},
 ): void {
   const quarantined = (store.quarantine ?? []).filter((entry) => entry.planId === planId)
   if (quarantined.length > 0) {
@@ -319,7 +333,7 @@ export function verifyScopePlan(
       throw tampered(`${planId} carries duplicate creation for revision ${creation.revision}`)
     }
     createdRevisions.add(creation.revision)
-    verifyCreation(creation, revisions, approvals)
+    verifyCreation(creation, revisions, approvals, options)
   }
 }
 

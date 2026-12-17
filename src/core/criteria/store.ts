@@ -7,10 +7,7 @@ import {
   type GateRecord,
   type PortItem,
 } from '../../shared/contracts.ts'
-import {
-  gateRecordIsValidationOnly,
-  isValidationOnlyAttribution,
-} from '../../shared/gate-authority.ts'
+import { isValidationOnlyAttribution } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -634,8 +631,8 @@ export interface ApproveCriteriaInput extends CriteriaWriteOptions {
 }
 
 /** The approval blockers: every gate blocker except the approval ones. */
-function approvalBlockers(criteria: AcceptanceCriteria): string[] {
-  return criteriaPrerequisiteBlockers(criteria)
+function approvalBlockers(criteria: AcceptanceCriteria, validation: boolean): string[] {
+  return criteriaPrerequisiteBlockers(criteria, { validation })
 }
 
 /**
@@ -651,15 +648,11 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
   const current = assertRevision(item, input.expectedRevision)
   if (current === undefined) throw criteriaMissing(item)
   const validationOnly = authorization?.validationOnly === true
-  if (
-    validationOnly &&
-    current.validationOnly !== true &&
-    current.approval !== undefined &&
-    !gateRecordIsValidationOnly(current.approval.gateRecord)
-  ) {
+  if (validationOnly && current.validationOnly !== true) {
+    // A validation simulation never rewrites production criteria or its approval.
     return item
   }
-  const blockers = approvalBlockers(current)
+  const blockers = approvalBlockers(current, validationOnly)
   if (blockers.length > 0) {
     throw new AtlasError({
       code: ATLAS_CODES.criteriaGateBlocked,
@@ -671,7 +664,9 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
   }
   if (
     current.approval?.revision === current.revision &&
-    gateRecordRefusalReason(current.approval.gateRecord, 'criteria approval') === undefined
+    gateRecordRefusalReason(current.approval.gateRecord, 'criteria approval', {
+      validation: validationOnly,
+    }) === undefined
   ) {
     return item
   }

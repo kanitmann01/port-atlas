@@ -139,17 +139,15 @@ export function featureCoverage(
     if (isSkippedByEngineRules(item, [], skipOptions)) continue
     for (const nodeId of item.sourceNodeIds) covered.add(nodeId)
   }
-  return features
-    .filter((feature) => feature.validationOnly !== true)
-    .map((feature) => {
-      const coveredNodeIds = feature.sourceNodeIds.filter((nodeId) => covered.has(nodeId))
-      const uncoveredNodeIds = feature.sourceNodeIds.filter((nodeId) => !covered.has(nodeId))
-      const status: FeatureCoverageStatus =
-        uncoveredNodeIds.length === 0
-          ? 'covered'
-          : coveredNodeIds.length === 0
-            ? 'uncovered'
-            : 'partially-covered'
-      return { featureId: feature.id, status, coveredNodeIds, uncoveredNodeIds }
-    })
+  return features.map((feature) => {
+    const coveredNodeIds = feature.sourceNodeIds.filter((nodeId) => covered.has(nodeId))
+    const uncoveredNodeIds = feature.sourceNodeIds.filter((nodeId) => !covered.has(nodeId))
+    const status: FeatureCoverageStatus =
+      uncoveredNodeIds.length === 0
+        ? 'covered'
+        : coveredNodeIds.length === 0
+          ? 'uncovered'
+          : 'partially-covered'
+    return { featureId: feature.id, status, coveredNodeIds, uncoveredNodeIds }
+  })
 }

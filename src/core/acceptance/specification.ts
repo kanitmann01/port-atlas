@@ -27,6 +27,7 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  isValidationWorkspace,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { canonicalJson } from '../proof/digest.ts'
@@ -43,13 +44,18 @@ import {
 
 /** Tracked acceptance storage root under the workspace registry (D46). */
 export const ACCEPTANCE_DIR = 'acceptance'
+/** Isolated validation-simulation acceptance storage root. */
+export const VALIDATION_ACCEPTANCE_DIR = 'acceptance.validation'
 export const SPECS_DIR = 'specs'
 export const FREEZES_DIR = 'freezes'
 export const SUITES_DIR = 'suites'
 export const EVIDENCE_DIR = 'evidence'
 
 export function acceptanceDir(registryDir: string): string {
-  return join(registryDir, ACCEPTANCE_DIR)
+  return join(
+    registryDir,
+    isValidationWorkspace(registryDir) ? VALIDATION_ACCEPTANCE_DIR : ACCEPTANCE_DIR,
+  )
 }
 
 export function specDir(registryDir: string, itemId: string): string {
@@ -210,7 +216,11 @@ export function saveBehaviourSpecDraft(input: SaveBehaviourSpecDraftInput): Beha
         .join('; '),
     )
   }
-  const spec = parsed.data
+  const { validationOnly: _incomingValidationOnly, ...specFields } = parsed.data
+  const spec = behaviourSpecSchema.parse({
+    ...specFields,
+    ...(authorization.validationOnly ? { validationOnly: true } : {}),
+  })
   if (spec.approval !== undefined) {
     throw specInvalid(
       'a specification draft cannot carry owner approval; the owner records approval separately',
@@ -309,6 +319,12 @@ export function saveBehaviourSpecDraft(input: SaveBehaviourSpecDraftInput): Beha
 
 function assertOwnerApproval(authorization: Authorization, subject: string): void {
   if (authorization.validationOnly) {
+    if (
+      authorization.workspaceClassification === 'validation' &&
+      (authorization.identityKind === 'owner' || authorization.identityKind === 'validation')
+    ) {
+      return
+    }
     throw new AtlasError({
       code: ATLAS_CODES.identityOwnerRequired,
       message: `${subject} requires the human owner, not a validation simulation`,
@@ -891,9 +907,11 @@ export function freezeBehaviourSpec(input: FreezeBehaviourSpecInput): BehaviourS
       preserved: 'nothing was changed: no freeze was recorded',
     })
   }
+  const validation = authorization.validationOnly === true
   const approvalRefusal = gateRecordRefusalReason(
     spec.approval.gateRecord,
     'behavioural specification approval',
+    { validation },
   )
   if (approvalRefusal !== undefined) {
     throw new AtlasError({
@@ -917,6 +935,7 @@ export function freezeBehaviourSpec(input: FreezeBehaviourSpecInput): BehaviourS
     const refusal = gateRecordRefusalReason(
       decision.approval.gateRecord,
       `material business decision ${decision.id} approval`,
+      { validation },
     )
     if (refusal !== undefined) {
       throw new AtlasError({
@@ -942,13 +961,18 @@ export function freezeBehaviourSpec(input: FreezeBehaviourSpecInput): BehaviourS
   }
   for (const escalation of spec.escalations) {
     if (escalation.resolvedBy === undefined) continue
-    if (
-      escalation.resolvedBy.identityKind !== 'owner' ||
-      escalation.resolvedBy.validationOnly === true
-    ) {
+    const validResolution = validation
+      ? escalation.resolvedBy.workspaceClassification === 'validation' &&
+        (escalation.resolvedBy.identityKind === 'owner' ||
+          escalation.resolvedBy.identityKind === 'validation')
+      : escalation.resolvedBy.identityKind === 'owner' &&
+        escalation.resolvedBy.validationOnly !== true
+    if (!validResolution) {
       throw new AtlasError({
         code: ATLAS_CODES.verificationSpecEscalated,
-        message: `Escalation ${escalation.id} was not resolved by a production owner decision`,
+        message: validation
+          ? `Escalation ${escalation.id} was not resolved by a validation simulation owner decision`
+          : `Escalation ${escalation.id} was not resolved by a production owner decision`,
         why: `resolvedBy identity kind ${escalation.resolvedBy.identityKind}`,
         fix: 'Have the human owner resolve the escalation with the owner identity',
         preserved: 'nothing was changed: no freeze was recorded',
@@ -966,7 +990,7 @@ export function freezeBehaviourSpec(input: FreezeBehaviourSpecInput): BehaviourS
       preserved: 'nothing was changed: no freeze was recorded',
     })
   }
-  const criteriaIssues = criteriaGate(criteria).blockers
+  const criteriaIssues = criteriaGate(criteria, { validation }).blockers
   if (criteriaIssues.length > 0) {
     throw new AtlasError({
       code: ATLAS_CODES.verificationSpecNotApproved,
@@ -1026,6 +1050,7 @@ export function freezeBehaviourSpec(input: FreezeBehaviourSpecInput): BehaviourS
     referenceProvenance: referenceProvenanceOf(spec.referenceFixtures),
     frozenAt: at,
     frozenBy,
+    ...(validation ? { validationOnly: true } : {}),
   })
   writeJsonAtomic(
     freezesFilePath(input.registryDir, spec.itemId),

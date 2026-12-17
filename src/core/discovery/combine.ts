@@ -3,6 +3,7 @@ import type {
   StructuralCandidate,
   StructuralExtractionResult,
 } from '../../extract/discovery/structural.ts'
+import type { GateRecord } from '../../shared/contracts.ts'
 import {
   type Contradiction,
   type DiscoveryCapability,
@@ -23,6 +24,10 @@ export interface CombineDiscoveryInput {
   grouping?: DiscoveryGroupingAnswer | undefined
   runId: string
   generatedAt: string
+  /** True when a validation-classified workspace simulation wrote this record. */
+  validationOnly?: boolean | undefined
+  /** Gate attribution for the validation simulation that wrote this record. */
+  gateRecord?: GateRecord | undefined
 }
 
 function round(value: number): number {
@@ -468,6 +473,8 @@ export function combineDiscovery(input: CombineDiscoveryInput): DiscoveryRecord 
     unassignedFiles: uniqueExclusions(structural.unassignedFiles),
     contradictions: uniqueContradictions(recordContradictions),
     extractionGaps: uniqueExclusions(structural.extractionGaps),
+    ...(input.validationOnly === true ? { validationOnly: true } : {}),
+    ...(input.gateRecord === undefined ? {} : { gateRecord: input.gateRecord }),
   }
   return discoveryRecordSchema.parse(record)
 }
