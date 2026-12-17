@@ -105,6 +105,7 @@ export const ATLAS_CODES = {
   portingPromoteWorktreeMismatch: 'ATLAS_PORTING_PROMOTE_WORKTREE_MISMATCH',
   portingPromoteBundleArtifact: 'ATLAS_PORTING_PROMOTE_BUNDLE_ARTIFACT',
   portingPromoteHolderMismatch: 'ATLAS_PORTING_PROMOTE_HOLDER_MISMATCH',
+  portingReanchorUnavailable: 'ATLAS_PORTING_REANCHOR_UNAVAILABLE',
   runFailed: 'ATLAS_RUN_FAILED',
   runPartial: 'ATLAS_RUN_PARTIAL',
   runCancelled: 'ATLAS_RUN_CANCELLED',

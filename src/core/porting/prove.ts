@@ -495,6 +495,8 @@ export const portingOutcomeSchema = z.object({
   // Named runner warnings tolerated mid-run (ticket #178); older outcomes
   // without them stay valid, and they never steer prove/promote decisions.
   warnings: z.array(z.string()).optional(),
+  // Validation-only simulation marker written by validation port/rework runs.
+  validationOnly: z.boolean().optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 })
 export type PortingOutcomeRecord = z.infer<typeof portingOutcomeSchema>
