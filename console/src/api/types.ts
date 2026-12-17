@@ -293,6 +293,12 @@ export interface Job {
   runner: string | null
   /** The model the run was configured with; null when none was named. */
   model: string | null
+  /** The swarm task name, or null for other job kinds and historical rows. */
+  task: string | null
+  /** The original job a retry resumed, or null when this job is not a retry. */
+  parentJobId: string | null
+  /** The run id a swarm job wrote its proposals under, or null when none. */
+  runId: string | null
   createdAt: string
   startedAt: string | null
   endedAt: string | null

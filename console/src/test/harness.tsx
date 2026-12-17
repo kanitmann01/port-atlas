@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { type RenderResult, render } from '@testing-library/react'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import {
@@ -62,6 +62,8 @@ export interface BootOptions {
   env?: Record<string, string | undefined>
   /** Files the throwaway source repository holds instead of the default fixture. */
   sourceFiles?: Record<string, string>
+  /** Put this runner stub folder first on the server's PATH, for swarm retry tests. */
+  runnerStubDir?: string
 }
 
 /**
@@ -75,7 +77,13 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
     withGhStub: options.withGhStub === true,
     ...(options.sourceFiles === undefined ? {} : { sourceFiles: options.sourceFiles }),
   })
-  const env: NodeJS.ProcessEnv = { ...seam.env, ...(options.env ?? {}) }
+  const env: NodeJS.ProcessEnv = {
+    ...seam.env,
+    ...(options.runnerStubDir === undefined
+      ? {}
+      : { PATH: `${options.runnerStubDir}${delimiter}${seam.env.PATH ?? ''}` }),
+    ...(options.env ?? {}),
+  }
   const initialized = await initWorkspace({
     root: seam.workspace,
     source: seam.source,

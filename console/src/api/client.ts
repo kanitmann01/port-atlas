@@ -106,6 +106,8 @@ export interface ApiClient {
   /** Start the ticket sync job (ticket #15): read-only through gh, server-side. */
   startSync(): Promise<Job>
   cancelJob(id: string): Promise<Job>
+  /** Retry a failed, partial, interrupted or cancelled swarm job ticket 205. */
+  retryJob(id: string): Promise<Job>
   job(id: string): Promise<Job>
   activeJob(): Promise<Job | null>
   exchangeToken(token: string): Promise<void>
@@ -315,6 +317,12 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
     cancelJob: async (id) =>
       (
         await request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+          method: 'POST',
+        })
+      ).job,
+    retryJob: async (id) =>
+      (
+        await request<{ job: Job }>(`/api/jobs/${encodeURIComponent(id)}/retry`, {
           method: 'POST',
         })
       ).job,

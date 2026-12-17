@@ -104,14 +104,29 @@ export function formatDuration(startedAt: string | null, endedAt: string | null)
 /**
  * Real progress only: a done count against a real total, with the percent
  * capped at 95 until the job is terminal (the design master's Jobs rule).
- * Without a total the phase label carries the progress, never a guess.
+ * Succeeded, failed, partial and cancelled jobs show their actual terminal
+ * coverage; without a total the phase label carries the progress, never a
+ * guess.
  */
-function progressText(job: Job): string {
+export function progressText(job: Job): string {
   const phase = job.phase ?? 'No phase recorded'
   if (job.total === null) return phase
   const raw = job.total === 0 ? 100 : Math.round((job.done / job.total) * 100)
   const percent = isTerminal(job.state) ? raw : Math.min(95, raw)
   return `${phase}: ${job.done} of ${job.total} (${percent}%)`
+}
+
+/** Whether a settled swarm job carries a result document the detail can open. */
+export function hasJobResult(job: Job): boolean {
+  return job.type === 'swarm' && job.slices.length > 0 && isTerminal(job.state)
+}
+
+/** Whether a terminal swarm job has failed or unstarted slices left to retry. */
+export function canRetrySwarmJob(job: Job): boolean {
+  if (job.type !== 'swarm') return false
+  if (job.state !== 'failed' && job.state !== 'partial' && job.state !== 'cancelled') return false
+  if (job.slices.length === 0) return false
+  return job.slices.some((slice) => slice.state !== 'succeeded' && slice.state !== 'cached')
 }
 
 /** How often the Runs screen refreshes while a queued or running job is on screen. */
@@ -200,6 +215,13 @@ export function RunsBrowser(props: ScreenProps) {
   const [retrying, setRetrying] = useState(false)
   const [cancellingId, setCancellingId] = useState<string | null>(null)
   const [cancelError, setCancelError] = useState<string | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
+  const [retryError, setRetryError] = useState<{
+    id: string
+    code: string
+    message: string
+  } | null>(null)
+  const [retryNotice, setRetryNotice] = useState<string | null>(null)
   // URL state (ticket 21): seed filter, page and focus once from the link.
   const [stateFilter, setStateFilter] = useState<'all' | JobState>(() =>
     urlParams?.state !== undefined &&
@@ -285,6 +307,31 @@ export function RunsBrowser(props: ScreenProps) {
       }
     },
     [api, load],
+  )
+
+  const retryRun = useCallback(
+    async (id: string): Promise<void> => {
+      setRetryingId(id)
+      setRetryError(null)
+      setRetryNotice(null)
+      try {
+        const created = await api.retryJob(id)
+        setStateFilter('all')
+        setOffset(0)
+        setSelectedId(created.id)
+        setRetryNotice(`Retry started as job ${created.id}, linked to job ${id}.`)
+        setRefreshTick((tick) => tick + 1)
+      } catch (cause) {
+        setRetryError(
+          cause instanceof ApiErrorClass
+            ? { id, code: cause.code, message: cause.message }
+            : { id, code: 'CONSOLE_OFFLINE', message: 'The retry could not start' },
+        )
+      } finally {
+        setRetryingId(null)
+      }
+    },
+    [api],
   )
 
   const rows = (page?.jobs ?? []).map((row) => (job !== null && row.id === job.id ? job : row))
@@ -480,6 +527,17 @@ export function RunsBrowser(props: ScreenProps) {
           </Button>
         </p>
       )}
+      {retryNotice === null ? null : (
+        <p
+          role="note"
+          className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2"
+        >
+          <span className="min-w-0 flex-1">{retryNotice}</span>
+          <Button variant="quiet" onClick={() => setRetryNotice(null)}>
+            Dismiss retry note
+          </Button>
+        </p>
+      )}
       {activeJob !== null ? (
         <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
           <Icon name="clock" className="text-text" />
@@ -575,6 +633,11 @@ export function RunsBrowser(props: ScreenProps) {
                 onStop={() => void stopJob(selected.id)}
                 stopping={cancellingId === selected.id}
                 stopError={cancellingId === null ? cancelError : null}
+                onRetryRun={() => void retryRun(selected.id)}
+                retrying={retryingId === selected.id}
+                retryError={
+                  retryError !== null && retryError.id === selected.id ? retryError : null
+                }
               />
             )}
           </div>
@@ -774,6 +837,7 @@ function retryGuidance(job: Job): string {
 /** The canonical per-slice state of a swarm job, in plan order. */
 function JobSlices({ job }: { job: Job }) {
   const slices = [...job.slices].sort((left, right) => left.index - right.index)
+  const failedSlices = slices.filter((slice) => slice.state === 'failed')
   const counts = slices.reduce<Record<string, number>>((totals, slice) => {
     totals[slice.state] = (totals[slice.state] ?? 0) + 1
     return totals
@@ -794,10 +858,43 @@ function JobSlices({ job }: { job: Job }) {
           <JobSliceRow key={`${slice.index}-${slice.key}`} slice={slice} />
         ))}
       </ul>
-      {job.failedSlices.length > 0 ? (
-        <p className="text-caption break-words text-text-2">
-          Failed slices: {job.failedSlices.join(', ')}.
-        </p>
+      {failedSlices.length > 0 || job.failedSlices.length > 0 ? (
+        <FailedSlices job={job} slices={failedSlices} />
+      ) : null}
+    </section>
+  )
+}
+
+/** The structured failed list: every failed slice with its code, reason and attempts. */
+function FailedSlices({ job, slices }: { job: Job; slices: readonly JobSlice[] }) {
+  const keys = slices.length > 0 ? slices.map((slice) => slice.key) : job.failedSlices
+  return (
+    <section aria-label="Failed slices" className="flex min-w-0 flex-col gap-1">
+      <h3 className="text-body-sm font-semibold text-text">Failed slices</h3>
+      <p className="text-caption break-words text-text-2">Failed slices: {keys.join(', ')}.</p>
+      {slices.length > 0 ? (
+        <ul className="flex list-none flex-col gap-1 p-0">
+          {slices.map((slice) => (
+            <li
+              key={`${slice.index}-${slice.key}`}
+              data-failed-slice-key={slice.key}
+              className="flex min-w-0 flex-col gap-0.5 rounded-card border border-bad px-2 py-1 text-caption text-text-2"
+            >
+              <span className="break-words text-text">{slice.title ?? slice.key}</span>
+              <span className="font-mono break-all text-muted">{slice.key}</span>
+              <span className="break-words">
+                {slice.errorCode ?? 'No error code recorded'}
+                {slice.reason === null ? '' : `: ${slice.reason}`}
+              </span>
+              <span className="break-words text-muted">
+                {slice.attempts} attempt{slice.attempts === 1 ? '' : 's'}
+                {slice.startedAt === null ? '' : `, started ${slice.startedAt}`}
+                {slice.finishedAt === null ? '' : `, finished ${slice.finishedAt}`}
+                {slice.durationMs === null ? '' : `, ${slice.durationMs}ms`}
+              </span>
+            </li>
+          ))}
+        </ul>
       ) : null}
     </section>
   )
@@ -856,18 +953,26 @@ function JobDetail({
   onStop,
   stopping,
   stopError,
+  onRetryRun,
+  retrying,
+  retryError,
 }: {
   job: Job
   onRetryBuild(): void
   onStop(): void
   stopping: boolean
   stopError: string | null
+  onRetryRun(): void
+  retrying: boolean
+  retryError: { code: string; message: string } | null
 }) {
   const started = job.startedAt ?? job.createdAt
   const duration = formatDuration(started, job.endedAt)
   const preserved = job.preserved ?? job.error?.preserved ?? null
   const isFailedBuild = job.state === 'failed' && job.type === 'build'
   const canStop = job.state === 'queued' || job.state === 'running'
+  const canRetry = !canStop && canRetrySwarmJob(job)
+  const resultHref = hasJobResult(job) ? `/api/jobs/${encodeURIComponent(job.id)}/result` : null
   return (
     <section
       className="flex w-full flex-none flex-col gap-2 rounded-card border border-rule bg-surface px-3 py-3 min-[1400px]:w-80"
@@ -883,6 +988,12 @@ function JobDetail({
       <p className="text-body-sm break-words text-text-2">
         Runner: {job.runner ?? 'Not recorded'}. Model: {job.model ?? 'Not recorded'}.
       </p>
+      {job.parentJobId === null ? null : (
+        <p className="text-body-sm break-words text-text-2">
+          Retry of job <span className="font-mono break-all">{job.parentJobId}</span>. The original
+          job stays in history.
+        </p>
+      )}
       <p className="text-body-sm break-words text-text-2">
         Started: {started}. Finished: {job.endedAt ?? 'Not finished yet'}.
       </p>
@@ -890,6 +1001,21 @@ function JobDetail({
         Duration: {duration ?? 'Not finished yet'}.
       </p>
       <p className="text-body-sm break-words text-text-2">Progress: {progressText(job)}.</p>
+      {resultHref === null ? null : (
+        <div className="flex flex-col gap-1">
+          <a
+            href={resultHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-control border border-rule-strong bg-surface-2 px-3 text-body-sm text-text hover:border-muted hover:bg-surface-3"
+          >
+            Open result
+          </a>
+          <p className="text-caption text-muted">
+            Opens the run result as JSON: slices, failed list and proposals.
+          </p>
+        </div>
+      )}
       {job.slices.length > 0 ? <JobSlices job={job} /> : null}
       <p className="font-mono text-caption break-words text-muted">{job.id}</p>
       {job.error !== null ? (
@@ -938,13 +1064,33 @@ function JobDetail({
           </p>
         </div>
       ) : null}
-      {job.state === 'failed' && job.type !== 'build' ? (
+      {canRetry ? (
+        <div className="flex flex-col gap-1">
+          <div>
+            <Button variant="primary" onClick={onRetryRun} pending={retrying}>
+              Retry run
+            </Button>
+          </div>
+          <p className="text-caption text-muted">
+            Retries the failed and unstarted slices; succeeded slices are served from the slice
+            cache. The original job stays in history, and the retry is recorded as a new job linked
+            to this one.
+          </p>
+          {retryError === null ? null : (
+            <p className="text-body-sm break-words text-bad">
+              Could not start the retry: {retryError.message} (
+              <span className="font-mono">{retryError.code}</span>)
+            </p>
+          )}
+        </div>
+      ) : null}
+      {job.state === 'failed' && job.type !== 'build' && !canRetry ? (
         <p className="text-body-sm break-words text-text-2">{retryGuidance(job)}</p>
       ) : null}
       {job.state === 'partial' ? (
         <p className="text-body-sm break-words text-text-2">
           Partial means part of this job succeeded and part did not, and what was preserved is named
-          above. {retryGuidance(job)}
+          above.{canRetry ? '' : ` ${retryGuidance(job)}`}
         </p>
       ) : null}
     </section>

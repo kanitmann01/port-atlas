@@ -15,6 +15,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
+import { createRunnerStub } from '../../../src/swarm/stub.test-utils.ts'
 import type { JobSlice, StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
@@ -40,6 +41,9 @@ interface SeedJob {
   startedBy: string
   runner?: string
   model?: string
+  task?: string
+  parentJobId?: string
+  runId?: string
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'partial' | 'cancelled'
   startedAt?: string
   endedAt?: string
@@ -62,6 +66,9 @@ function seedJobs(workspace: Workspace, jobs: SeedJob[]): void {
         startedBy: seed.startedBy,
         runner: seed.runner ?? null,
         model: seed.model ?? null,
+        task: seed.task ?? null,
+        parentJobId: seed.parentJobId ?? null,
+        runId: seed.runId ?? null,
       })
       store.update(job.id, {
         state: seed.state,
@@ -715,6 +722,315 @@ describe('the runs screen (real in-process handler)', () => {
         },
         { timeout: 10_000 },
       )
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+})
+
+describe('runs detail, retry, Open result and terminal progress ticket 205', () => {
+  it('shows per-slice results, a structured failed list, Open result and a retry action', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            model: 'test-model',
+            task: 'ontology',
+            runId: 'run-original',
+            state: 'partial',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:09.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+                startedAt: '2026-12-16T00:00:01.000Z',
+                finishedAt: '2026-12-16T00:00:03.000Z',
+                durationMs: 2000,
+                proposalId: 'P-001',
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/beta',
+                index: 1,
+                state: 'failed',
+                phase: 'Failed',
+                attempts: 2,
+                startedAt: '2026-12-16T00:00:03.000Z',
+                finishedAt: '2026-12-16T00:00:09.000Z',
+                durationMs: 6000,
+                errorCode: 'ATLAS_RUNNER_FAILED',
+                reason: 'ATLAS_RUNNER_FAILED: the runner exited without a valid answer',
+              }),
+            ],
+          },
+        ]),
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      fireEvent.click(rowFor(/Ontology run/))
+      const detail = await screen.findByRole('region', { name: /job detail for Ontology run/i })
+      expect(detail.textContent).toContain('ontology:agent-desk:Area/src/alpha')
+      expect(detail.textContent).toContain('ontology:agent-desk:Area/src/beta')
+      expect(detail.textContent).toContain('Progress: Run partial: 1 of 2 (50%).')
+      const failed = within(detail).getByRole('region', { name: 'Failed slices' })
+      expect(failed.textContent).toContain('ontology:agent-desk:Area/src/beta')
+      expect(failed.textContent).toContain('ATLAS_RUNNER_FAILED')
+      expect(failed.textContent).toContain('2 attempts')
+      const open = within(detail).getByRole('link', { name: 'Open result' })
+      expect(open).toHaveAttribute('href', expect.stringMatching(/^\/api\/jobs\/[^/]+\/result$/))
+      expect(open).toHaveAttribute('target', '_blank')
+      expect(within(detail).getByRole('button', { name: 'Retry run' })).toBeEnabled()
+      expect(detail.textContent).not.toMatch(/does not restart swarm runs/i)
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('retries a failed swarm job from the detail through the real server and keeps the original', async () => {
+    const answer = JSON.stringify({
+      types: [{ name: 'Screen', definition: 'A product surface' }],
+      relations: [{ name: 'renders', definition: 'A screen draws a panel' }],
+      rationale: 'The GUI has screens.',
+    })
+    const stub = createRunnerStub({
+      behaviour: `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(answer)} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`,
+    })
+    let originalId = ''
+    const own = await bootConsole({
+      build: true,
+      sourceFiles: {
+        'src/alpha/a.py': 'def alpha():\n    return 1\n',
+        'src/beta/b.py': 'def beta():\n    return 2\n',
+      },
+      runnerStubDir: stub.dir,
+      afterBuild: (workspace) => {
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            model: 'test-model',
+            task: 'ontology',
+            runId: 'run-original',
+            state: 'partial',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:09.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+                proposalId: 'P-001',
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/beta',
+                index: 1,
+                state: 'failed',
+                phase: 'Failed',
+                attempts: 2,
+                errorCode: 'ATLAS_RUNNER_FAILED',
+                reason: 'ATLAS_RUNNER_FAILED: the runner exited without a valid answer',
+              }),
+            ],
+          },
+        ])
+        const store = new JobStore(join(workspace.cacheDir, DB_FILE))
+        try {
+          originalId = store.list()[0]?.id ?? ''
+        } finally {
+          store.close()
+        }
+      },
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      fireEvent.click(rowFor(/Ontology run/))
+      const detail = await screen.findByRole('region', { name: /job detail for Ontology run/i })
+      const originalBefore = (() => {
+        const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+        try {
+          return JSON.stringify(store.get(originalId))
+        } finally {
+          store.close()
+        }
+      })()
+      fireEvent.click(within(detail).getByRole('button', { name: 'Retry run' }))
+      const note = await screen.findByText(/Retry started as job/)
+      expect(note.textContent).toContain(originalId)
+      await waitFor(
+        () => {
+          const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+          try {
+            const child = store.list().find((job) => job.parentJobId === originalId)
+            expect(child?.state).toBe('succeeded')
+            expect(child?.slices.map((slice) => slice.state)).toEqual(['succeeded', 'succeeded'])
+            expect(JSON.stringify(store.get(originalId))).toBe(originalBefore)
+          } finally {
+            store.close()
+          }
+        },
+        { timeout: 15_000 },
+      )
+      await waitFor(
+        () => {
+          const retriedDetail = screen.getByRole('region', {
+            name: /job detail for Ontology run/i,
+          })
+          expect(retriedDetail.textContent).toContain(`Retry of job ${originalId}`)
+          expect(retriedDetail.textContent).toContain('Succeeded')
+          expect(retriedDetail.textContent).toContain('2 of 2 (100%)')
+        },
+        { timeout: 15_000 },
+      )
+      expect(stub.calls()).toHaveLength(2)
+    } finally {
+      own.cleanup()
+    }
+  }, 90000)
+
+  it('shows a coded retry refusal in the detail when the retry precondition fails', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            task: 'ontology',
+            state: 'partial',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:09.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/beta',
+                index: 1,
+                state: 'failed',
+                phase: 'Failed',
+                attempts: 2,
+                errorCode: 'ATLAS_RUNNER_FAILED',
+              }),
+            ],
+          },
+        ]),
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      fireEvent.click(rowFor(/Ontology run/))
+      const detail = await screen.findByRole('region', { name: /job detail for Ontology run/i })
+      fireEvent.click(within(detail).getByRole('button', { name: 'Retry run' }))
+      await waitFor(
+        () => {
+          expect(
+            screen.getByRole('region', { name: /job detail for Ontology run/i }),
+          ).toHaveTextContent(/Could not start the retry/)
+        },
+        { timeout: 10_000 },
+      )
+      expect(
+        screen.getByRole('region', { name: /job detail for Ontology run/i }).textContent,
+      ).toContain('ATLAS_NO_BUILD')
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('caps only non-terminal jobs at 95 percent and shows terminal actual coverage', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Running cap job',
+            type: 'build',
+            startedBy: 'console',
+            state: 'running',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            done: 2,
+            total: 2,
+            phase: 'Still running',
+          },
+          {
+            name: 'Succeeded done job',
+            type: 'build',
+            startedBy: 'console',
+            state: 'succeeded',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:05.000Z',
+            done: 2,
+            total: 2,
+            phase: 'Built',
+          },
+          {
+            name: 'Failed partial job',
+            type: 'build',
+            startedBy: 'console',
+            state: 'failed',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:05.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Extracting',
+          },
+          {
+            name: 'Partial mixed job',
+            type: 'build',
+            startedBy: 'console',
+            state: 'partial',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:05.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+          },
+          {
+            name: 'Cancelled none job',
+            type: 'sync',
+            startedBy: 'console',
+            state: 'cancelled',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:05.000Z',
+            done: 0,
+            total: 2,
+            phase: 'Cancelled',
+          },
+        ]),
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      expect(rowFor(/Running cap job/).textContent).toContain('2 of 2 (95%)')
+      expect(rowFor(/Succeeded done job/).textContent).toContain('2 of 2 (100%)')
+      expect(rowFor(/Failed partial job/).textContent).toContain('1 of 2 (50%)')
+      expect(rowFor(/Partial mixed job/).textContent).toContain('1 of 2 (50%)')
+      expect(rowFor(/Cancelled none job/).textContent).toContain('0 of 2 (0%)')
     } finally {
       own.cleanup()
     }
