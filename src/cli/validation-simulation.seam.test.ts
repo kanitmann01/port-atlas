@@ -143,7 +143,9 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
 function portBehaviour(): string {
   return `
 const { writeFileSync } = require('node:fs')
-writeFileSync('src/ported.ts', 'export const value = 1\\nexport const total = value + value + value\\n')
+const { basename } = require('node:path')
+const item = basename(process.cwd())
+writeFileSync('src/ported.ts', 'export const value = 1\\nexport const item = ' + JSON.stringify(item) + '\\nexport const total = value + value + value\\n')
 console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'done' } }))
 `
 }

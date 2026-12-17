@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
@@ -701,6 +701,103 @@ function simulatePromotion(
   const now = input.now ?? (() => new Date())
   const endedAt = now().toISOString()
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
+  // Validation simulation commits the proven diff on its own port branch so
+  // the next validation porting item can base on the accumulated tree. The
+  // target repository HEAD and worktree are still never touched; the
+  // validation base pointer lives in the ignored workspace cache.
+  let commit = plan.headCommit
+  let committedByPromote = false
+  let changedFiles = plan.changedFiles
+  if (plan.headCommit !== plan.baseCommit && plan.status.length === 0) {
+    const diff = git(plan.worktreePath, ['diff', '--name-only', '-z', `${commit}^`, commit], false)
+    changedFiles = diff.ok ? parseNulPaths(diff.stdout) : plan.changedFiles
+  } else {
+    everyOk('add', git(plan.worktreePath, ['add', '-A']), plan.worktreePath)
+    const staged = git(plan.worktreePath, ['diff', '--cached', '--quiet'])
+    if (staged.status === 0) {
+      throw new AtlasError({
+        code: ATLAS_CODES.portingNothingToPromote,
+        message: `Item ${plan.itemId} has nothing to promote: the porting worktree matches its base commit`,
+        why: `worktree HEAD is the outcome base ${plan.baseCommit} with no staged or unstaged changes, so a promotion commit would be empty`,
+        fix: 'Make the ported changes in the worktree (or re-run the port), then retry',
+        preserved:
+          'nothing was changed: no commit was made and the target and validation base were not touched',
+      })
+    }
+    if (staged.status !== 1) everyOk('diff', staged, plan.worktreePath)
+    const targetName = git(plan.targetPath, ['config', 'user.name'])
+    const targetEmail = git(plan.targetPath, ['config', 'user.email'])
+    const identityArgs: string[] =
+      targetName.ok && targetName.stdout !== '' && targetEmail.ok && targetEmail.stdout !== ''
+        ? []
+        : ['-c', `user.name=${FALLBACK_NAME}`, '-c', `user.email=${FALLBACK_EMAIL}`]
+    const cleanTitle = plan.itemTitle.replace(/\s+/g, ' ').trim()
+    const subject = `feat: port ${cleanTitle} (${plan.itemId})`
+    const body = [
+      `Port Atlas item ${plan.itemId}: ${cleanTitle}`,
+      `Porting run: ${plan.portingRunId}`,
+      `Branch: ${plan.branch}`,
+      `Base commit: ${plan.baseCommit}`,
+    ].join('\n')
+    const committed = git(plan.worktreePath, [
+      ...identityArgs,
+      'commit',
+      '-q',
+      '-m',
+      subject,
+      '-m',
+      body,
+    ])
+    if (!committed.ok) {
+      throw new AtlasError({
+        code: ATLAS_CODES.gitFailed,
+        message: `Could not commit the proven worktree diff for item ${plan.itemId}`,
+        why: committed.stderr === '' ? 'git commit failed without output' : committed.stderr,
+        fix: 'Check the porting worktree git state, then retry',
+        preserved:
+          'the changes stay staged in the worktree and the target and validation base were not touched',
+      })
+    }
+    committedByPromote = true
+    const head = git(plan.worktreePath, ['rev-parse', 'HEAD'])
+    if (!head.ok || head.stdout === '') {
+      throw new AtlasError({
+        code: ATLAS_CODES.gitFailed,
+        message: `The promotion commit for item ${plan.itemId} could not be read back`,
+        why: head.stderr === '' ? 'git rev-parse HEAD returned nothing after commit' : head.stderr,
+        fix: 'Check the porting worktree, then retry',
+        preserved: `the commit is on branch ${plan.branch} in ${plan.worktreePath}; the target was not touched`,
+      })
+    }
+    commit = head.stdout
+    const diff = git(plan.worktreePath, ['diff', '--name-only', '-z', `${commit}^`, commit], false)
+    changedFiles = diff.ok ? parseNulPaths(diff.stdout) : plan.changedFiles
+  }
+  try {
+    writeFileSync(
+      join(cacheDir, 'validation-target.json'),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          head: commit,
+          itemId: plan.itemId,
+          runId: plan.portingRunId,
+          updatedAt: endedAt,
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.gitFailed,
+      message: `Could not record the validation porting base for item ${plan.itemId}`,
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Check the workspace cache permissions, then retry',
+      preserved: `commit ${commit} stays on branch ${plan.branch} in ${plan.worktreePath}; the target was not touched`,
+    })
+  }
   let queueReleased = false
   let skippedQueueRelease = false
   try {
@@ -735,15 +832,16 @@ function simulatePromotion(
         itemId: plan.itemId,
         runId: plan.portingRunId,
         simulated: true,
-        commit: plan.headCommit,
+        commit,
         branch: plan.branch,
         targetHeadBefore: plan.targetHead,
         targetHeadAfter: plan.targetHead,
         baseCommit: plan.baseCommit,
+        validationBaseCommit: commit,
         worktreePath: plan.worktreePath,
         targetPath: plan.targetPath,
-        committedByPromote: false,
-        changedFiles: plan.changedFiles,
+        committedByPromote,
+        changedFiles,
         queueReleased,
         ...(skippedQueueRelease ? { skippedQueueRelease: true } : {}),
       },
@@ -786,11 +884,11 @@ function simulatePromotion(
     branch: plan.branch,
     baseCommit: plan.baseCommit,
     headCommit: plan.headCommit,
-    commit: plan.headCommit,
-    committedByPromote: false,
+    commit,
+    committedByPromote,
     targetHeadBefore: plan.targetHead,
     targetHeadAfter: plan.targetHead,
-    changedFiles: plan.changedFiles,
+    changedFiles,
     queueReleased,
     validationOnly: true,
     simulated: true,

@@ -94,6 +94,25 @@ function absorptionOptions(
   }
 }
 
+/**
+ * Validation simulation dependency readiness (ticket #214): an isolated
+ * validation workspace ports a capability's items one at a time while
+ * independent acceptance evidence is authored later, so a dependency whose
+ * validation-only machine proof already returned with every behaviour check
+ * passed has its code in the accumulated validation tree and satisfies
+ * queue dependency ordering for the next item. Production workspaces ignore
+ * validation-only items and keep the full done-or-skipped rule unchanged.
+ */
+function validationImplementationProved(item: PortItem, registryDir?: string): boolean {
+  if (registryDir === undefined || !isValidationSimulationItem(registryDir, item)) return false
+  const proof = item.proof
+  return (
+    proof?.validationOnly === true &&
+    proof.behaviourChecks.length > 0 &&
+    proof.behaviourChecks.every((check) => check.result === 'passed')
+  )
+}
+
 function isDependencySatisfied(
   item: PortItem,
   registryDir?: string,
@@ -102,6 +121,7 @@ function isDependencySatisfied(
   const validation = registryDir !== undefined && isValidationSimulationItem(registryDir, item)
   return (
     isProofVerifiedDone(item, registryDir) ||
+    validationImplementationProved(item, registryDir) ||
     isSkippedByEngineRules(item, [], {
       ...absorptionOptions(items, registryDir),
       validation,

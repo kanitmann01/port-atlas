@@ -709,6 +709,26 @@ export function planPorting(input: RunPortingInput): PortingPlan {
   return resolvePorting(input).plan
 }
 
+/**
+ * Validation simulation base (ticket #214): validation promotions commit
+ * each proven item's diff on its own port branch without fast-forwarding
+ * the target repository, so later porting items base on the latest
+ * validation promotion commit in the same workspace instead of the target
+ * HEAD (which validation simulation never touches). Production workspaces
+ * never read this ignored cache pointer.
+ */
+function validationBaseCommit(targetPath: string, cacheDir: string): string | null {
+  const pointer = join(cacheDir, 'validation-target.json')
+  if (!existsSync(pointer)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(pointer, 'utf8')) as { head?: unknown }
+    if (typeof parsed.head !== 'string' || !/^[0-9a-f]{40,64}$/i.test(parsed.head)) return null
+    return git(targetPath, ['cat-file', '-e', `${parsed.head}^{commit}`]).ok ? parsed.head : null
+  } catch {
+    return null
+  }
+}
+
 function resolvePorting(input: RunPortingInput): Resolved {
   assertRunIdValid(input.runId)
   const registryDir = registryDirOf(input)
@@ -842,6 +862,8 @@ function resolvePorting(input: RunPortingInput): Resolved {
     })
   }
   const targetStatus = statusLines(targetPath).slice(0, STATUS_LIMIT)
+  const baseCommit =
+    (validationOnly ? validationBaseCommit(targetPath, cacheDir) : null) ?? head.stdout
   const now = input.now ?? (() => new Date())
   const runId = input.runId ?? newPortingRunId(now())
   const suffix = `${sanitize(input.itemId)}-${runId}`
@@ -858,7 +880,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
   // Tracked-symlink preflight (ticket #175), before anything is created:
   // a base-tree link resolving outside the planned worktree would let
   // edit-tool writes escape the deny rules by path.
-  assertNoEscapingTrackedSymlinks(targetPath, head.stdout, worktreePath)
+  assertNoEscapingTrackedSymlinks(targetPath, baseCommit, worktreePath)
 
   const sourceName =
     input.sourceName ??
@@ -879,7 +901,7 @@ function resolvePorting(input: RunPortingInput): Resolved {
     sourceCommit: source.commit,
     worktreePath,
     branch: `port/${suffix}`,
-    baseCommit: head.stdout,
+    baseCommit,
     targetDirty: targetStatus.length > 0,
     targetStatus,
     sourceFiles: source.files,
@@ -1078,7 +1100,7 @@ export async function runPorting(input: RunPortingInput): Promise<PortingResult>
       '-b',
       plan.branch,
       plan.worktreePath,
-      'HEAD',
+      plan.baseCommit,
     ])
     if (!added.ok) {
       removeEmptyDir(plan.worktreePath)
