@@ -2,10 +2,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
+import { criteriaGate } from '../core/criteria/gate.ts'
 import { EventLog } from '../core/events/log.ts'
 import { resolveExecutable } from '../core/exec/exec.ts'
 import { JobStore } from '../core/jobs/store.ts'
-import { savePortItem } from '../core/registry/items.ts'
+import { findPortItem, savePortItem } from '../core/registry/items.ts'
 import { decideProposal } from '../core/review/decide.ts'
 import { DB_FILE } from '../core/workspace/config.ts'
 import { RUNNER_ORDER } from '../swarm/detect.ts'
@@ -92,6 +93,56 @@ function seedAdvisorItem(s: Seam, withCriteria = true): void {
         }
       : {}),
   })
+}
+
+/** Seed the item a criteria-draft run scopes to: one source file and tier pointers. */
+function seedCriteriaItem(
+  s: Seam,
+  id = 'F-001',
+  overrides: Partial<Parameters<typeof savePortItem>[1]> = {},
+): void {
+  savePortItem(join(s.workspace, 'registry'), {
+    schemaVersion: 1,
+    id,
+    title: `Hello capability ${id}`,
+    area: 'greeting',
+    parity: 'none',
+    sourceNodeIds: ['agent-desk:File/src/app.py'],
+    tierPointers: [
+      {
+        tier: 'tier2',
+        pointer: 'agent-desk:src/app.py:1',
+        sourceNodeId: 'agent-desk:File/src/app.py',
+      },
+    ],
+    evidence: ['agent-desk:src/app.py:1'],
+    links: [],
+    tickets: [],
+    ...overrides,
+  })
+}
+
+/** A criteria-draft answer for the seam source file. */
+function criteriaAnswer(evidence = 'src/app.py:1') {
+  return {
+    entries: [
+      {
+        tier: 'tier2',
+        currentBehaviour: 'hello(name) returns hi plus the name',
+        expectedBehaviour: 'hello(name) returns hi plus the name',
+        evidence: [evidence],
+      },
+    ],
+    rationale: 'Read from the pinned source slice.',
+  }
+}
+
+/** A stub behaviour that prints one criteria-draft answer with token usage. */
+function criteriaBehaviour(answer: unknown): string {
+  return `
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: ${JSON.stringify(JSON.stringify(answer))} } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
 }
 
 describe('atlas run', { timeout: 60_000 }, () => {
@@ -1199,6 +1250,379 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(result.code, result.stderr).toBe(0)
     expect(result.stdout).toContain('slice 1 of 1')
     expect(result.stdout).toContain('outcome     succeeded')
+  })
+
+  it('prints the criteria-draft preflight naming task, item, module and job sheet, and writes nothing on a dry run (ticket #203)', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s)
+    const stub = createRunnerStub()
+    const env = withRunner(s, stub)
+
+    const text = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--dry-run'],
+      env,
+    )
+    expect(text.code, text.stderr).toBe(0)
+    expect(text.stdout).toContain('run         criteria-draft')
+    expect(text.stdout).toContain('F-001')
+    expect(text.stdout).toContain('module      src')
+    expect(text.stdout).toContain('job sheet   revision')
+    expect(text.stdout).toContain('tier maps')
+    expect(text.stdout).toContain('no criteria approval')
+
+    const json = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--dry-run', '--json'],
+      env,
+    )
+    expect(json.code, json.stderr).toBe(0)
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      task: 'criteria-draft',
+      item: 'F-001',
+      items: ['F-001'],
+      module: 'src',
+      jobSheetRevision: 1,
+      criteriaRevision: 0,
+      slices: 1,
+      dryRun: true,
+    })
+
+    expect(existsSync(join(stub.dir, 'calls.jsonl'))).toBe(false)
+    expect(existsSync(join(s.workspace, '.atlas', 'runs'))).toBe(false)
+    expect(existsSync(join(s.workspace, 'registry', 'events.jsonl'))).toBe(false)
+    expect(existsSync(join(s.workspace, '.atlas', 'proposals', 'criteria'))).toBe(false)
+  })
+
+  it('runs criteria-draft with --yes, writes a criteria proposal, logs tokens and accepts in Review without approving criteria', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s)
+    const stub = createRunnerStub({ behaviour: criteriaBehaviour(criteriaAnswer()) })
+    const env = withRunner(s, stub)
+
+    const result = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes', '--model', 'test-model'],
+      env,
+    )
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('outcome     succeeded')
+    expect(result.stdout).toContain('no criteria, converts no advisor notes')
+    expect(result.stdout).toContain('test-model')
+
+    const calls = stub.calls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.cwd.replace(/\\/g, '/')).toContain('/.atlas/runs/')
+    expect(calls[0]?.argv.join('\n')).not.toContain('criteria-draft')
+    const config = JSON.parse(calls[0]?.env.OPENCODE_CONFIG_CONTENT ?? '{}') as {
+      permissions: Array<{ action: string; effect: string }>
+    }
+    expect(config.permissions).toEqual(
+      expect.arrayContaining([
+        { action: 'edit', resource: '*', effect: 'deny' },
+        { action: 'shell', resource: '*', effect: 'deny' },
+      ]),
+    )
+    const bundle = JSON.parse(calls[0]?.stdin ?? '') as {
+      task: string
+      item: string
+      module: string
+      content: Array<{ path: string }>
+      jobSheet: { itemId: string }
+      tierPointers: Array<{ pointer: string }>
+      nodeIndex: { ids: string[] }
+      instruction: string
+    }
+    expect(bundle.task).toBe('criteria-draft')
+    expect(bundle.item).toBe('F-001')
+    expect(bundle.module).toBe('src')
+    expect(bundle.jobSheet.itemId).toBe('F-001')
+    expect(bundle.tierPointers[0]?.pointer).toBe('agent-desk:src/app.py:1')
+    expect(bundle.nodeIndex.ids).toContain('agent-desk:File/src/app.py')
+    expect(bundle.content.map((file) => file.path)).toEqual(['src/app.py'])
+    expect(bundle.instruction).toContain('F-001')
+
+    const proposalsRoot = join(s.workspace, '.atlas', 'proposals', 'criteria')
+    const runDirs = readdirSync(proposalsRoot)
+    expect(runDirs).toHaveLength(1)
+    expect(readdirSync(join(proposalsRoot, runDirs[0] ?? ''))).toEqual(['P-001.json'])
+    const proposal = JSON.parse(
+      readFileSync(join(proposalsRoot, runDirs[0] ?? '', 'P-001.json'), 'utf8'),
+    ) as {
+      kind: string
+      item: string
+      decision: string
+      entries: Array<{ id: string; evidence: string[] }>
+    }
+    expect(proposal.kind).toBe('criteria')
+    expect(proposal.item).toBe('F-001')
+    expect(proposal.decision).toBe('pending')
+    expect(proposal.entries[0]?.id).toBe('criterion-1')
+
+    const events = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map(
+        (line) =>
+          JSON.parse(line) as { kind: string; subjectId: string; tokens?: { total?: number } },
+      )
+    expect(events.map((event) => event.kind)).toEqual(['run.started', 'swarm.call', 'run.finished'])
+    expect(events[1]?.subjectId).toBe('criteria-draft:agent-desk:Item/F-001')
+    expect(events[1]?.tokens?.total).toBe(15)
+
+    const accepted = decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${runDirs[0]}/P-001`,
+      { action: 'accept' },
+    )
+    expect(accepted).toMatchObject({
+      decision: 'accepted',
+      criteriaDrafted: { itemId: 'F-001', revision: 1 },
+    })
+    const item = findPortItem(join(s.workspace, 'registry'), 'F-001')
+    expect(item?.criteria?.revision).toBe(1)
+    expect(item?.criteria?.entries).toHaveLength(1)
+    expect(item?.criteria?.entries[0]?.id).toBe('criterion-1')
+    expect(item?.criteria?.entries[0]?.evidence).toEqual(['src/app.py:1'])
+    expect(item?.criteria?.approval).toBeUndefined()
+    expect(item?.criteria?.advisorNotes).toEqual([])
+    const gate = criteriaGate(item?.criteria)
+    expect(gate.passes).toBe(false)
+    expect(gate.blockers.join(' ')).toContain('not approved by the owner')
+    expect(existsSync(join(s.workspace, 'registry', 'queue.json'))).toBe(false)
+
+    const afterAccept = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => (JSON.parse(line) as { kind: string }).kind)
+    expect(afterAccept).toEqual([
+      'run.started',
+      'swarm.call',
+      'run.finished',
+      'review.accepted',
+      'criteria.drafted',
+    ])
+
+    const again = decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${runDirs[0]}/P-001`,
+      { action: 'accept' },
+    )
+    expect(again.criteriaDrafted).toEqual({ itemId: 'F-001', revision: 1 })
+    expect(findPortItem(join(s.workspace, 'registry'), 'F-001')?.criteria?.revision).toBe(1)
+  })
+
+  it('retries a criteria-draft schema failure once at the CLI seam and records both calls', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s)
+    const behaviour = `
+const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
+const answer = calls === 1
+  ? JSON.stringify({ entries: [] })
+  : JSON.stringify(${JSON.stringify(criteriaAnswer())})
+console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: answer } }))
+console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', part: { id: 'q', type: 'step-finish', tokens: { input: 10, output: 5 } } }))
+`
+    const stub = createRunnerStub({ behaviour })
+    const result = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes', '--json'],
+      withRunner(s, stub),
+    )
+    expect(result.code, result.stderr).toBe(0)
+    const payload = jsonDocuments(result.stdout).at(-1) as {
+      outcome: string
+      tokensUsed: number
+      sliceResults: Array<{ attempts: number; state: string }>
+    }
+    expect(payload.outcome).toBe('succeeded')
+    expect(payload.tokensUsed).toBe(30)
+    expect(payload.sliceResults[0]?.attempts).toBe(2)
+    expect(stub.calls()).toHaveLength(2)
+    const events = readFileSync(join(s.workspace, 'registry', 'events.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => (JSON.parse(line) as { kind: string }).kind)
+    expect(events).toEqual(['run.started', 'swarm.call', 'swarm.call', 'run.finished'])
+  })
+
+  it('skips a cached criteria-draft slice on a second run and makes no CLI call', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s)
+    const stub = createRunnerStub({ behaviour: criteriaBehaviour(criteriaAnswer()) })
+    const env = withRunner(s, stub)
+    expect(
+      (await runInProcess(s, ['run', 'criteria-draft', '--item', 'F-001', '--yes'], env)).code,
+    ).toBe(0)
+    expect(stub.calls()).toHaveLength(1)
+    const second = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes', '--json'],
+      env,
+    )
+    expect(second.code, second.stderr).toBe(0)
+    const payload = jsonDocuments(second.stdout).at(-1) as {
+      cached: number
+      tokensUsed: number
+      sliceResults: Array<{ state: string; attempts: number }>
+    }
+    expect(payload.cached).toBe(1)
+    expect(payload.tokensUsed).toBe(0)
+    expect(payload.sliceResults[0]?.state).toBe('cached')
+    expect(payload.sliceResults[0]?.attempts).toBe(0)
+    expect(stub.calls()).toHaveLength(1)
+  })
+
+  it('scopes criteria-draft with --item and refuses unknown, empty and misflagged items', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s, 'F-001')
+    seedCriteriaItem(s, 'F-002')
+    const env = withRunner(s, createRunnerStub({ behaviour: criteriaBehaviour(criteriaAnswer()) }))
+
+    const whole = await runInProcess(s, ['run', 'criteria-draft', '--dry-run', '--json'], env)
+    expect(whole.code, whole.stderr).toBe(0)
+    const wholePlan = JSON.parse(whole.stdout) as {
+      task: string
+      slices: number
+      sliceReports: Array<{ key: string }>
+    }
+    expect(wholePlan.task).toBe('criteria-draft')
+    expect(wholePlan.slices).toBe(2)
+    expect(wholePlan.sliceReports.map((report) => report.key)).toEqual([
+      'criteria-draft:agent-desk:Item/F-001',
+      'criteria-draft:agent-desk:Item/F-002',
+    ])
+
+    const scoped = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-002', '--dry-run', '--json'],
+      env,
+    )
+    expect(scoped.code, scoped.stderr).toBe(0)
+    const scopedPlan = JSON.parse(scoped.stdout) as {
+      item: string
+      slices: number
+      sliceReports: Array<{ key: string }>
+    }
+    expect(scopedPlan.item).toBe('F-002')
+    expect(scopedPlan.slices).toBe(1)
+    expect(scopedPlan.sliceReports.map((report) => report.key)).toEqual([
+      'criteria-draft:agent-desk:Item/F-002',
+    ])
+
+    const unknown = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-999', '--dry-run'],
+      env,
+    )
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain('F-999')
+    expect(unknown.stderr).toContain('ATLAS_USAGE')
+
+    seedCriteriaItem(s, 'F-003', { sourceNodeIds: [] })
+    const empty = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-003', '--dry-run'],
+      env,
+    )
+    expect(empty.code).toBe(2)
+    expect(empty.stderr).toContain('F-003')
+    expect(empty.stderr).toContain('no readable source file')
+
+    const onlyToo = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--only', 'Item/F-001', '--dry-run'],
+      env,
+    )
+    expect(onlyToo.code).toBe(2)
+    expect(onlyToo.stderr).toContain('--only')
+    expect(onlyToo.stderr).toContain('--item')
+
+    const onOther = await runInProcess(s, ['run', 'ontology', '--item', 'F-001', '--dry-run'], env)
+    expect(onOther.code).toBe(2)
+    expect(onOther.stderr).toContain('--item')
+  })
+
+  it('saves an accepted criteria draft over existing criteria without approving it or converting advisor notes', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s, 'F-001', {
+      criteria: {
+        revision: 1,
+        entries: [
+          {
+            id: 'old-check',
+            tier: 'tier2',
+            currentBehaviour: 'old behaviour',
+            expectedBehaviour: 'old behaviour',
+            evidence: ['src/app.py:1'],
+          },
+        ],
+        advisorNotes: [{ id: 'note-1', text: 'watch the greeting format' }],
+        approval: { revision: 1, by: 'owner', at: '2026-12-13T00:00:00.000Z' },
+      },
+    })
+    const stub = createRunnerStub({ behaviour: criteriaBehaviour(criteriaAnswer()) })
+    const run = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes'],
+      withRunner(s, stub),
+    )
+    expect(run.code, run.stderr).toBe(0)
+    const runDir = readdirSync(join(s.workspace, '.atlas', 'proposals', 'criteria'))[0]
+    const accepted = decideProposal(
+      {
+        cacheDir: join(s.workspace, '.atlas'),
+        registryDir: join(s.workspace, 'registry'),
+        eventLog: new EventLog(join(s.workspace, 'registry', 'events.jsonl')),
+      },
+      `${runDir}/P-001`,
+      { action: 'accept' },
+    )
+    expect(accepted.criteriaDrafted).toEqual({ itemId: 'F-001', revision: 2 })
+    const item = findPortItem(join(s.workspace, 'registry'), 'F-001')
+    expect(item?.criteria?.revision).toBe(2)
+    expect(item?.criteria?.entries.map((entry) => entry.id)).toEqual(['criterion-1'])
+    expect(item?.criteria?.approval).toBeUndefined()
+    expect(item?.criteria?.advisorNotes).toEqual([
+      { id: 'note-1', text: 'watch the greeting format' },
+    ])
+    const gate = criteriaGate(item?.criteria)
+    expect(gate.blockers.join(' ')).toContain('advisor note "note-1"')
+    expect(gate.blockers.join(' ')).toContain('not approved by the owner')
+  })
+
+  it('refuses fabricated evidence at the CLI seam, fails twice and writes no proposal', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s)
+    const stub = createRunnerStub({
+      behaviour: criteriaBehaviour(criteriaAnswer('agent-desk:File/src/fake.py')),
+    })
+    const result = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes'],
+      withRunner(s, stub),
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_RUN_PARTIAL')
+    expect(result.stderr).toContain('criteria-draft answer refused')
+    expect(result.stderr).toContain('agent-desk:File/src/fake.py')
+    expect(stub.calls()).toHaveLength(2)
+    expect(existsSync(join(s.workspace, '.atlas', 'proposals', 'criteria'))).toBe(false)
   })
 })
 

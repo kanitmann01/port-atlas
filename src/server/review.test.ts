@@ -556,4 +556,110 @@ describe('the review resource (real builder, real handler)', () => {
     expect(criteria.criteria).toBeNull()
     expect(existsSync(join(workspace.registryDir, 'events.jsonl'))).toBe(true)
   })
+
+  it('serves a criteria-draft proposal and accepts it into an unapproved criteria draft only (ticket #203)', async () => {
+    const { workspace, server, cookie } = await boot()
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-001',
+      title: 'Criteria draft for F-001',
+      entries: [
+        {
+          id: 'criterion-1',
+          tier: 'tier2',
+          currentBehaviour: 'hello returns hi plus the name',
+          expectedBehaviour: 'hello returns hi plus the name',
+          evidence: ['src/app.py:1'],
+        },
+      ],
+    })
+
+    const queue = await call(server, cookie, '/api/review')
+    expect(queue.status).toBe(200)
+    const queueBody = queue.json as unknown as QueueBody
+    expect(queueBody.items[0]).toMatchObject({ key: KEY, kind: 'criteria' })
+    expect(queueBody.remaining.criteria).toBe(1)
+
+    const read = await call(server, cookie, `/api/review/${RUN}/P-001`)
+    expect(read.status).toBe(200)
+    expect(read.json).toMatchObject({
+      proposal: {
+        kind: 'criteria',
+        item: 'F-001',
+        content: {
+          itemId: 'F-001',
+          entries: [
+            {
+              id: 'criterion-1',
+              tier: 'tier2',
+              evidence: ['src/app.py:1'],
+            },
+          ],
+        },
+      },
+    })
+
+    const accepted = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'accept',
+    })
+    expect(accepted.status).toBe(200)
+    expect(accepted.json).toMatchObject({
+      decision: 'accepted',
+      criteriaDrafted: { itemId: 'F-001', revision: 1 },
+    })
+
+    const item = JSON.parse(
+      readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8'),
+    ) as {
+      criteria: {
+        revision: number
+        entries: Array<{ id: string; evidence: string[] }>
+        approval?: unknown
+        advisorNotes: unknown[]
+      }
+    }
+    expect(item.criteria.revision).toBe(1)
+    expect(item.criteria.entries.map((entry) => entry.id)).toEqual(['criterion-1'])
+    expect(item.criteria.entries[0]?.evidence).toEqual(['src/app.py:1'])
+    expect(item.criteria.approval).toBeUndefined()
+    expect(item.criteria.advisorNotes).toEqual([])
+    expect(existsSync(join(workspace.registryDir, 'queue.json'))).toBe(false)
+
+    const readItem = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      gate: { passes: boolean; approved: boolean; blockers: string[] }
+    }
+    expect(readItem.gate.passes).toBe(false)
+    expect(readItem.gate.approved).toBe(false)
+    expect(readItem.gate.blockers.join(' ')).toContain('not approved by the owner')
+
+    expect(
+      eventLog(workspace)
+        .read()
+        .map((event) => event.kind),
+    ).toEqual(['review.accepted', 'criteria.drafted'])
+  })
+
+  it('writes no criteria when a criteria-draft proposal is rejected', async () => {
+    const { workspace, server, cookie } = await boot()
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-001',
+      title: 'Criteria draft for F-001',
+    })
+    const itemBefore = readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8')
+    const rejected = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'reject',
+      reason: 'needs work',
+    })
+    expect(rejected.status).toBe(200)
+    expect(readFileSync(join(workspace.registryDir, 'items', 'F-001.json'), 'utf8')).toBe(
+      itemBefore,
+    )
+  })
 })

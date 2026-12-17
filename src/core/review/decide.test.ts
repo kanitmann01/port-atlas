@@ -6,6 +6,7 @@ import { writeProposal } from '../../swarm/proposals.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { saveCriteriaDraft } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { addIdentity, ensureIdentityStore, setWorkspaceClassification } from '../identity/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
 import {
   completeProposal,
@@ -676,5 +677,176 @@ describe('review decisions', () => {
     const item = findPortItem(workspace.registryDir, 'F-012')
     expect(item?.criteria?.revision).toBe(1)
     expect(item?.criteria?.advisorNotes).toEqual([])
+  })
+
+  it('accepts a criteria-draft proposal as an unapproved draft, idempotently and without advisor conversion (ticket #203)', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    draftCriteria(workspace)
+    saveCriteriaDraft({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      entries: [
+        {
+          id: 'zoom-follows-pointer',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom centres on the canvas centre',
+          expectedBehaviour: 'Zoom centres on the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [{ id: 'note-1', text: 'watch the pan race' }],
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+      entries: [
+        {
+          id: 'criterion-1',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom follows the pointer',
+          expectedBehaviour: 'Zoom follows the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+    })
+
+    const result = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(result).toMatchObject({
+      decision: 'accepted',
+      criteriaDrafted: { itemId: 'F-012', revision: 3 },
+    })
+    expect(result.criteriaSkipped).toBeUndefined()
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.revision).toBe(3)
+    expect(item?.criteria?.entries.map((entry) => entry.id)).toEqual(['criterion-1'])
+    expect(item?.criteria?.approval).toBeUndefined()
+    expect(item?.criteria?.advisorNotes).toEqual([{ id: 'note-1', text: 'watch the pan race' }])
+    const gate = criteriaGate(item?.criteria)
+    expect(gate.passes).toBe(false)
+    expect(gate.blockers.join(' ')).toContain('advisor note "note-1"')
+    expect(gate.blockers.join(' ')).toContain('not approved by the owner')
+    expect(
+      workspace.eventLog
+        .read()
+        .slice(-2)
+        .map((event) => event.kind),
+    ).toEqual(['review.accepted', 'criteria.drafted'])
+    const eventsBeforeRepeat = workspace.eventLog.read().length
+
+    const again = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(again).toMatchObject({
+      decision: 'accepted',
+      event: null,
+      criteriaDrafted: { itemId: 'F-012', revision: 3 },
+    })
+    const done = completeProposal(options(workspace), KEY)
+    expect(done.criteriaDrafted).toEqual({ itemId: 'F-012', revision: 3 })
+    expect(findPortItem(workspace.registryDir, 'F-012')?.criteria?.revision).toBe(3)
+    expect(workspace.eventLog.read()).toHaveLength(eventsBeforeRepeat)
+  })
+
+  it('skips saving a criteria draft for an unknown item and writes none on rejection', () => {
+    const workspace = reviewWorkspace()
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-999',
+      title: 'Criteria draft for F-999',
+    })
+    const accepted = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(accepted).toMatchObject({
+      decision: 'accepted',
+      criteriaDrafted: null,
+      criteriaSkipped: 'unknown-item',
+    })
+    expect(findPortItem(workspace.registryDir, 'F-999')).toBeNull()
+
+    const rejecting = reviewWorkspace()
+    portItem(rejecting)
+    writeProposalFixture(rejecting.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+    })
+    const rejected = decideProposal(options(rejecting), KEY, {
+      action: 'reject',
+      reason: 'not grounded enough',
+    })
+    expect(rejected.criteriaDrafted).toBeNull()
+    expect(findPortItem(rejecting.registryDir, 'F-012')?.criteria).toBeUndefined()
+  })
+
+  it('never lets a validation criteria acceptance overwrite production criteria (D42)', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    draftCriteria(workspace)
+    const ensured = ensureIdentityStore(workspace.registryDir)
+    const ownerCredential = ensured.ownerCredential
+    if (ownerCredential === undefined) throw new Error('expected owner credential')
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential: ownerCredential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', ownerCredential)
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+    })
+    const validationOptions = { ...options(workspace), identity: 'validator' }
+    const result = decideProposal(validationOptions, KEY, { action: 'accept' })
+    expect(result).toMatchObject({
+      decision: 'accepted',
+      decidedBy: 'validator',
+      criteriaDrafted: null,
+      criteriaSkipped: 'production-criteria',
+    })
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.revision).toBe(1)
+    expect(item?.criteria?.validationOnly).toBeUndefined()
+    expect(item?.criteria?.entries.map((entry) => entry.id)).toEqual(['zoom-follows-pointer'])
+  })
+
+  it('refuses a criteria acceptance before logging when the identity lacks criteria.prepare', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    const ensured = ensureIdentityStore(workspace.registryDir)
+    const ownerCredential = ensured.ownerCredential
+    if (ownerCredential === undefined) throw new Error('expected owner credential')
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential: ownerCredential,
+      id: 'proxy',
+      kind: 'delegated-operator',
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+    })
+    expect(() =>
+      decideProposal({ ...options(workspace), identity: 'proxy' }, KEY, { action: 'accept' }),
+    ).toThrow(/criteria\.prepare|authority/)
+    expect(workspace.eventLog.read()).toEqual([])
+    expect(findPortItem(workspace.registryDir, 'F-012')?.criteria).toBeUndefined()
   })
 })

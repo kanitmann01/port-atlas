@@ -133,16 +133,17 @@ describe('documentation drift guard', () => {
     )
   })
 
-  it('describes --item as supported for mapping, not refused (ticket #183)', () => {
+  it('describes --item as supported for mapping and criteria-draft, not refused (ticket #183, #203)', () => {
     const usage = usageText()
     // The run summary line shows mapping --item as an optional scope.
     expect(usage).toContain('mapping [--item <id>]')
+    expect(usage).toContain('criteria-draft [--item <id>]')
     // The --item option line, and the --only line beside it.
-    expect(usage).toContain('Port item an advisor or mapping run is scoped to')
-    expect(usage).toContain('optional for mapping')
+    expect(usage).toContain('Port item an advisor, mapping or criteria-draft run is scoped to')
+    expect(usage).toContain('optional for mapping and criteria-draft')
     expect(usage).toContain('refused for ontology and mining')
     expect(usage).toContain(
-      'refused for advisor and for mapping with --item, where --item selects its one slice',
+      'refused for advisor and for mapping or criteria-draft with --item, where --item selects its one slice',
     )
     expect(usage).not.toContain('refused on the other tasks')
   })

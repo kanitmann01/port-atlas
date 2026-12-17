@@ -79,6 +79,7 @@ describe('the review queue', () => {
       tracked_by: 0,
       flow: 0,
       advisor: 0,
+      criteria: 0,
     })
     expect(queue.next?.key).toBe(`${RUN_A}/P-002`)
   })
@@ -94,7 +95,15 @@ describe('the review queue', () => {
       items: [],
       next: null,
       total: 0,
-      remaining: { ontology: 0, feature: 0, ports_to: 0, tracked_by: 0, flow: 0, advisor: 0 },
+      remaining: {
+        ontology: 0,
+        feature: 0,
+        ports_to: 0,
+        tracked_by: 0,
+        flow: 0,
+        advisor: 0,
+        criteria: 0,
+      },
       incomplete: [],
     })
   })
@@ -134,6 +143,7 @@ describe('the review queue', () => {
       tracked_by: 0,
       flow: 0,
       advisor: 0,
+      criteria: 0,
     })
   })
 
