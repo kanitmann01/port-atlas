@@ -62,6 +62,7 @@ function usageFlagsByCommand(usage: string): Map<string, Set<string>> {
     identity: 'identity options',
     discover: 'discover options',
     scope: 'scope options',
+    acceptance: 'acceptance options',
     issues: 'issues options',
     sync: 'sync options',
     serve: 'serve options',

@@ -13,10 +13,11 @@ Commands:
   identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
   discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
   scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list)
+  acceptance  Author/freeze behavioural specifications and verifier-owned acceptance suites; list acceptance state
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping [--item <id>] | advisor --item <id> | criteria-draft [--item <id>] (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach; criteria-draft proposals land in Review and accepting one saves an unapproved criteria draft revision without approving criteria, converting advisor notes or starting porting); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: opencode, claude, codex; hermes and pi are refused for porting); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping [--item <id>] | advisor --item <id> | criteria-draft [--item <id>] | criteria-draft [--item <id>] (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach; criteria-draft proposals land in Review and accepting one saves an unapproved criteria draft revision without approving criteria, converting advisor notes or starting porting); atlas run port --item <id> ports one assigned item in an isolated target worktree (porting runners: opencode, claude, codex; hermes and pi are refused for porting); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run verify --item <id> runs the verifier-owned acceptance suite against a sandbox copy of the proof-bound target worktree as a verifier identity and records independent acceptance evidence; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -77,7 +78,7 @@ identity options:
   --credential-file <path>
                           File holding the owner credential
   --id <id>               New identity id (add) or grant id (grant)
-  --kind <kind>           Identity kind: owner, delegated-operator, agent or validation (add)
+  --kind <kind>           Identity kind: owner, delegated-operator, agent, validation or verifier (add)
   --name <name>           Display name (add)
   --to <id>               Delegated-operator identity receiving the grant (grant)
   --scope <scopes>        Comma-separated authority scopes (grant)
@@ -121,6 +122,23 @@ scope options:
   --credential-file <path>
                          File holding the bound identity credential
   --by <actor>           Who acts, recorded in the event log (claims of owner from another identity are refused)
+acceptance options:
+  --identity <id>         Configured identity bound to this action (verifier for drafting/freezing/authoring, owner for resolution/approval)
+  --identity-credential <token>
+                          Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL and ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                          File holding the bound identity credential
+  --item <id>             Port item the specification action or list targets
+  --file <path>           Behavioural specification JSON draft (spec-draft)
+  --revision <n>          Specification revision (spec-resolve, spec-approve, spec-freeze)
+  --escalation <id>       Escalation id the owner resolves (spec-resolve)
+  --resolution <text>     Owner resolution of the escalation (spec-resolve)
+  --by <actor>            Who acts, recorded on the gate record (default: bound identity id)
+  --evidence-revision <rev>
+                          Evidence revision the owner approval rests on (spec-approve, spec-resolve)
+  --suite <id>            Acceptance suite id (suite-author, suite-show)
+  --suite-version <n>     Acceptance suite version (suite-author, suite-show)
+  --from <folder>         Verifier-authored suite draft folder holding suite.json and files (suite-author)
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one
@@ -136,17 +154,20 @@ run options:
   --model <name>        Model passed to the runner, when one is named
   --concurrency <n>     How many CLIs run at once (default 2, at most 8)
   --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor and for mapping or criteria-draft with --item, where --item selects its one slice)
-  --item <id>           Port item an advisor, mapping or criteria-draft run is scoped to (optional for mapping and criteria-draft, where it plans only that item's slice instead of every item; when present it scopes to that item's job sheet and module), the assigned item a port run consumes, the assigned item a prove run tests, or the proven item a promote run commits (required for advisor, port, prove and promote; refused for ontology and mining)
+  --item <id>           Port item an advisor, mapping or criteria-draft run is scoped to (optional for mapping and criteria-draft, where it plans only that item's slice instead of every item; when present it scopes to that item's job sheet and module), the assigned item a port run consumes, the assigned item a prove run tests, the item a verify run independently verifies, or the proven item a promote run commits (required for advisor, port, prove, verify and promote; refused for ontology and mining)
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
+  --identity <id>       Configured verifier identity bound to a verify run (required for verify; implementation agents and the owner cannot act as verifier)
   --identity-credential <token>
-                          Credential of the configured assignment holder on a prove run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+                          Credential of the configured assignment holder on a prove run or verifier on a verify run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
-                          File holding the assignment holder credential (prove)
+                          File holding the assignment holder credential (prove) or verifier credential (verify)
+  --suite <id>          Verifier-owned acceptance suite id a verify run executes (verify only; default: the single suite whose scope covers the item)
+  --suite-version <n>   Acceptance suite version a verify run executes (verify only; default: the latest authored version)
   --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.authoritativeImplementation.tests.command, then legacy porting.testCommand in atlas.config.json; a part starting with dashes needs the --test-command=<part> form, and an empty part is a usage error; for node --test include --test-reporter=tap so the counts parse)
   --check-kind <kind>   Behaviour check kind a prove run records: unit, integration or manual-scenario (prove only; default: porting.checkKind in the config, else unit)
-  --timeout <ms>        Runner timeout in milliseconds for a port run, test timeout for a prove run (port and prove only)
+  --timeout <ms>        Runner timeout in milliseconds for a port run, test timeout for a prove run, per-case ceiling for a verify run (port, prove and verify only)
   --yes                 Start without asking
-  --dry-run             Print the preflight (slices, cached, estimate) and stop; for port, print the worktree plan and write nothing; for prove, print the proving plan and write nothing; for promote, print the promotion plan and write nothing
+  --dry-run             Print the preflight (slices, cached, estimate) and stop; for port, print the worktree plan and write nothing; for prove, print the proving plan and write nothing; for verify, print the verification plan and write nothing; for promote, print the promotion plan and write nothing
 
 An --import path is resolved against the workspace root, and its commit must
 exist in that repository. Each import is merged beside the pinned extraction,
