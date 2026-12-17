@@ -292,7 +292,7 @@ export function newPortingRunId(now: Date = new Date()): string {
 }
 
 /** Reject a caller runId that could escape its folders, before anything is created. */
-function assertRunIdValid(runId: string | undefined): void {
+export function assertRunIdValid(runId: string | undefined): void {
   if (runId === undefined) return
   if (!RUN_ID_PATTERN.test(runId) || runId.includes('..')) {
     throw new AtlasError({
@@ -518,7 +518,7 @@ function resolveTrackedSymlink(
  * pre-existing links and untracked Windows junctions are not scanned;
  * mid-run link creation stays impossible with the shell off.
  */
-function assertNoEscapingTrackedSymlinks(
+export function assertNoEscapingTrackedSymlinks(
   targetPath: string,
   baseCommit: string,
   worktreePath: string,

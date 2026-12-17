@@ -13,22 +13,26 @@ import {
 import { join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
-import type { ResolvedIdentity } from '../identity/store.ts'
 import { assertNotVerifierIdentity, authorizeAction, loadIdentityStore } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
+import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
-import { DB_FILE, type Workspace } from '../workspace/config.ts'
+import { DB_FILE, repositoryByRole, repositoryPath, type Workspace } from '../workspace/config.ts'
 import { parseNulPaths, parsePorcelainZ } from './git-status.ts'
 import { computeTreeHash, portingOutcomeSchema, scanPortingOutcomes } from './prove.ts'
-import { newPortingRunId, type PortingResult } from './run-port.ts'
+import {
+  assertNoEscapingTrackedSymlinks,
+  assertRunIdValid,
+  newPortingRunId,
+  type PortingResult,
+} from './run-port.ts'
 
 export interface ValidationReworkInput {
   workspace: Workspace
   itemId: string
   patchPath: string
   agentId?: string | undefined
-  identity?: string | ResolvedIdentity | undefined
   now?: (() => Date) | undefined
   runId?: string | undefined
   eventLog?: EventLog | undefined
@@ -154,6 +158,7 @@ function removeCreatedWorktree(targetPath: string, worktreePath: string, branch:
  * verification then follow the ordinary product path.
  */
 export function reworkValidationItem(input: ValidationReworkInput): ValidationReworkResult {
+  assertRunIdValid(input.runId)
   const registryDir = input.workspace.registryDir
   const cacheDir = input.workspace.cacheDir
   const store = loadIdentityStore(registryDir)
@@ -216,21 +221,33 @@ export function reworkValidationItem(input: ValidationReworkInput): ValidationRe
       store,
     })
   }
-  const previous = scanPortingOutcomes(cacheDir, input.itemId)
-  if (previous === null) {
+  const previous = scanPortingOutcomes(cacheDir, input.itemId, { validationOnly: true })
+  if (previous === null || previous.record.validationOnly !== true) {
     throw new AtlasError({
       code: ATLAS_CODES.portingSourceUnresolved,
-      message: `Item ${input.itemId} has no successful porting outcome to inherit its pinned source binding`,
-      why: 'validation rework inherits sourceCommit and sourceFiles from the item latest successful validation outcome',
-      fix: 'Port the item normally first, then rework it',
+      message: `Item ${input.itemId} has no successful validation-only porting outcome to inherit its pinned source binding`,
+      why: 'validation rework inherits sourceCommit and sourceFiles only from the item latest successful validation-only outcome',
+      fix: 'Port the item normally in the validation workspace first, then rework it',
       preserved: 'nothing was changed: no worktree was created',
     })
   }
   const targetPath = resolve(entry.assignment.targetPath)
-  const sourcePath = resolve(entry.assignment.sourcePath)
+  const sourcePath = repositoryPath(
+    input.workspace,
+    repositoryByRole(input.workspace.config, 'source'),
+  )
+  assertExecutionTargetAllowed(targetPath, sourcePath)
+  if (isPathInsideOrEqual(sourcePath, targetPath)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetOverlapsSource,
+      message: `Refusing to rework from a source inside the target: ${sourcePath} is inside ${targetPath}`,
+      why: 'source and target must be disjoint roots for validation rework, or writes cannot be told apart from source edits',
+      fix: 'Point the assignment at the target repository root, disjoint from the source root',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
   const inside = git(targetPath, ['rev-parse', '--is-inside-work-tree'])
-  const toplevel = git(targetPath, ['rev-parse', '--show-toplevel'])
-  if (!inside.ok || inside.stdout !== 'true' || !toplevel.ok || !toplevel.stdout) {
+  if (!inside.ok || inside.stdout !== 'true') {
     throw new AtlasError({
       code: ATLAS_CODES.portingTargetNotGit,
       message: `The assigned target ${targetPath} is not a git work tree`,
@@ -239,12 +256,23 @@ export function reworkValidationItem(input: ValidationReworkInput): ValidationRe
       preserved: 'nothing was changed: no worktree was created',
     })
   }
-  if (resolve(toplevel.stdout).toLowerCase() === resolve(sourcePath).toLowerCase()) {
+  const toplevel = git(targetPath, ['rev-parse', '--show-toplevel'])
+  if (
+    !toplevel.ok ||
+    toplevel.stdout === '' ||
+    !(
+      isPathInsideOrEqual(toplevel.stdout, targetPath) &&
+      isPathInsideOrEqual(targetPath, toplevel.stdout)
+    )
+  ) {
     throw new AtlasError({
-      code: ATLAS_CODES.portingTargetOverlapsSource,
-      message: 'The target and pinned source paths are the same repository',
-      why: 'source and target must be disjoint for validation rework',
-      fix: 'Configure disjoint source and target repositories',
+      code: ATLAS_CODES.portingTargetNotTopLevel,
+      message: `The target ${targetPath} is not the git worktree root`,
+      why:
+        toplevel.stdout === ''
+          ? 'git rev-parse --show-toplevel returned nothing'
+          : `the worktree root is ${toplevel.stdout}, so rework would silently scope to a subdirectory`,
+      fix: 'Point the assignment at the target repository root',
       preserved: 'nothing was changed: no worktree was created',
     })
   }
@@ -264,6 +292,45 @@ export function reworkValidationItem(input: ValidationReworkInput): ValidationRe
   const suffix = `${sanitize(input.itemId)}-${runId}`
   const worktreePath = join(cacheDir, 'port-worktrees', suffix)
   const branch = `port/${suffix}`
+  if (
+    isPathInsideOrEqual(worktreePath, sourcePath) ||
+    isPathInsideOrEqual(cacheDir, sourcePath) ||
+    isPathInsideOrEqual(sourcePath, cacheDir) ||
+    isPathInsideOrEqual(sourcePath, worktreePath)
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetOverlapsSource,
+      message: `Refusing to create the validation rework worktree inside or around the source checkout: ${worktreePath}`,
+      why: 'the workspace cache and worktree must stay outside the pinned source, or writes could land in the source',
+      fix: 'Move the workspace cache outside the source repository, then retry',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
+  if (
+    isPathInsideOrEqual(cacheDir, targetPath) ||
+    isPathInsideOrEqual(targetPath, cacheDir) ||
+    isPathInsideOrEqual(worktreePath, targetPath) ||
+    isPathInsideOrEqual(targetPath, worktreePath)
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingTargetOverlapsSource,
+      message: `Refusing to create the validation rework worktree inside the target checkout: ${worktreePath}`,
+      why: 'the validation worktree must be an isolated git worktree, not a path inside the target main checkout',
+      fix: 'Move the workspace cache outside the target repository, then retry',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
+  assertNoEscapingTrackedSymlinks(targetPath, baseCommit, worktreePath)
+  const runFolder = join(cacheDir, 'runs', runId)
+  if (existsSync(runFolder)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingAlreadyRunning,
+      message: `The validation rework run folder already exists: ${runFolder}`,
+      why: 'run history is append-only and an existing run folder is never overwritten',
+      fix: 'Retry with a fresh run id',
+      preserved: 'nothing was changed: no worktree was created',
+    })
+  }
   if (existsSync(worktreePath)) {
     throw new AtlasError({
       code: ATLAS_CODES.portingAlreadyRunning,
@@ -392,7 +459,6 @@ export function reworkValidationItem(input: ValidationReworkInput): ValidationRe
       .join('\n')
       .slice(0, 8000)
     const treeHash = computeTreeHash(worktreePath, baseCommit)
-    const runFolder = join(cacheDir, 'runs', runId)
     mkdirSync(runFolder, { recursive: true })
     runFolderCreated = true
     const transcriptPath = join(runFolder, 'transcript.jsonl')
@@ -495,7 +561,7 @@ export function reworkValidationItem(input: ValidationReworkInput): ValidationRe
     return result
   } catch (error) {
     if (createdWorktree) removeCreatedWorktree(targetPath, worktreePath, branch)
-    if (runFolderCreated) rmSync(join(cacheDir, 'runs', runId), { recursive: true, force: true })
+    if (runFolderCreated) rmSync(runFolder, { recursive: true, force: true })
     throw error
   } finally {
     releaseLaunchLock(lock, runId)
