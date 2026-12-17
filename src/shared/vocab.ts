@@ -351,7 +351,7 @@ const TOOLING_PATTERN =
 const TOOLING_FAILURE_PATTERN =
   /\b(?:cannot|can t|could not|couldn t|unable|lacks?|lacking|fail(?:s|ed|ure|ing)?|crash(?:es|ed|ing)?|omitted|omits?|ignored|ignores?|unsupported|not supported|missing|absent|unavailable|skipped|not (?:read|parsed|scanned|built|retrieved|captured|extracted|generated|yielded|produced|emitted|returned|found|included|present|run|used)|did not|was not|were not|no support|only (?:supports?|handles?|parses?|scans?|reads?))\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
 const OUTPUT_ACTION_PATTERN =
-  /\b(?:generat(?:e|es|ed|ing)|yield(?:s|ed|ing)?|produc(?:e|es|ed|ing)|captur(?:e|es|ed|ing)|emit(?:s|ted|ting)?|return(?:s|ed|ing)?|retriev(?:e|es|ed|ing)|buil(?:d|ds|t|ding)|extract[a-z]*|pars(?:e|es|ed|ing)|scan(?:s|ned|ning)?|found|finds?)\b/
+  /\b(?:generat(?:e|es|ed|ing)|yield(?:s|ed|ing)?|produc(?:e|es|ed|ing)|captur(?:e|es|ed|ing)|emit(?:s|ted|ting)?|return(?:s|ed|ing)?|retriev(?:e|es|ed|ing)|buil(?:d|ds|t|ding)|pars(?:e|es|ed|ing)|scan(?:s|ned|ning)?|found|finds?)\b/
 const OUTPUT_OBJECT_PATTERN = /\b(?:nodes?|graph|extraction|tier ?(?:[0-3]|zero|one|two|three))\b/
 const OUTPUT_FAILURE_PATTERN =
   /\b(?:not|never|no|zero|cannot|can t|could not|couldn t|unable|fail(?:s|ed|ure)?|missing|absent|omitted|ignored|lacks?|did not|was not|were not|is not|are not|without|unsupported)\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
