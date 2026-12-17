@@ -331,35 +331,143 @@ const EXTRACTION_FAILURE_PHRASES = [
   'not supported language',
   'unsupported file type',
   'unsupported extension',
+  'no support for',
+  'support is unavailable',
+  'support is missing',
+  'support is not available',
+  'not installed',
+  'incompatible with',
+  'not compatible with',
+  'struggles with',
+  'cannot handle',
+  'cannot read',
+  'failed to read',
+  'cannot parse',
+  'cannot be parsed',
+  'could not parse',
+  'could not be parsed',
+  'failed to parse',
+  'unable to parse',
+  'cannot process',
+  'failed to process',
+  'unable to process',
+  'cannot scan',
+  'failed to scan',
+  'cannot be read',
+  'could not be read',
+  'no extractor',
+  'no parser',
+  'no scanner',
+  'no extraction tool',
+  'were extracted',
+  'are extracted',
+  'was extracted',
+  'is extracted',
+  'extracted no',
+  'found no',
+  'were found',
+  'was found',
+  'are found',
+  'is found',
 ]
 
 const LANGUAGE_NAMES =
-  'python|typescript|javascript|ruby|rust|java|kotlin|swift|golang|php|scala|elixir|haskell|dart|perl|lua|c\\+\\+|c#'
-const LANGUAGE_TOKEN_PATTERN = new RegExp(`\\b(?:${LANGUAGE_NAMES})\\b`)
+  'python|typescript|javascript|ruby|rust|java|kotlin|swift|golang|php|scala|elixir|haskell|dart|perl|lua|zig|solidity|nim|groovy|fsharp|clojure|erlang|ocaml|julia|fortran|clojure|c\\+\\+|c#'
+const LANGUAGE_TOKEN_PATTERN = new RegExp(`\\b(?:${LANGUAGE_NAMES})\\b`, 'i')
 const LANGUAGE_SUPPORT_FAILURE_PATTERNS = [
   new RegExp(
-    `\\b(?:${LANGUAGE_NAMES})\\b[^.]{0,30}\\b(?:not supported|unsupported|support\\s+(?:is\\s+)?missing|lacks?\\s+support|missing|omitted|ignored|skipped|failed|cannot|unable)\\b`,
+    `\\b(?:${LANGUAGE_NAMES})\\b[^.]{0,40}\\b(?:not supported|unsupported|support\\s+(?:is\\s+)?(?:unavailable|missing|absent|not available|not installed)|lacks?\\s+support|missing|omitted|ignored|skipped|failed|cannot|unable|incompatible|struggles?|cannot handle|not installed|not available|unavailable)\\b`,
+    'i',
   ),
   new RegExp(
-    `\\b(?:lacks?|without|missing|unsupported|not supported)\\s+(?:support\\s+for\\s+)?(?:${LANGUAGE_NAMES})\\b`,
+    `\\b(?:lacks?|without|missing|unsupported|not supported|no|has no|have no|cannot handle|incompatible with|struggles? with)\\s+(?:support\\s+for\\s+)?(?:${LANGUAGE_NAMES})\\b`,
+    'i',
   ),
-  /\b(?:unsupported|not supported)\s+language\b/,
-  /\blanguage\s+(?:is\s+)?not\s+supported\b/,
+  new RegExp(`\\b(?:no|has no|have no|without|lacks?)\\s+(?:${LANGUAGE_NAMES})\\s+support\\b`, 'i'),
+  new RegExp(
+    `\\b(?:${LANGUAGE_NAMES})\\s+support\\s+(?:is\\s+)?(?:unavailable|missing|absent|not available|not installed)\\b`,
+    'i',
+  ),
+  /\b(?:unsupported|not supported)\s+language\b/i,
+  /\blanguage\s+(?:is\s+)?not\s+supported\b/i,
+  /\bno\s+support\s+for\s+(?:the\s+)?(?:target\s+)?language\b/i,
+  /\bsupport\s+(?:is\s+)?(?:unavailable|missing|not available)\b/i,
 ]
 const TOOLING_PATTERN =
-  /\b(?:extract[a-z]*|scanners?|parsers?|parsing|grammar|pipeline|substrate|tree[- ]sitter|graph builder|node builder)\b/
+  /\b(?:extractor|extraction|extractors|extracting|scanners?|parsers?|parsing|grammar|tooling|tools?|pipeline|substrate|tree[- ]sitter|graph builder|node builder|analy[sz]ers?|importers?|loaders?|indexers?|readers?|walkers?)\b/
 const TOOLING_FAILURE_PATTERN =
-  /\b(?:cannot|can t|could not|couldn t|unable|lacks?|lacking|fail(?:s|ed|ure|ing)?|crash(?:es|ed|ing)?|omitted|omits?|ignored|ignores?|unsupported|not supported|missing|absent|unavailable|skipped|not (?:read|parsed|scanned|built|retrieved|captured|extracted|generated|yielded|produced|emitted|returned|found|included|present|run|used)|did not|was not|were not|no support|only (?:supports?|handles?|parses?|scans?|reads?))\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
+  /\b(?:cannot|can t|could not|couldn t|unable|lacks?|lacking|fail(?:s|ed|ure|ing)?|crash(?:es|ed|ing)?|omitted|omits?|ignored|ignores?|unsupported|not supported|not installed|not available|incompatible|struggles?|broken|not working|missing|absent|unavailable|skipped|not (?:read|parsed|scanned|built|retrieved|captured|extracted|generated|yielded|produced|emitted|returned|found|included|present|run|used|installed|available)|did not|was not|were not|does not|no support|has no support|have no support|only (?:supports?|handles?|parses?|scans?|reads?)|cannot handle)\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
+const TOOLING_ABSENCE_PATTERN =
+  /\b(?:has|have|had|contains?|contained|includes?|included|finds?|found|sees?|saw|reports?|reported|detects?|detected|observes?|observed|produces?|produced|generates?|generated|emits?|emitted|yields?|yielded|returns?|returned|outputs?|output|extracts?|extracted|parses?|parsed|reads?|read|scans?|scanned|supports?|supported|handles?|handled)\s+(?:no|nothing)\b|\bno\s+(?:extractor|extraction tool|scanner|parser|tool)\b/i
 const OUTPUT_ACTION_PATTERN =
   /\b(?:generat(?:e|es|ed|ing)|yield(?:s|ed|ing)?|produc(?:e|es|ed|ing)|captur(?:e|es|ed|ing)|emit(?:s|ted|ting)?|return(?:s|ed|ing)?|retriev(?:e|es|ed|ing)|buil(?:d|ds|t|ding)|pars(?:e|es|ed|ing)|scan(?:s|ned|ning)?|found|finds?)\b/
-const OUTPUT_OBJECT_PATTERN = /\b(?:nodes?|graph|extraction|tier ?(?:[0-3]|zero|one|two|three))\b/
+const OUTPUT_OBJECT_PATTERN = /\b(?:nodes?|graph|extraction)\b/
 const OUTPUT_FAILURE_PATTERN =
   /\b(?:not|never|no|zero|cannot|can t|could not|couldn t|unable|fail(?:s|ed|ure)?|missing|absent|omitted|ignored|lacks?|did not|was not|were not|is not|are not|without|unsupported)\b|\b[a-z]+n t\b|\b[a-z]+n't\b/
 const NO_NODES_PATTERN =
   /\b(?:no|zero)\s+(?:tier\s*(?:[0-3]|zero|one|two|three)\s+)?(?:source\s+|target\s+)?nodes?\b/
 
 const SPECIFIC_EXTRACTION_EXTENSION_PATTERN =
-  /\b[a-z0-9_-]+\.(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rb|rs|java|kt|kts|swift|php|scala|ex|exs|hs|dart|pl|lua|c|h|cc|cpp|cxx|hpp|cs)\b|(?:^|[^a-z0-9])\.(?:py|pyi|ts|tsx|js|jsx|go|rb|rs|java|kt|swift|php|scala|ex|hs|dart|pl|lua)\b/
+  /\b[a-z0-9_-]+\.(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rb|rs|java|kt|kts|swift|php|scala|sc|ex|exs|hs|dart|pl|lua|zig|sol|nim|groovy|fs|vb|clj|erl|ml|jl|r|f90|c|h|cc|cpp|cxx|hpp|cs)\b|(?:^|[^a-z0-9])\.(?:py|pyi|ts|tsx|js|jsx|go|rb|rs|java|kt|swift|php|scala|ex|hs|dart|pl|lua|zig|sol|nim|groovy|fs|vb|clj|erl|ml|jl|r)\b/i
+
+const STRUCTURAL_ABSENCE_MARKER =
+  /\b(?:no|without|zero|never|lacks?|lacking|does not have|do not have|doesn't have|don't have|does not contain|do not contain|does not include|do not include|does not produce|do not produce|does not generate|do not generate|does not emit|do not emit|does not build|do not build|does not expose|do not expose|does not offer|do not offer|does not define|do not define|has no|have no)\b/gi
+
+/**
+ * Tier-appropriate structural objects a genuine inapplicability rationale
+ * must state the source lacks (tied to the structured basis/tier): capability
+ * or user-facing surfaces for Tier 0, components/modules for Tier 1,
+ * connections/links for Tier 2, and data points/models for Tier 3.
+ */
+const TIER_STRUCTURAL_OBJECT_PATTERNS: Record<ProofTier, RegExp> = {
+  tier0:
+    /\b(?:capabilit(?:y|ies)|capability layer|capability grouping|user[- ]facing|user interface|ui|screens?|routes?|navigation|features?|surfaces?|flows?|command handlers?|use cases?)\b/i,
+  tier1:
+    /\b(?:components?|component layers?|component architecture|modules?|module layers?|services?|handlers?|entry points?|application code|architectur(?:e|al) layers?|data[- ]stores?)\b/i,
+  tier2:
+    /\b(?:connections?|links?|calls?|dependenc(?:y|ies)|symbols?|functions?|classes?|imports?)\b/i,
+  tier3:
+    /\b(?:data points?|data point layers?|data models?|persistent data|stored data|values?|state|data storage)\b/i,
+}
+
+function mentionedTiers(rationale: string): ProofTier[] {
+  const found = new Set<ProofTier>()
+  const lower = rationale.toLowerCase()
+  for (const match of lower.matchAll(/\btier\s*([0-3])\b/g)) {
+    found.add(`tier${match[1]}` as ProofTier)
+  }
+  return [...found]
+}
+
+/**
+ * Whether a rationale positively states absence of tier-appropriate structural
+ * objects with an absence verb/negation (for example "contains no components",
+ * "produces no UI", "without data points"). This is required for new genuine
+ * inapplicability claims so acceptance is grounded in a structural claim, not
+ * merely in avoiding a blocklist.
+ */
+export function hasStructuralAbsenceClaim(
+  rationale: string | undefined,
+  tier?: ProofTier,
+): boolean {
+  if (rationale === undefined || rationale.trim() === '') return false
+  const lower = rationale.trim().toLowerCase()
+  const tiers =
+    tier !== undefined
+      ? [tier]
+      : (() => {
+          const mentioned = mentionedTiers(rationale)
+          return mentioned.length > 0 ? mentioned : [...PROOF_TIERS]
+        })()
+  for (const candidate of tiers) {
+    const objectPattern = TIER_STRUCTURAL_OBJECT_PATTERNS[candidate]
+    for (const match of lower.matchAll(STRUCTURAL_ABSENCE_MARKER)) {
+      const window = lower.slice(match.index, match.index + 120)
+      if (objectPattern.test(window)) return true
+    }
+  }
+  return false
+}
 
 /** Whether a rationale is empty or only a placeholder such as "n/a" or "not applicable". */
 export function isVagueInapplicabilityRationale(rationale: string | undefined): boolean {
@@ -373,10 +481,11 @@ export function isVagueInapplicabilityRationale(rationale: string | undefined): 
 }
 
 /**
- * Whether a rationale describes an extraction/tooling failure rather than
- * structural inapplicability. Refusal is driven by extraction-tool or
- * language-support failure indicators, never by broad absence words around
- * structural statements such as "contains no data points at tier3".
+ * Whether a rationale describes an extraction/tooling or language-support
+ * failure rather than structural inapplicability. Refusal is driven by
+ * extraction-tool or language-support failure indicators, never by broad
+ * absence words around structural statements such as "contains no data points
+ * at tier3" or "produces no Tier 1 components".
  */
 export function isExtractionFailureRationale(rationale: string | undefined): boolean {
   if (rationale === undefined) return false
@@ -398,13 +507,24 @@ export function isExtractionFailureRationale(rationale: string | undefined): boo
     return true
   }
   const tooling = TOOLING_PATTERN.test(compact) || TOOLING_PATTERN.test(lower)
-  if (tooling && (TOOLING_FAILURE_PATTERN.test(compact) || TOOLING_FAILURE_PATTERN.test(lower))) {
+  if (
+    tooling &&
+    (TOOLING_FAILURE_PATTERN.test(compact) ||
+      TOOLING_FAILURE_PATTERN.test(lower) ||
+      TOOLING_ABSENCE_PATTERN.test(compact) ||
+      TOOLING_ABSENCE_PATTERN.test(lower))
+  ) {
     return true
   }
   const outputAction = OUTPUT_ACTION_PATTERN.test(compact) || OUTPUT_ACTION_PATTERN.test(lower)
   const outputObject = OUTPUT_OBJECT_PATTERN.test(compact) || OUTPUT_OBJECT_PATTERN.test(lower)
   const outputFailure = OUTPUT_FAILURE_PATTERN.test(compact) || OUTPUT_FAILURE_PATTERN.test(lower)
-  if (outputAction && outputObject && outputFailure) return true
+  if (outputAction && outputObject && outputFailure) {
+    const structuralObject = Object.values(TIER_STRUCTURAL_OBJECT_PATTERNS).some(
+      (pattern) => pattern.test(compact) || pattern.test(lower),
+    )
+    if (!structuralObject || tooling) return true
+  }
   return NO_NODES_PATTERN.test(compact) || NO_NODES_PATTERN.test(lower)
 }
 
@@ -425,12 +545,20 @@ export function isSpecificExtractionReason(rationale: string | undefined): boole
   return /\bgo\s+(?:files?|sources?|code|module|package)\b/.test(lower)
 }
 
-/** Whether a rationale is specific enough to support structural inapplicability. */
-export function isSubstantiveInapplicabilityRationale(rationale: string | undefined): boolean {
+/**
+ * Whether a rationale is specific enough to support structural inapplicability:
+ * not vague, not an extraction/tooling or language-support failure, and
+ * positively stating a tier-appropriate structural absence.
+ */
+export function isSubstantiveInapplicabilityRationale(
+  rationale: string | undefined,
+  tier?: ProofTier,
+): boolean {
   return (
     rationale !== undefined &&
     !isVagueInapplicabilityRationale(rationale) &&
-    !isExtractionFailureRationale(rationale)
+    !isExtractionFailureRationale(rationale) &&
+    hasStructuralAbsenceClaim(rationale, tier)
   )
 }
 
@@ -469,8 +597,8 @@ interface InapplicabilitySupportEntry {
 export function inapplicabilitySupportIssue(
   entry: InapplicabilitySupportEntry,
 ): string | undefined {
-  if (!isSubstantiveInapplicabilityRationale(entry.rationale)) {
-    return 'its rationale is missing, vague or all-NA, or describes an extraction failure rather than structural inapplicability'
+  if (!isSubstantiveInapplicabilityRationale(entry.rationale, entry.tier)) {
+    return 'its rationale is missing, vague, lacks a tier-appropriate structural absence claim, or describes an extraction failure or tooling/support failure rather than structural inapplicability'
   }
   const support = entry.inapplicability
   if (support === undefined) {

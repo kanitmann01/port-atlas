@@ -214,7 +214,7 @@ describe('the mapping answer schema', () => {
         ...ENTRY,
         outcome: 'genuinely-not-applicable' as const,
         targetPointer: undefined,
-        rationale: 'a library repository has no user-facing capability layer',
+        rationale: 'a library repository has no component layer',
         inapplicability: {
           basis: 'no-component-layer' as const,
           evidence: ['alpha:File/src/ask.py'],
@@ -537,7 +537,7 @@ describe('the mapping answer schema', () => {
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'alpha:File/src/ask.py',
       evidence: ['src/ask.py:1'],
-      rationale: 'a library repository structurally has no applicable layer for this tier',
+      rationale: 'a library repository has no capabilities, components, connections or data points',
       inapplicability: {
         basis: bases[tier],
         evidence: ['agent-desk:File/does-not-exist.ts'],
@@ -563,7 +563,7 @@ describe('the mapping answer schema', () => {
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'alpha:File/src/ask.py',
       evidence: ['src/ask.py:1'],
-      rationale: 'a library repository structurally has no applicable layer for this tier',
+      rationale: 'the repository has no user-facing capabilities',
       inapplicability: { basis: 'no-capability-layer' as const, evidence: [evidence] },
     })
     for (const evidence of ['bogus:File/src/ask.py', 'src/ask.py:999999']) {

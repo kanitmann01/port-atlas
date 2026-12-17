@@ -119,7 +119,7 @@ function repositoryOfPointer(pointer: string): string | null {
   const colon = pointer.indexOf(':')
   if (colon <= 0) return null
   const repo = pointer.slice(0, colon)
-  return /^[A-Za-z][A-Za-z0-9_-]*$/.test(repo) ? repo : null
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo) ? repo : null
 }
 
 /**
@@ -322,9 +322,25 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
   // onto conformance the owner never confirmed.
   const proofWithoutConfirmation = { ...proof }
   if (!validationOnly) delete proofWithoutConfirmation.ownerConfirmation
+  const mappingEvidence = validationOnly
+    ? item.mappingEvidence
+    : [
+        ...new Set([
+          ...(item.mappingEvidence ?? []),
+          ...input.proposal.sourceEvidence,
+          ...(input.proposal.targetEvidence ?? []),
+          ...content.conformance.flatMap((entry) => [
+            entry.sourcePointer,
+            ...(entry.targetPointer === undefined ? [] : [entry.targetPointer]),
+            ...entry.evidence,
+            ...(entry.inapplicability?.evidence ?? []),
+          ]),
+        ]),
+      ]
   savePortItem(input.registryDir, {
     ...item,
     tickets,
+    ...(mappingEvidence === undefined ? {} : { mappingEvidence }),
     proof: { ...proofWithoutConfirmation, tiers, exceptions },
   })
   const acceptedFlowIds: string[] = []

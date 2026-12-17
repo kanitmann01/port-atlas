@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  hasStructuralAbsenceClaim,
   inapplicabilitySupportIssue,
   isExtractionFailureRationale,
   isSpecificExtractionReason,
+  isSubstantiveInapplicabilityRationale,
   isVagueInapplicabilityRationale,
 } from './vocab.ts'
 
@@ -31,6 +33,35 @@ describe('inapplicability rationale classification', () => {
   })
 
   it.each([
+    ['tier0', 'the repository has no UI and produces no Tier 0 capabilities'],
+    ['tier1', 'the repository produces no Tier 1 components'],
+    ['tier1', 'the codebase builds no tier1 components'],
+    ['tier3', 'the library produces no UI and no data points at tier3'],
+    ['tier3', 'this component generates no screens and no data points at tier3'],
+    ['tier3', 'the module emits no tier3 data points'],
+    ['tier2', 'the repository contains no connections or links between modules'],
+    ['tier0', 'the source does not have user-facing screens'],
+    ['tier1', 'without a component layer, the module is a plain library'],
+  ])('accepts a structural absence rationale tied to %s: %s', (tier, rationale) => {
+    expect(hasStructuralAbsenceClaim(rationale, tier as 'tier0')).toBe(true)
+    expect(isExtractionFailureRationale(rationale)).toBe(false)
+    expect(isSubstantiveInapplicabilityRationale(rationale, tier as 'tier0')).toBe(true)
+  })
+
+  it.each([
+    ['tier0', 'the repository is a plain library'],
+    ['tier1', 'nothing to port here'],
+    ['tier3', 'the repository has no Tier 1 components'],
+    ['tier1', 'the repository has no Tier 3 data points'],
+    ['tier0', 'the library has a small footprint'],
+  ])(
+    'rejects a rationale without a tier-appropriate structural absence (%s): %s',
+    (tier, rationale) => {
+      expect(isSubstantiveInapplicabilityRationale(rationale, tier as 'tier0')).toBe(false)
+    },
+  )
+
+  it.each([
     'no nodes were generated for this tier by the extraction pipeline',
     'the source did not yield any nodes for this tier',
     'the parser did not produce tier 3 nodes',
@@ -48,8 +79,22 @@ describe('inapplicability rationale classification', () => {
     'tier 3 could not be retrieved because the Ruby grammar is missing',
     'the parser failed to read Ruby files',
     'this tier was not built because the parser crashes on Ruby files',
+    'Ruby support is unavailable',
+    'no support for Ruby',
+    'the scanner is not installed',
+    'the scanner is not available',
+    'the extractor is incompatible with Ruby',
+    'the extractor struggles with Ruby files',
+    'the tool cannot handle Ruby files',
+    'the tool has no Ruby support',
+    'the tool does not support Ruby',
+    'the analyzer cannot parse Ruby files',
+    'Ruby files could not be parsed by the importer',
+    'no Ruby support is available',
+    'the parser is not compatible with Ruby',
   ])('detects extraction-failure language including paraphrases: %s', (rationale) => {
     expect(isExtractionFailureRationale(rationale)).toBe(true)
+    expect(isSubstantiveInapplicabilityRationale(rationale, 'tier0')).toBe(false)
   })
 
   it('recognizes concrete specific extraction reasons but not generic or unrelated text', () => {

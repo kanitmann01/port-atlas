@@ -1,6 +1,8 @@
-import { join } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import {
   type GateRecord,
+  type NodeRepo,
   type PortItem,
   type ProofRecord,
   proofRecordWriteSchema,
@@ -24,6 +26,7 @@ import {
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
+import { GraphStore } from '../graph/store.ts'
 import {
   type AuthorityScope,
   type Authorization,
@@ -36,6 +39,7 @@ import {
 import { loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
+import { loadWorkspace } from '../workspace/config.ts'
 
 /**
  * Board writes (ticket #72): the agent return and the owner gate actions.
@@ -136,7 +140,71 @@ function itemEvidenceContext(item: PortItem): EvidenceAvailabilityContext {
     }
   }
   for (const pointer of item.evidence ?? []) addPointer(pointer)
+  for (const pointer of item.mappingEvidence ?? []) addPointer(pointer)
   return { nodeIds, filePaths }
+}
+
+/** Graph build evidence: exact graph node ids and real File nodes by repo/path. */
+function graphEvidenceAvailable(pointer: string, registryDir: string): boolean {
+  const parsed = parseEvidencePointer(pointer)
+  if (parsed === null) return false
+  const dbPath = [
+    join(dirname(registryDir), '.atlas', 'graph.db'),
+    join(registryDir, '.atlas', 'graph.db'),
+  ].find((candidate) => existsSync(candidate))
+  if (dbPath === undefined) return false
+  let store: GraphStore | null = null
+  try {
+    store = new GraphStore(dbPath, { readonly: true })
+    if (parsed.kind === 'node') {
+      return store.getNodes([pointer.trim()]).length > 0
+    }
+    if (parsed.repo !== undefined) {
+      const repo = parsed.repo as NodeRepo
+      if (store.listNodes({ kind: 'File', repo, file: parsed.path }).nodes.length > 0) return true
+      return store.listNodes({ repo, file: parsed.path }).nodes.length > 0
+    }
+    return store.listNodes({ file: parsed.path }).nodes.length > 0
+  } catch {
+    return false
+  } finally {
+    store?.close()
+  }
+}
+
+/** Pinned repository files on disk when the workspace config and repository paths exist. */
+function workspaceFileAvailable(pointer: string, registryDir: string): boolean {
+  const parsed = parseEvidencePointer(pointer)
+  if (parsed === null) return false
+  const path = parsed.kind === 'node' ? parsed.filePath : parsed.path
+  if (path === undefined) return false
+  const repo = parsed.repo
+  const workspaceRoot = [dirname(registryDir), registryDir].find((candidate) =>
+    existsSync(join(candidate, 'atlas.config.json')),
+  )
+  if (workspaceRoot === undefined) return false
+  try {
+    const workspace = loadWorkspace(workspaceRoot)
+    for (const repository of workspace.config.repositories) {
+      if (repo !== undefined && repository.name !== repo) continue
+      const candidate = join(resolve(workspace.root, repository.path), path)
+      if (existsSync(candidate) && statSync(candidate).isFile()) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+/** Approval evidence union: item evidence, accepted mapping evidence, graph build and pinned files. */
+function approvalEvidenceAvailable(
+  pointer: string,
+  itemContext: EvidenceAvailabilityContext,
+  registryDir: string,
+): boolean {
+  if (evidencePointerAvailable(pointer, itemContext)) return true
+  if (graphEvidenceAvailable(pointer, registryDir)) return true
+  return workspaceFileAvailable(pointer, registryDir)
 }
 
 interface EventMeta {
@@ -413,13 +481,6 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'Approve inapplicability only for a tier entry recorded as genuinely-not-applicable',
     )
   }
-  if (existing.approver !== undefined && inapplicabilityApprovalRefusal(existing) === undefined) {
-    throw gateBlocked(
-      item.id,
-      [`${label} (${input.tier}) inapplicability is already approved by ${existing.approver}`],
-      'The recorded approval stands; no second approval is written',
-    )
-  }
   const issue = inapplicabilitySupportIssue(existing)
   if (issue !== undefined) {
     throw gateBlocked(
@@ -428,9 +489,16 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'Have the holding agent return valid structured support (substantive rationale, tier-matching basis and concrete evidence), then approve again',
     )
   }
+  if (existing.approver !== undefined && inapplicabilityApprovalRefusal(existing) === undefined) {
+    throw gateBlocked(
+      item.id,
+      [`${label} (${input.tier}) inapplicability is already approved by ${existing.approver}`],
+      'The recorded approval stands; no second approval is written',
+    )
+  }
   const evidenceContext = itemEvidenceContext(item)
   const missingEvidence = existing.inapplicability?.evidence.find(
-    (pointer) => !evidencePointerAvailable(pointer, evidenceContext),
+    (pointer) => !approvalEvidenceAvailable(pointer, evidenceContext, input.registryDir),
   )
   if (missingEvidence !== undefined) {
     throw gateBlocked(

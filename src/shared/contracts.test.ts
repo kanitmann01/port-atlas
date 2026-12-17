@@ -640,6 +640,72 @@ describe('tier conformance outcomes (decision D35)', () => {
     expect(historical.success).toBe(true)
   })
 
+  it('refuses extraction-failure paraphrases and rationales without a structural absence claim on new writes', () => {
+    const extractionFailureRationales = [
+      'Ruby support is unavailable',
+      'no support for Ruby',
+      'the scanner is not installed',
+      'the scanner is not available',
+      'the extractor is incompatible with Ruby',
+      'the extractor struggles with Ruby files',
+      'the tool cannot handle Ruby files',
+      'the tool has no Ruby support',
+    ]
+    for (const rationale of extractionFailureRationales) {
+      const entry = {
+        tier: 'tier0',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'a',
+        rationale,
+        inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
+      }
+      expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
+      expect(proofRecordSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
+    }
+    for (const rationale of [
+      'the repository is a plain library',
+      'nothing to port here',
+      'the repository has no Tier 1 components',
+    ]) {
+      const entry = {
+        tier: 'tier0',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'a',
+        rationale,
+        inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
+      }
+      expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
+    }
+  })
+
+  it('accepts tier-appropriate structural absence claims on new writes', () => {
+    for (const [tier, rationale, basis] of [
+      [
+        'tier0',
+        'the repository has no UI and produces no Tier 0 capabilities',
+        'no-capability-layer',
+      ],
+      ['tier1', 'the repository produces no Tier 1 components', 'no-component-layer'],
+      ['tier1', 'the codebase builds no tier1 components', 'no-component-layer'],
+      ['tier3', 'the library produces no UI and no data points at tier3', 'no-data-point-layer'],
+      [
+        'tier3',
+        'this component generates no screens and no data points at tier3',
+        'no-data-point-layer',
+      ],
+      ['tier3', 'the module emits no tier3 data points', 'no-data-point-layer'],
+    ] as const) {
+      const entry = {
+        tier,
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'a',
+        rationale,
+        inapplicability: { basis, evidence: ['package.json'] },
+      }
+      expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(true)
+    }
+  })
+
   it('requires a D38 inapplicability gate record on approvers and rejects placeholder evidence', () => {
     const supported = {
       tier: 'tier0',

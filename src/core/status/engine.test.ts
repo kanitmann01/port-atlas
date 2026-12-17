@@ -764,23 +764,61 @@ describe('proofBlockers distinct D35 outcomes', () => {
 
   it('accepts structural absence rationales and rejects extraction tooling paraphrases', () => {
     const valid = [
-      'the library contains no data points at tier3',
-      'this library contains no component layer at tier1',
+      {
+        tier: 'tier1',
+        rationale: 'the repository produces no Tier 1 components',
+        basis: 'no-component-layer',
+      },
+      {
+        tier: 'tier3',
+        rationale: 'the library produces no UI and no data points at tier3',
+        basis: 'no-data-point-layer',
+      },
+      {
+        tier: 'tier3',
+        rationale: 'this component generates no screens and no data points at tier3',
+        basis: 'no-data-point-layer',
+      },
+      {
+        tier: 'tier3',
+        rationale: 'the module emits no tier3 data points',
+        basis: 'no-data-point-layer',
+      },
+      {
+        tier: 'tier1',
+        rationale: 'the codebase builds no tier1 components',
+        basis: 'no-component-layer',
+      },
+      {
+        tier: 'tier0',
+        rationale: 'the repository has no UI and produces no Tier 0 capabilities',
+        basis: 'no-capability-layer',
+      },
+      {
+        tier: 'tier3',
+        rationale: 'the library contains no data points at tier3',
+        basis: 'no-data-point-layer',
+      },
+      {
+        tier: 'tier1',
+        rationale: 'this library contains no component layer at tier1',
+        basis: 'no-component-layer',
+      },
     ]
-    for (const rationale of valid) {
+    for (const { tier, rationale, basis } of valid) {
       const blockers = proofBlockers(
         withTier({
-          tier: 'tier0',
+          tier,
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
           rationale,
           inapplicability: {
-            basis: 'no-capability-layer',
+            basis,
             evidence: ['agent-desk:File/src/lib.py'],
           },
           approver: 'Dana',
           gateRecord: ownerInapplicabilityGateRecord(),
-        }),
+        } as ProofRecord['tiers'][number]),
       )
       expect(blockers, rationale).toEqual([])
     }
@@ -792,6 +830,14 @@ describe('proofBlockers distinct D35 outcomes', () => {
       'tier 3 could not be retrieved because the Ruby grammar is missing',
       'the parser failed to read Ruby files',
       'this tier was not built because the parser crashes on Ruby files',
+      'Ruby support is unavailable',
+      'no support for Ruby',
+      'the scanner is not installed',
+      'the scanner is not available',
+      'the extractor is incompatible with Ruby',
+      'the extractor struggles with Ruby files',
+      'the tool cannot handle Ruby files',
+      'the tool has no Ruby support',
     ]
     for (const rationale of invalid) {
       const blockers = proofBlockers(
@@ -809,6 +855,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
         }),
       )
       expect(blockers.join('; '), rationale).toContain('structured support required')
+      expect(blockers.join('; '), rationale).not.toContain('without owner approval')
     }
   })
 

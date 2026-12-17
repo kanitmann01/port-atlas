@@ -264,13 +264,17 @@ function checkTierConformanceBase(
 }
 
 /**
- * The tolerant stored tier entry: historical or hand-written records load so
- * status and the owner repair gate can see and block or replace an invalid
- * approval. Production proof validation uses `tierConformanceSchema` below.
+ * The tolerant stored tier entry: historical or hand-written records load
+ * (including unsupported or extraction-failure rationales) so status and the
+ * owner repair gate can see, block or replace them. Production proof
+ * validation uses `tierConformanceSchema` and new writes use
+ * `tierConformanceWriteSchema`.
  */
 export const tierConformanceStoredSchema = z
   .object(tierConformanceFields)
-  .superRefine(checkTierConformanceBase)
+  .superRefine((entry, ctx) => {
+    checkTierPointers(entry, ctx)
+  })
 export type StoredTierConformance = z.infer<typeof tierConformanceStoredSchema>
 
 /**
@@ -821,6 +825,12 @@ export const portItemSchema = z.object({
   tierPointers: z.array(tierPointerSchema).optional(),
   /** Evidence pointers (file and line, or a document section) from mining. */
   evidence: z.array(z.string().min(1)).optional(),
+  /**
+   * Mapping slice evidence accepted with conformance on this item (source and
+   * target files, node ids and pointers), kept so later inapplicability
+   * approval can verify pointers against the real accepted evidence.
+   */
+  mappingEvidence: z.array(z.string().min(1)).optional(),
   links: z.array(portLinkSchema),
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),

@@ -1,12 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import type { GenericProposal } from '../../shared/proposal.ts'
 import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
 import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
+import { acceptMappingProposal } from '../registry/mapping.ts'
+import { writeProposalFixture } from '../review/fixture.test-utils.ts'
 import { proofBlockers } from '../status/engine.ts'
 import { deriveBoardState } from './derive.ts'
 import {
@@ -464,6 +467,230 @@ describe('owner gate actions', () => {
       }),
     ).toThrow(/cannot be approved/)
     expect(findPortItem(historical, 'F-001')?.proof?.tiers[0]?.approver).toBeUndefined()
+  })
+
+  it('refuses extraction-failure paraphrases on returns, owner approval and status blockers', () => {
+    const rationales = [
+      'Ruby support is unavailable',
+      'no support for Ruby',
+      'the scanner is not installed',
+      'the scanner is not available',
+      'the extractor is incompatible with Ruby',
+      'the extractor struggles with Ruby files',
+      'the tool cannot handle Ruby files',
+      'the tool has no Ruby support',
+    ]
+    const tiers = (rationale: string) =>
+      (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) =>
+        tier === 'tier0'
+          ? {
+              tier,
+              outcome: 'genuinely-not-applicable' as const,
+              sourcePointer: 'agent-desk:File/src/lib.py',
+              rationale,
+              inapplicability: {
+                basis: 'no-capability-layer' as const,
+                evidence: ['agent-desk:File/zoom.py'],
+              },
+            }
+          : {
+              tier,
+              outcome: 'matched' as const,
+              sourcePointer: `agent-desk:${tier}`,
+              targetPointer: `nexuus-bot:${tier}`,
+            },
+      )
+    for (const rationale of rationales) {
+      const registry = assignedRegistry()
+      expect(() =>
+        recordAgentReturn({
+          registryDir: registry,
+          itemId: 'F-001',
+          by: 'agent-a',
+          proof: returnedProof({
+            tiers: tiers(rationale),
+            exceptions: [],
+            leanness: undefined,
+            ownerConfirmation: undefined,
+          }),
+          expectedCriteriaRevision: 1,
+        }),
+      ).toThrow()
+      expect(findPortItem(registry, 'F-001')?.proof).toBeUndefined()
+
+      const stored = tempRegistry()
+      savePortItem(stored, {
+        ...item({ id: 'F-001' }),
+        proof: {
+          behaviourChecks: [],
+          tiers: tiers(rationale).map((entry) =>
+            entry.tier === 'tier0' && entry.outcome === 'genuinely-not-applicable'
+              ? { ...entry, approver: 'Dana', gateRecord: ownerInapplicabilityGateRecord() }
+              : entry,
+          ),
+          exceptions: [],
+        },
+      })
+      expect(() =>
+        approveProofInapplicability({
+          registryDir: stored,
+          itemId: 'F-001',
+          by: 'Dana',
+          tier: 'tier0',
+        }),
+      ).toThrow(/cannot be approved/)
+      const blocked = findPortItem(stored, 'F-001')
+      const blockers = proofBlockers(blocked?.proof as ProofRecord).join('; ')
+      expect(blockers, rationale).toContain('structured support required')
+      expect(blockers, rationale).not.toContain('without owner approval')
+    }
+  })
+
+  it('approves inapplicability evidence from accepted mapping evidence and repeated acceptance', () => {
+    for (const evidence of ['src/ask.ts', 'nexuus-bot:File/src/ask.ts']) {
+      const registry = tempRegistry()
+      savePortItem(registry, item({ id: 'F-001', sourceNodeIds: ['agent-desk:File/src/ask.py'] }))
+      const content = {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/ask.py',
+            rationale: 'the repository has no UI and produces no Tier 0 capabilities',
+            inapplicability: {
+              basis: 'no-capability-layer',
+              evidence: [evidence],
+            },
+            evidence: [evidence],
+          },
+          ...(['tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+            tier,
+            outcome: 'matched' as const,
+            sourcePointer: `agent-desk:${tier}`,
+            targetPointer: `nexuus-bot:${tier}`,
+            evidence: [`agent-desk:${tier}`],
+          })),
+        ],
+      }
+      const path = writeProposalFixture(join(registry, '.atlas'), {
+        runId: 'run-1',
+        id: 'P-001',
+        kind: 'ports_to',
+        item: 'F-001',
+        createdAt: ISO,
+        targetEvidence: ['src/ask.ts', 'nexuus-bot:File/src/ask.ts'],
+        content,
+      })
+      const proposal = JSON.parse(readFileSync(path, 'utf8')) as GenericProposal
+      acceptMappingProposal({ registryDir: registry, proposal })
+      acceptMappingProposal({ registryDir: registry, proposal })
+      const saved = findPortItem(registry, 'F-001')
+      expect(saved?.mappingEvidence).toEqual(expect.arrayContaining([evidence]))
+      const approved = approveProofInapplicability({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
+      })
+      expect(approved.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver).toBe('Dana')
+    }
+  })
+
+  it('approves seeded item evidence grounded in pinned source files or derived file pointers and refuses absent files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'atlas-board-workspace-'))
+    dirs.push(root)
+    const registry = join(root, 'registry')
+    mkdirSync(join(registry, 'items'), { recursive: true })
+    mkdirSync(join(root, 'source', 'src'), { recursive: true })
+    writeFileSync(join(root, 'source', 'src', 'ask.py'), 'def ask():\n    return 1\n', 'utf8')
+    mkdirSync(join(root, 'target'), { recursive: true })
+    writeFileSync(
+      join(root, 'atlas.config.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          repositories: [
+            {
+              path: 'source',
+              github: { owner: 'kanitmann01', name: 'agent-desk' },
+              role: 'source',
+              name: 'agent-desk',
+            },
+            {
+              path: 'target',
+              github: { owner: 'kanitmann01', name: 'nexuus-bot' },
+              role: 'target',
+              name: 'nexuus-bot',
+            },
+          ],
+          adapters: { substrate: 'graphify' },
+          runner: 'hermes',
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+    const inapplicable = (evidence: string[]) => ({
+      behaviourChecks: [],
+      tiers: [
+        {
+          tier: 'tier0' as const,
+          outcome: 'genuinely-not-applicable' as const,
+          sourcePointer: 'agent-desk:Capability/ask',
+          rationale: 'the repository has no UI and produces no Tier 0 capabilities',
+          inapplicability: { basis: 'no-capability-layer' as const, evidence },
+        },
+        ...(['tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+        })),
+      ],
+      exceptions: [],
+    })
+    savePortItem(registry, {
+      ...item({ id: 'F-001', sourceNodeIds: ['agent-desk:Capability/ask'] }),
+      proof: inapplicable(['agent-desk:File/src/ask.py']),
+    })
+    const approved = approveProofInapplicability({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'Dana',
+      tier: 'tier0',
+    })
+    expect(approved.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver).toBe('Dana')
+
+    savePortItem(registry, {
+      ...item({
+        id: 'F-002',
+        sourceNodeIds: ['agent-desk:Capability/ask'],
+        tierPointers: [{ tier: 'tier0', pointer: 'agent-desk:src/ask.py:4' }],
+      }),
+      proof: inapplicable(['agent-desk:src/ask.py:4']),
+    })
+    const derived = approveProofInapplicability({
+      registryDir: registry,
+      itemId: 'F-002',
+      by: 'Dana',
+      tier: 'tier0',
+    })
+    expect(derived.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver).toBe('Dana')
+
+    savePortItem(registry, {
+      ...item({ id: 'F-003', sourceNodeIds: ['agent-desk:Capability/ask'] }),
+      proof: inapplicable(['agent-desk:File/src/missing.py']),
+    })
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: registry,
+        itemId: 'F-003',
+        by: 'Dana',
+        tier: 'tier0',
+      }),
+    ).toThrow(/not recorded on this item/)
   })
 
   it('approve leanness breach records by and at', () => {

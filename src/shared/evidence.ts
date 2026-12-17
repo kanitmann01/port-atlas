@@ -4,6 +4,7 @@ import { parseNodeId } from './ids.ts'
 const EVIDENCE_EXTENSIONS = new Set([
   'py',
   'pyi',
+  'pyw',
   'ts',
   'tsx',
   'mts',
@@ -21,11 +22,14 @@ const EVIDENCE_EXTENSIONS = new Set([
   'swift',
   'php',
   'scala',
+  'sc',
   'ex',
   'exs',
   'hs',
+  'lhs',
   'dart',
   'pl',
+  'pm',
   'lua',
   'c',
   'h',
@@ -34,31 +38,105 @@ const EVIDENCE_EXTENSIONS = new Set([
   'cxx',
   'hpp',
   'cs',
+  'fs',
+  'fsx',
+  'fsi',
+  'vb',
+  'vbs',
+  'zig',
+  'sol',
+  'nim',
+  'nims',
+  'groovy',
+  'gradle',
+  'clj',
+  'cljs',
+  'cljc',
+  'edn',
+  'erl',
+  'hrl',
+  'ml',
+  'mli',
+  'mll',
+  'mly',
+  'f',
+  'f90',
+  'f95',
+  'for',
+  'jl',
+  'r',
+  'rmd',
+  'm',
+  'mm',
+  'v',
+  'sv',
+  'vhd',
+  'vhdl',
+  'asm',
+  's',
+  'wasm',
+  'wat',
+  'coffee',
+  'cr',
+  'd',
+  'elm',
+  'purs',
+  'res',
+  'resi',
+  're',
+  'rei',
+  'tcl',
+  'awk',
+  'sed',
+  'sql',
+  'graphql',
+  'gql',
+  'proto',
+  'avsc',
+  'thrift',
   'json',
   'jsonc',
+  'json5',
   'md',
   'mdx',
+  'rst',
+  'adoc',
   'yml',
   'yaml',
   'toml',
   'ini',
   'cfg',
   'conf',
+  'properties',
+  'env',
   'css',
   'scss',
+  'sass',
   'less',
+  'styl',
   'html',
   'htm',
+  'xhtml',
   'xml',
-  'sql',
+  'xsd',
+  'xsl',
+  'xslt',
   'sh',
   'bash',
   'zsh',
+  'fish',
   'ps1',
+  'psm1',
+  'bat',
+  'cmd',
   'vue',
   'svelte',
-  'graphql',
-  'proto',
+  'astro',
+  'graphqls',
+  'tf',
+  'tfvars',
+  'hcl',
+  'dockerfile',
   'txt',
   'lock',
 ])
@@ -89,9 +167,6 @@ const PLACEHOLDER_EVIDENCE = new Set([
   'file.txt',
   'path/to/file',
   'path/to/file.txt',
-  'example.ts',
-  'placeholder.ts',
-  'placeholder.txt',
 ])
 
 const PLACEHOLDER_STEMS = new Set([
@@ -134,6 +209,7 @@ export type ParsedEvidencePointer =
   | {
       kind: 'file'
       path: string
+      repo?: string
       startLine?: number
       endLine?: number
     }
@@ -148,52 +224,38 @@ function extensionOf(path: string): string | undefined {
   return path.slice(dot + 1).toLowerCase()
 }
 
+function validRelativePath(raw: string): string | null {
+  const path = raw.replaceAll('\\', '/')
+  if (path === '' || path.startsWith('/')) return null
+  const segments = path.split('/')
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null
+  return path
+}
+
 function isPlaceholderPath(path: string): boolean {
   const normalized = normalizeEvidencePath(path).toLowerCase()
   if (PLACEHOLDER_EVIDENCE.has(normalized)) return true
   const segments = normalized.split('/')
-  for (const segment of segments) {
-    if (PLACEHOLDER_EVIDENCE.has(segment)) return true
-  }
-  const base = segments[segments.length - 1] ?? ''
+  if (segments.length !== 1) return false
+  const base = segments[0] ?? ''
+  if (PLACEHOLDER_EVIDENCE.has(base)) return true
   const dot = base.lastIndexOf('.')
   const stem = dot > 0 ? base.slice(0, dot) : base
   return PLACEHOLDER_STEMS.has(stem)
 }
 
-/**
- * Strict evidence pointer format (ticket #211): either a graph node id
- * `<repo>:<Kind>/<key>` (D4 File node ids name a real relative path) or a
- * relative file path with a known extension and optional positive line range
- * `:line` or `:start-end`. Placeholders such as `placeholder`, `todo`,
- * `fabricated`, `xxxx`, `abcd` or `file.txt` are never pointers.
- */
-export function parseEvidencePointer(raw: string): ParsedEvidencePointer | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  if (PLACEHOLDER_EVIDENCE.has(trimmed.toLowerCase())) return null
+interface ParsedFilePointer {
+  path: string
+  repo?: string
+  startLine?: number
+  endLine?: number
+}
 
-  const node = parseNodeId(trimmed)
-  if (node !== null && node.repo !== 'item') {
-    const slash = node.local.indexOf('/')
-    if (slash <= 0) return null
-    const nodeKind = node.local.slice(0, slash)
-    const key = node.local.slice(slash + 1)
-    if (PLACEHOLDER_STEMS.has(key.toLowerCase())) return null
-    if (nodeKind === 'File') {
-      const path = normalizeEvidencePath(key)
-      const ext = extensionOf(path)
-      if (ext === undefined || !EVIDENCE_EXTENSIONS.has(ext)) return null
-      if (isPlaceholderPath(path)) return null
-      return { kind: 'node', repo: node.repo, nodeKind, local: node.local, filePath: path }
-    }
-    return { kind: 'node', repo: node.repo, nodeKind, local: node.local }
-  }
-
-  const match = /^([A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*)(?::(\d+)(?:-(\d+))?)?$/.exec(trimmed)
+function parseFilePointer(raw: string, repo?: string): ParsedFilePointer | null {
+  const match = /^([A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*)(?::(\d+)(?:-(\d+))?)?$/.exec(raw)
   if (match === null) return null
-  const path = normalizeEvidencePath(match[1] as string)
-  if (path.startsWith('/') || path.split('/').includes('..')) return null
+  const path = validRelativePath(match[1] as string)
+  if (path === null) return null
   const ext = extensionOf(path)
   if (ext === undefined || !EVIDENCE_EXTENSIONS.has(ext)) return null
   if (isPlaceholderPath(path)) return null
@@ -205,11 +267,68 @@ export function parseEvidencePointer(raw: string): ParsedEvidencePointer | null 
     if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < startLine)) return null
   }
   return {
-    kind: 'file',
     path,
+    ...(repo === undefined ? {} : { repo }),
     ...(startLine === undefined ? {} : { startLine }),
     ...(endLine === undefined ? {} : { endLine }),
   }
+}
+
+function parseFileNodeId(raw: string): ParsedEvidencePointer | null {
+  const node = parseNodeId(raw)
+  if (node === null || node.repo === 'item') return null
+  const slash = node.local.indexOf('/')
+  if (slash <= 0) return null
+  const nodeKind = node.local.slice(0, slash)
+  const key = node.local.slice(slash + 1)
+  if (PLACEHOLDER_STEMS.has(key.toLowerCase())) return null
+  if (nodeKind !== 'File') {
+    return { kind: 'node', repo: node.repo, nodeKind, local: node.local }
+  }
+  const path = validRelativePath(key)
+  if (path === null) return null
+  const ext = extensionOf(path)
+  if (ext === undefined || !EVIDENCE_EXTENSIONS.has(ext)) return null
+  if (isPlaceholderPath(path)) return null
+  return { kind: 'node', repo: node.repo, nodeKind, local: node.local, filePath: path }
+}
+
+/**
+ * Strict evidence pointer format (ticket #211): a graph node id
+ * `<repo>:<Kind>/<key>` (D4 File node ids name a real relative path), a
+ * repository-prefixed file pointer `<repo>:<path>[:line[-end]]`, or a relative
+ * file path with a known extension and optional positive line range.
+ * Placeholders such as `placeholder`, `todo`, `fabricated`, `xxxx`, `abcd` or
+ * `file.txt` are never pointers. Paths are validated as relative with no
+ * empty, `.` or `..` segments.
+ */
+export function parseEvidencePointer(raw: string): ParsedEvidencePointer | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  if (PLACEHOLDER_EVIDENCE.has(trimmed.toLowerCase())) return null
+
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]*:File\//.test(trimmed)) {
+    return parseFileNodeId(trimmed)
+  }
+
+  const repoPrefix = /^([A-Za-z0-9][A-Za-z0-9._-]*):(.+)$/.exec(trimmed)
+  if (repoPrefix !== null) {
+    const repo = repoPrefix[1] as string
+    const rest = repoPrefix[2] as string
+    const hasLineSuffix = /:\d+(?:-\d+)?$/.test(rest)
+    const firstSegment = rest.split('/')[0] ?? ''
+    if (hasLineSuffix || !/^[A-Z]/.test(firstSegment)) {
+      const file = parseFilePointer(rest, repo)
+      if (file !== null) return { kind: 'file', ...file }
+    }
+  }
+
+  const node = parseFileNodeId(trimmed)
+  if (node !== null) return node
+
+  const file = parseFilePointer(trimmed)
+  if (file !== null) return { kind: 'file', ...file }
+  return null
 }
 
 /** Whether a string is a concrete evidence pointer (not a placeholder). */
@@ -239,6 +358,7 @@ export function evidencePointerAvailable(
     if (repos !== undefined && !repos.has(parsed.repo)) return false
     return true
   }
+  if (repos !== undefined && parsed.repo !== undefined && !repos.has(parsed.repo)) return false
   if (!filePaths.has(parsed.path)) return false
   if (parsed.startLine !== undefined && context.fileLineCounts !== undefined) {
     const lineCount = context.fileLineCounts.get(parsed.path)

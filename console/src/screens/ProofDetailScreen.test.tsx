@@ -647,7 +647,7 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(screen.getByText('Rationale: n/a')).toBeVisible()
       expect(
         screen.getByText(
-          /Inapplicability support invalid or unverifiable: its rationale is missing, vague or all-NA/,
+          /Inapplicability support invalid or unverifiable: its rationale is missing, vague, lacks a tier-appropriate structural absence claim/,
         ),
       ).toBeVisible()
       expect(bodyText()).toContain(
