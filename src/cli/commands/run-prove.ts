@@ -4,7 +4,7 @@ import {
   planProving,
   provePortedItem,
 } from '../../core/porting/prove.ts'
-import { loadWorkspace } from '../../core/workspace/config.ts'
+import { loadWorkspace, MAX_TIMEOUT_MS } from '../../core/workspace/config.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { BEHAVIOUR_CHECK_KINDS } from '../../shared/vocab.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
@@ -98,8 +98,10 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
 function parseTimeout(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined
   const value = Number(raw)
-  if (!Number.isInteger(value) || value < 1) {
-    throw new UsageError(`--timeout needs a positive whole number of milliseconds, got ${raw}`)
+  if (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+    throw new UsageError(
+      `--timeout needs a positive whole number of milliseconds no greater than ${MAX_TIMEOUT_MS}, got ${raw}`,
+    )
   }
   return value
 }

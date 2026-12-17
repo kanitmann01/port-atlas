@@ -21,6 +21,10 @@ export const CACHE_DIR = '.atlas'
 /** The SQLite graph database inside the cache. */
 export const DB_FILE = 'graph.db'
 
+/** Largest delay a Node timer accepts; configured timeouts never exceed it. */
+export const MAX_TIMEOUT_MS = 2_147_483_647
+const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
+
 /** `preserved` line for errors raised while only reading a workspace. */
 const READ_ONLY_PRESERVED = 'nothing was changed: the workspace was only read'
 /** `preserved` line for errors raised before a workspace writes anything. */
@@ -129,11 +133,13 @@ export const pathPatternSchema = z
 export type PathPattern = z.infer<typeof pathPatternSchema>
 
 /** One validation command: an argv array run directly, never a shell string. */
-export const validationCommandConfigSchema = z.object({
-  id: z.string().min(1).optional(),
-  argv: z.array(z.string().min(1)).min(1),
-  timeoutMs: z.number().int().positive().optional(),
-})
+export const validationCommandConfigSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    argv: z.array(z.string().min(1)).min(1),
+    timeoutMs: timeoutMsSchema.optional(),
+  })
+  .strict()
 export type ValidationCommandConfig = z.infer<typeof validationCommandConfigSchema>
 
 /**
@@ -141,35 +147,69 @@ export type ValidationCommandConfig = z.infer<typeof validationCommandConfigSche
  * that produce the artifact, the artifact patterns themselves, and the argv
  * command that reproduces them from those sources.
  */
-export const generatedArtifactConfigSchema = z.object({
-  id: z.string().min(1).optional(),
-  sources: z.array(pathPatternSchema).min(1),
-  artifacts: z.array(pathPatternSchema).min(1),
-  reproduce: z.array(z.string().min(1)).min(1),
-})
+export const generatedArtifactConfigSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    sources: z.array(pathPatternSchema).min(1),
+    artifacts: z.array(pathPatternSchema).min(1),
+    reproduce: z.array(z.string().min(1)).min(1),
+    timeoutMs: timeoutMsSchema.optional(),
+  })
+  .strict()
 export type GeneratedArtifactConfig = z.infer<typeof generatedArtifactConfigSchema>
+
+/**
+ * Optional candidate selection for undeclared same-stem runtime duplicate
+ * detection. `patterns` selects candidate runtime files (including ignored
+ * and test directories); `allow` exempts unrelated same-stem files such as
+ * documentation that is neither authoritative nor generated.
+ */
+export const runtimeTwinsConfigSchema = z
+  .object({
+    patterns: z.array(pathPatternSchema).min(1),
+    allow: z.array(pathPatternSchema).optional(),
+  })
+  .strict()
+export type RuntimeTwinsConfig = z.infer<typeof runtimeTwinsConfigSchema>
+
+function duplicatePatterns(patterns: readonly string[] | undefined): string[] {
+  if (patterns === undefined) return []
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const pattern of patterns) {
+    if (seen.has(pattern)) duplicates.add(pattern)
+    seen.add(pattern)
+  }
+  return [...duplicates]
+}
 
 /**
  * Language-neutral authoritative implementation contract (issue #196).
  * Nothing here names a language, extension or tool: settings declare which
  * paths are authoritative, which commands validate them, which artifacts
- * are reproducible outputs, and how tests execute.
+ * are reproducible outputs, how tests execute and which runtime twins are
+ * suspect. Every object is strict so a typo cannot silently disable a check.
  */
 export const authoritativeImplementationConfigSchema = z
   .object({
-    sources: z.object({
-      include: z.array(pathPatternSchema).min(1),
-      exclude: z.array(pathPatternSchema).optional(),
-    }),
+    sources: z
+      .object({
+        include: z.array(pathPatternSchema).min(1),
+        exclude: z.array(pathPatternSchema).optional(),
+      })
+      .strict(),
     validationCommands: z.array(validationCommandConfigSchema).min(1),
     generatedArtifacts: z.array(generatedArtifactConfigSchema).optional(),
+    runtimeTwins: runtimeTwinsConfigSchema.optional(),
     tests: z
       .object({
         command: z.array(z.string().min(1)).min(1).optional(),
-        timeoutMs: z.number().int().positive().optional(),
+        timeoutMs: timeoutMsSchema.optional(),
       })
+      .strict()
       .optional(),
   })
+  .strict()
   .superRefine((contract, ctx) => {
     const commandIds = contract.validationCommands.map((command, index) =>
       command.id === undefined ? `validation-${index + 1}` : command.id,
@@ -189,6 +229,44 @@ export const authoritativeImplementationConfigSchema = z
         code: 'custom',
         message: `Generated artifact ids must be unique, found ${artifactIds.join(', ')}`,
         path: ['generatedArtifacts'],
+      })
+    }
+    const patternGroups: Array<[readonly string[] | undefined, Array<string | number>, string]> = [
+      [contract.sources.include, ['sources', 'include'], 'sources.include'],
+      [contract.sources.exclude, ['sources', 'exclude'], 'sources.exclude'],
+      [contract.runtimeTwins?.patterns, ['runtimeTwins', 'patterns'], 'runtimeTwins.patterns'],
+      [contract.runtimeTwins?.allow, ['runtimeTwins', 'allow'], 'runtimeTwins.allow'],
+      ...((contract.generatedArtifacts ?? []).flatMap((artifact, index) => [
+        [
+          artifact.sources,
+          ['generatedArtifacts', index, 'sources'],
+          `generatedArtifacts.${index}.sources`,
+        ],
+        [
+          artifact.artifacts,
+          ['generatedArtifacts', index, 'artifacts'],
+          `generatedArtifacts.${index}.artifacts`,
+        ],
+      ]) as Array<[readonly string[], Array<string | number>, string]>),
+    ]
+    for (const [patterns, path, label] of patternGroups) {
+      const duplicates = duplicatePatterns(patterns)
+      if (duplicates.length > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${label} contains duplicate pattern(s): ${duplicates.join(', ')}`,
+          path,
+        })
+      }
+    }
+    const overlap = contract.sources.include.filter((pattern) =>
+      (contract.sources.exclude ?? []).includes(pattern),
+    )
+    if (overlap.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `sources.include and sources.exclude overlap on: ${[...new Set(overlap)].join(', ')}`,
+        path: ['sources'],
       })
     }
   })

@@ -142,6 +142,7 @@ async function setupProveSeam(): Promise<ProveSetup> {
       sources: { include: ['src/**/*.ts'], exclude: ['src/**/*.test.ts'] },
       validationCommands: [{ id: 'validate', argv: [process.execPath, validationScript] }],
       generatedArtifacts: [],
+      runtimeTwins: { patterns: ['**/*.js'] },
     },
   }
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)

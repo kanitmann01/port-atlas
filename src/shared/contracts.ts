@@ -253,6 +253,7 @@ export const generatedArtifactRecordSchema = z.object({
   sources: z.array(fileHashSchema).min(1),
   artifacts: z.array(fileHashSchema).min(1),
   reproduce: z.array(z.string().min(1)).min(1),
+  timeoutMs: z.number().int().positive().optional(),
   state: z.literal('reproduced'),
 })
 export type GeneratedArtifactRecord = z.infer<typeof generatedArtifactRecordSchema>
@@ -278,8 +279,15 @@ export const effectiveValidationConfigSchema = z.object({
       sources: z.array(z.string().min(1)).min(1),
       artifacts: z.array(z.string().min(1)).min(1),
       reproduce: z.array(z.string().min(1)).min(1),
+      timeoutMs: z.number().int().positive().optional(),
     }),
   ),
+  runtimeTwins: z
+    .object({
+      patterns: z.array(z.string().min(1)).min(1),
+      allow: z.array(z.string().min(1)),
+    })
+    .optional(),
   tests: z.object({
     command: z.array(z.string().min(1)).min(1),
     checkKind: behaviourCheckKindSchema,

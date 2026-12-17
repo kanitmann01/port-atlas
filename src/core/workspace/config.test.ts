@@ -16,6 +16,7 @@ import {
   CONFIG_FILE,
   initWorkspace,
   loadWorkspace,
+  MAX_TIMEOUT_MS,
   REGISTRY_DIR,
   relativeToWorkspace,
   repositoryByRole,
@@ -94,8 +95,10 @@ describe('workspaceConfigSchema', () => {
               sources: ['src/**/*.rs'],
               artifacts: ['dist/**/*.wasm'],
               reproduce: ['cargo', 'build', '--release'],
+              timeoutMs: 300000,
             },
           ],
+          runtimeTwins: { patterns: ['dist/**/*.wasm', '**/*.js'], allow: ['docs/**'] },
           tests: { command: ['cargo', 'test'], timeoutMs: 120000 },
         },
       },
@@ -180,6 +183,116 @@ describe('workspaceConfigSchema', () => {
             generatedArtifacts: [
               { sources: ['src/**/*.ts'], artifacts: ['dist/**/*.js'], reproduce: [] },
             ],
+          },
+        },
+      },
+    ],
+    [
+      'an unknown contract key',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            language: 'typescript',
+          },
+        },
+      },
+    ],
+    [
+      'an unknown nested contract key',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'], typo: true },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'an unknown validation command key',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'], shell: true }],
+          },
+        },
+      },
+    ],
+    [
+      'duplicate source patterns',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts', 'src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'overlapping source include and exclude patterns',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'], exclude: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'duplicate runtimeTwins patterns',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            runtimeTwins: { patterns: ['**/*.js', '**/*.js'] },
+          },
+        },
+      },
+    ],
+    [
+      'a timeout above the Node timer limit',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'], timeoutMs: MAX_TIMEOUT_MS + 1 }],
+          },
+        },
+      },
+    ],
+    [
+      'a generated artifact timeout above the Node timer limit',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            generatedArtifacts: [
+              {
+                sources: ['src/**/*.ts'],
+                artifacts: ['dist/**/*.js'],
+                reproduce: ['node', 'build.js'],
+                timeoutMs: MAX_TIMEOUT_MS + 1,
+              },
+            ],
+          },
+        },
+      },
+    ],
+    [
+      'a tests timeout above the Node timer limit',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            tests: { command: ['node', 'test.js'], timeoutMs: MAX_TIMEOUT_MS + 1 },
           },
         },
       },
