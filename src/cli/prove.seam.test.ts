@@ -133,6 +133,18 @@ async function setupProveSeam(): Promise<ProveSetup> {
   writeFileSync(emptyScript, '')
   const failScript = join(seam.root, 'fail.cjs')
   writeFileSync(failScript, "console.log('1 failed');\nprocess.exit(2)\n")
+  const validationScript = join(seam.root, 'validate.cjs')
+  writeFileSync(validationScript, "console.log('validate ok')\n")
+  const configPath = join(seam.workspace, 'atlas.config.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  config.porting = {
+    authoritativeImplementation: {
+      sources: { include: ['src/**/*.ts'], exclude: ['src/**/*.test.ts'] },
+      validationCommands: [{ id: 'validate', argv: [process.execPath, validationScript] }],
+      generatedArtifacts: [],
+    },
+  }
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
   return {
     seam,
     passScript,
@@ -163,6 +175,9 @@ describe('atlas run prove (seam)', () => {
     expect(result.stdout).toContain('agent-1')
     expect(result.stdout).toContain('port-worktrees')
     expect(result.stdout).toContain(passScript)
+    expect(result.stdout).toContain('validation  1 command(s), config sha256:')
+    expect(result.stdout).toContain('validate')
+    expect(result.stdout).toContain('artifacts   0 declared generated artifact mapping(s)')
     expect(result.stdout).toContain('1 behaviour check(s)')
     expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
     expect(readFileSync(join(seam.workspace, 'registry', 'events.jsonl'), 'utf8')).toBe(
@@ -197,6 +212,13 @@ describe('atlas run prove (seam)', () => {
       testsExecuted: boolean
       checksCount: number
       logRelativePath: string
+      validationConfigDigest: string
+      validationResults: Array<{ id: string; argv: string[]; exitCode: number; outcome: string }>
+      authoritativeValidation: {
+        configDigest: string
+        validationResults: unknown[]
+        implementationRevision: { headCommit: string; treeHash: string }
+      }
       leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
       card: { column: string }
     }>(result)
@@ -205,6 +227,16 @@ describe('atlas run prove (seam)', () => {
     expect(parsed.skipped).toBe(0)
     expect(parsed.testsExecuted).toBe(true)
     expect(parsed.checksCount).toBe(1)
+    expect(parsed.validationConfigDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(parsed.validationResults).toHaveLength(1)
+    expect(parsed.validationResults[0]).toMatchObject({
+      id: 'validate',
+      exitCode: 0,
+      outcome: 'passed',
+    })
+    expect(parsed.authoritativeValidation.configDigest).toBe(parsed.validationConfigDigest)
+    expect(parsed.authoritativeValidation.validationResults).toHaveLength(1)
+    expect(parsed.authoritativeValidation.implementationRevision.treeHash).toMatch(/^[0-9a-f]{64}$/)
     expect(parsed.leanness).toEqual({ singleUseHelpers: [], productionLoc: 4, testLoc: 0 })
     expect(parsed.card.column).toBe('being-checked')
     expect(existsSync(join(seam.workspace, parsed.logRelativePath))).toBe(true)
@@ -215,14 +247,61 @@ describe('atlas run prove (seam)', () => {
     expect(item.proof?.behaviourChecks[0]?.evidence).toContain('tests:executed(1)')
     expect(item.proof?.behaviourChecks[0]?.evidence).toContain('skipped:0')
     expect(item.proof?.behaviourChecks[0]?.evidence).toContain('sha256:')
+    expect(item.proof?.behaviourChecks[0]?.evidence).toContain(
+      `config:${parsed.validationConfigDigest}`,
+    )
     expect(item.proof?.tiers).toHaveLength(4)
+    expect(item.proof?.authoritativeValidation?.validationResults[0]?.id).toBe('validate')
+  })
+
+  it('uses the contract tests.command when no --test-command flag is given', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const configPath = join(seam.workspace, 'atlas.config.json')
+    const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      porting: { authoritativeImplementation: Record<string, unknown> }
+    }
+    config.porting.authoritativeImplementation.tests = {
+      command: [process.execPath, passScript],
+      timeoutMs: 60000,
+    }
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+    const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001', '--json'])
+    expect(result.code, result.stderr).toBe(0)
+    const parsed = parseJson<{
+      outcome: string
+      authoritativeValidation: { tests: { command: string[]; timeoutMs: number } }
+    }>(result)
+    expect(parsed.outcome).toBe('passed')
+    expect(parsed.authoritativeValidation.tests).toEqual({
+      command: [process.execPath, passScript],
+      checkKind: 'unit',
+      timeoutMs: 60000,
+    })
+  })
+
+  it('refuses coded with a migration fix when the workspace has no authoritative contract', async () => {
+    const { seam, passScript, itemPath } = await setupProveSeam()
+    const configPath = join(seam.workspace, 'atlas.config.json')
+    const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+    config.porting = { testCommand: [process.execPath, passScript] }
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
+    const before = readFileSync(itemPath, 'utf8')
+    const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001'])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_PROVING_VALIDATION_CONFIG_MISSING')
+    expect(result.stderr).toContain('authoritativeImplementation')
+    expect(readFileSync(itemPath, 'utf8')).toBe(before)
   })
 
   it('falls back to porting.testCommand from the workspace config', async () => {
     const { seam, passScript } = await setupProveSeam()
     const configPath = join(seam.workspace, 'atlas.config.json')
     const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
-    config.porting = { testCommand: [process.execPath, passScript], checkKind: 'integration' }
+    config.porting = {
+      ...(config.porting as Record<string, unknown>),
+      testCommand: [process.execPath, passScript],
+      checkKind: 'integration',
+    }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`)
 
     const result = await runInProcess(seam, ['run', 'prove', '--item', 'F-001'])

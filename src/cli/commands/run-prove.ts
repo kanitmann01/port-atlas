@@ -12,14 +12,18 @@ import type { CliIo } from '../render.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
 /**
- * `atlas run prove --item <id>`: machine-generated proof (ticket #150).
- * Runs the declared target test command argv directly (no shell) inside
- * the latest successful porting worktree, captures its output under the
- * workspace cache, and returns the proof through the board return as the
- * assignment holder. The command comes from repeated --test-command
- * flags when given, else porting.testCommand in atlas.config.json; the
- * check kind likewise from --check-kind, else porting.checkKind, else
- * unit. --dry-run prints the plan and writes nothing.
+ * `atlas run prove --item <id>`: machine-generated proof (ticket #150,
+ * authoritative validation contract issue #196). Runs the configured
+ * authoritative implementation validation commands argv directly (no shell)
+ * in the latest successful porting worktree, verifies generated artifacts
+ * and rejects undeclared runtime duplicates, then runs the declared test
+ * command argv and returns the bound proof through the board return as the
+ * assignment holder. The test command comes from repeated --test-command
+ * flags when given, else porting.authoritativeImplementation.tests.command,
+ * else legacy porting.testCommand in atlas.config.json; the check kind
+ * likewise from --check-kind, else porting.checkKind, else unit. --dry-run
+ * prints the plan and writes nothing. A workspace without the explicit
+ * authoritativeImplementation contract refuses coded.
  */
 export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const allowed = new Set([
@@ -53,7 +57,7 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
       '--test-command needs a non-empty argv part; use --test-command=<part> for a part that starts with dashes, for example --test-command=--run',
     )
   }
-  const testCommand = repeated.length > 0 ? repeated : (workspace.config.porting?.testCommand ?? [])
+  const testCommand = repeated.length > 0 ? repeated : undefined
   const kind = checkKind ?? workspace.config.porting?.checkKind
   const agentId = stringFlag(parsed, 'agent')
 
@@ -62,7 +66,7 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
       workspace,
       itemId,
       ...(agentId === undefined ? {} : { agentId }),
-      testCommand,
+      ...(testCommand === undefined ? {} : { testCommand }),
       ...(kind === undefined ? {} : { checkKind: kind }),
     })
     io.stdout(parsed.json ? planJson(plan) : planText(plan))
@@ -79,7 +83,7 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
       workspace,
       itemId,
       ...(agentId === undefined ? {} : { agentId }),
-      testCommand,
+      ...(testCommand === undefined ? {} : { testCommand }),
       ...(kind === undefined ? {} : { checkKind: kind }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       signal: controller.signal,
@@ -118,6 +122,11 @@ function planText(plan: ProvingPlan): string {
     `head        ${plan.headCommit}`,
     `command     ${plan.testCommand.join(' ')}`,
     `check-kind  ${plan.checkKind}`,
+    `validation  ${plan.validationConfig.validationCommands.length} command(s), config sha256:${plan.validationConfigDigest}`,
+    ...plan.validationConfig.validationCommands.map(
+      (command) => `  ${command.id}  ${command.argv.join(' ')}`,
+    ),
+    `artifacts   ${plan.validationConfig.generatedArtifacts.length} declared generated artifact mapping(s)`,
     `criteria    ${plan.criteriaCount} behaviour check(s), one suite run covering each`,
     'writes      nothing: no proof, no test run, no events, no job',
   ]
@@ -143,6 +152,12 @@ function resultText(result: ProvingResult): string {
     `base        ${result.baseCommit}`,
     `head        ${result.headCommit}`,
     `command     ${result.testCommand.join(' ')}`,
+    `validation  ${result.validationResults.length} command(s) passed, config sha256:${result.validationConfigDigest}`,
+    ...result.validationResults.map(
+      (command) => `  ${command.id}  exit ${command.exitCode}  ${command.logPath}`,
+    ),
+    `artifacts   ${result.generatedArtifacts.length} generated artifact mapping(s) reproduced`,
+    `revision    ${result.authoritativeValidation.implementationRevision.headCommit} tree ${result.authoritativeValidation.implementationRevision.treeHash}`,
     `evidence    sha256:${result.evidenceDigest}`,
     `log         ${result.logRelativePath}`,
     `leanness    production ${result.leanness.productionLoc} lines, test ${result.leanness.testLoc} lines, ${result.leanness.singleUseHelpers.length} single-use helper(s)`,

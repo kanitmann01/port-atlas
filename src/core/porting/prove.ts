@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
-import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import type {
+  AuthoritativeValidation,
+  EffectiveValidationConfig,
+  GeneratedArtifactRecord,
+  PortItem,
+  ProofRecord,
+  ValidationCommandResult,
+} from '../../shared/contracts.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { recordAgentReturn } from '../board/store.ts'
@@ -14,9 +21,26 @@ import { JobStore } from '../jobs/store.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
-import { DB_FILE, samePath, type Workspace } from '../workspace/config.ts'
+import {
+  type AuthoritativeImplementationConfig,
+  DB_FILE,
+  loadWorkspace,
+  samePath,
+  type Workspace,
+} from '../workspace/config.ts'
 import { parseNulPaths, statusLinesFromPorcelainZ } from './git-status.ts'
 import { newPortingRunId } from './run-port.ts'
+import {
+  authoritativeSourceManifest,
+  buildEffectiveValidationConfig,
+  findUndeclaredRuntimeDuplicates,
+  isTestPath,
+  listWorktreeFiles,
+  validationConfigDigest,
+  verifyGeneratedArtifacts,
+} from './validation-contract.ts'
+
+export { isTestPath }
 
 /**
  * Machine-generated proof return (ticket #150, hardened by review): after
@@ -109,8 +133,11 @@ export interface ProvePortedItemInput {
   itemId: string
   /** The caller identity; must equal the assignment holder. Defaults to the holder. */
   agentId?: string | undefined
-  /** The test command argv, run directly (no shell) in the worktree. Required. */
-  testCommand: readonly string[]
+  /**
+   * Optional test command override. When omitted, the authoritative
+   * contract's tests.command is used, then legacy porting.testCommand.
+   */
+  testCommand?: readonly string[] | undefined
   checkKind?: BehaviourCheckKind | undefined
   timeoutMs?: number | undefined
   signal?: AbortSignal | undefined
@@ -135,6 +162,8 @@ export interface ProvingPlan {
   checkKind: BehaviourCheckKind
   criteriaCount: number
   criteriaRevision: number
+  validationConfigDigest: string
+  validationConfig: EffectiveValidationConfig
 }
 
 export interface ProvingResult {
@@ -167,6 +196,11 @@ export interface ProvingResult {
   passedChecks: number
   /** Worktree tree hash recomputed at proving start (see computeTreeHash); recorded in evidence. */
   treeHash: string
+  validationConfigDigest: string
+  validationResults: ValidationCommandResult[]
+  generatedArtifacts: GeneratedArtifactRecord[]
+  /** The authoritative implementation validation binding stored on the proof record. */
+  authoritativeValidation: AuthoritativeValidation
   leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
   /** The item as saved by the board return, for the derived column lookup. */
   item: PortItem
@@ -335,11 +369,27 @@ function assertTestCommand(testCommand: readonly string[]): string[] {
       code: ATLAS_CODES.provingNoTestCommand,
       message: 'No test command was given for proving this item',
       why: 'machine-generated proof runs the declared test command argv directly, and an empty argv runs nothing',
-      fix: 'Set porting.testCommand in the workspace config, or pass the test command argv, then retry',
+      fix: 'Set porting.authoritativeImplementation.tests.command (or legacy porting.testCommand) in atlas.config.json, or pass the test command argv, then retry',
       preserved: 'nothing was changed: no proof was recorded and no test ran',
     })
   }
   return command
+}
+
+const MISSING_CONTRACT_PRESERVED = 'nothing was changed: no proof was recorded and no test ran'
+
+function authoritativeContractOf(workspace: Workspace): AuthoritativeImplementationConfig {
+  const contract = workspace.config.porting?.authoritativeImplementation
+  if (contract === undefined) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMissing,
+      message: 'Proving needs an explicit authoritative implementation validation contract',
+      why: 'porting.authoritativeImplementation is absent from atlas.config.json, so the engine cannot know the authoritative sources, validation commands, generated artifacts or test execution settings',
+      fix: 'Add porting.authoritativeImplementation to atlas.config.json with sources.include, validationCommands, generatedArtifacts and tests.command (see docs/reference.md), then retry',
+      preserved: MISSING_CONTRACT_PRESERVED,
+    })
+  }
+  return contract
 }
 
 function sanitize(value: string): string {
@@ -471,6 +521,10 @@ interface Resolved {
   registryDir: string
   cacheDir: string
   workspaceRoot: string
+  workspace: Workspace
+  contract: AuthoritativeImplementationConfig
+  validationConfig: EffectiveValidationConfig
+  configDigest: string
   item: PortItem
   outcome: PortingOutcomeRecord
 }
@@ -486,10 +540,25 @@ export function planProving(input: ProvePortedItemInput): ProvingPlan {
 
 function resolveProving(input: ProvePortedItemInput): Resolved {
   assertRunIdValid(input.runId)
-  const testCommand = assertTestCommand(input.testCommand)
   const registryDir = registryDirOf(input)
-  const cacheDir = cacheDirOf(input, registryDir)
   const workspaceRoot = input.workspace?.root ?? dirname(registryDir)
+  const workspace = input.workspace ?? loadWorkspace(workspaceRoot)
+  const contract = authoritativeContractOf(workspace)
+  const checkKind: BehaviourCheckKind =
+    input.checkKind ?? workspace.config.porting?.checkKind ?? 'unit'
+  const requestedTestCommand =
+    input.testCommand !== undefined
+      ? input.testCommand
+      : (contract.tests?.command ?? workspace.config.porting?.testCommand ?? [])
+  const testCommand = assertTestCommand(requestedTestCommand)
+  const testTimeoutMs = input.timeoutMs ?? contract.tests?.timeoutMs
+  const validationConfig = buildEffectiveValidationConfig(contract, {
+    testCommand,
+    checkKind,
+    ...(testTimeoutMs === undefined ? {} : { timeoutMs: testTimeoutMs }),
+  })
+  const configDigest = validationConfigDigest(validationConfig)
+  const cacheDir = cacheDirOf(input, registryDir)
   const item = requirePortItem(registryDir, input.itemId)
 
   const entry = loadQueueRecord(registryDir).entries.find(
@@ -637,43 +706,30 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     headCommit,
     portingRunId: outcome.runId,
     testCommand,
-    checkKind: input.checkKind ?? 'unit',
+    checkKind,
     criteriaCount: item.criteria?.entries.length ?? 0,
     criteriaRevision: item.criteria?.revision ?? 0,
+    validationConfigDigest: configDigest,
+    validationConfig,
   }
-  return { plan, registryDir, cacheDir, workspaceRoot, item, outcome }
+  return {
+    plan,
+    registryDir,
+    cacheDir,
+    workspaceRoot,
+    workspace,
+    contract,
+    validationConfig,
+    configDigest,
+    item,
+    outcome,
+  }
 }
 
 /**
- * Test-path heuristic for leanness classification: a path is a test path
- * when any segment is `test`, `tests`, `__tests__`, `spec`, `e2e` or
- * `__mocks__`, when the file name carries a `.test.` or `.spec.` infix,
- * when it is a Python `test_*.py` file, or a Go `*_test.go` file.
- * Documented as a heuristic: a production file under a `test` folder
- * counts as test LOC, and a test helper outside those shapes counts as
- * production LOC.
+ * Test-path heuristic for leanness classification (see validation-contract.ts):
+ * exported here for callers that used it before the contract module landed.
  */
-export function isTestPath(repoRelativePath: string): boolean {
-  const parts = repoRelativePath.split('/').filter((part) => part !== '' && part !== '.')
-  if (
-    parts.some(
-      (part) =>
-        part === 'test' ||
-        part === 'tests' ||
-        part === '__tests__' ||
-        part === 'spec' ||
-        part === 'e2e' ||
-        part === '__mocks__',
-    )
-  ) {
-    return true
-  }
-  const base = parts[parts.length - 1] ?? ''
-  if (base.includes('.test.') || base.includes('.spec.')) return true
-  if (base.startsWith('test_') && base.endsWith('.py')) return true
-  if (base.endsWith('_test.go')) return true
-  return false
-}
 
 /**
  * Added-declaration shapes recognised for single-use helper detection, in
@@ -1209,6 +1265,78 @@ function landStoppedRun(
   })
 }
 
+function workspaceRelativePath(workspaceRoot: string, absolutePath: string): string {
+  const relativePath = relative(workspaceRoot, absolutePath)
+  return relativePath.startsWith('..') ? absolutePath : relativePath.split(sep).join('/')
+}
+
+/**
+ * Land a job record and event for a proving run that stopped in the
+ * authoritative validation phase. The validation log is already written at
+ * the caller; no proof is ever recorded.
+ */
+function landFailedValidationRun(
+  landed: LandedRun,
+  now: () => Date,
+  failure: {
+    code: string
+    message: string
+    outcome: 'failed' | 'stopped'
+    exitCode: number | null
+    validationCommandId: string
+    logPath: string
+  },
+): void {
+  const preserved = `validation output kept at ${failure.logPath}`
+  const jobs = new JobStore(join(landed.cacheDir, DB_FILE))
+  try {
+    const job = jobs.create({
+      name: `Proving run ${landed.plan.itemId}`,
+      type: 'prove',
+      startedBy: landed.plan.holderAgentId,
+      runner: null,
+      model: null,
+    })
+    jobs.update(job.id, {
+      state: failure.code === ATLAS_CODES.runCancelled ? 'cancelled' : 'failed',
+      phase: 'Validation failed',
+      done: 0,
+      total: 1,
+      startedAt: landed.startedAt,
+      endedAt: now().toISOString(),
+      error: { code: failure.code, message: failure.message, preserved },
+      preserved,
+    })
+  } catch {
+    // The coded refusal is the record that matters.
+  } finally {
+    jobs.close()
+  }
+  try {
+    landed.eventLog.append({
+      kind: 'porting.proofGenerated',
+      subjectId: landed.plan.itemId,
+      actor: landed.plan.holderAgentId,
+      time: now().toISOString(),
+      after: {
+        proveRunId: landed.plan.proveRunId,
+        portingRunId: landed.plan.portingRunId,
+        testCommand: landed.plan.testCommand,
+        checkKind: landed.plan.checkKind,
+        exitCode: failure.exitCode,
+        outcome: failure.outcome,
+        validationCommandId: failure.validationCommandId,
+        validationConfigDigest: landed.plan.validationConfigDigest,
+        logPath: failure.logPath,
+        error: failure.code,
+        failureMessage: failure.message,
+      },
+    })
+  } catch {
+    // The coded refusal is the record that matters.
+  }
+}
+
 /**
  * Run the declared test command in the porting worktree and return the
  * resulting proof through the board return. See the module docstring for
@@ -1216,7 +1344,17 @@ function landStoppedRun(
  */
 export async function provePortedItem(input: ProvePortedItemInput): Promise<ProvingResult> {
   const resolved = resolveProving(input)
-  const { plan, registryDir, cacheDir, workspaceRoot, item, outcome: portingOutcome } = resolved
+  const {
+    plan,
+    registryDir,
+    cacheDir,
+    workspaceRoot,
+    contract,
+    validationConfig,
+    configDigest,
+    item,
+    outcome: portingOutcome,
+  } = resolved
   const now = input.now ?? (() => new Date())
 
   // Tree binding (ticket #158): recompute at the start, before any run
@@ -1245,6 +1383,32 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   }
 
   const env = input.env ?? process.env
+
+  // Preflight every declared binary before any run folder or write: a
+  // missing validation command, reproduce command or test binary refuses
+  // coded with no proof and no run artifacts.
+  for (const command of validationConfig.validationCommands) {
+    if (resolveExecutable(command.argv[0] as string, { path: env.PATH }) === null) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationBinaryMissing,
+        message: `The validation command ${command.id} binary ${command.argv[0] as string} was not found on PATH`,
+        why: 'the authoritative implementation contract runs validation argv directly, and a missing binary produces no exit code or output to digest',
+        fix: 'Install the named tool, or correct porting.authoritativeImplementation.validationCommands, then retry',
+        preserved: MISSING_CONTRACT_PRESERVED,
+      })
+    }
+  }
+  for (const declaration of validationConfig.generatedArtifacts) {
+    if (resolveExecutable(declaration.reproduce[0] as string, { path: env.PATH }) === null) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingGeneratedArtifactInvalid,
+        message: `The reproduce command for generated artifact declaration ${declaration.id} binary ${declaration.reproduce[0] as string} was not found on PATH`,
+        why: 'generated artifact declarations are verified by reproducing them, and a missing binary produces no reproducible state',
+        fix: 'Install the named tool, or correct porting.authoritativeImplementation.generatedArtifacts, then retry',
+        preserved: MISSING_CONTRACT_PRESERVED,
+      })
+    }
+  }
   const executable = resolveExecutable(plan.testCommand[0] as string, { path: env.PATH })
   if (executable === null) {
     throw new AtlasError({
@@ -1252,13 +1416,41 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       message: `The test command binary ${plan.testCommand[0] as string} was not found on PATH`,
       why: 'machine-generated proof runs the declared argv directly, and a missing binary produces no exit code or output to digest',
       fix: 'Install the named tool, or correct the test command argv, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
+      preserved: MISSING_CONTRACT_PRESERVED,
     })
   }
 
-  // Leanness and the tree snapshot come before any test execution: the
-  // proven tree is the tree as porting left it, and a leanness refusal
-  // writes nothing (no run folder, no test run).
+  // Authoritative implementation authenticity, before any run folder or
+  // write: declared sources must exist, no undeclared same-stem runtime
+  // twin may sit beside them, and every declared generated artifact must
+  // reproduce with matching hashes.
+  const worktreeFiles = listWorktreeFiles(plan.worktreePath)
+  const duplicates = findUndeclaredRuntimeDuplicates(worktreeFiles, contract)
+  if (duplicates.length > 0) {
+    const named = duplicates
+      .map((entry) => `${entry.duplicate} duplicates authoritative source ${entry.source}`)
+      .join('; ')
+    throw new AtlasError({
+      code: ATLAS_CODES.provingUndeclaredRuntimeDuplicate,
+      message: 'Tests would execute an undeclared runtime duplicate of an authoritative source',
+      why: `${named}; the file is neither in the authoritative source selection nor declared as a reproducibly generated artifact`,
+      fix: 'Declare the generated artifact mapping in porting.authoritativeImplementation.generatedArtifacts with its reproduce command, or include the file in the authoritative sources, then retry',
+      preserved: MISSING_CONTRACT_PRESERVED,
+    })
+  }
+  const sourceManifest = authoritativeSourceManifest(plan.worktreePath, worktreeFiles, contract)
+  const generatedArtifacts = await verifyGeneratedArtifacts({
+    worktreePath: plan.worktreePath,
+    files: worktreeFiles,
+    contract,
+    env,
+    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  })
+
+  // Leanness and the tree snapshot come before any validation or test
+  // execution: the proven tree is the tree as porting left it, and a
+  // leanness refusal writes nothing (no run folder, no run).
   const leanness = await computeLeanness(plan.worktreePath, plan.baseCommit, env)
   const before = treeSnapshot(plan.worktreePath)
 
@@ -1267,10 +1459,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   const runFolder = join(cacheDir, 'runs', plan.proveRunId)
   mkdirSync(runFolder, { recursive: true })
   const logAbsolutePath = join(runFolder, 'test-output.log')
-  const relativeLog = relative(workspaceRoot, logAbsolutePath)
-  const logRelativePath = relativeLog.startsWith('..')
-    ? logAbsolutePath
-    : relativeLog.split(sep).join('/')
+  const logRelativePath = workspaceRelativePath(workspaceRoot, logAbsolutePath)
   const landed: LandedRun = {
     eventLog,
     cacheDir,
@@ -1279,15 +1468,171 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     logRelativePath,
   }
 
+  // Run configured validation commands sequentially in the porting worktree
+  // under the same confinement and environment as the test run. Every log
+  // and result is bound into the proof; any failure refuses coded with no
+  // proof recorded.
+  const validationResults: ValidationCommandResult[] = []
+  for (const command of validationConfig.validationCommands) {
+    const commandLogAbsolute = join(runFolder, `validation-${sanitize(command.id)}.log`)
+    const commandLogRelative = workspaceRelativePath(workspaceRoot, commandLogAbsolute)
+    const commandStartedAt = now().toISOString()
+    const commandStartMs = Date.now()
+    const timeoutMs = command.timeoutMs ?? input.timeoutMs
+    let code: number
+    let stdout = ''
+    let stderr = ''
+    let validationStop: { code: string; message: string } | null = null
+    try {
+      const ran = await runCommand(command.argv[0] as string, command.argv.slice(1), {
+        cwd: plan.worktreePath,
+        env,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      })
+      code = ran.code
+      stdout = ran.stdout
+      stderr = ran.stderr
+    } catch (error) {
+      if (error instanceof ExecutableNotFoundError) {
+        throw new AtlasError({
+          code: ATLAS_CODES.provingValidationBinaryMissing,
+          message: `The validation command ${command.id} binary ${command.argv[0] as string} was not found on PATH`,
+          why: error.message,
+          fix: 'Install the named tool, or correct the validation command argv, then retry',
+          preserved: MISSING_CONTRACT_PRESERVED,
+        })
+      }
+      if (error instanceof AtlasError && error.code === ATLAS_CODES.runCancelled) {
+        validationStop = { code: error.code, message: 'The validation command was cancelled' }
+      } else if (error instanceof AtlasError && error.code === ATLAS_CODES.toolTimeout) {
+        validationStop = {
+          code: ATLAS_CODES.provingValidationTimeout,
+          message: error.message,
+        }
+      } else if (
+        error instanceof AtlasError &&
+        (error.code === ATLAS_CODES.outputLimit || error.code === ATLAS_CODES.toolArgument)
+      ) {
+        validationStop = {
+          code: ATLAS_CODES.provingValidationStopped,
+          message: error.message,
+        }
+      } else {
+        throw new AtlasError({
+          code: ATLAS_CODES.provingValidationUnavailable,
+          message: `The validation command ${command.id} could not be spawned`,
+          why: error instanceof Error ? error.message : String(error),
+          fix: 'Check the named binary is executable on PATH, then retry',
+          preserved: MISSING_CONTRACT_PRESERVED,
+        })
+      }
+      code = -1
+    }
+    const commandEndedAt = now().toISOString()
+    const durationMs = Math.max(0, Date.now() - commandStartMs)
+    if (validationStop !== null) {
+      const note = [
+        `$ ${command.argv.join(' ')}`,
+        `stopped   ${validationStop.code}: ${validationStop.message}`,
+        `worktree  ${plan.worktreePath}`,
+        `head      ${plan.headCommit}`,
+      ].join('\n')
+      writeFileSync(commandLogAbsolute, Buffer.from(`${note}\n`, 'utf8'))
+      landFailedValidationRun(landed, now, {
+        code: validationStop.code,
+        message: validationStop.message,
+        outcome: 'stopped',
+        exitCode: null,
+        validationCommandId: command.id,
+        logPath: commandLogRelative,
+      })
+      throw new AtlasError({
+        code: validationStop.code,
+        message: validationStop.message,
+        why: `validation command ${command.id} did not finish cleanly, so no trustworthy authoritative validation exists`,
+        fix: 'Fix the cause (timeout, abort, or output limit), then retry',
+        preserved: `no proof was recorded; the validation log is at ${commandLogRelative}`,
+      })
+    }
+    const logText = [
+      `$ ${command.argv.join(' ')}`,
+      `exit      ${code}`,
+      `started   ${commandStartedAt}`,
+      `ended     ${commandEndedAt}`,
+      `worktree  ${plan.worktreePath}`,
+      `head      ${plan.headCommit}`,
+      '--- stdout ---',
+      stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
+      '--- stderr ---',
+      stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
+    ].join('\n')
+    const logBytes = Buffer.from(logText, 'utf8')
+    writeFileSync(commandLogAbsolute, logBytes)
+    const logDigest = createHash('sha256').update(logBytes).digest('hex')
+    if (code !== 0) {
+      const message = `Validation command ${command.id} exited ${code}`
+      landFailedValidationRun(landed, now, {
+        code: ATLAS_CODES.provingValidationFailed,
+        message,
+        outcome: 'failed',
+        exitCode: code,
+        validationCommandId: command.id,
+        logPath: commandLogRelative,
+      })
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationFailed,
+        message,
+        why: `the authoritative implementation validation ${command.id} (${command.argv.join(' ')}) exited ${code}, so the implementation is not clean and proof was not recorded`,
+        fix: 'Fix the validation failure in the porting worktree, then re-prove',
+        preserved: `no proof was recorded; the validation log is at ${commandLogRelative}`,
+      })
+    }
+    validationResults.push({
+      id: command.id,
+      argv: [...command.argv],
+      exitCode: code,
+      outcome: 'passed',
+      startedAt: commandStartedAt,
+      endedAt: commandEndedAt,
+      durationMs,
+      logPath: commandLogRelative,
+      logDigest,
+    })
+  }
+
+  const afterValidation = treeSnapshot(plan.worktreePath)
+  if (
+    afterValidation.head !== before.head ||
+    afterValidation.status.join('\n') !== before.status.join('\n')
+  ) {
+    const note = [
+      'validation-changed  a validation command mutated the proven worktree (HEAD or status differs from the pre-validation snapshot)',
+      `worktree  ${plan.worktreePath}`,
+      `head      ${before.head} -> ${afterValidation.head}`,
+    ].join('\n')
+    throw landStoppedRun(
+      landed,
+      now,
+      {
+        code: ATLAS_CODES.provingTreeChanged,
+        message: 'An authoritative validation command changed the proven worktree tree',
+      },
+      'validation mutated the tree',
+      Buffer.from(`${note}\n`, 'utf8'),
+    )
+  }
+
   let exitCode: number
   let stdout = ''
   let stderr = ''
   let stopped: { code: string; message: string } | null = null
+  const testTimeoutMs = input.timeoutMs ?? plan.validationConfig.tests.timeoutMs
   try {
     const ran = await runCommand(plan.testCommand[0] as string, plan.testCommand.slice(1), {
       cwd: plan.worktreePath,
       env,
-      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      ...(testTimeoutMs === undefined ? {} : { timeoutMs: testTimeoutMs }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
     exitCode = ran.code
@@ -1412,7 +1757,9 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       : `tree:${treeHash}`
   const evidenceBase =
     `porting test run ${plan.proveRunId}: ${plan.testCommand.join(' ')} exit ${exitCode} ` +
-    `${skippedSegment} ${testsSegment} ${treeSegment} sha256:${evidenceDigest} log:${logRelativePath}`
+    `${skippedSegment} ${testsSegment} ${treeSegment} ` +
+    `validation:${validationResults.length}/${validationConfig.validationCommands.length} ` +
+    `config:${configDigest} sha256:${evidenceDigest} log:${logRelativePath}`
   const evidence = passed ? evidenceBase : `${evidenceBase} FAILED: ${failReasons.join('; ')}`
 
   const behaviourChecks: ProofRecord['behaviourChecks'] = (item.criteria?.entries ?? []).map(
@@ -1423,6 +1770,24 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       evidence,
     }),
   )
+
+  const authoritativeValidation: AuthoritativeValidation = {
+    contractVersion: 1,
+    implementationRevision: {
+      portingRunId: plan.portingRunId,
+      branch: plan.branch,
+      baseCommit: plan.baseCommit,
+      headCommit: plan.headCommit,
+      treeHash,
+      authoritativeSourceCount: sourceManifest.count,
+      authoritativeSourceDigest: sourceManifest.digest,
+    },
+    configDigest,
+    config: validationConfig,
+    validationResults,
+    generatedArtifacts,
+    tests: validationConfig.tests,
+  }
 
   const proof: ProofRecord = {
     behaviourChecks,
@@ -1438,6 +1803,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       productionLoc: leanness.productionLoc,
       testLoc: leanness.testLoc,
     },
+    authoritativeValidation,
   }
 
   const saved = recordAgentReturn({
@@ -1478,6 +1844,10 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         headCommit: plan.headCommit,
         treeHash,
         leanness,
+        validationConfigDigest: configDigest,
+        validationResults,
+        generatedArtifacts,
+        authoritativeRevision: authoritativeValidation.implementationRevision,
       },
     })
   } catch {
@@ -1540,6 +1910,10 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     checksCount: behaviourChecks.length,
     passedChecks: behaviourChecks.filter((check) => check.result === 'passed').length,
     treeHash,
+    validationConfigDigest: configDigest,
+    validationResults,
+    generatedArtifacts,
+    authoritativeValidation,
     leanness,
     item: saved,
     card,

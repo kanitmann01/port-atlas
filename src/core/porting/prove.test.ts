@@ -72,6 +72,8 @@ const PORTED_TS = [
 
 interface Setup {
   root: string
+  configPath: string
+  validationScript: string
   registryDir: string
   cacheDir: string
   source: string
@@ -100,6 +102,7 @@ function setup(
   roots.push(root)
   const registryDir = join(root, 'registry')
   const cacheDir = join(root, '.atlas')
+  const configPath = join(root, 'atlas.config.json')
   mkdirSync(join(registryDir, 'items'), { recursive: true })
   mkdirSync(cacheDir, { recursive: true })
   const source = join(root, 'agent-desk')
@@ -107,6 +110,45 @@ function setup(
   initRepo(source, { 'src/app.py': 'def hello(name):\n    return name\n' })
   initRepo(target, { 'src/app.ts': 'export const x = 1\n' })
   const baseCommit = git(target, 'rev-parse', 'HEAD')
+  const stubDir = join(root, 'stubs')
+  mkdirSync(stubDir, { recursive: true })
+  const validationScript = join(stubDir, 'validate.cjs')
+  writeFileSync(validationScript, "console.log('validate ok')\n")
+  writeFileSync(
+    configPath,
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        repositories: [
+          {
+            name: 'agent-desk',
+            path: 'agent-desk',
+            role: 'source',
+            github: { owner: 'acme', name: 'agent-desk' },
+          },
+          {
+            name: 'nexuus-bot',
+            path: 'nexuus-bot',
+            role: 'target',
+            github: { owner: 'acme', name: 'nexuus-bot' },
+          },
+        ],
+        adapters: { substrate: 'graphify' },
+        runner: 'hermes',
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'], exclude: ['src/**/*.test.ts'] },
+            validationCommands: [{ id: 'validate', argv: [process.execPath, validationScript] }],
+            generatedArtifacts: [],
+            tests: { command: [process.execPath, validationScript] },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
   const itemId = 'F-001'
   savePortItem(registryDir, {
     schemaVersion: 1,
@@ -229,10 +271,10 @@ function setup(
     )
   }
 
-  const stubDir = join(root, 'stubs')
-  mkdirSync(stubDir, { recursive: true })
   return {
     root,
+    configPath,
+    validationScript,
     registryDir,
     cacheDir,
     source,
@@ -277,6 +319,48 @@ function rewriteOutcome(s: Setup, patch: Record<string, unknown>): void {
     else parsed[key] = value
   }
   writeFileSync(outcomePathOf(s), `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+}
+
+function writePorting(s: Setup, porting: unknown): void {
+  const config = JSON.parse(readFileSync(s.configPath, 'utf8')) as Record<string, unknown>
+  if (porting === undefined) delete config.porting
+  else config.porting = porting
+  writeFileSync(s.configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
+}
+
+function currentPorting(s: Setup): {
+  authoritativeImplementation: {
+    sources: { include: string[]; exclude?: string[] }
+    validationCommands: Array<{ id?: string; argv: string[]; timeoutMs?: number }>
+    generatedArtifacts?: Array<{
+      id?: string
+      sources: string[]
+      artifacts: string[]
+      reproduce: string[]
+    }>
+    tests?: { command?: string[]; timeoutMs?: number }
+  }
+  testCommand?: string[]
+  checkKind?: string
+} {
+  const config = JSON.parse(readFileSync(s.configPath, 'utf8')) as {
+    porting: {
+      authoritativeImplementation: {
+        sources: { include: string[]; exclude?: string[] }
+        validationCommands: Array<{ id?: string; argv: string[]; timeoutMs?: number }>
+        generatedArtifacts?: Array<{
+          id?: string
+          sources: string[]
+          artifacts: string[]
+          reproduce: string[]
+        }>
+        tests?: { command?: string[]; timeoutMs?: number }
+      }
+      testCommand?: string[]
+      checkKind?: string
+    }
+  }
+  return config.porting
 }
 
 function commitWorktree(s: Setup, message: string): string {
@@ -1218,5 +1302,389 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(result.outcome).toBe('passed')
     expect(result.treeHash).toBe(computeTreeHash(s.worktreePath, s.baseCommit))
     expect(result.leanness.productionLoc).toBe(9)
+  })
+})
+
+describe('authoritative implementation validation contract (issue #196)', () => {
+  it('refuses new proof coded with a migration fix when the contract is missing', async () => {
+    const s = setup()
+    writePorting(s, undefined)
+    const before = sha256Hex(itemBytes(s))
+    const script = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    let caught: unknown
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+        runId: 'run-prove-no-contract',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_CONFIG_MISSING' })
+    expect((caught as Error & { fix?: string }).fix).toContain('authoritativeImplementation')
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-no-contract'))).toBe(false)
+    expect(proveJobs(s)).toHaveLength(0)
+    expect(() =>
+      planProving({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, script],
+      }),
+    ).toThrow(expect.objectContaining({ code: 'ATLAS_PROVING_VALIDATION_CONFIG_MISSING' }))
+  })
+
+  it('runs validation argv in the worktree and binds revision, config and results into the proof', async () => {
+    const s = setup()
+    const ranPath = join(s.root, 'validation-ran.json')
+    const validator = stubScript(
+      s,
+      'validator.cjs',
+      "const fs = require('node:fs')\nfs.writeFileSync(process.argv[2], JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(3) }))\nconsole.log('validated')\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [
+          { id: 'check', argv: [process.execPath, validator, ranPath, '--strict'] },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-bind',
+    })
+    expect(result.outcome).toBe('passed')
+    const ran = JSON.parse(readFileSync(ranPath, 'utf8')) as { cwd: string; argv: string[] }
+    expect(ran.cwd).toBe(s.worktreePath)
+    expect(ran.argv).toEqual(['--strict'])
+
+    const item = requirePortItem(s.registryDir, s.itemId)
+    const binding = item.proof?.authoritativeValidation
+    expect(binding).toBeDefined()
+    expect(binding?.contractVersion).toBe(1)
+    expect(binding?.implementationRevision.portingRunId).toBe(s.portingRunId)
+    expect(binding?.implementationRevision.baseCommit).toBe(s.baseCommit)
+    expect(binding?.implementationRevision.headCommit).toBe(result.headCommit)
+    expect(binding?.implementationRevision.treeHash).toBe(result.treeHash)
+    expect(binding?.implementationRevision.authoritativeSourceCount).toBe(2)
+    expect(binding?.implementationRevision.authoritativeSourceDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(binding?.configDigest).toBe(result.validationConfigDigest)
+    expect(result.authoritativeValidation).toEqual(binding)
+    expect(binding?.config.sources).toEqual({
+      include: ['src/**/*.ts'],
+      exclude: ['src/**/*.test.ts'],
+    })
+    expect(binding?.config.validationCommands).toHaveLength(1)
+    expect(binding?.validationResults).toHaveLength(1)
+    const validation = binding?.validationResults[0]
+    expect(validation).toMatchObject({
+      id: 'check',
+      argv: [process.execPath, validator, ranPath, '--strict'],
+      exitCode: 0,
+      outcome: 'passed',
+    })
+    expect(validation?.startedAt).toBeTypeOf('string')
+    expect(validation?.endedAt).toBeTypeOf('string')
+    expect(validation?.durationMs).toBeGreaterThanOrEqual(0)
+    expect(validation?.logPath).toBe('.atlas/runs/run-prove-bind/validation-check.log')
+    const logBytes = readFileSync(
+      join(s.cacheDir, 'runs', 'run-prove-bind', 'validation-check.log'),
+    )
+    expect(validation?.logDigest).toBe(createHash('sha256').update(logBytes).digest('hex'))
+    expect(logBytes.toString('utf8')).toContain('exit      0')
+    expect(binding?.tests).toEqual({
+      command: [process.execPath, pass],
+      checkKind: 'unit',
+    })
+    expect(binding?.generatedArtifacts).toEqual([])
+  })
+
+  it('refuses coded when a validation command exits non-zero, writing no proof', async () => {
+    const s = setup()
+    const validator = stubScript(
+      s,
+      'validator-fail.cjs',
+      "console.error('authoritative check failed')\nprocess.exit(4)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [{ id: 'check', argv: [process.execPath, validator] }],
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-validation-fail',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_FAILED' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation).toBeUndefined()
+    const log = readFileSync(
+      join(s.cacheDir, 'runs', 'run-prove-validation-fail', 'validation-check.log'),
+      'utf8',
+    )
+    expect(log).toContain('exit      4')
+    expect(log).toContain('authoritative check failed')
+    expect(proveJobs(s)[0]?.state).toBe('failed')
+  })
+
+  it('refuses coded on validation timeout and missing validation binary', async () => {
+    const s = setup()
+    const hang = stubScript(s, 'validator-hang.cjs', 'setTimeout(() => {}, 60000)\n')
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [{ id: 'slow', argv: [process.execPath, hang], timeoutMs: 250 }],
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-validation-timeout',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_TIMEOUT' })
+    expect(proveJobs(s)[0]?.state).toBe('failed')
+
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [{ id: 'missing', argv: ['definitely-missing-validation-196'] }],
+      },
+    })
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-validation-missing',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_BINARY_MISSING' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-validation-missing'))).toBe(false)
+  })
+
+  it('refuses coded when the source selection matches no files (config mismatch)', async () => {
+    const s = setup()
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        sources: { include: ['nowhere/**/*.zzz'] },
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-config-mismatch',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_CONFIG_MISMATCH' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-config-mismatch'))).toBe(false)
+  })
+
+  it('passes declared generated artifacts that reproduce and binds their hashes and state', async () => {
+    const s = setup()
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    const sourceContent = readFileSync(join(s.worktreePath, 'src', 'ported.ts'), 'utf8')
+    const expected = `GENERATED\n${sourceContent}`
+    writeFileSync(artifactAbsolute, expected)
+    const builder = stubScript(
+      s,
+      'build.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\nconsole.log('built')\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        generatedArtifacts: [
+          {
+            id: 'runtime-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.out'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-artifacts',
+    })
+    expect(result.outcome).toBe('passed')
+    const binding = requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation
+    expect(binding?.generatedArtifacts).toHaveLength(1)
+    const record = binding?.generatedArtifacts[0]
+    expect(record?.id).toBe('runtime-build')
+    expect(record?.state).toBe('reproduced')
+    expect(record?.sources).toEqual([{ path: 'src/ported.ts', sha256: sha256Hex(sourceContent) }])
+    expect(record?.artifacts).toEqual([{ path: artifactRel, sha256: sha256Hex(expected) }])
+    expect(record?.reproduce).toEqual([process.execPath, builder, 'src/ported.ts', artifactRel])
+  })
+
+  it('refuses coded when a declared generated artifact is stale relative to its source', async () => {
+    const s = setup()
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    writeFileSync(artifactAbsolute, 'GENERATED\nstale content\n')
+    const builder = stubScript(
+      s,
+      'build.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        generatedArtifacts: [
+          {
+            id: 'runtime-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.out'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    let caught: unknown
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-stale',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_GENERATED_ARTIFACT_STALE' })
+    expect((caught as Error & { why?: string }).why).toContain('dist/ported.out')
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-stale'))).toBe(false)
+  })
+
+  it('refuses coded an undeclared hand-maintained same-stem runtime duplicate', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, 'src', 'app.js'), 'module.exports = 1\n')
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    let caught: unknown
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-duplicate',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+    expect((caught as Error & { why?: string }).why).toContain('src/app.js')
+    expect((caught as Error & { why?: string }).why).toContain('src/app.ts')
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-duplicate'))).toBe(false)
+    expect(proveJobs(s)).toHaveLength(0)
+  })
+
+  it('validates a generic non-TypeScript target with config-only patterns', async () => {
+    const s = setup()
+    rmSync(join(s.worktreePath, 'src', 'ported.ts'))
+    rmSync(join(s.worktreePath, 'src', 'ported.test.ts'))
+    rmSync(join(s.worktreePath, 'src', 'app.ts'))
+    writeFileSync(join(s.worktreePath, 'src', 'module.lang'), 'value = 1\n')
+    const validator = stubScript(
+      s,
+      'lang-validator.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst content = fs.readFileSync(path.join(process.cwd(), 'src', 'module.lang'), 'utf8')\nif (!content.includes('value = 1')) process.exit(2)\nconsole.log('generic validation ok')\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        sources: { include: ['src/**/*.lang'] },
+        validationCommands: [{ id: 'generic', argv: [process.execPath, validator] }],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-generic',
+    })
+    expect(result.outcome).toBe('passed')
+    const binding = requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation
+    expect(binding?.implementationRevision.authoritativeSourceCount).toBe(1)
+    expect(binding?.config.sources).toEqual({ include: ['src/**/*.lang'], exclude: [] })
+  })
+
+  it('refuses coded when an authoritative validation command mutates the proven tree', async () => {
+    const s = setup()
+    const validator = stubScript(
+      s,
+      'validator-mutates.cjs',
+      "const fs = require('node:fs')\nfs.writeFileSync('generated-by-validation.txt', 'x')\nconsole.log('validated')\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [{ id: 'mutator', argv: [process.execPath, validator] }],
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-validation-mutates',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_TREE_CHANGED' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
   })
 })
