@@ -13,7 +13,7 @@ Commands:
   identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
   discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
   scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list)
-  acceptance  Author/freeze behavioural specifications and verifier-owned acceptance suites; list acceptance state
+  acceptance  Author/freeze behavioural specifications and verifier-owned acceptance suites; list acceptance state; owner-only migrate-proof qualifies historical proofs
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
@@ -122,6 +122,7 @@ scope options:
   --credential-file <path>
                          File holding the bound identity credential
   --by <actor>           Who acts, recorded in the event log (claims of owner from another identity are refused)
+
 acceptance options:
   --identity <id>         Configured identity bound to this action (verifier for drafting/freezing/authoring, owner for resolution/approval)
   --identity-credential <token>
@@ -133,7 +134,7 @@ acceptance options:
   --revision <n>          Specification revision (spec-resolve, spec-approve, spec-freeze)
   --escalation <id>       Escalation id the owner resolves (spec-resolve)
   --resolution <text>     Owner resolution of the escalation (spec-resolve)
-  --by <actor>            Who acts, recorded on the gate record (default: bound identity id)
+  --by <actor>            Who acts, recorded on the gate record or migration audit event (default: bound identity id)
   --evidence-revision <rev>
                           Evidence revision the owner approval rests on (spec-approve, spec-resolve)
   --suite <id>            Acceptance suite id (suite-author, suite-show)

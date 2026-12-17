@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
 import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
@@ -357,7 +358,13 @@ describe('the item read route (real builder, real handler)', () => {
   })
 
   it('is the sole issuer of the digest: the digest is stable across reads, survives owner approvals, and a client-supplied value is ignored', async () => {
-    const { server, cookie } = await boot()
+    const { workspace, server, cookie } = await boot()
+    migrateLegacyProofQualification({
+      registryDir: workspace.registryDir,
+      itemId: 'F-001',
+      identity: 'owner',
+      by: 'owner',
+    })
     const first = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
     const second = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
     expect(second.proofDigest).toBe(first.proofDigest)

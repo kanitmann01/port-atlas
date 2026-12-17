@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createSeam, git, type Seam } from '../cli/seam.test-utils.ts'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import { saveFlow } from '../core/registry/flows.ts'
 import { findPortItem, savePortItem } from '../core/registry/items.ts'
@@ -8,6 +9,7 @@ import { writeProposalFixture } from '../core/review/fixture.test-utils.ts'
 import { DB_FILE, initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/config.ts'
 import { buildGraph } from '../extract/build.ts'
 import { statusReport } from '../extract/status.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const PORT = 4312
@@ -1021,5 +1023,50 @@ describe('the map resource', () => {
     ).json()) as { node: { label: string; props: Record<string, unknown> } }
     expect(step.node.label).toBe('Submit the form')
     expect(step.node.props.index).toBe(2)
+  })
+
+  it('does not report a hand-written legacy proof as verified on map linked items until migrated', async () => {
+    const registryDir = fixture.workspace.registryDir
+    savePortItem(registryDir, {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Hand-written proof item',
+      area: 'inbox',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:Capability/inbox'],
+      links: [],
+      tickets: [],
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'old check', result: 'passed', evidence: 'old log' },
+        ],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+        })),
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+        ownerConfirmation: { by: 'owner', at: '2026-12-13T00:00:00.000Z' },
+        qualification: legacyProofQualification(),
+      },
+    })
+    const before = (await (
+      await call('/api/map?kind=Capability&repo=agent-desk&limit=500')
+    ).json()) as MapPage
+    const inboxBefore = before.nodes.find((node) => node.id === 'agent-desk:Capability/inbox')
+    expect(inboxBefore?.linkedItems).toContainEqual({ id: 'F-002', status: 'inreview' })
+    migrateLegacyProofQualification({
+      registryDir,
+      itemId: 'F-002',
+      identity: 'owner',
+      by: 'owner',
+    })
+    const after = (await (
+      await call('/api/map?kind=Capability&repo=agent-desk&limit=500')
+    ).json()) as MapPage
+    const inboxAfter = after.nodes.find((node) => node.id === 'agent-desk:Capability/inbox')
+    expect(inboxAfter?.linkedItems).toContainEqual({ id: 'F-002', status: 'verified' })
   })
 })

@@ -4,9 +4,11 @@ import { criteriaGate } from '../criteria/gate.ts'
 import {
   deriveStatus,
   isExceptedProof,
+  type ProofTrustOptions,
   proofBlockers,
   type StatusCountInput,
 } from '../status/engine.ts'
+import { registryProofAssessment } from './registry-blockers.ts'
 
 /**
  * Board columns (ticket #72), derived, never set by hand. The column is a pure
@@ -37,8 +39,14 @@ import {
  * Whether the board derivation puts this item in Done: complete proof plus a
  * verified derivation, so a bare verified status override never counts.
  */
-export function isProofVerifiedDone(item: PortItem): boolean {
-  return deriveBoardState(item, undefined).column === 'done'
+export function isProofVerifiedDone(item: PortItem, registryDir?: string): boolean {
+  if (registryDir === undefined) return false
+  const assessment = registryProofAssessment(registryDir, item)
+  return (
+    deriveBoardState(item, undefined, [], assessment.blockers, {
+      trustedLegacyQualification: assessment.trustedLegacyQualification,
+    }).column === 'done'
+  )
 }
 
 /**
@@ -50,8 +58,9 @@ export function isProofVerifiedDone(item: PortItem): boolean {
 export function proofDoneCountInput(
   item: PortItem,
   extraProofBlockers: readonly string[] = [],
+  options?: ProofTrustOptions,
 ): StatusCountInput {
-  const derived = deriveBoardState(item, undefined, [], extraProofBlockers)
+  const derived = deriveBoardState(item, undefined, [], extraProofBlockers, options)
   const done = derived.column === 'done'
   return {
     status: done ? 'verified' : derived.status === 'verified' ? 'inreview' : derived.status,
@@ -93,12 +102,13 @@ export function deriveBoardState(
   queueEntry: QueueEntry | undefined,
   readyBlockers: readonly string[] = [],
   extraProofBlockers: readonly string[] = [],
+  options?: ProofTrustOptions,
 ): BoardDerivation {
-  const derived = deriveStatus(item, [], extraProofBlockers)
+  const derived = deriveStatus(item, [], extraProofBlockers, options)
   const gate = criteriaGate(item.criteria)
   const allProofBlockers = [
     ...new Set([
-      ...(item.proof === undefined ? [] : proofBlockers(item.proof, item)),
+      ...(item.proof === undefined ? [] : proofBlockers(item.proof, item, options)),
       ...extraProofBlockers,
     ]),
   ]

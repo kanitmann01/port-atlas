@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { qualifyProductProofWrite } from '../core/board/qualification.ts'
 import {
   type AcceptanceCase,
   type AcceptanceSuiteManifest,
@@ -8,6 +9,7 @@ import {
   type IndependentAcceptance,
   independentAcceptanceSchema,
   type PortItem,
+  type ProofQualification,
   type ProofRecord,
 } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
@@ -309,19 +311,21 @@ export function writeAcceptanceSuiteFixture(
   )
 }
 
-export function legacyProofQualification() {
+export function legacyProofQualification(): ProofQualification {
   return {
-    schemaVersion: 2 as const,
-    writtenBy: 'migration' as const,
-    policy: 'legacy-trusted-migration' as const,
+    schemaVersion: 3,
+    writtenBy: 'migration',
+    policy: 'legacy-trusted-migration',
+    entryId: 'PQ-legacy-fixture',
   }
 }
 
-export function productProofQualification() {
+export function productProofQualification(): ProofQualification {
   return {
-    schemaVersion: 2 as const,
-    writtenBy: 'atlas' as const,
-    policy: 'both-evidence-required' as const,
+    schemaVersion: 3,
+    writtenBy: 'atlas',
+    policy: 'both-evidence-required',
+    entryId: 'PQ-product-fixture',
   }
 }
 
@@ -340,13 +344,33 @@ export function verifiedProofFixture(
     criteria,
   })
   writeAcceptanceSuiteFixture(registryDir, evidence)
-  return {
-    ...proof,
-    qualification: productProofQualification(),
-    authoritativeValidation: authoritativeValidationFixture(
-      evidence.target,
-      evidence.validationConfig.digest,
-    ),
-    independentAcceptance: evidence,
-  }
+  const { qualification: _unsealed, ...unsealed } = proof
+  return qualifyProductProofWrite({
+    registryDir,
+    itemId: item.id,
+    proof: {
+      ...unsealed,
+      authoritativeValidation: authoritativeValidationFixture(
+        evidence.target,
+        evidence.validationConfig.digest,
+      ),
+      independentAcceptance: evidence,
+    },
+    actor: 'verifier-1',
+  })
+}
+
+/** Seal an arbitrary proof through the product write helper for read-surface fixtures. */
+export function sealProductProofFixture(
+  registryDir: string,
+  itemId: string,
+  proof: ProofRecord,
+): ProofRecord {
+  const { qualification: _unsealed, ...unsealed } = proof
+  return qualifyProductProofWrite({
+    registryDir,
+    itemId,
+    proof: unsealed,
+    actor: 'fixture',
+  })
 }

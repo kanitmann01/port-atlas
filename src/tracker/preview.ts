@@ -177,7 +177,7 @@ function previewForItem(
   repository: string,
 ): IssueCreatePreview {
   const gate = criteriaGate(item.criteria)
-  const blockers = queueBlockers(item, itemsById)
+  const blockers = queueBlockers(item, itemsById, workspace.registryDir)
   const targetName = repositoryByRole(workspace.config, 'target').name
   const sourceName = repositoryByRole(workspace.config, 'source').name
   const jobSheet = queuedSheet ?? buildJobSheet(item, { revision: 1, targetName, sourceName })

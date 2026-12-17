@@ -344,6 +344,7 @@ function assertNoSourceOverlap(
   candidate: PortItem,
   byId: ReadonlyMap<string, PortItem>,
   recordValue: QueueRecord,
+  registryDir: string,
 ): void {
   if (isSkippedByEngineRules(candidate, [])) return
   const queuedIds = new Set(recordValue.entries.map((entry) => entry.itemId))
@@ -354,7 +355,7 @@ function assertNoSourceOverlap(
   for (const other of sorted) {
     if (other.id === candidate.id) continue
     if (isSkippedByEngineRules(other, [])) continue
-    if (!queuedIds.has(other.id) && !isProofVerifiedDone(other)) continue
+    if (!queuedIds.has(other.id) && !isProofVerifiedDone(other, registryDir)) continue
     const overlap = other.sourceNodeIds.filter((nodeId) => candidateNodes.has(nodeId)).sort()
     const related = candidateAncestors.has(other.id) || ancestorIdsOf(other, byId).has(candidate.id)
     if (overlap.length === 0 && !related) continue
@@ -414,7 +415,7 @@ export function enqueueItem(input: EnqueueItemInput): QueueEntry {
       preserved: 'the queue and the handed-out job sheet are unchanged',
     })
   }
-  assertNoSourceOverlap(item, itemsById(input.registryDir), recordValue)
+  assertNoSourceOverlap(item, itemsById(input.registryDir), recordValue, input.registryDir)
   const criteriaRevision = item.criteria?.revision ?? 0
   if (existing !== undefined && existing.jobSheet.criteriaRevision === criteriaRevision) {
     return existing
@@ -574,7 +575,7 @@ export function queueView(registryDir: string): QueueView {
               message: `item ${entry.itemId} is not in the registry items`,
             },
           ]
-        : queueBlockers(item, byId)
+        : queueBlockers(item, byId, registryDir)
     return {
       itemId: entry.itemId,
       queuedAt: entry.queuedAt,
@@ -675,8 +676,8 @@ function assertAssignable(
   }
   const item = requirePortItem(input.registryDir, input.itemId)
   const byId = itemsById(input.registryDir)
-  if (!isQueueReady(item, byId)) {
-    const blockers = queueBlockers(item, byId)
+  if (!isQueueReady(item, byId, input.registryDir)) {
+    const blockers = queueBlockers(item, byId, input.registryDir)
     const why = blockers.map((blocker) => blocker.message).join('; ')
     throw new AtlasError({
       code: ATLAS_CODES.queueNotReady,
@@ -686,7 +687,7 @@ function assertAssignable(
       preserved: 'the queue is unchanged',
     })
   }
-  assertNoSourceOverlap(item, byId, recordValue)
+  assertNoSourceOverlap(item, byId, recordValue, input.registryDir)
   const active = recordValue.entries.filter((candidate) => candidate.state === 'assigned')
   if (active.length >= limit) {
     const holders = active

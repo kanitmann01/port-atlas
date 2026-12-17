@@ -38,7 +38,8 @@ import { loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
 import type { Workspace } from '../workspace/config.ts'
-import { registryProofBlockers } from './registry-blockers.ts'
+import { proofQualificationBlockers, qualifyProductProofWrite } from './qualification.ts'
+import { registryProofAssessment } from './registry-blockers.ts'
 
 /**
  * Board writes (ticket #72): the agent return and the owner gate actions.
@@ -162,8 +163,18 @@ function write(
   actor: string,
   after: Record<string, unknown>,
   meta?: EventMeta,
+  qualifyProductWrite = false,
 ): PortItem {
-  const saved = savePortItem(options.registryDir, { ...item, proof })
+  const nextProof = qualifyProductWrite
+    ? qualifyProductProofWrite({
+        registryDir: options.registryDir,
+        itemId: item.id,
+        proof,
+        actor: meta?.authorization?.identityId ?? actor,
+        ...(options.now === undefined ? {} : { now: options.now }),
+      })
+    : proof
+  const saved = savePortItem(options.registryDir, { ...item, proof: nextProof })
   record(options, kind, item.id, actor, after, meta)
   return saved
 }
@@ -204,9 +215,8 @@ function gateBlocked(itemId: string, blockers: readonly string[], fix: string): 
 function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean): ProofRecord {
   // Independent acceptance evidence is never accepted from an agent return;
   // only the verifier task attaches it through recordIndependentAcceptance.
-  // Every proof written by a current write path carries the both-evidence
-  // requirement marker so a new plain return can never masquerade as a
-  // historical proof and skip the implementation or acceptance gate.
+  // The comparison marker is applied by the authorized board write itself,
+  // never read from the returned payload or minted by a plain item save.
   return {
     behaviourChecks: proof.behaviourChecks,
     tiers: proof.tiers.map((entry) => ({
@@ -245,11 +255,6 @@ function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean
     ...(preserveAuthoritativeValidation && proof.authoritativeValidation !== undefined
       ? { authoritativeValidation: proof.authoritativeValidation }
       : {}),
-    qualification: {
-      schemaVersion: 2,
-      writtenBy: 'atlas',
-      policy: 'both-evidence-required',
-    },
   }
 }
 
@@ -373,6 +378,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       decision: 'proof returned',
       criteriaRevision: currentRevision,
     },
+    true,
   )
 }
 
@@ -706,12 +712,19 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   }
   const proofForBlockers = { ...proof }
   if (proofForBlockers.ownerConfirmation !== undefined) delete proofForBlockers.ownerConfirmation
+  const assessment = registryProofAssessment(input.registryDir, {
+    ...item,
+    proof: proofForBlockers,
+  })
+  const trustOptions = {
+    trustedLegacyQualification: assessment.trustedLegacyQualification,
+  }
   const blockers = [
     ...new Set([
-      ...proofBlockers(proofForBlockers, item).filter(
+      ...proofBlockers(proofForBlockers, item, trustOptions).filter(
         (blocker) => blocker !== 'owner confirmation is missing',
       ),
-      ...registryProofBlockers(input.registryDir, { ...item, proof: proofForBlockers }),
+      ...assessment.blockers,
       ...criteriaGate(item.criteria).blockers,
     ]),
   ]
@@ -790,6 +803,24 @@ export function recordIndependentAcceptance(input: RecordIndependentAcceptanceIn
   }
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
+  const qualificationBlockers = proofQualificationBlockers(input.registryDir, item.id, proof)
+  if (qualificationBlockers.length > 0) {
+    throw gateBlocked(
+      item.id,
+      qualificationBlockers,
+      'Run the item through an authorized product proof write before attaching independent acceptance evidence',
+    )
+  }
+  if (
+    proof.qualification?.policy !== 'both-evidence-required' ||
+    proof.qualification.writtenBy !== 'atlas'
+  ) {
+    throw gateBlocked(
+      item.id,
+      ['proof qualification policy is not both-evidence-required'],
+      'Re-prove the item as the assignment holder so current both-evidence policy applies before independent acceptance',
+    )
+  }
   const at = clock(input)
   const nextProof: ProofRecord = { ...proof, independentAcceptance: input.evidence }
   return write(
@@ -823,5 +854,6 @@ export function recordIndependentAcceptance(input: RecordIndependentAcceptanceIn
           : 'independent acceptance failed',
       criteriaRevision: input.evidence.criteriaRevision,
     },
+    true,
   )
 }

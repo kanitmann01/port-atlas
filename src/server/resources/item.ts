@@ -1,7 +1,7 @@
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { BOARD_COLUMN_LABELS } from '../../core/board/derive.ts'
-import { registryProofBlockers } from '../../core/board/registry-blockers.ts'
+import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
@@ -297,8 +297,10 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       const entry = queueView(registryDir).entries.find((candidate) => candidate.itemId === itemId)
       const gate = criteriaGate(item.criteria)
       // No synced ticket facts are passed, matching every existing caller.
-      const extraProofBlockers = registryProofBlockers(registryDir, item)
-      const lifecycle = deriveStatus(item, [], extraProofBlockers)
+      const assessment = registryProofAssessment(registryDir, item)
+      const lifecycle = deriveStatus(item, [], assessment.blockers, {
+        trustedLegacyQualification: assessment.trustedLegacyQualification,
+      })
       const column = row?.column ?? null
       const approvalActors = [
         ...(item.criteria?.approval === undefined ? [] : [item.criteria.approval.by]),

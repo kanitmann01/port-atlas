@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sha256Hex } from '../core/acceptance/specification.ts'
@@ -38,7 +38,15 @@ async function setupVerification(
   options: {
     itemId?: string
     extraItem?: boolean
-    suiteCases?: 'pass' | 'fail' | 'missing-coverage' | 'mutates-real-tree' | 'log-conflict'
+    suiteCases?:
+      | 'pass'
+      | 'fail'
+      | 'missing-coverage'
+      | 'mutates-real-tree'
+      | 'mutates-combined'
+      | 'empty-dirs'
+      | 'escaping-links'
+      | 'log-conflict'
     suiteItems?: string[]
     referenceMode?: 'inferred' | 'observed' | 'unbound'
     mutationTargets?: Array<
@@ -406,6 +414,26 @@ if (mode === 'mutate-paths') {
   for (const target of process.argv.slice(3)) writeFileSync(target, 'mutated by suite\\n')
   process.exit(0)
 }
+if (mode === 'tree-ops') {
+  const { dirname } = require('node:path')
+  for (const op of process.argv.slice(3)) {
+    const [kind, path, target] = op.split('|')
+    if (kind === 'file') {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'mutated by suite\\n')
+    } else if (kind === 'empty') {
+      mkdirSync(path, { recursive: true })
+    } else if (kind === 'link') {
+      mkdirSync(dirname(path), { recursive: true })
+      try {
+        symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir')
+      } catch {
+        symlinkSync(target, path)
+      }
+    }
+  }
+  process.exit(0)
+}
 if (mode === 'write-sandbox') {
   writeFileSync('sandbox-marker.txt', 'sandbox only\\n')
   process.exit(0)
@@ -507,83 +535,134 @@ process.stdout.write('checked ' + mode + '\\n')
               command: [process.execPath, '{suiteFiles}/check.cjs', 'mutate-real', portedPath],
             },
           ]
-        : mode === 'log-conflict'
+        : mode === 'mutates-combined' || mode === 'empty-dirs' || mode === 'escaping-links'
           ? [
               {
-                id: 'log-conflict',
-                kind: 'error-contract',
-                criterionRefs: allRefs,
-                command: [process.execPath, '{suiteFiles}/check.cjs', 'precreate-log', sourceFile],
-              },
-            ]
-          : [
-              {
-                id: 'positive-both',
-                kind: 'positive',
-                criterionRefs: allRefs,
-                command: ['node', '{suiteFiles}/check.cjs', 'positive'],
-              },
-              {
-                id: 'negative-empty',
-                kind: 'negative',
-                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'negative'],
-              },
-              {
-                id: 'boundary-reference',
-                kind: 'boundary',
-                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
-                reference: referenceCase,
-              },
-              {
-                id: 'state-transition',
-                kind: 'state-transition',
-                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'state'],
-              },
-              {
-                id: 'error-contract',
-                kind: 'error-contract',
-                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'error'],
-              },
-              {
-                id: 'cross-module',
+                id: mode,
                 kind: 'cross-module',
                 criterionRefs: allRefs,
-                command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
+                command: [
+                  process.execPath,
+                  '{suiteFiles}/check.cjs',
+                  'tree-ops',
+                  ...(mode === 'mutates-combined'
+                    ? [
+                        `file|${portedPath}`,
+                        `file|${join(worktreePath, 'node_modules', 'evil-ignored.txt')}`,
+                        `empty|${join(worktreePath, 'empty-new-dir')}`,
+                        `file|${targetPathMap.config}`,
+                        `file|${targetPathMap.item}`,
+                        `file|${targetPathMap.spec}`,
+                        `file|${targetPathMap.freeze}`,
+                        `file|${targetPathMap['suite-file']}`,
+                        `file|${targetPathMap['live-source']}`,
+                        `file|${targetPathMap.export}`,
+                        `empty|${join(registryDir, 'empty-new-dir')}`,
+                        `empty|${join(seam.source, 'empty-new-dir')}`,
+                        `empty|${join(sourceExportDir, 'empty-new-dir')}`,
+                        `link|${join(worktreePath, 'escape-link')}|${seam.target}`,
+                        `link|${join(seam.source, 'escape-link')}|${seam.target}`,
+                        `link|${join(sourceExportDir, 'escape-link')}|${seam.target}`,
+                        `link|${join(registryDir, 'escape-link')}|${seam.target}`,
+                      ]
+                    : mode === 'empty-dirs'
+                      ? [
+                          `empty|${join(worktreePath, 'empty-new-dir')}`,
+                          `empty|${join(registryDir, 'empty-new-dir')}`,
+                          `empty|${join(seam.source, 'empty-new-dir')}`,
+                          `empty|${join(sourceExportDir, 'empty-new-dir')}`,
+                        ]
+                      : [
+                          `link|${join(worktreePath, 'escape-link')}|${seam.target}`,
+                          `link|${join(seam.source, 'escape-link')}|${seam.target}`,
+                          `link|${join(sourceExportDir, 'escape-link')}|${seam.target}`,
+                          `link|${join(registryDir, 'escape-link')}|${seam.target}`,
+                        ]),
+                ],
               },
-              {
-                id: 'capability-both',
-                kind: 'capability',
-                criterionRefs: allRefs,
-                command: ['node', '{suiteFiles}/check.cjs', 'capability'],
-              },
-              {
-                id: 'suite-snapshot-write',
-                kind: 'integration',
-                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
-              },
-              {
-                id: 'env-isolation',
-                kind: 'integration',
-                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-                command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
-              },
-              ...mutationCase,
-              ...(mode === 'fail'
-                ? [
-                    {
-                      id: 'explodes',
-                      kind: 'integration',
-                      criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                      command: ['node', '{suiteFiles}/check.cjs', 'fail'],
-                    },
-                  ]
-                : []),
             ]
+          : mode === 'log-conflict'
+            ? [
+                {
+                  id: 'log-conflict',
+                  kind: 'error-contract',
+                  criterionRefs: allRefs,
+                  command: [
+                    process.execPath,
+                    '{suiteFiles}/check.cjs',
+                    'precreate-log',
+                    sourceFile,
+                  ],
+                },
+              ]
+            : [
+                {
+                  id: 'positive-both',
+                  kind: 'positive',
+                  criterionRefs: allRefs,
+                  command: ['node', '{suiteFiles}/check.cjs', 'positive'],
+                },
+                {
+                  id: 'negative-empty',
+                  kind: 'negative',
+                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'negative'],
+                },
+                {
+                  id: 'boundary-reference',
+                  kind: 'boundary',
+                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
+                  reference: referenceCase,
+                },
+                {
+                  id: 'state-transition',
+                  kind: 'state-transition',
+                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'state'],
+                },
+                {
+                  id: 'error-contract',
+                  kind: 'error-contract',
+                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'error'],
+                },
+                {
+                  id: 'cross-module',
+                  kind: 'cross-module',
+                  criterionRefs: allRefs,
+                  command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
+                },
+                {
+                  id: 'capability-both',
+                  kind: 'capability',
+                  criterionRefs: allRefs,
+                  command: ['node', '{suiteFiles}/check.cjs', 'capability'],
+                },
+                {
+                  id: 'suite-snapshot-write',
+                  kind: 'integration',
+                  criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
+                },
+                {
+                  id: 'env-isolation',
+                  kind: 'integration',
+                  criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                  command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
+                },
+                ...mutationCase,
+                ...(mode === 'fail'
+                  ? [
+                      {
+                        id: 'explodes',
+                        kind: 'integration',
+                        criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                        command: ['node', '{suiteFiles}/check.cjs', 'fail'],
+                      },
+                    ]
+                  : []),
+              ]
   writeFileSync(
     join(suiteDir, 'suite.json'),
     `${JSON.stringify(
@@ -633,6 +712,28 @@ function identityArgs(
   identity = setup.verifierId,
 ): string[] {
   return ['--identity', identity, '--identity-credential', credential]
+}
+
+function expectGone(path: string): void {
+  let present = true
+  try {
+    lstatSync(path)
+  } catch {
+    present = false
+  }
+  expect(present, `${path} should not exist`).toBe(false)
+}
+
+function expectNoVerifyLeftovers(seam: Seam): void {
+  const cacheDir = join(seam.workspace, '.atlas')
+  if (!existsSync(cacheDir)) return
+  expect(readdirSync(cacheDir).filter((name) => name.startsWith('.verify-protect-'))).toEqual([])
+  const acceptanceDir = join(cacheDir, 'acceptance')
+  if (!existsSync(acceptanceDir)) return
+  for (const name of readdirSync(acceptanceDir)) {
+    expectGone(join(acceptanceDir, name, 'target-snapshot'))
+    expectGone(join(acceptanceDir, name, 'suite-snapshots'))
+  }
 }
 
 describe('atlas run verify and independent acceptance (seam)', () => {
@@ -797,32 +898,20 @@ describe('atlas run verify and independent acceptance (seam)', () => {
         'utf8',
       ),
     ).toContain("if (mode === 'fail')")
+    const runFolder = join(
+      setup.seam.workspace,
+      '.atlas',
+      'acceptance',
+      verified.evidence.evidenceId,
+    )
+    expect(existsSync(join(runFolder, 'suite-snapshots'))).toBe(false)
+    expect(existsSync(join(runFolder, 'target-snapshot'))).toBe(false)
     expect(
-      existsSync(
-        join(
-          setup.seam.workspace,
-          '.atlas',
-          'acceptance',
-          verified.evidence.evidenceId,
-          'suite-snapshots',
-          'suite-snapshot-write',
-          'snapshot-marker.txt',
-        ),
+      readdirSync(join(setup.seam.workspace, '.atlas')).filter((name) =>
+        name.startsWith('.verify-protect-'),
       ),
-    ).toBe(true)
-    expect(
-      existsSync(
-        join(
-          setup.worktreePath,
-          '..',
-          '..',
-          'acceptance',
-          verified.evidence.evidenceId,
-          'target-snapshot',
-          'sandbox-marker.txt',
-        ),
-      ),
-    ).toBe(true)
+    ).toEqual([])
+    expect(existsSync(join(runFolder, 'case-positive-both.log'))).toBe(true)
     expect(readFileSync(setup.sourceFile, 'utf8')).toBe('def greet(name):\n    return name\n')
     expect(readFileSync(setup.sourceExportFile, 'utf8')).toBe('def greet(name):\n    return name\n')
 
@@ -1038,6 +1127,7 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(readFileSync(setup.portedPath, 'utf8')).toBe(before)
     expect(existsSync(join(setup.worktreePath, 'node_modules', 'evil-ignored.txt'))).toBe(false)
     expect(existsSync(join(setup.worktreePath, 'node_modules'))).toBe(false)
+    expectNoVerifyLeftovers(setup.seam)
   }, 120000)
 
   it('refuses mutations to protected workspace, suite, specification, pinned export and live source inputs', async () => {
@@ -1081,6 +1171,120 @@ describe('atlas run verify and independent acceptance (seam)', () => {
       requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
         ?.independentAcceptance,
     ).toBeUndefined()
+    expectNoVerifyLeftovers(setup.seam)
+  }, 120000)
+
+  it('restores every input together when production and protected trees are both mutated', async () => {
+    const setup = await setupVerification({ suiteCases: 'mutates-combined' })
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const cacheDir = join(setup.seam.workspace, '.atlas')
+    const sourceExportDir = join(cacheDir, 'repos', 'agent-desk', 'abc1234')
+    const protectedPaths = [
+      setup.portedPath,
+      join(setup.seam.workspace, 'atlas.config.json'),
+      join(registryDir, 'items', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'specs', setup.itemId, 'v1.json'),
+      join(registryDir, 'acceptance', 'freezes', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'check.cjs'),
+      setup.sourceFile,
+      setup.sourceExportFile,
+    ]
+    const bytesBefore = new Map(protectedPaths.map((path) => [path, readFileSync(path)]))
+    const directories = [
+      join(setup.worktreePath, 'empty-new-dir'),
+      join(setup.worktreePath, 'node_modules'),
+      join(registryDir, 'empty-new-dir'),
+      join(setup.seam.source, 'empty-new-dir'),
+      join(sourceExportDir, 'empty-new-dir'),
+    ]
+    const links = [
+      join(setup.worktreePath, 'escape-link'),
+      join(setup.seam.source, 'escape-link'),
+      join(sourceExportDir, 'escape-link'),
+      join(registryDir, 'escape-link'),
+    ]
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
+    expect(result.stderr).toContain('production worktree')
+    expect(result.stderr).toContain('restored byte-for-byte')
+    for (const [path, before] of bytesBefore) {
+      expect(readFileSync(path), path).toEqual(before)
+    }
+    for (const directory of directories) expectGone(directory)
+    for (const link of links) expectGone(link)
+    expect(requirePortItem(registryDir, setup.itemId).proof?.independentAcceptance).toBeUndefined()
+    expectNoVerifyLeftovers(setup.seam)
+  }, 120000)
+
+  it('detects and removes newly created empty directories in protected and production trees', async () => {
+    const setup = await setupVerification({ suiteCases: 'empty-dirs' })
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const sourceExportDir = join(setup.seam.workspace, '.atlas', 'repos', 'agent-desk', 'abc1234')
+    const directories = [
+      join(setup.worktreePath, 'empty-new-dir'),
+      join(registryDir, 'empty-new-dir'),
+      join(setup.seam.source, 'empty-new-dir'),
+      join(sourceExportDir, 'empty-new-dir'),
+    ]
+    const before = {
+      ported: readFileSync(setup.portedPath),
+      source: readFileSync(setup.sourceFile),
+      exported: readFileSync(setup.sourceExportFile),
+    }
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
+    expect(result.stderr).toContain('restored byte-for-byte')
+    for (const directory of directories) expectGone(directory)
+    expect(readFileSync(setup.portedPath)).toEqual(before.ported)
+    expect(readFileSync(setup.sourceFile)).toEqual(before.source)
+    expect(readFileSync(setup.sourceExportFile)).toEqual(before.exported)
+    expectNoVerifyLeftovers(setup.seam)
+  }, 120000)
+
+  it('detects and removes escaping symlinks or junctions in protected and production trees', async () => {
+    const setup = await setupVerification({ suiteCases: 'escaping-links' })
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const sourceExportDir = join(setup.seam.workspace, '.atlas', 'repos', 'agent-desk', 'abc1234')
+    const links = [
+      join(setup.worktreePath, 'escape-link'),
+      join(setup.seam.source, 'escape-link'),
+      join(sourceExportDir, 'escape-link'),
+      join(registryDir, 'escape-link'),
+    ]
+    const before = {
+      ported: readFileSync(setup.portedPath),
+      source: readFileSync(setup.sourceFile),
+      exported: readFileSync(setup.sourceExportFile),
+    }
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
+    expect(result.stderr).toContain('restored byte-for-byte')
+    for (const link of links) expectGone(link)
+    expect(readFileSync(setup.portedPath)).toEqual(before.ported)
+    expect(readFileSync(setup.sourceFile)).toEqual(before.source)
+    expect(readFileSync(setup.sourceExportFile)).toEqual(before.exported)
+    expectNoVerifyLeftovers(setup.seam)
   }, 120000)
 
   it('refuses a pre-created log path or symlink without writing through it and preserves target files', async () => {
@@ -1102,6 +1306,7 @@ describe('atlas run verify and independent acceptance (seam)', () => {
       requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
         ?.independentAcceptance,
     ).toBeUndefined()
+    expectNoVerifyLeftovers(setup.seam)
   }, 120000)
 
   it('records honest observed source equivalence when a reference is bound to verified pinned source evidence', async () => {
@@ -1212,6 +1417,59 @@ describe('atlas run verify and independent acceptance (seam)', () => {
       JSON.parse(readFileSync(historicalPath, 'utf8')) as never,
     )
     const historicalBefore = readFileSync(historicalPath, 'utf8')
+    const untrusted = await runInProcess(setup.seam, ['status', '--item', 'F-900', '--json'])
+    expect(untrusted.code, untrusted.stderr).toBe(0)
+    const untrustedFacts = parseJson<{
+      item: { status: string; boardColumn: string; independentAcceptance: unknown }
+    }>(untrusted)
+    expect(untrustedFacts.item.status).toBe('inreview')
+    expect(untrustedFacts.item.boardColumn).toBe('blocked')
+    expect(untrustedFacts.item.independentAcceptance).toBeNull()
+    expect(readFileSync(historicalPath, 'utf8')).toBe(historicalBefore)
+
+    const nonOwnerMigrate = await runInProcess(
+      setup.seam,
+      [
+        'acceptance',
+        'migrate-proof',
+        '--item',
+        'F-900',
+        ...identityArgs(setup, setup.verifierCredential),
+      ],
+      withCredential(setup.seam, setup.verifierCredential),
+    )
+    expect(nonOwnerMigrate.code).toBe(1)
+    expect(nonOwnerMigrate.stderr).toContain('ATLAS_IDENTITY_OWNER_REQUIRED')
+    expect(readFileSync(historicalPath, 'utf8')).toBe(historicalBefore)
+
+    const migrated = await runInProcess(
+      setup.seam,
+      [
+        'acceptance',
+        'migrate-proof',
+        '--item',
+        'F-900',
+        '--identity',
+        'owner',
+        '--by',
+        'owner',
+        '--json',
+      ],
+      withCredential(setup.seam, setup.ownerCredential),
+    )
+    expect(migrated.code, migrated.stderr).toBe(0)
+    const migration = parseJson<{
+      qualification: { policy: string; writtenBy: string; entryId: string }
+    }>(migrated)
+    expect(migration.qualification).toMatchObject({
+      policy: 'legacy-trusted-migration',
+      writtenBy: 'migration',
+    })
+    expect(migration.qualification.entryId).toMatch(/^PQ-/)
+    const events = readFileSync(join(setup.seam.workspace, 'registry', 'events.jsonl'), 'utf8')
+    expect(events).toContain('proof.qualificationMigrated')
+    expect(events).toContain('F-900')
+
     const read = await runInProcess(setup.seam, ['status', '--item', 'F-900', '--json'])
     expect(read.code, read.stderr).toBe(0)
     const facts = parseJson<{
@@ -1220,6 +1478,5 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(facts.item.status).toBe('verified')
     expect(facts.item.boardColumn).toBe('done')
     expect(facts.item.independentAcceptance).toBeNull()
-    expect(readFileSync(historicalPath, 'utf8')).toBe(historicalBefore)
   }, 120000)
 })

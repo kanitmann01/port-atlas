@@ -11,6 +11,7 @@ import {
   within,
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { migrateLegacyProofQualification } from '../../../src/core/board/qualification.ts'
 import { recordAgentReturn } from '../../../src/core/board/store.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
@@ -434,6 +435,14 @@ function seed(workspace: Workspace): void {
       },
     }),
   )
+  for (const id of ['F-001', 'F-002', 'F-004']) {
+    migrateLegacyProofQualification({
+      registryDir,
+      itemId: id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
   for (const id of ['F-001', 'F-002', 'F-004']) {
     enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
   }

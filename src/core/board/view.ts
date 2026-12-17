@@ -15,8 +15,9 @@ import type { Status } from '../../shared/vocab.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
 import { loadQueueRecordForView } from '../queue/store.ts'
 import { loadPortItems } from '../registry/items.ts'
+import type { ProofTrustOptions } from '../status/engine.ts'
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
-import { registryProofBlockers } from './registry-blockers.ts'
+import { registryProofAssessment } from './registry-blockers.ts'
 
 /**
  * The one work view behind the board and the items list (ticket #72). Both
@@ -105,6 +106,7 @@ export function buildWorkView(
   items: readonly PortItem[],
   queue: QueueRecord,
   registryDir?: string,
+  trustOptions?: ProofTrustOptions,
 ): WorkView {
   const order = orderQueuedItems(items)
   const positions = new Map(order.map((itemId, index) => [itemId, index]))
@@ -115,14 +117,25 @@ export function buildWorkView(
     .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
     .map((item) => {
       const entry = entriesById.get(item.id)
-      const ready = entry === undefined ? [] : queueBlockers(item, byId)
-      const extraProofBlockers =
-        registryDir === undefined ? [] : registryProofBlockers(registryDir, item)
+      const ready = entry === undefined ? [] : queueBlockers(item, byId, registryDir)
+      const assessment =
+        registryDir === undefined
+          ? {
+              blockers:
+                item.proof === undefined
+                  ? []
+                  : trustOptions?.trustedLegacyQualification === true
+                    ? []
+                    : ['proof qualification requires the workspace qualification record'],
+              trustedLegacyQualification: trustOptions?.trustedLegacyQualification === true,
+            }
+          : registryProofAssessment(registryDir, item)
       const derived = deriveBoardState(
         item,
         entry,
         ready.map((blocker) => blocker.message),
-        extraProofBlockers,
+        assessment.blockers,
+        { trustedLegacyQualification: assessment.trustedLegacyQualification },
       )
       const exceptions = item.proof?.exceptions ?? []
       const skipped = derived.status === 'skipped'

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { savePortItem } from '../core/registry/items.ts'
 import { REGISTRY_DIR } from '../core/workspace/config.ts'
 import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
@@ -72,6 +73,14 @@ function writeItem(s: Seam, id: string, proof: Record<string, unknown>): void {
     tickets: [],
     proof,
   } as never)
+  if (proof.qualification !== undefined) {
+    migrateLegacyProofQualification({
+      registryDir: join(s.workspace, REGISTRY_DIR),
+      itemId: id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
 }
 
 function completeProof(): Record<string, unknown> {

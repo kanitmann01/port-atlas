@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import {
   addIdentity,
   ensureIdentityStore,
@@ -191,7 +192,13 @@ function seedReturned(workspace: Workspace): string {
     join(workspace.registryDir, 'queue.json'),
     JSON.stringify({ schemaVersion: 1, entries: [entry] }),
   )
-  return proofDigest(proof() as never)
+  const migrated = migrateLegacyProofQualification({
+    registryDir: workspace.registryDir,
+    itemId: 'F-001',
+    identity: 'owner',
+    by: 'owner',
+  })
+  return proofDigest(migrated.proof as never)
 }
 
 async function boot(withIdentities = false): Promise<{

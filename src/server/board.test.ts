@@ -2,15 +2,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { savePortItem } from '../core/registry/items.ts'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
-import {
-  acceptanceEvidenceFixture,
-  authoritativeValidationFixture,
-  legacyProofQualification,
-  productProofQualification,
-  writeAcceptanceSuiteFixture,
-} from '../testing/acceptance-fixture.ts'
+import type { ProofRecord } from '../shared/contracts.ts'
+import { legacyProofQualification, verifiedProofFixture } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const roots: string[] = []
@@ -24,7 +19,7 @@ function approvedCriteria() {
     entries: [
       {
         id: 'zoom-follows-pointer',
-        tier: 'tier2',
+        tier: 'tier2' as const,
         currentBehaviour: 'Zoom centres on the canvas centre',
         expectedBehaviour: 'Zoom centres on the pointer',
         evidence: ['agent-desk:File/zoom.py'],
@@ -364,24 +359,17 @@ describe('the board HTTP surface (real builder, real handler)', () => {
 
   it('refuses a plain HTTP return over verified evidence without erasing fields or reaching Done', async () => {
     const { workspace, server, cookie } = await boot()
-    const evidence = acceptanceEvidenceFixture({ itemId: 'F-004' })
-    writeAcceptanceSuiteFixture(workspace.registryDir, evidence)
     const { ownerConfirmation: _omitConfirmation, ...cleanProof } = returnedProof()
-    const proof = {
-      ...cleanProof,
-      exceptions: [],
-      leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
-      qualification: productProofQualification(),
-      authoritativeValidation: authoritativeValidationFixture(),
-      independentAcceptance: evidence,
-    }
-    writeItem(workspace.root, 'F-004', { proof })
-    savePortItem(
+    const proof = verifiedProofFixture(
       workspace.registryDir,
-      JSON.parse(
-        readFileSync(join(workspace.root, 'registry', 'items', 'F-004.json'), 'utf8'),
-      ) as never,
+      { id: 'F-004', criteria: approvedCriteria() },
+      {
+        ...cleanProof,
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+      } as ProofRecord,
     )
+    writeItem(workspace.root, 'F-004', { proof })
     expect((await call(server, cookie, '/api/queue/F-004/enqueue', {})).status).toBe(200)
     expect(
       (await call(server, cookie, '/api/queue/F-004/assign', { agentId: 'agent-a' })).status,
@@ -445,12 +433,12 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     writeItem(workspace.root, 'F-006', {
       proof: { ...historicalProof, qualification: legacyProofQualification() },
     })
-    savePortItem(
-      workspace.registryDir,
-      JSON.parse(
-        readFileSync(join(workspace.root, 'registry', 'items', 'F-006.json'), 'utf8'),
-      ) as never,
-    )
+    migrateLegacyProofQualification({
+      registryDir: workspace.registryDir,
+      itemId: 'F-006',
+      identity: 'owner',
+      by: 'owner',
+    })
     const read = (await call(server, cookie, '/api/items/F-006')).json as unknown as {
       proofDigest: string
       board: { column: string; proofBlockers: string[] }
@@ -466,6 +454,62 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       board: { column: string }
     }
     expect(after.board.column).toBe('done')
+  })
+
+  it('keeps a hand-written legacy proof unqualified across ordinary item edits, who and Done', async () => {
+    const { workspace, server, cookie } = await boot()
+    const handWritten = {
+      behaviourChecks: [
+        { kind: 'unit', name: 'historical check', result: 'passed', evidence: 'old log' },
+      ],
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: 'matched',
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [],
+      leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+      ownerConfirmation: { by: 'owner', at: ISO },
+      qualification: legacyProofQualification(),
+    }
+    writeItem(workspace.root, 'F-007', { proof: handWritten })
+    const patched = await server.app.request(`${ORIGIN}/api/items/F-007`, {
+      method: 'PATCH',
+      headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ by: 'owner', title: 'Edited after proof' }),
+    })
+    expect(patched.status).toBe(200)
+    const who = await call(server, cookie, '/api/items/F-007/who', {
+      by: 'owner',
+      who: 'agent',
+    })
+    expect(who.status).toBe(200)
+    const read = (await call(server, cookie, '/api/items/F-007')).json as unknown as {
+      proofDigest: string
+      proof: { qualification?: unknown }
+      board: { column: string; proofBlockers: string[] }
+      lifecycle: { status: string }
+      item: { title: string; who: string }
+    }
+    expect(read.item.title).toBe('Edited after proof')
+    expect(read.item.who).toBe('agent')
+    expect(read.proof.qualification).toEqual(legacyProofQualification())
+    expect(read.board.column).toBe('blocked')
+    expect(read.lifecycle.status).toBe('inreview')
+    expect(read.board.proofBlockers.join(' ')).toContain('qualification')
+    expect(read.board.proofBlockers.join(' ')).toMatch(
+      /not bound|missing|not verified|not reference/,
+    )
+    const refused = await call(server, cookie, '/api/board/F-007/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: read.proofDigest,
+    })
+    expect(refused.status).toBe(409)
+    const after = (await call(server, cookie, '/api/items/F-007')).json as unknown as {
+      board: { column: string }
+    }
+    expect(after.board.column).toBe('blocked')
   })
 
   it('serves the items list from the same ordering and derived status as the board', async () => {
@@ -602,7 +646,7 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     const preserved = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
       proof: Record<string, unknown>
     }
-    expect(preserved.proof).toEqual({
+    expect(preserved.proof).toMatchObject({
       behaviourChecks: secondProof.behaviourChecks,
       tiers: secondProof.tiers,
       exceptions: [
@@ -615,11 +659,12 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       ],
       leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
       qualification: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         writtenBy: 'atlas',
         policy: 'both-evidence-required',
       },
     })
+    expect((preserved.proof.qualification as { entryId: string }).entryId).toMatch(/^PQ-/)
 
     // Approvals with the fresh digest proceed; Done stays blocked because a
     // plain HTTP return has no implementation binding or independent acceptance.

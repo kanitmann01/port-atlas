@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type PortItem, portItemSchema } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
-import { appendProofQualification } from '../board/qualification.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { writeJsonAtomic } from './write.ts'
 
@@ -87,12 +86,5 @@ export function requirePortItem(registryDir: string, itemId: string): PortItem {
 export function savePortItem(registryDir: string, item: PortItem): PortItem {
   const validated = portItemSchema.parse(item)
   writeJsonAtomic(itemPath(registryDir, validated.id), asJson(validated))
-  if (validated.proof !== undefined) {
-    appendProofQualification({
-      registryDir,
-      itemId: validated.id,
-      proof: validated.proof,
-    })
-  }
   return validated
 }

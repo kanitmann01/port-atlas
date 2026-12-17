@@ -1,5 +1,5 @@
 import { proofDoneCountInput } from '../../core/board/derive.ts'
-import { registryProofBlockers } from '../../core/board/registry-blockers.ts'
+import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
@@ -50,9 +50,10 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // not-done reason) does not depend on unsynced facts.
   const allItems = loadPortItems(workspace.registryDir)
   const itemStatuses = allItems.map((item) => {
-    const extraProofBlockers = registryProofBlockers(workspace.registryDir, item)
-    const derived = deriveStatus(item, [], extraProofBlockers)
-    const counted = proofDoneCountInput(item, extraProofBlockers)
+    const assessment = registryProofAssessment(workspace.registryDir, item)
+    const options = { trustedLegacyQualification: assessment.trustedLegacyQualification }
+    const derived = deriveStatus(item, [], assessment.blockers, options)
+    const counted = proofDoneCountInput(item, assessment.blockers, options)
     const done = counted.status === 'verified'
     return {
       id: item.id,
@@ -68,9 +69,12 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // bare verified override is listed with its lifecycle status but is
   // never counted done.
   const itemCounts = countStatuses(
-    allItems.map((item) =>
-      proofDoneCountInput(item, registryProofBlockers(workspace.registryDir, item)),
-    ),
+    allItems.map((item) => {
+      const assessment = registryProofAssessment(workspace.registryDir, item)
+      return proofDoneCountInput(item, assessment.blockers, {
+        trustedLegacyQualification: assessment.trustedLegacyQualification,
+      })
+    }),
   )
   const queue = queueView(workspace.registryDir)
   const checklist = loadChecklistView(workspace.registryDir).progress
@@ -104,7 +108,10 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         preserved: 'nothing was changed',
       })
     }
-    const derived = deriveStatus(item, [], registryProofBlockers(workspace.registryDir, item))
+    const assessment = registryProofAssessment(workspace.registryDir, item)
+    const derived = deriveStatus(item, [], assessment.blockers, {
+      trustedLegacyQualification: assessment.trustedLegacyQualification,
+    })
     const row = workRows.find((candidate) => candidate.itemId === item.id)
     const facts = {
       itemId: item.id,

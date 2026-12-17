@@ -14,6 +14,8 @@ import { findPortItem, savePortItem } from '../registry/items.ts'
 import { acceptMappingProposal } from '../registry/mapping.ts'
 import { proofBlockers } from '../status/engine.ts'
 import { deriveBoardState } from './derive.ts'
+import { migrateLegacyProofQualification } from './qualification.ts'
+import { registryProofAssessment } from './registry-blockers.ts'
 import {
   approveLeannessBreach,
   approveProofException,
@@ -180,11 +182,12 @@ describe('agent return', () => {
     })
     // The forged owner confirmation never reaches the record.
     expect(saved.proof?.ownerConfirmation).toBeUndefined()
-    expect(saved.proof?.qualification).toEqual({
-      schemaVersion: 2,
+    expect(saved.proof?.qualification).toMatchObject({
+      schemaVersion: 3,
       writtenBy: 'atlas',
       policy: 'both-evidence-required',
     })
+    expect(saved.proof?.qualification?.entryId).toMatch(/^PQ-/)
     expect(saved.proof?.authoritativeValidation).toBeUndefined()
     expect(saved.proof?.independentAcceptance).toBeUndefined()
     const derived = deriveBoardState(saved, undefined)
@@ -378,11 +381,17 @@ describe('owner gate actions', () => {
   }
 
   function returnedRegistry(): string {
-    // Historical stored proof: old records without the both-evidence marker
-    // remain readable and exercise the owner gate actions unchanged.
+    // Historical stored proof qualified through the explicit owner-only
+    // migration action, so the owner gate actions exercise current policy.
     const registry = assignedRegistry()
     const current = findPortItem(registry, 'F-001') as PortItem
     savePortItem(registry, { ...current, proof: historicalProof() })
+    migrateLegacyProofQualification({
+      registryDir: registry,
+      itemId: 'F-001',
+      identity: 'owner',
+      by: 'owner',
+    })
     return registry
   }
 
@@ -1169,7 +1178,13 @@ describe('owner gate actions', () => {
     })
     // Still only being checked: no owner confirmation yet.
     const checking = findPortItem(registry, 'F-001') as PortItem
-    expect(deriveBoardState(checking, undefined).column).toBe('being-checked')
+    const checkingAssessment = registryProofAssessment(registry, checking)
+    const trust = {
+      trustedLegacyQualification: checkingAssessment.trustedLegacyQualification,
+    }
+    expect(
+      deriveBoardState(checking, undefined, [], checkingAssessment.blockers, trust).column,
+    ).toBe('being-checked')
     const done = confirmItemDone({
       registryDir: registry,
       itemId: 'F-001',
@@ -1177,7 +1192,12 @@ describe('owner gate actions', () => {
       now: () => new Date(LATER),
     })
     expect(done.proof?.ownerConfirmation).toEqual({ by: 'Dana', at: LATER })
-    expect(deriveBoardState(done, undefined).column).toBe('done')
+    const doneAssessment = registryProofAssessment(registry, done)
+    expect(
+      deriveBoardState(done, undefined, [], doneAssessment.blockers, {
+        trustedLegacyQualification: doneAssessment.trustedLegacyQualification,
+      }).column,
+    ).toBe('done')
     expect(events(registry)).toContain('board.doneConfirmed')
     // Confirming again refuses instead of overwriting who confirmed.
     expect(() => confirmItemDone({ registryDir: registry, itemId: 'F-001', by: 'owner' })).toThrow(

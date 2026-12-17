@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord, QueueEntry } from '../../shared/contracts.ts'
+import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { countStatuses, deriveStatus, rollUpStatus } from '../status/engine.ts'
 import { deriveBoardState, proofDoneCountInput } from './derive.ts'
 import { buildWorkView } from './view.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
+const TRUST = { trustedLegacyQualification: true }
+
+function trustedBoardState(
+  item: PortItem,
+  entry: QueueEntry | undefined,
+  ready: readonly string[] = [],
+  extra: readonly string[] = [],
+) {
+  return deriveBoardState(item, entry, ready, extra, TRUST)
+}
 
 function approvedCriteria() {
   return {
@@ -37,11 +48,7 @@ function completeProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
     ownerConfirmation: { by: 'owner', at: ISO },
-    qualification: {
-      schemaVersion: 2,
-      writtenBy: 'migration',
-      policy: 'legacy-trusted-migration',
-    },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }
@@ -101,14 +108,14 @@ describe('proof-verified done counts', () => {
       id: 'F-030',
       statusOverride: { status: 'verified', reason: 'trust me', by: 'owner', at: ISO },
     })
-    const inputs = [proofDoneCountInput(child), proofDoneCountInput(child)]
+    const inputs = [proofDoneCountInput(child, [], TRUST), proofDoneCountInput(child, [], TRUST)]
     expect(countStatuses(inputs)).toEqual({ total: 2, done: 0, excepted: 0, notDone: 2 })
     expect(rollUpStatus(inputs.map((input) => input.status))).not.toBe('verified')
   })
 
   it('counts a proof-complete confirmed child as done', () => {
     const child = item({ id: 'F-031', proof: completeProof() })
-    expect(countStatuses([proofDoneCountInput(child)])).toEqual({
+    expect(countStatuses([proofDoneCountInput(child, [], TRUST)])).toEqual({
       total: 1,
       done: 1,
       excepted: 0,
@@ -120,10 +127,10 @@ describe('proof-verified done counts', () => {
 describe('derived board columns (rule table)', () => {
   it('done only when the proof is complete and the engine verifies the item', () => {
     const done = item({ id: 'F-001', proof: completeProof() })
-    expect(deriveBoardState(done, assignedEntry('F-001')).column).toBe('done')
-    expect(deriveBoardState(done, undefined).column).toBe('done')
+    expect(trustedBoardState(done, assignedEntry('F-001')).column).toBe('done')
+    expect(trustedBoardState(done, undefined).column).toBe('done')
     // An engine-verified item is the same fact on every surface.
-    expect(deriveStatus(done, []).status).toBe('verified')
+    expect(deriveStatus(done, [], [], TRUST).status).toBe('verified')
   })
 
   it('a stored legacy override claiming verified without proof derives nothing (ticket #16)', () => {
@@ -132,8 +139,8 @@ describe('derived board columns (rule table)', () => {
       statusOverride: { status: 'verified', reason: 'looks done to me', by: 'owner', at: ISO },
     })
     // The legacy override is display data only: no verified status, no column move.
-    expect(deriveStatus(bypass, []).status).not.toBe('verified')
-    const derived = deriveBoardState(bypass, assignedEntry('F-002'))
+    expect(deriveStatus(bypass, [], [], TRUST).status).not.toBe('verified')
+    const derived = trustedBoardState(bypass, assignedEntry('F-002'))
     expect(derived.column).toBe('in-progress')
   })
 
@@ -143,7 +150,7 @@ describe('derived board columns (rule table)', () => {
       statusOverride: { status: 'verified', reason: 'trust me', by: 'owner', at: ISO },
       proof: completeProof({ ownerConfirmation: undefined }),
     })
-    const derived = deriveBoardState(bypass, undefined)
+    const derived = trustedBoardState(bypass, undefined)
     expect(derived.column).toBe('being-checked')
     expect(derived.blockers.join(' ')).toMatch(/owner confirmation is missing/)
   })
@@ -154,7 +161,7 @@ describe('derived board columns (rule table)', () => {
       statusOverride: { status: 'planned', reason: 'wait for the provider', by: 'owner', at: ISO },
       proof: completeProof(),
     })
-    expect(deriveBoardState(held, assignedEntry('F-004')).column).toBe('done')
+    expect(trustedBoardState(held, assignedEntry('F-004')).column).toBe('done')
   })
 
   it('being checked: returned proof passes apart from owner confirmation', () => {
@@ -162,7 +169,7 @@ describe('derived board columns (rule table)', () => {
       id: 'F-005',
       proof: completeProof({ ownerConfirmation: undefined }),
     })
-    const derived = deriveBoardState(returned, assignedEntry('F-005'))
+    const derived = trustedBoardState(returned, assignedEntry('F-005'))
     expect(derived.column).toBe('being-checked')
     expect(derived.blockers).toEqual(['owner confirmation is missing'])
   })
@@ -177,7 +184,7 @@ describe('derived board columns (rule table)', () => {
         ],
       }),
     })
-    const derived = deriveBoardState(failing, assignedEntry('F-006'))
+    const derived = trustedBoardState(failing, assignedEntry('F-006'))
     expect(derived.column).toBe('blocked')
     expect(derived.blockers.join(' ')).toContain('"zoom centres on pointer" failed')
   })
@@ -190,7 +197,7 @@ describe('derived board columns (rule table)', () => {
         tiers: completeProof().tiers.slice(0, 3),
       }),
     })
-    const derived = deriveBoardState(missing, assignedEntry('F-007'))
+    const derived = trustedBoardState(missing, assignedEntry('F-007'))
     expect(derived.column).toBe('blocked')
     expect(derived.blockers.join(' ')).toMatch(/Tier 3 data points has no conformance entry/)
   })
@@ -211,7 +218,7 @@ describe('derived board columns (rule table)', () => {
         leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
       }),
     })
-    const derived = deriveBoardState(blocked, assignedEntry('F-008'))
+    const derived = trustedBoardState(blocked, assignedEntry('F-008'))
     expect(derived.column).toBe('blocked')
     expect(derived.blockers.join(' ')).toMatch(/exception "new wording" is not approved/)
     expect(derived.blockers.join(' ')).toMatch(/leanness breach.*zoom-helper/)
@@ -226,21 +233,21 @@ describe('derived board columns (rule table)', () => {
         leanness: undefined,
       }),
     })
-    const derived = deriveBoardState(blocked, undefined)
+    const derived = trustedBoardState(blocked, undefined)
     expect(derived.column).toBe('blocked')
     expect(derived.proofBlockers.join(' ')).toMatch(/no behaviour checks recorded/)
     expect(derived.proofBlockers.join(' ')).toMatch(/leanness is not recorded/)
   })
 
   it('in progress: assigned to an agent with no proof returned yet', () => {
-    const derived = deriveBoardState(item({ id: 'F-010' }), assignedEntry('F-010'))
+    const derived = trustedBoardState(item({ id: 'F-010' }), assignedEntry('F-010'))
     expect(derived.column).toBe('in-progress')
     expect(derived.reason).toContain('agent-a')
     expect(derived.blockers).toEqual([])
   })
 
   it('waiting: queued but not assigned, with queue blockers named', () => {
-    const derived = deriveBoardState(item({ id: 'F-011' }), waitingEntry('F-011'), [
+    const derived = trustedBoardState(item({ id: 'F-011' }), waitingEntry('F-011'), [
       'dependency F-001 is not done (unassessed)',
     ])
     expect(derived.column).toBe('waiting')
@@ -249,14 +256,14 @@ describe('derived board columns (rule table)', () => {
 
   it('waiting: not queued yet, with criteria gate blockers named', () => {
     const gated = item({ id: 'F-012', criteria: undefined })
-    const derived = deriveBoardState(gated, undefined)
+    const derived = trustedBoardState(gated, undefined)
     expect(derived.column).toBe('waiting')
     expect(derived.gateBlockers.join(' ')).toMatch(/acceptance criteria are not recorded/)
     expect(derived.blockers.join(' ')).toMatch(/acceptance criteria are not recorded/)
   })
 
   it('blocked: the criteria gate fails under an assigned holder', () => {
-    const derived = deriveBoardState(
+    const derived = trustedBoardState(
       item({ id: 'F-013', criteria: undefined }),
       assignedEntry('F-013'),
     )
@@ -265,7 +272,7 @@ describe('derived board columns (rule table)', () => {
   })
 
   it('blocked: proof awaits owner confirmation but the criteria gate now fails', () => {
-    const derived = deriveBoardState(
+    const derived = trustedBoardState(
       item({
         id: 'F-014',
         criteria: undefined,
@@ -287,10 +294,15 @@ describe('the shared work view (board and items surfaces)', () => {
       item({ id: 'F-004', area: 'Ask', parity: 'replaced' }),
       item({ id: 'F-005', area: 'Ask', proof: completeProof({ ownerConfirmation: undefined }) }),
     ]
-    const view = buildWorkView(items, {
-      schemaVersion: 1,
-      entries: [waitingEntry('F-002'), assignedEntry('F-003'), waitingEntry('F-005')],
-    })
+    const view = buildWorkView(
+      items,
+      {
+        schemaVersion: 1,
+        entries: [waitingEntry('F-002'), assignedEntry('F-003'), waitingEntry('F-005')],
+      },
+      undefined,
+      TRUST,
+    )
     // Queue order over all items, dependencies first.
     expect(view.rows.map((row) => row.itemId)).toEqual([
       'F-001',
@@ -310,7 +322,8 @@ describe('the shared work view (board and items surfaces)', () => {
       expect(row?.status).toBe(card.status)
       expect(row?.position).toBe(card.position)
       expect(card.status).toBe(
-        deriveStatus(items.find((entry) => entry.id === card.itemId) as PortItem, []).status,
+        deriveStatus(items.find((entry) => entry.id === card.itemId) as PortItem, [], [], TRUST)
+          .status,
       )
     }
     expect(view.cards.find((card) => card.itemId === 'F-001')?.column).toBe('done')
@@ -344,7 +357,12 @@ describe('the shared work view (board and items surfaces)', () => {
         ],
       }),
     })
-    const view = buildWorkView([withExceptions], { schemaVersion: 1, entries: [] })
+    const view = buildWorkView(
+      [withExceptions],
+      { schemaVersion: 1, entries: [] },
+      undefined,
+      TRUST,
+    )
     const card = view.cards[0]
     expect(card?.exceptionCount).toBe(2)
     expect(card?.unapprovedExceptionCount).toBe(1)

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Hono } from 'hono'
+import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
@@ -615,10 +616,17 @@ interface LinkedItemRef {
 /** Every node's linked port items over already-loaded items: node id to its items with lifecycle status. */
 function linkedItemsFromItems(
   items: readonly ReturnType<typeof loadPortItems>[number][],
+  registryDir: string,
 ): Map<string, LinkedItemRef[]> {
   const result = new Map<string, LinkedItemRef[]>()
   for (const item of items) {
-    const ref: LinkedItemRef = { id: item.id, status: deriveStatus(item, []).status }
+    const assessment = registryProofAssessment(registryDir, item)
+    const ref: LinkedItemRef = {
+      id: item.id,
+      status: deriveStatus(item, [], assessment.blockers, {
+        trustedLegacyQualification: assessment.trustedLegacyQualification,
+      }).status,
+    }
     for (const nodeId of item.sourceNodeIds) {
       const list = result.get(nodeId) ?? []
       list.push(ref)
@@ -1037,7 +1045,7 @@ function enrichRows(
   const tiers = tiersByNodeId(db, buildId, nodes)
   const counts = connectionCountsFor(db, buildId, nodes)
   const items = loadPortItems(registryDir)
-  const linked = linkedItemsFromItems(items)
+  const linked = linkedItemsFromItems(items, registryDir)
   const features = featuresByNode(db, buildId, registryDir, items, nodes)
   const ancestors = ancestorCapabilityFor(db, buildId, nodes)
   const facts = capabilityFactsFor(db, buildId, nodes)
@@ -1508,7 +1516,7 @@ export function mapResource(app: Hono, context: ResourceContext): void {
       })
       const pins = buildPins(build.metadata)
       const loadedItems = loadPortItems(context.workspace.registryDir)
-      const linked = linkedItemsFromItems(loadedItems)
+      const linked = linkedItemsFromItems(loadedItems, context.workspace.registryDir)
       const linkedItems = linked.get(id) ?? []
       const touched = featuresByNode(db, build.id, context.workspace.registryDir, loadedItems, [
         node as RowNode,

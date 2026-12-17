@@ -12,7 +12,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
 import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
-import { savePortItem } from '../registry/items.ts'
+import { migrateLegacyProofQualification } from '../board/qualification.ts'
+import { findPortItem, savePortItem } from '../registry/items.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { orderQueuedItems, queueBlockers } from './ordering.ts'
 import {
@@ -108,6 +109,19 @@ function item(fields: Partial<PortItem> & { id: string }): PortItem {
 }
 
 function writeItem(registry: string, fields: Partial<PortItem> & { id: string }): PortItem {
+  const saved = savePortItem(registry, item(fields))
+  if (fields.proof?.qualification?.policy === 'legacy-trusted-migration') {
+    return migrateLegacyProofQualification({
+      registryDir: registry,
+      itemId: saved.id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
+  return saved
+}
+
+function writeRawItem(registry: string, fields: Partial<PortItem> & { id: string }): PortItem {
   return savePortItem(registry, item(fields))
 }
 
@@ -215,7 +229,8 @@ describe('queue readiness rule table', () => {
   })
 
   it('is ready when the gate passes and dependencies are done, absent, or skipped', () => {
-    const done = item({ id: 'F-001', proof: completeProof() })
+    const registry = tempRegistry()
+    const done = writeItem(registry, { id: 'F-001', criteria: criteria(), proof: completeProof() })
     const skipped = item({ id: 'F-002', parity: 'replaced' })
     const ready = item({
       id: 'F-003',
@@ -223,7 +238,31 @@ describe('queue readiness rule table', () => {
       dependsOn: ['F-001', 'F-002', 'F-099'],
     })
     const all = byId([done, skipped, ready])
-    expect(queueBlockers(ready, all)).toEqual([])
+    expect(queueBlockers(ready, all, registry)).toEqual([])
+  })
+
+  it('blocks a dependency whose proof carries only a hand-written legacy marker', () => {
+    const registry = tempRegistry()
+    const unqualified = writeRawItem(registry, {
+      id: 'F-001',
+      criteria: criteria(),
+      proof: completeProof(),
+    })
+    const ready = item({ id: 'F-003', criteria: criteria(), dependsOn: ['F-001'] })
+    const all = byId([unqualified, ready])
+    const blockers = queueBlockers(ready, all, registry)
+    expect(blockers).toEqual([
+      expect.objectContaining({ kind: 'dependency', dependencyId: 'F-001' }),
+    ])
+    expect(blockers[0]?.message).toMatch(/qualification|not done/)
+    migrateLegacyProofQualification({
+      registryDir: registry,
+      itemId: 'F-001',
+      identity: 'owner',
+      by: 'owner',
+    })
+    const migrated = findPortItem(registry, 'F-001') as PortItem
+    expect(queueBlockers(ready, byId([migrated, ready]), registry)).toEqual([])
   })
 
   it('does not trust a verified override without complete proof as a satisfied dependency', () => {

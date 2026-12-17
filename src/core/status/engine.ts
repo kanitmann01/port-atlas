@@ -1,4 +1,10 @@
-import type { PortItem, ProofRecord, TicketFacts, TicketKind } from '../../shared/contracts.ts'
+import {
+  type PortItem,
+  type ProofRecord,
+  proofQualificationSchema,
+  type TicketFacts,
+  type TicketKind,
+} from '../../shared/contracts.ts'
 import {
   gateRecordIsValidationOnly,
   gateRecordRefusalReason,
@@ -92,17 +98,32 @@ function sameCanonical(left: unknown, right: unknown): boolean {
  * and validation configuration, cover approved criteria explicitly, and
  * disclose inferred reference provenance honestly.
  */
-function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): string[] {
+export interface ProofTrustOptions {
+  /** Set only after registryProofAssessment authenticated a signed legacy migration. */
+  trustedLegacyQualification?: boolean | undefined
+}
+
+function independentAcceptanceBlockers(
+  proof: ProofRecord,
+  item?: PortItem,
+  options?: ProofTrustOptions,
+): string[] {
   const blockers: string[] = []
   const qualification = proof.qualification
   if (qualification === undefined) {
     blockers.push('proof record has no product-written qualification and cannot qualify for Done')
-  } else if (
-    qualification.policy === 'legacy-trusted-migration' &&
-    qualification.writtenBy === 'migration'
-  ) {
-    // Explicit trusted migration provenance: historical records remain
-    // readable and confirmable only through this positive marker.
+    return blockers
+  }
+  const parsedQualification = proofQualificationSchema.safeParse(qualification)
+  if (!parsedQualification.success) {
+    blockers.push('proof qualification marker is not valid')
+    return blockers
+  }
+  if (parsedQualification.data.policy === 'legacy-trusted-migration') {
+    if (options?.trustedLegacyQualification === true) return blockers
+    blockers.push(
+      'legacy-trusted-migration qualification is not verified against the workspace proof qualification record',
+    )
     return blockers
   }
   const evidence = proof.independentAcceptance
@@ -424,7 +445,11 @@ function productionLinks(item: PortItem): PortItem['links'] {
   return item.links.filter((link) => !isValidationOnlyAttribution(link))
 }
 
-export function proofBlockers(proof: ProofRecord, item?: PortItem): string[] {
+export function proofBlockers(
+  proof: ProofRecord,
+  item?: PortItem,
+  options?: ProofTrustOptions,
+): string[] {
   const blockers: string[] = []
   if (proof.validationOnly === true) {
     blockers.push('proof record is validation-only and is not production evidence')
@@ -526,7 +551,7 @@ export function proofBlockers(proof: ProofRecord, item?: PortItem): string[] {
       if (refusal !== undefined) blockers.push(refusal)
     }
   }
-  for (const blocker of independentAcceptanceBlockers(proof, item)) {
+  for (const blocker of independentAcceptanceBlockers(proof, item, options)) {
     blockers.push(blocker)
   }
   if (proof.ownerConfirmation === undefined) {
@@ -592,6 +617,7 @@ export function deriveStatus(
   item: PortItem,
   tickets: readonly TicketFacts[],
   extraProofBlockers: readonly string[] = [],
+  options?: ProofTrustOptions,
 ): StatusResult {
   const facts = new Map<number, TicketFacts>()
   for (const ticket of tickets) facts.set(ticket.number, ticket)
@@ -635,7 +661,7 @@ export function deriveStatus(
 
   // 2. The typed proof record: done only when nothing blocks it.
   if (item.proof !== undefined) {
-    const blockers = [...proofBlockers(item.proof, item), ...extraProofBlockers]
+    const blockers = [...proofBlockers(item.proof, item, options), ...extraProofBlockers]
     if (blockers.length > 0) {
       return { status: 'inreview', reason: `Not done: ${blockers.join('; ')}.` }
     }

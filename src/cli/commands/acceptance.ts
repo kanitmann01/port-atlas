@@ -15,8 +15,10 @@ import {
   listAcceptanceSuites,
   loadAcceptanceSuite,
 } from '../../core/acceptance/suites.ts'
+import { migrateLegacyProofQualification } from '../../core/board/qualification.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { loadIdentityStore } from '../../core/identity/store.ts'
+import { proofDigest } from '../../core/proof/digest.ts'
 import { findPortItem } from '../../core/registry/items.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
@@ -40,10 +42,10 @@ function allowOnly(parsed: ParsedArgs, allowed: readonly string[]): void {
 
 function usage(): UsageError {
   return new UsageError(
-    'Usage: atlas acceptance list|spec-draft|spec-resolve|spec-approve|spec-freeze|suite-author|suite-show [options]',
+    'Usage: atlas acceptance list|spec-draft|spec-resolve|spec-approve|spec-freeze|suite-author|suite-show|migrate-proof [options]',
     {
       why: 'the acceptance command names one action',
-      fix: 'Run atlas acceptance list, spec-draft, spec-resolve, spec-approve, spec-freeze, suite-author or suite-show with the documented flags',
+      fix: 'Run atlas acceptance list, spec-draft, spec-resolve, spec-approve, spec-freeze, suite-author, suite-show or migrate-proof with the documented flags',
     },
   )
 }
@@ -169,6 +171,56 @@ export async function acceptanceCommand(parsed: ParsedArgs, io: CliIo): Promise<
           )
         }
       }
+    }
+    return EXIT_OK
+  }
+
+  if (action === 'migrate-proof') {
+    allowOnly(parsed, ['item', 'by', ...CREDENTIAL_FLAGS])
+    const itemId = stringFlag(parsed, 'item')
+    if (itemId === undefined) {
+      throw new UsageError('atlas acceptance migrate-proof needs --item <id>')
+    }
+    const identity = authenticateCliIdentity({
+      registryDir,
+      parsed,
+      io,
+      store: loadIdentityStore(registryDir),
+    })
+    if (identity.kind !== 'owner') {
+      throw new AtlasError({
+        code: ATLAS_CODES.identityOwnerRequired,
+        message: `Legacy proof qualification for ${itemId} requires the owner identity`,
+        why: `the bound identity ${identity.id} is ${identity.kind}; legacy qualification is an owner-only migration`,
+        fix: 'Authenticate as the owner identity with its credential',
+        preserved: 'nothing was changed: no qualification record was written',
+      })
+    }
+    const by = stringFlag(parsed, 'by') ?? identity.id
+    const saved = migrateLegacyProofQualification({
+      registryDir,
+      itemId,
+      identity,
+      by,
+    })
+    const entryId = saved.proof?.qualification?.entryId ?? null
+    if (parsed.json) {
+      io.stdout(
+        JSON.stringify(
+          {
+            itemId,
+            action,
+            qualification: saved.proof?.qualification ?? null,
+            proofDigest: saved.proof === undefined ? null : proofDigest(saved.proof),
+          },
+          null,
+          2,
+        ),
+      )
+    } else {
+      io.stdout(
+        `qualified  ${itemId} legacy-trusted-migration entry ${entryId ?? '(already qualified)'} by ${by}`,
+      )
     }
     return EXIT_OK
   }

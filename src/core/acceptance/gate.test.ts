@@ -3,6 +3,8 @@ import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  legacyProofQualification,
+  productProofQualification,
 } from '../../testing/acceptance-fixture.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { criteriaGate } from '../criteria/gate.ts'
@@ -58,11 +60,7 @@ function baseProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
-    qualification: {
-      schemaVersion: 2,
-      writtenBy: 'atlas',
-      policy: 'both-evidence-required',
-    },
+    qualification: productProofQualification(),
     authoritativeValidation: authoritativeValidationFixture(target),
     independentAcceptance: acceptanceEvidenceFixture({ target }),
     ownerConfirmation: { by: 'owner', at: ISO },
@@ -102,17 +100,21 @@ describe('independent acceptance rule table (D46)', () => {
       'proof record has no product-written qualification',
     )
     const trustedLegacy = baseProof({
-      qualification: {
-        schemaVersion: 2,
-        writtenBy: 'migration',
-        policy: 'legacy-trusted-migration',
-      },
+      qualification: legacyProofQualification(),
       authoritativeValidation: undefined,
       independentAcceptance: undefined,
     })
-    expect(proofBlockers(trustedLegacy, item())).toEqual([])
-    expect(deriveStatus(item({ proof: trustedLegacy }), []).status).toBe('verified')
-    expect(deriveBoardState(item({ proof: trustedLegacy }), undefined).column).toBe('done')
+    expect(proofBlockers(trustedLegacy, item()).join(' ')).toContain(
+      'legacy-trusted-migration qualification is not verified',
+    )
+    const trustOptions = { trustedLegacyQualification: true }
+    expect(proofBlockers(trustedLegacy, item(), trustOptions)).toEqual([])
+    expect(deriveStatus(item({ proof: trustedLegacy }), [], [], trustOptions).status).toBe(
+      'verified',
+    )
+    expect(
+      deriveBoardState(item({ proof: trustedLegacy }), undefined, [], [], trustOptions).column,
+    ).toBe('done')
   })
 
   it('blocks failed acceptance cases and a failed overall outcome', () => {

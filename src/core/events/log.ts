@@ -97,6 +97,7 @@ export const KNOWN_EVENT_KINDS = [
   'board.exceptionApproved',
   'board.leannessApproved',
   'board.doneConfirmed',
+  'proof.qualificationMigrated',
   'item.skipped',
   'item.whoSet',
   'item.edited',

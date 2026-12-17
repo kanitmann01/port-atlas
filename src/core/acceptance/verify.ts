@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
+  copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -10,12 +11,17 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
+  rmdirSync,
   rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import {
   type AcceptanceCaseResult,
   type AcceptanceCriterionCoverage,
@@ -34,6 +40,7 @@ import {
 import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { deriveBoardState } from '../board/derive.ts'
+import { registryProofAssessment } from '../board/registry-blockers.ts'
 import { recordIndependentAcceptance } from '../board/store.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -50,9 +57,7 @@ import {
   assertTimeoutBound,
   buildEffectiveValidationConfig,
   DEFAULT_COMMAND_TIMEOUT_MS,
-  listWorktreeFiles,
   validationConfigDigest,
-  worktreeFileHashes,
 } from '../porting/validation-contract.ts'
 import { canonicalJson } from '../proof/digest.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
@@ -337,91 +342,243 @@ function assertReferenceBindings(spec: BehaviourSpec, manifest: AcceptanceSuiteM
   }
 }
 
+type TreeEntry =
+  | { type: 'directory' }
+  | { type: 'file'; sha256: string }
+  | { type: 'symlink'; target: string; linkType: 'file' | 'dir' | 'junction' }
+
 interface TreeSnapshot {
   exists: boolean
-  hashes: Record<string, string>
+  entries: Record<string, TreeEntry>
+  error?: string
+}
+
+function linkEntry(fullPath: string): TreeEntry {
+  const target = readlinkSync(fullPath)
+  let targetIsDirectory = false
+  try {
+    targetIsDirectory = statSync(fullPath).isDirectory()
+  } catch {
+    targetIsDirectory = target.endsWith('/') || target.endsWith('\\')
+  }
+  const linkType: 'file' | 'dir' | 'junction' =
+    process.platform === 'win32' && targetIsDirectory
+      ? 'junction'
+      : targetIsDirectory
+        ? 'dir'
+        : 'file'
+  return { type: 'symlink', target, linkType }
 }
 
 function snapshotTree(root: string): TreeSnapshot {
-  if (!existsSync(root)) return { exists: false, hashes: {} }
-  const files = listWorktreeFiles(root)
-  const hashes = worktreeFileHashes(root, files)
-  const record: Record<string, string> = {}
-  for (const entry of hashes) record[entry.path] = entry.sha256
-  return { exists: true, hashes: record }
+  if (!existsSync(root)) return { exists: false, entries: {} }
+  const rootStat = lstatSync(root)
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    return {
+      exists: true,
+      entries: { '': rootStat.isSymbolicLink() ? linkEntry(root) : { type: 'file', sha256: '' } },
+      error: 'root is not a plain directory',
+    }
+  }
+  const entries: Record<string, TreeEntry> = {}
+  const walk = (prefix: string): void => {
+    const dir = prefix === '' ? root : join(root, ...prefix.split('/'))
+    const children = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )
+    for (const child of children) {
+      if (child.name === '.git') continue
+      const rel = prefix === '' ? child.name : `${prefix}/${child.name}`
+      const full = join(root, ...rel.split('/'))
+      const stat = lstatSync(full)
+      if (stat.isSymbolicLink()) {
+        entries[rel] = linkEntry(full)
+      } else if (stat.isDirectory()) {
+        entries[rel] = { type: 'directory' }
+        walk(rel)
+      } else if (stat.isFile()) {
+        entries[rel] = { type: 'file', sha256: sha256Hex(readFileSync(full)) }
+      }
+    }
+  }
+  walk('')
+  return { exists: true, entries }
 }
 
 function snapshotTreeSafe(root: string): TreeSnapshot {
   try {
     return snapshotTree(root)
-  } catch {
-    return { exists: existsSync(root), hashes: {} }
+  } catch (error) {
+    return {
+      exists: existsSync(root),
+      entries: {},
+      error: error instanceof Error ? error.message : String(error),
+    }
   }
+}
+
+function sameTreeEntry(left: TreeEntry | undefined, right: TreeEntry | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right
+  if (left.type !== right.type) return false
+  if (left.type === 'directory') return right.type === 'directory'
+  if (left.type === 'file') return right.type === 'file' && left.sha256 === right.sha256
+  return (
+    right.type === 'symlink' && left.target === right.target && left.linkType === right.linkType
+  )
 }
 
 function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
   if (left.exists !== right.exists) return false
-  const leftKeys = Object.keys(left.hashes).sort()
-  const rightKeys = Object.keys(right.hashes).sort()
+  if ((left.error ?? '') !== (right.error ?? '')) return false
+  const leftKeys = Object.keys(left.entries).sort()
+  const rightKeys = Object.keys(right.entries).sort()
   if (leftKeys.length !== rightKeys.length) return false
   return leftKeys.every(
-    (key, index) => rightKeys[index] === key && left.hashes[key] === right.hashes[key],
+    (key, index) =>
+      rightKeys[index] === key && sameTreeEntry(left.entries[key], right.entries[key]),
   )
 }
 
 function fileDigestOrNull(path: string): string | null {
-  return existsSync(path) ? sha256Hex(readFileSync(path)) : null
+  try {
+    const stat = lstatSync(path)
+    if (stat.isSymbolicLink() || !stat.isFile()) return null
+    return sha256Hex(readFileSync(path))
+  } catch {
+    return null
+  }
 }
 
-function listDirectories(root: string, prefix = ''): string[] {
-  if (!existsSync(root)) return []
-  const out: string[] = []
-  const dir = prefix === '' ? root : join(root, ...prefix.split('/'))
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === '.git') continue
-    const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-    if (entry.isDirectory()) {
-      out.push(rel)
-      out.push(...listDirectories(root, rel))
+function safeRemovePathNoFollow(path: string): void {
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      unlinkSync(path)
+    } catch {
+      rmdirSync(path)
+    }
+    return
+  }
+  if (stat.isDirectory()) {
+    for (const child of readdirSync(path)) {
+      safeRemovePathNoFollow(join(path, child))
+    }
+    rmdirSync(path)
+    return
+  }
+  unlinkSync(path)
+}
+
+function ensureParentDirectory(path: string): void {
+  mkdirSync(dirname(path), { recursive: true })
+}
+
+function backupTree(snapshot: TreeSnapshot, sourceRoot: string, backupRoot: string): boolean {
+  safeRemovePathNoFollow(backupRoot)
+  if (!snapshot.exists || snapshot.error !== undefined) return false
+  mkdirSync(backupRoot, { recursive: true })
+  const paths = Object.keys(snapshot.entries).sort(
+    (a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b),
+  )
+  for (const path of paths) {
+    const entry = snapshot.entries[path]
+    if (entry === undefined) continue
+    const target = join(backupRoot, ...path.split('/'))
+    if (entry.type === 'directory') {
+      mkdirSync(target, { recursive: true })
+    } else if (entry.type === 'file') {
+      ensureParentDirectory(target)
+      copyFileSync(join(sourceRoot, ...path.split('/')), target)
     }
   }
-  return out
-}
-
-function copyTreeBackup(root: string, backup: string): boolean {
-  rmSync(backup, { recursive: true, force: true })
-  if (!existsSync(root)) return false
-  cpSync(root, backup, {
-    recursive: true,
-    filter: (source) => basename(source) !== '.git',
-  })
   return true
 }
 
-function restoreTreeFromBackup(root: string, backup: string, existedBefore: boolean): boolean {
+function materializeTree(snapshot: TreeSnapshot, backupRoot: string, destination: string): boolean {
+  safeRemovePathNoFollow(destination)
+  if (!snapshot.exists || snapshot.error !== undefined) return false
+  mkdirSync(destination, { recursive: true })
+  const paths = Object.keys(snapshot.entries).sort(
+    (a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b),
+  )
+  for (const path of paths) {
+    const entry = snapshot.entries[path]
+    if (entry === undefined) continue
+    const target = join(destination, ...path.split('/'))
+    if (entry.type === 'directory') {
+      mkdirSync(target, { recursive: true })
+    } else if (entry.type === 'file') {
+      ensureParentDirectory(target)
+      copyFileSync(join(backupRoot, ...path.split('/')), target)
+    } else {
+      ensureParentDirectory(target)
+      symlinkSync(entry.target, target, entry.linkType)
+    }
+  }
+  return true
+}
+
+function restoreTreeFromBackup(root: string, snapshot: TreeSnapshot, backupRoot: string): boolean {
   try {
-    if (!existedBefore) {
-      rmSync(root, { recursive: true, force: true })
+    if (!snapshot.exists) {
+      safeRemovePathNoFollow(root)
       return !existsSync(root)
     }
-    if (!existsSync(backup)) return false
+    if (snapshot.error !== undefined || !existsSync(backupRoot)) return false
     if (!existsSync(root)) mkdirSync(root, { recursive: true })
-    const backupFiles = new Set(listWorktreeFiles(backup))
-    const currentFiles = existsSync(root) ? listWorktreeFiles(root) : []
-    for (const file of currentFiles) {
-      if (!backupFiles.has(file)) {
-        rmSync(join(root, ...file.split('/')), { force: true })
+    const current = snapshotTree(root)
+    if (current.error !== undefined) {
+      safeRemovePathNoFollow(root)
+      mkdirSync(root, { recursive: true })
+    }
+    const currentSnapshot = snapshotTree(root)
+    const originalKeys = new Set(Object.keys(snapshot.entries))
+    const extraKeys = Object.keys(currentSnapshot.entries)
+      .filter((key) => {
+        const original = snapshot.entries[key]
+        return original === undefined || original.type !== currentSnapshot.entries[key]?.type
+      })
+      .sort((a, b) => b.split('/').length - a.split('/').length || b.length - a.length)
+    for (const key of extraKeys) {
+      safeRemovePathNoFollow(join(root, ...key.split('/')))
+    }
+    const originalPaths = [...originalKeys].sort(
+      (a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b),
+    )
+    for (const path of originalPaths) {
+      const entry = snapshot.entries[path]
+      if (entry === undefined) continue
+      const target = join(root, ...path.split('/'))
+      let existing: ReturnType<typeof lstatSync> | null = null
+      try {
+        existing = lstatSync(target)
+      } catch {
+        existing = null
+      }
+      if (entry.type === 'directory') {
+        if (existing !== null && (existing.isSymbolicLink() || !existing.isDirectory())) {
+          safeRemovePathNoFollow(target)
+        }
+        mkdirSync(target, { recursive: true })
+      } else if (entry.type === 'file') {
+        if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
+          safeRemovePathNoFollow(target)
+        }
+        ensureParentDirectory(target)
+        copyFileSync(join(backupRoot, ...path.split('/')), target)
+      } else {
+        if (existing !== null) safeRemovePathNoFollow(target)
+        ensureParentDirectory(target)
+        symlinkSync(entry.target, target, entry.linkType)
       }
     }
-    const backupDirs = new Set(listDirectories(backup))
-    const currentDirs = listDirectories(root).sort((a, b) => b.length - a.length)
-    for (const directory of currentDirs) {
-      if (!backupDirs.has(directory)) {
-        rmSync(join(root, ...directory.split('/')), { recursive: true, force: true })
-      }
-    }
-    cpSync(backup, root, { recursive: true, force: true })
-    return true
+    return sameTreeSnapshot(snapshot, snapshotTree(root))
   } catch {
     return false
   }
@@ -591,15 +748,17 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
+  const qualificationBlockers = registryProofAssessment(registryDir, item).blockers
   if (
     proof.qualification === undefined ||
     proof.qualification.policy !== 'both-evidence-required' ||
-    proof.qualification.writtenBy !== 'atlas'
+    proof.qualification.writtenBy !== 'atlas' ||
+    qualificationBlockers.length > 0
   ) {
     throw new AtlasError({
       code: ATLAS_CODES.verificationImplementationEvidenceMissing,
       message: `Item ${input.itemId} has no product-qualified implementation proof to verify`,
-      why: 'independent acceptance binds only to a product-written proof carrying the both-evidence qualification; unmarked or legacy-trusted records cannot be verified under current policy',
+      why: `independent acceptance binds only to a product-written proof carrying an authenticated both-evidence qualification; ${qualificationBlockers.length > 0 ? qualificationBlockers.join('; ') : 'unmarked or legacy-trusted records cannot be verified under current policy'}`,
       fix: 'Run atlas run prove as the assignment holder to produce a product-written implementation proof, then verify',
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
@@ -1101,448 +1260,532 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     }
   }
   mkdirSync(cacheDir, { recursive: true })
-  const backupRoot = mkdtempSync(join(cacheDir, '.verify-protect-'))
-  const pristinePath = join(backupRoot, 'target-pristine')
-  const registryBackup = join(backupRoot, 'registry')
-  const sourceExportBackup = join(backupRoot, 'source-export')
-  const liveSourceBackup = join(backupRoot, 'live-source')
-  const itemFile = join(registryDir, 'items', `${plan.itemId}.json`)
-  const liveSourcePath = repositoryPath(workspace, repositoryByRole(workspace.config, 'source'))
-  const specFile = specFilePath(registryDir, plan.itemId, spec.revision)
-  const freezeFile = freezesFilePath(registryDir, plan.itemId)
-  const configBytesBefore = existsSync(workspace.configPath)
-    ? readFileSync(workspace.configPath)
-    : null
-  const protectedBefore = {
-    config: fileDigestOrNull(workspace.configPath),
-    item: fileDigestOrNull(itemFile),
-    spec: fileDigestOrNull(specFile),
-    freeze: fileDigestOrNull(freezeFile),
-    registry: snapshotTreeSafe(registryDir),
-    suiteVersion: snapshotTreeSafe(suite.versionDir),
-    exportSnapshot:
-      sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTreeSafe(sourceExportDir),
-    liveSourceSnapshot: snapshotTreeSafe(liveSourcePath),
-    worktreeSnapshot: snapshotTreeSafe(worktreePath),
-  }
-  copyTreeBackup(worktreePath, pristinePath)
-  if (protectedBefore.registry.exists) copyTreeBackup(registryDir, registryBackup)
-  if (sourceExportDir !== null && protectedBefore.exportSnapshot.exists) {
-    copyTreeBackup(sourceExportDir, sourceExportBackup)
-  }
-  if (protectedBefore.liveSourceSnapshot.exists) {
-    copyTreeBackup(liveSourcePath, liveSourceBackup)
-  }
-  mkdirSync(runFolder, { recursive: true })
-  rmSync(sandboxPath, { recursive: true, force: true })
-  cpSync(pristinePath, sandboxPath, { recursive: true })
-  rmSync(suiteSnapshotRoot, { recursive: true, force: true })
-  mkdirSync(suiteSnapshotRoot, { recursive: true })
-  writeFileSync(specSnapshotPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8')
-  writeFileSync(freezeSnapshotPath, `${JSON.stringify(freeze, null, 2)}\n`, 'utf8')
-  const startedAt = now().toISOString()
-  const cases: VerificationCaseResult[] = []
-  const failureReasons: string[] = []
-  let executionError: unknown = null
+  const runFolderExisted = existsSync(runFolder)
+  let backupRoot = ''
+  let runFolderCreated = false
+  let keepRunFolder = false
   try {
-    for (const testCase of manifest.cases) {
-      const caseSuiteSnapshotDir = join(suiteSnapshotRoot, testCase.id)
-      const caseSuiteSnapshotFilesDir = join(caseSuiteSnapshotDir, 'files')
-      rmSync(caseSuiteSnapshotDir, { recursive: true, force: true })
-      cpSync(suite.versionDir, caseSuiteSnapshotDir, { recursive: true })
-      const expanded = expandCommand(
-        testCase.command,
-        caseSuiteSnapshotDir,
-        caseSuiteSnapshotFilesDir,
-      )
-      if (input.signal?.aborted === true) {
-        throw new AtlasError({
-          code: ATLAS_CODES.runCancelled,
-          message: `Verifying item ${plan.itemId} was cancelled before every case ran`,
-          why: 'the abort signal was set',
-          fix: 'Retry without cancelling',
-          preserved: 'nothing was changed: no acceptance evidence was recorded',
-        })
-      }
-      const caseStartedAt = now().toISOString()
-      const caseStartMs = Date.now()
-      const timeoutMs = input.timeoutMs ?? testCase.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
-      const commandEnv = sanitizedCaseEnv(env, {
-        ATLAS_TARGET_PATH: sandboxPath,
-        ATLAS_SUITE_PATH: caseSuiteSnapshotDir,
-        ATLAS_SUITE_FILES: caseSuiteSnapshotFilesDir,
-        ATLAS_SPEC_PATH: specSnapshotPath,
-      })
-      let exitCode: number
-      let stdout = ''
-      let stderr = ''
-      try {
-        const ran = await runCommand(expanded[0] as string, expanded.slice(1), {
-          cwd: sandboxPath,
-          env: commandEnv,
-          timeoutMs,
-          ...(input.signal === undefined ? {} : { signal: input.signal }),
-        })
-        exitCode = ran.code
-        stdout = ran.stdout
-        stderr = ran.stderr
-      } catch (error) {
-        if (error instanceof ExecutableNotFoundError) {
-          throw new AtlasError({
-            code: ATLAS_CODES.acceptanceCommandMissing,
-            message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
-            why: error.message,
-            fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
-            preserved: 'nothing was changed: no acceptance evidence was recorded',
-          })
-        }
-        if (
-          error instanceof AtlasError &&
-          (error.code === ATLAS_CODES.runCancelled ||
-            error.code === ATLAS_CODES.toolTimeout ||
-            error.code === ATLAS_CODES.outputLimit)
-        ) {
-          throw new AtlasError({
-            code: ATLAS_CODES.acceptanceRunStopped,
-            message: `Acceptance case ${testCase.id} did not finish cleanly`,
-            why: error.message,
-            fix: 'Fix the timeout, abort or output limit, then run verification again',
-            preserved: 'nothing was changed: no acceptance evidence was recorded',
-          })
-        }
-        throw new AtlasError({
-          code: ATLAS_CODES.acceptanceRunUnavailable,
-          message: `Acceptance case ${testCase.id} could not be spawned`,
-          why: error instanceof Error ? error.message : String(error),
-          fix: 'Check the suite case command argv and its binary on PATH, then retry',
-          preserved: 'nothing was changed: no acceptance evidence was recorded',
-        })
-      }
-      const caseEndedAt = now().toISOString()
-      const durationMs = Math.max(0, Date.now() - caseStartMs)
-      const combinedOutput = `${stdout}${stderr}`
-      const outputDigest = sha256Hex(Buffer.from(combinedOutput, 'utf8'))
-      let outputMatchedReference: boolean | null = null
-      const failReasons: string[] = []
-      if (testCase.expectedExitCode !== undefined && exitCode !== testCase.expectedExitCode) {
-        failReasons.push(`expected exit ${testCase.expectedExitCode}, got ${exitCode}`)
-      }
-      if (testCase.reference !== undefined) {
-        outputMatchedReference =
-          normalizeReferenceText(stdout) === normalizeReferenceText(testCase.reference.output)
-        if (!outputMatchedReference) {
-          failReasons.push(`output did not match the recorded reference fixture for ${testCase.id}`)
-        }
-      }
-      const casePassed = failReasons.length === 0
-      const logText = [
-        `$ ${expanded.join(' ')}`,
-        `exit      ${exitCode}`,
-        `case      ${testCase.id} (${testCase.kind})`,
-        `criteria  ${testCase.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(', ')}`,
-        `worktree  ${worktreePath}`,
-        `sandbox   ${sandboxPath}`,
-        `started   ${caseStartedAt}`,
-        `ended     ${caseEndedAt}`,
-        `reference ${testCase.reference === undefined ? 'none' : `${testCase.reference.provenance}${outputMatchedReference === true ? ', matched' : ', did not match'}`}`,
-        '--- stdout ---',
-        stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
-        '--- stderr ---',
-        stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
-      ].join('\n')
-      const logBytes = Buffer.from(logText, 'utf8')
-      const logAbsolute = join(runFolder, caseLogName(testCase.id))
-      secureWriteLog(runFolder, logAbsolute, logBytes)
-      const logDigest = sha256Hex(logBytes)
-      const logPath = workspaceRelativePath(workspaceRoot, logAbsolute)
-      const result: VerificationCaseResult = {
-        caseId: testCase.id,
-        ...(testCase.title === undefined ? {} : { title: testCase.title }),
-        kind: testCase.kind,
-        criterionRefs: testCase.criterionRefs.map((ref) => ({ ...ref })),
-        command: [...testCase.command],
-        expandedCommand: [...expanded],
-        expectedExitCode: testCase.expectedExitCode ?? 0,
-        exitCode,
-        outcome: casePassed ? 'passed' : 'failed',
-        failReasons,
-        outputDigest,
-        outputMatchedReference,
-        ...(testCase.reference === undefined ? {} : { reference: { ...testCase.reference } }),
-        startedAt: caseStartedAt,
-        endedAt: caseEndedAt,
-        durationMs,
-        logPath,
-        logDigest,
-      }
-      cases.push(result)
-      if (!casePassed) {
-        failureReasons.push(`case ${testCase.id} failed: ${failReasons.join('; ')}`)
-      }
+    backupRoot = mkdtempSync(join(cacheDir, '.verify-protect-'))
+    const pristinePath = join(backupRoot, 'target-pristine')
+    const registryBackup = join(backupRoot, 'registry')
+    const sourceExportBackup = join(backupRoot, 'source-export')
+    const liveSourceBackup = join(backupRoot, 'live-source')
+    const itemFile = join(registryDir, 'items', `${plan.itemId}.json`)
+    const liveSourcePath = repositoryPath(workspace, repositoryByRole(workspace.config, 'source'))
+    const specFile = specFilePath(registryDir, plan.itemId, spec.revision)
+    const freezeFile = freezesFilePath(registryDir, plan.itemId)
+    const configBytesBefore = existsSync(workspace.configPath)
+      ? readFileSync(workspace.configPath)
+      : null
+    const protectedBefore = {
+      config: fileDigestOrNull(workspace.configPath),
+      item: fileDigestOrNull(itemFile),
+      spec: fileDigestOrNull(specFile),
+      freeze: fileDigestOrNull(freezeFile),
+      registry: snapshotTreeSafe(registryDir),
+      suiteVersion: snapshotTreeSafe(suite.versionDir),
+      exportSnapshot:
+        sourceExportDir === null
+          ? { exists: false, entries: {} }
+          : snapshotTreeSafe(sourceExportDir),
+      liveSourceSnapshot: snapshotTreeSafe(liveSourcePath),
+      worktreeSnapshot: snapshotTreeSafe(worktreePath),
     }
-  } catch (error) {
-    executionError = error
-  }
-
-  // The production worktree must remain byte-identical, including ignored
-  // files and new paths: any change is restored from the pristine snapshot
-  // and refuses evidence.
-  const productionAfter = snapshotTreeSafe(worktreePath)
-  const afterHead = git(worktreePath, ['rev-parse', 'HEAD'])
-  if (
-    !sameTreeSnapshot(protectedBefore.worktreeSnapshot, productionAfter) ||
-    !afterHead.ok ||
-    afterHead.stdout !== authoritative.implementationRevision.headCommit
-  ) {
-    const beforeRestore = `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} with changed or missing production files`
-    const restored = restoreTreeFromBackup(worktreePath, pristinePath, true)
-    const restoredSnapshot = snapshotTreeSafe(worktreePath)
-    const restoredHead = git(worktreePath, ['rev-parse', 'HEAD'])
-    const restoredClean =
-      restored &&
-      sameTreeSnapshot(protectedBefore.worktreeSnapshot, restoredSnapshot) &&
-      restoredHead.ok &&
-      restoredHead.stdout === authoritative.implementationRevision.headCommit
-    if (!restoredClean) {
+    if (
+      !protectedBefore.worktreeSnapshot.exists ||
+      protectedBefore.worktreeSnapshot.error !== undefined
+    ) {
       throw new AtlasError({
         code: ATLAS_CODES.verificationTreeChanged,
-        message:
-          'The production implementation worktree changed while verification ran and could not be restored',
-        why: beforeRestore,
-        fix: 'Restore the production worktree to the proof-bound revision and re-run verification; no evidence was recorded',
-        preserved:
-          'no acceptance evidence was recorded; the production worktree could not be fully restored',
+        message: 'The production implementation worktree could not be snapshotted for verification',
+        why:
+          protectedBefore.worktreeSnapshot.error ??
+          `${worktreePath} does not exist as a plain directory`,
+        fix: 'Restore the porting worktree to the proof-bound revision, then verify again',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
       })
     }
-    throw new AtlasError({
-      code: ATLAS_CODES.verificationTreeChanged,
-      message:
-        'The production implementation worktree changed while verification ran and was restored',
-      why: beforeRestore,
-      fix: 'Do not edit the production implementation during verification; re-prove and verify again',
-      preserved:
-        'the production worktree was restored byte-for-byte to its proof-bound content; no acceptance evidence was recorded',
-    })
-  }
-
-  // Every protected input must remain unchanged; any mutation is detected,
-  // restored byte-for-byte from its backup, and refuses evidence.
-  const changedInputs: string[] = []
-  const configBytesAfter = existsSync(workspace.configPath)
-    ? readFileSync(workspace.configPath)
-    : null
-  const configChanged =
-    (configBytesBefore === null) !== (configBytesAfter === null) ||
-    (configBytesBefore !== null &&
-      configBytesAfter !== null &&
-      !configBytesBefore.equals(configBytesAfter))
-  if (configChanged) changedInputs.push('workspace configuration')
-  if (fileDigestOrNull(itemFile) !== protectedBefore.item) changedInputs.push('registry item')
-  if (fileDigestOrNull(specFile) !== protectedBefore.spec) {
-    changedInputs.push('frozen specification')
-  }
-  if (fileDigestOrNull(freezeFile) !== protectedBefore.freeze) {
-    changedInputs.push('freeze record')
-  }
-  if (!sameTreeSnapshot(snapshotTreeSafe(suite.versionDir), protectedBefore.suiteVersion)) {
-    changedInputs.push('acceptance suite files or manifest')
-  }
-  const registryAfter = snapshotTreeSafe(registryDir)
-  const registryChanged = !sameTreeSnapshot(registryAfter, protectedBefore.registry)
-  if (registryChanged) changedInputs.push('workspace registry tree')
-  const exportAfter =
-    sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTreeSafe(sourceExportDir)
-  const exportChanged = !sameTreeSnapshot(exportAfter, protectedBefore.exportSnapshot)
-  if (sourceExportDir !== null && exportChanged) changedInputs.push('pinned source export tree')
-  try {
-    verifyPinnedSourceEvidence({ workspace, entries: spec.sourceEvidence })
-  } catch {
-    changedInputs.push('pinned source evidence entries')
-  }
-  const liveAfter = snapshotTreeSafe(liveSourcePath)
-  const liveChanged = !sameTreeSnapshot(liveAfter, protectedBefore.liveSourceSnapshot)
-  if (liveChanged) changedInputs.push('live source repository tree')
-
-  if (changedInputs.length > 0) {
-    const restoreErrors: string[] = []
-    if (configChanged && configBytesBefore !== null) {
-      if (!restoreConfigFile(workspace.configPath, configBytesBefore)) {
-        restoreErrors.push('workspace configuration')
-      }
+    if (!backupTree(protectedBefore.worktreeSnapshot, worktreePath, pristinePath)) {
+      throw new AtlasError({
+        code: ATLAS_CODES.verificationTreeChanged,
+        message: 'The production implementation worktree could not be backed up for verification',
+        why: 'the full tree snapshot could not be copied to the protected backup',
+        fix: 'Restore the porting worktree to the proof-bound revision, then verify again',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
     }
-    if (registryChanged && protectedBefore.registry.exists) {
-      if (!restoreTreeFromBackup(registryDir, registryBackup, true)) {
-        restoreErrors.push('workspace registry')
-      }
+    if (protectedBefore.registry.exists) {
+      backupTree(protectedBefore.registry, registryDir, registryBackup)
     }
-    if (sourceExportDir !== null && exportChanged) {
-      if (
-        !restoreTreeFromBackup(
-          sourceExportDir,
-          sourceExportBackup,
-          protectedBefore.exportSnapshot.exists,
+    if (sourceExportDir !== null && protectedBefore.exportSnapshot.exists) {
+      backupTree(protectedBefore.exportSnapshot, sourceExportDir, sourceExportBackup)
+    }
+    if (protectedBefore.liveSourceSnapshot.exists) {
+      backupTree(protectedBefore.liveSourceSnapshot, liveSourcePath, liveSourceBackup)
+    }
+    mkdirSync(runFolder, { recursive: true })
+    runFolderCreated = !runFolderExisted
+    if (!materializeTree(protectedBefore.worktreeSnapshot, pristinePath, sandboxPath)) {
+      throw new AtlasError({
+        code: ATLAS_CODES.verificationTreeChanged,
+        message: 'The disposable verification sandbox could not be created',
+        why: 'the pristine worktree snapshot could not be materialized',
+        fix: 'Retry verification; no evidence was recorded',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
+    safeRemovePathNoFollow(suiteSnapshotRoot)
+    mkdirSync(suiteSnapshotRoot, { recursive: true })
+    writeFileSync(
+      specSnapshotPath,
+      `${JSON.stringify(spec, null, 2)}
+`,
+      'utf8',
+    )
+    writeFileSync(
+      freezeSnapshotPath,
+      `${JSON.stringify(freeze, null, 2)}
+`,
+      'utf8',
+    )
+    const startedAt = now().toISOString()
+    const cases: VerificationCaseResult[] = []
+    const failureReasons: string[] = []
+    let executionError: unknown = null
+    try {
+      for (const testCase of manifest.cases) {
+        const caseSuiteSnapshotDir = join(suiteSnapshotRoot, testCase.id)
+        const caseSuiteSnapshotFilesDir = join(caseSuiteSnapshotDir, 'files')
+        rmSync(caseSuiteSnapshotDir, { recursive: true, force: true })
+        cpSync(suite.versionDir, caseSuiteSnapshotDir, { recursive: true })
+        const expanded = expandCommand(
+          testCase.command,
+          caseSuiteSnapshotDir,
+          caseSuiteSnapshotFilesDir,
         )
-      ) {
-        restoreErrors.push('pinned source export')
+        if (input.signal?.aborted === true) {
+          throw new AtlasError({
+            code: ATLAS_CODES.runCancelled,
+            message: `Verifying item ${plan.itemId} was cancelled before every case ran`,
+            why: 'the abort signal was set',
+            fix: 'Retry without cancelling',
+            preserved: 'nothing was changed: no acceptance evidence was recorded',
+          })
+        }
+        const caseStartedAt = now().toISOString()
+        const caseStartMs = Date.now()
+        const timeoutMs = input.timeoutMs ?? testCase.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
+        const commandEnv = sanitizedCaseEnv(env, {
+          ATLAS_TARGET_PATH: sandboxPath,
+          ATLAS_SUITE_PATH: caseSuiteSnapshotDir,
+          ATLAS_SUITE_FILES: caseSuiteSnapshotFilesDir,
+          ATLAS_SPEC_PATH: specSnapshotPath,
+        })
+        let exitCode: number
+        let stdout = ''
+        let stderr = ''
+        try {
+          const ran = await runCommand(expanded[0] as string, expanded.slice(1), {
+            cwd: sandboxPath,
+            env: commandEnv,
+            timeoutMs,
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+          })
+          exitCode = ran.code
+          stdout = ran.stdout
+          stderr = ran.stderr
+        } catch (error) {
+          if (error instanceof ExecutableNotFoundError) {
+            throw new AtlasError({
+              code: ATLAS_CODES.acceptanceCommandMissing,
+              message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
+              why: error.message,
+              fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
+              preserved: 'nothing was changed: no acceptance evidence was recorded',
+            })
+          }
+          if (
+            error instanceof AtlasError &&
+            (error.code === ATLAS_CODES.runCancelled ||
+              error.code === ATLAS_CODES.toolTimeout ||
+              error.code === ATLAS_CODES.outputLimit)
+          ) {
+            throw new AtlasError({
+              code: ATLAS_CODES.acceptanceRunStopped,
+              message: `Acceptance case ${testCase.id} did not finish cleanly`,
+              why: error.message,
+              fix: 'Fix the timeout, abort or output limit, then run verification again',
+              preserved: 'nothing was changed: no acceptance evidence was recorded',
+            })
+          }
+          throw new AtlasError({
+            code: ATLAS_CODES.acceptanceRunUnavailable,
+            message: `Acceptance case ${testCase.id} could not be spawned`,
+            why: error instanceof Error ? error.message : String(error),
+            fix: 'Check the suite case command argv and its binary on PATH, then retry',
+            preserved: 'nothing was changed: no acceptance evidence was recorded',
+          })
+        }
+        const caseEndedAt = now().toISOString()
+        const durationMs = Math.max(0, Date.now() - caseStartMs)
+        const combinedOutput = `${stdout}${stderr}`
+        const outputDigest = sha256Hex(Buffer.from(combinedOutput, 'utf8'))
+        let outputMatchedReference: boolean | null = null
+        const failReasons: string[] = []
+        if (testCase.expectedExitCode !== undefined && exitCode !== testCase.expectedExitCode) {
+          failReasons.push(`expected exit ${testCase.expectedExitCode}, got ${exitCode}`)
+        }
+        if (testCase.reference !== undefined) {
+          outputMatchedReference =
+            normalizeReferenceText(stdout) === normalizeReferenceText(testCase.reference.output)
+          if (!outputMatchedReference) {
+            failReasons.push(
+              `output did not match the recorded reference fixture for ${testCase.id}`,
+            )
+          }
+        }
+        const casePassed = failReasons.length === 0
+        const logText = [
+          `$ ${expanded.join(' ')}`,
+          `exit      ${exitCode}`,
+          `case      ${testCase.id} (${testCase.kind})`,
+          `criteria  ${testCase.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(', ')}`,
+          `worktree  ${worktreePath}`,
+          `sandbox   ${sandboxPath}`,
+          `started   ${caseStartedAt}`,
+          `ended     ${caseEndedAt}`,
+          `reference ${testCase.reference === undefined ? 'none' : `${testCase.reference.provenance}${outputMatchedReference === true ? ', matched' : ', did not match'}`}`,
+          '--- stdout ---',
+          stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
+          '--- stderr ---',
+          stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
+        ].join('\n')
+        const logBytes = Buffer.from(logText, 'utf8')
+        const logAbsolute = join(runFolder, caseLogName(testCase.id))
+        secureWriteLog(runFolder, logAbsolute, logBytes)
+        const logDigest = sha256Hex(logBytes)
+        const logPath = workspaceRelativePath(workspaceRoot, logAbsolute)
+        const result: VerificationCaseResult = {
+          caseId: testCase.id,
+          ...(testCase.title === undefined ? {} : { title: testCase.title }),
+          kind: testCase.kind,
+          criterionRefs: testCase.criterionRefs.map((ref) => ({ ...ref })),
+          command: [...testCase.command],
+          expandedCommand: [...expanded],
+          expectedExitCode: testCase.expectedExitCode ?? 0,
+          exitCode,
+          outcome: casePassed ? 'passed' : 'failed',
+          failReasons,
+          outputDigest,
+          outputMatchedReference,
+          ...(testCase.reference === undefined ? {} : { reference: { ...testCase.reference } }),
+          startedAt: caseStartedAt,
+          endedAt: caseEndedAt,
+          durationMs,
+          logPath,
+          logDigest,
+        }
+        cases.push(result)
+        if (!casePassed) {
+          failureReasons.push(`case ${testCase.id} failed: ${failReasons.join('; ')}`)
+        }
       }
+    } catch (error) {
+      executionError = error
     }
-    if (liveChanged) {
-      if (
-        !restoreTreeFromBackup(
-          liveSourcePath,
-          liveSourceBackup,
-          protectedBefore.liveSourceSnapshot.exists,
-        )
-      ) {
-        restoreErrors.push('live source repository')
+
+    const productionAfter = snapshotTreeSafe(worktreePath)
+    const afterHead = git(worktreePath, ['rev-parse', 'HEAD'])
+    const productionChanged =
+      !sameTreeSnapshot(protectedBefore.worktreeSnapshot, productionAfter) ||
+      productionAfter.error !== undefined ||
+      !afterHead.ok ||
+      afterHead.stdout !== authoritative.implementationRevision.headCommit
+    const productionWhy = productionChanged
+      ? `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} with changed or missing production files`
+      : ''
+
+    const changedInputs: string[] = []
+    const configBytesAfter = existsSync(workspace.configPath)
+      ? readFileSync(workspace.configPath)
+      : null
+    const configChanged =
+      (configBytesBefore === null) !== (configBytesAfter === null) ||
+      (configBytesBefore !== null &&
+        configBytesAfter !== null &&
+        !configBytesBefore.equals(configBytesAfter))
+    if (configChanged) changedInputs.push('workspace configuration')
+    if (fileDigestOrNull(itemFile) !== protectedBefore.item) changedInputs.push('registry item')
+    if (fileDigestOrNull(specFile) !== protectedBefore.spec) {
+      changedInputs.push('frozen specification')
+    }
+    if (fileDigestOrNull(freezeFile) !== protectedBefore.freeze) {
+      changedInputs.push('freeze record')
+    }
+    if (!sameTreeSnapshot(snapshotTreeSafe(suite.versionDir), protectedBefore.suiteVersion)) {
+      changedInputs.push('acceptance suite files or manifest')
+    }
+    const registryAfter = snapshotTreeSafe(registryDir)
+    const registryChanged = !sameTreeSnapshot(registryAfter, protectedBefore.registry)
+    if (registryChanged) changedInputs.push('workspace registry tree')
+    const exportAfter =
+      sourceExportDir === null ? { exists: false, entries: {} } : snapshotTreeSafe(sourceExportDir)
+    const exportChanged = !sameTreeSnapshot(exportAfter, protectedBefore.exportSnapshot)
+    if (sourceExportDir !== null && exportChanged) changedInputs.push('pinned source export tree')
+    try {
+      verifyPinnedSourceEvidence({ workspace, entries: spec.sourceEvidence })
+    } catch {
+      changedInputs.push('pinned source evidence entries')
+    }
+    const liveAfter = snapshotTreeSafe(liveSourcePath)
+    const liveChanged = !sameTreeSnapshot(liveAfter, protectedBefore.liveSourceSnapshot)
+    if (liveChanged) changedInputs.push('live source repository tree')
+
+    if (productionChanged || changedInputs.length > 0) {
+      const restoreErrors: string[] = []
+      if (productionChanged) {
+        if (!restoreTreeFromBackup(worktreePath, protectedBefore.worktreeSnapshot, pristinePath)) {
+          restoreErrors.push('production implementation worktree')
+        }
+        const restoredSnapshot = snapshotTreeSafe(worktreePath)
+        const restoredHead = git(worktreePath, ['rev-parse', 'HEAD'])
+        if (
+          !sameTreeSnapshot(protectedBefore.worktreeSnapshot, restoredSnapshot) ||
+          !restoredHead.ok ||
+          restoredHead.stdout !== authoritative.implementationRevision.headCommit
+        ) {
+          restoreErrors.push('production implementation worktree')
+        }
       }
+      if (configChanged) {
+        if (configBytesBefore === null) {
+          try {
+            safeRemovePathNoFollow(workspace.configPath)
+          } catch {
+            restoreErrors.push('workspace configuration')
+          }
+        } else if (!restoreConfigFile(workspace.configPath, configBytesBefore)) {
+          restoreErrors.push('workspace configuration')
+        }
+        const configMatches =
+          configBytesBefore === null
+            ? !existsSync(workspace.configPath)
+            : fileDigestOrNull(workspace.configPath) === sha256Hex(configBytesBefore)
+        if (!configMatches) restoreErrors.push('workspace configuration')
+      }
+      if (registryChanged) {
+        if (!restoreTreeFromBackup(registryDir, protectedBefore.registry, registryBackup)) {
+          restoreErrors.push('workspace registry')
+        }
+        if (!sameTreeSnapshot(protectedBefore.registry, snapshotTreeSafe(registryDir))) {
+          restoreErrors.push('workspace registry')
+        }
+      }
+      if (sourceExportDir !== null && exportChanged) {
+        if (
+          !restoreTreeFromBackup(
+            sourceExportDir,
+            protectedBefore.exportSnapshot,
+            sourceExportBackup,
+          )
+        ) {
+          restoreErrors.push('pinned source export')
+        }
+        if (!sameTreeSnapshot(protectedBefore.exportSnapshot, snapshotTreeSafe(sourceExportDir))) {
+          restoreErrors.push('pinned source export')
+        }
+      }
+      if (liveChanged) {
+        if (
+          !restoreTreeFromBackup(
+            liveSourcePath,
+            protectedBefore.liveSourceSnapshot,
+            liveSourceBackup,
+          )
+        ) {
+          restoreErrors.push('live source repository')
+        }
+        if (
+          !sameTreeSnapshot(protectedBefore.liveSourceSnapshot, snapshotTreeSafe(liveSourcePath))
+        ) {
+          restoreErrors.push('live source repository')
+        }
+      }
+      const uniqueRestoreErrors = [...new Set(restoreErrors)]
+      const restoredClean = uniqueRestoreErrors.length === 0
+      const changedAll = [
+        ...(productionChanged ? ['production implementation worktree'] : []),
+        ...changedInputs,
+      ]
+      const onlyProduction = productionChanged && changedInputs.length === 0
+      const code = onlyProduction
+        ? ATLAS_CODES.verificationTreeChanged
+        : ATLAS_CODES.acceptanceInputChanged
+      const subject =
+        productionChanged && changedInputs.length > 0
+          ? 'Production implementation worktree and protected workspace, source or acceptance inputs'
+          : productionChanged
+            ? 'The production implementation worktree'
+            : 'Protected workspace, source or acceptance inputs'
+      const message = restoredClean
+        ? `${subject} changed while verification ran and ${
+            productionChanged && changedInputs.length > 0 ? 'were' : 'was'
+          } restored`
+        : `${subject} changed while verification ran and could not be fully restored`
+      throw new AtlasError({
+        code,
+        message,
+        why: `${productionChanged ? `production worktree: ${productionWhy}; ` : ''}changed during the verification execution: ${changedAll.join('; ')}${restoredClean ? '' : `; restore failed for: ${uniqueRestoreErrors.join('; ')}`}`,
+        fix: 'Do not edit the acceptance suite, specification, workspace config, registry store, source export, live source or target implementation during verification; restore the inputs and run verification again',
+        preserved: !restoredClean
+          ? `no acceptance evidence was recorded; restore failed for: ${uniqueRestoreErrors.join('; ')}`
+          : productionChanged && changedInputs.length > 0
+            ? 'the production worktree and changed protected inputs were restored byte-for-byte; no acceptance evidence was recorded'
+            : productionChanged
+              ? 'the production worktree was restored byte-for-byte to its proof-bound content; no acceptance evidence was recorded'
+              : 'the changed protected inputs were restored byte-for-byte; no acceptance evidence was recorded',
+      })
     }
-    if (
-      configBytesBefore !== null &&
-      fileDigestOrNull(workspace.configPath) !== sha256Hex(configBytesBefore)
-    ) {
-      restoreErrors.push('workspace configuration')
+    if (executionError !== null) {
+      throw executionError
     }
-    if (
-      protectedBefore.registry.exists &&
-      !sameTreeSnapshot(snapshotTreeSafe(registryDir), protectedBefore.registry)
-    ) {
-      restoreErrors.push('workspace registry')
-    }
-    if (
-      sourceExportDir !== null &&
-      !sameTreeSnapshot(snapshotTreeSafe(sourceExportDir), protectedBefore.exportSnapshot)
-    ) {
-      restoreErrors.push('pinned source export')
-    }
-    if (!sameTreeSnapshot(snapshotTreeSafe(liveSourcePath), protectedBefore.liveSourceSnapshot)) {
-      restoreErrors.push('live source repository')
-    }
-    const restoredClean = restoreErrors.length === 0
-    throw new AtlasError({
-      code: ATLAS_CODES.acceptanceInputChanged,
-      message: restoredClean
-        ? 'Protected workspace, source or acceptance inputs changed while verification ran and were restored'
-        : 'Protected workspace, source or acceptance inputs changed while verification ran and could not be fully restored',
-      why: `changed during the verification execution: ${[...new Set(changedInputs)].join('; ')}${restoreErrors.length === 0 ? '' : `; restore failed for: ${[...new Set(restoreErrors)].join('; ')}`}`,
-      fix: 'Do not edit the acceptance suite, specification, workspace config, registry store, source export, live source or target implementation during verification; restore the inputs and run verification again',
-      preserved: restoredClean
-        ? 'the changed protected inputs were restored byte-for-byte; no acceptance evidence was recorded'
-        : `no acceptance evidence was recorded; restore failed for: ${[...new Set(restoreErrors)].join('; ')}`,
+    const endedAt = now().toISOString()
+    const outcome: 'passed' | 'failed' = failureReasons.length === 0 ? 'passed' : 'failed'
+    const verifierGateRecord = gateRecordFor(authorization, {
+      at: endedAt,
+      decision:
+        outcome === 'passed' ? 'independent acceptance passed' : 'independent acceptance failed',
+      criteriaRevision: plan.criteriaRevision,
+      evidenceRevision: `spec:${freeze.specRevision}:suite:${manifest.suiteId}@v${manifest.version}`,
     })
-  }
-  if (executionError !== null) {
-    rmSync(backupRoot, { recursive: true, force: true })
-    throw executionError
-  }
-  rmSync(backupRoot, { recursive: true, force: true })
-  const endedAt = now().toISOString()
-  const outcome: 'passed' | 'failed' = failureReasons.length === 0 ? 'passed' : 'failed'
-  const verifierGateRecord = gateRecordFor(authorization, {
-    at: endedAt,
-    decision:
-      outcome === 'passed' ? 'independent acceptance passed' : 'independent acceptance failed',
-    criteriaRevision: plan.criteriaRevision,
-    evidenceRevision: `spec:${freeze.specRevision}:suite:${manifest.suiteId}@v${manifest.version}`,
-  })
-  const evidence: IndependentAcceptance = {
-    contractVersion: 1,
-    evidenceId: plan.verifyRunId,
-    verifier: {
-      identityId: authorization.identityId,
-      identityKind: 'verifier',
-      gateRecord: verifierGateRecord,
-    },
-    provenance: {
-      tool: 'atlas',
-      task: 'verify',
-      verifyRunId: plan.verifyRunId,
-      recordedAt: endedAt,
-    },
-    scope: manifest.scope,
-    criteriaRevision: plan.criteriaRevision,
-    specification: {
-      revision: spec.revision,
-      criteriaRevision: spec.criteriaRevision,
-      specDigest: freeze.specDigest,
+    const evidence: IndependentAcceptance = {
+      contractVersion: 1,
+      evidenceId: plan.verifyRunId,
+      verifier: {
+        identityId: authorization.identityId,
+        identityKind: 'verifier',
+        gateRecord: verifierGateRecord,
+      },
+      provenance: {
+        tool: 'atlas',
+        task: 'verify',
+        verifyRunId: plan.verifyRunId,
+        recordedAt: endedAt,
+      },
+      scope: manifest.scope,
+      criteriaRevision: plan.criteriaRevision,
+      specification: {
+        revision: spec.revision,
+        criteriaRevision: spec.criteriaRevision,
+        specDigest: freeze.specDigest,
+        sourceEvidenceDigest: freeze.sourceEvidenceDigest,
+        referenceProvenance: referenceProvenanceOf(spec.referenceFixtures),
+        frozenAt: freeze.frozenAt,
+        frozenBy: freeze.frozenBy,
+        approvedBy: spec.approval?.by ?? '',
+        approvedAt: spec.approval?.at ?? freeze.frozenAt,
+        ...(spec.approval?.gateRecord === undefined
+          ? {}
+          : { approvalGateRecord: spec.approval.gateRecord }),
+      },
+      sourceEvidence: spec.sourceEvidence.map((entry) => ({ ...entry })),
       sourceEvidenceDigest: freeze.sourceEvidenceDigest,
-      referenceProvenance: referenceProvenanceOf(spec.referenceFixtures),
-      frozenAt: freeze.frozenAt,
-      frozenBy: freeze.frozenBy,
-      approvedBy: spec.approval?.by ?? '',
-      approvedAt: spec.approval?.at ?? freeze.frozenAt,
-      ...(spec.approval?.gateRecord === undefined
-        ? {}
-        : { approvalGateRecord: spec.approval.gateRecord }),
-    },
-    sourceEvidence: spec.sourceEvidence.map((entry) => ({ ...entry })),
-    sourceEvidenceDigest: freeze.sourceEvidenceDigest,
-    suite: {
+      suite: {
+        suiteId: manifest.suiteId,
+        version: manifest.version,
+        manifestDigest: suite.manifestDigest,
+        manifest,
+      },
+      target: {
+        portingRunId: authoritative.implementationRevision.portingRunId,
+        branch: authoritative.implementationRevision.branch,
+        baseCommit: authoritative.implementationRevision.baseCommit,
+        headCommit: authoritative.implementationRevision.headCommit,
+        treeHash: authoritative.implementationRevision.treeHash,
+      },
+      validationConfig: {
+        digest: configDigest,
+        config: validationConfig,
+      },
+      results: {
+        outcome,
+        cases,
+        failureReasons,
+        startedAt,
+        endedAt,
+      },
+      criterionCoverage: coverage.map((entry) => ({
+        ...entry,
+        caseIds: [...entry.caseIds],
+      })),
+      referenceProvenance,
+      sourceEquivalence,
+    }
+    // Validate the full bound record before writing anything.
+    const validatedEvidence = independentAcceptanceSchema.parse(evidence)
+    const evidencePath = join(registryDir, 'acceptance', EVIDENCE_DIR, `${plan.verifyRunId}.json`)
+    writeJsonAtomic(evidencePath, asJson(validatedEvidence))
+    const saved = recordIndependentAcceptance({
+      registryDir,
+      itemId: plan.itemId,
+      by: authorization.identityId,
+      evidence: validatedEvidence,
+      authorization,
+      ...(input.now === undefined ? {} : { now: input.now }),
+      ...(input.eventLog === undefined ? {} : { eventLog: input.eventLog }),
+    })
+    const savedAssessment = registryProofAssessment(registryDir, saved)
+    const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
+      trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
+    })
+    keepRunFolder = true
+    return {
+      verifyRunId: plan.verifyRunId,
+      itemId: plan.itemId,
+      verifierIdentityId: authorization.identityId,
+      criteriaRevision: plan.criteriaRevision,
       suiteId: manifest.suiteId,
-      version: manifest.version,
-      manifestDigest: suite.manifestDigest,
-      manifest,
-    },
-    target: {
-      portingRunId: authoritative.implementationRevision.portingRunId,
-      branch: authoritative.implementationRevision.branch,
-      baseCommit: authoritative.implementationRevision.baseCommit,
-      headCommit: authoritative.implementationRevision.headCommit,
-      treeHash: authoritative.implementationRevision.treeHash,
-    },
-    validationConfig: {
-      digest: configDigest,
-      config: validationConfig,
-    },
-    results: {
+      suiteVersion: manifest.version,
+      suiteManifestDigest: suite.manifestDigest,
+      specRevision: spec.revision,
+      specDigest: freeze.specDigest,
+      worktreePath,
+      branch: plan.branch,
+      headCommit: plan.headCommit,
+      treeHash: plan.treeHash,
       outcome,
+      failReasons: failureReasons,
       cases,
-      failureReasons,
-      startedAt,
-      endedAt,
-    },
-    criterionCoverage: coverage.map((entry) => ({
-      ...entry,
-      caseIds: [...entry.caseIds],
-    })),
-    referenceProvenance,
-    sourceEquivalence,
-  }
-  // Validate the full bound record before writing anything.
-  const validatedEvidence = independentAcceptanceSchema.parse(evidence)
-  const evidencePath = join(registryDir, 'acceptance', EVIDENCE_DIR, `${plan.verifyRunId}.json`)
-  writeJsonAtomic(evidencePath, asJson(validatedEvidence))
-  const saved = recordIndependentAcceptance({
-    registryDir,
-    itemId: plan.itemId,
-    by: authorization.identityId,
-    evidence: validatedEvidence,
-    authorization,
-    ...(input.now === undefined ? {} : { now: input.now }),
-    ...(input.eventLog === undefined ? {} : { eventLog: input.eventLog }),
-  })
-  const card = deriveBoardState(saved, undefined)
-  return {
-    verifyRunId: plan.verifyRunId,
-    itemId: plan.itemId,
-    verifierIdentityId: authorization.identityId,
-    criteriaRevision: plan.criteriaRevision,
-    suiteId: manifest.suiteId,
-    suiteVersion: manifest.version,
-    suiteManifestDigest: suite.manifestDigest,
-    specRevision: spec.revision,
-    specDigest: freeze.specDigest,
-    worktreePath,
-    branch: plan.branch,
-    headCommit: plan.headCommit,
-    treeHash: plan.treeHash,
-    outcome,
-    failReasons: failureReasons,
-    cases,
-    evidence: validatedEvidence,
-    evidencePath,
-    logFolder: runFolder,
-    item: saved,
-    card,
+      evidence: validatedEvidence,
+      evidencePath,
+      logFolder: runFolder,
+      item: saved,
+      card,
+    }
+  } finally {
+    if (backupRoot !== '') {
+      try {
+        safeRemovePathNoFollow(backupRoot)
+      } catch {
+        // Cleanup must not hide the verification outcome.
+      }
+    }
+    try {
+      safeRemovePathNoFollow(sandboxPath)
+    } catch {
+      // Cleanup must not hide the verification outcome.
+    }
+    try {
+      safeRemovePathNoFollow(suiteSnapshotRoot)
+    } catch {
+      // Cleanup must not hide the verification outcome.
+    }
+    if (!keepRunFolder && runFolderCreated) {
+      try {
+        safeRemovePathNoFollow(runFolder)
+      } catch {
+        // Cleanup must not hide the verification outcome.
+      }
+    }
   }
 }

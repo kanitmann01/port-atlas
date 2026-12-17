@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { verifiedProofFixture } from '../../testing/acceptance-fixture.ts'
+import { migrateLegacyProofQualification } from '../board/qualification.ts'
 import {
   approveLeannessBreach,
   approveProofException,
@@ -143,15 +144,18 @@ function item(registry: string, withProof = false): void {
               },
             ],
             leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
-            qualification: {
-              schemaVersion: 2,
-              writtenBy: 'migration',
-              policy: 'legacy-trusted-migration',
-            },
           } satisfies ProofRecord,
         }
       : {}),
   })
+  if (withProof) {
+    migrateLegacyProofQualification({
+      registryDir: registry,
+      itemId: 'F-001',
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
 }
 
 function assigned(registry: string): void {
@@ -1131,7 +1135,9 @@ describe('owner re-ratification after validation simulation', () => {
       identityId: 'owner',
       identityKind: 'owner',
     })
-    expect(proofBlockers(done.proof as ProofRecord)).toEqual([])
+    expect(
+      proofBlockers(done.proof as ProofRecord, undefined, { trustedLegacyQualification: true }),
+    ).toEqual([])
   })
 
   it('lets the owner replace validation-only ontology acceptance', () => {

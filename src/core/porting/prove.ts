@@ -25,6 +25,7 @@ import type {
 import { asJson } from '../../shared/json.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
+import { registryProofAssessment } from '../board/registry-blockers.ts'
 import { recordAgentReturn } from '../board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor, tokenUsageSchema } from '../events/log.ts'
@@ -2368,7 +2369,10 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     jobs.close()
   }
 
-  const card = deriveBoardState(saved, undefined)
+  const savedAssessment = registryProofAssessment(registryDir, saved)
+  const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
+    trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
+  })
   return {
     proveRunId: plan.proveRunId,
     itemId: plan.itemId,

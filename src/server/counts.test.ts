@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createSeam, git, type Seam } from '../cli/seam.test-utils.ts'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { saveChecklistRecord } from '../core/checklist/store.ts'
 import { GraphStore } from '../core/graph/store.ts'
 import { JobStore } from '../core/jobs/store.ts'
@@ -151,6 +152,14 @@ function seedOverview(workspace: Workspace): void {
   )
   savePortItem(registryDir, item({ id: 'F-006', title: 'Plain waiting item' }))
 
+  for (const id of ['F-001', 'F-002', 'F-003']) {
+    migrateLegacyProofQualification({
+      registryDir,
+      itemId: id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
   for (const id of ['F-001', 'F-002']) {
     enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
   }

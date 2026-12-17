@@ -13,8 +13,8 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 /**
  * Identity and delegation store (decision D38, issue #198).
  *
- * `registry/identities.json` is tracked registry state. It names the four
- * five identity kinds (owner, delegated-operator, agent, validation, verifier), the
+ * `registry/identities.json` is tracked registry state. It names the five
+ * identity kinds (owner, delegated-operator, agent, validation, verifier), the
  * workspace classification (production or validation), and explicit
  * delegation grants from the owner to a delegated operator with a scope,
  * validity window and evidence revision. A workspace with no store keeps the
@@ -49,6 +49,7 @@ export const AUTHORITY_SCOPES = [
   'done.confirm',
   'scope.prepare',
   'scope.approve',
+  'qualification.migrate',
 ] as const
 export const authorityScopeSchema = z.enum(AUTHORITY_SCOPES)
 export type AuthorityScope = z.infer<typeof authorityScopeSchema>
@@ -63,6 +64,7 @@ export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityS
   'scope.reduce',
   'done.confirm',
   'scope.approve',
+  'qualification.migrate',
 ])
 
 /** Scopes reserved for the verifier identity kind; an implementation agent never holds them. */

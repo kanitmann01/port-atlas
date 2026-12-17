@@ -12,6 +12,7 @@ import {
   within,
 } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { migrateLegacyProofQualification } from '../../../src/core/board/qualification.ts'
 import { saveChecklistRecord } from '../../../src/core/checklist/store.ts'
 import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
@@ -151,6 +152,15 @@ function seedOverview(workspace: Workspace): void {
     }),
   )
   savePortItem(registryDir, item({ id: 'F-006', title: 'Plain waiting item' }))
+  for (const id of ['F-001', 'F-002', 'F-003']) {
+    migrateLegacyProofQualification({
+      registryDir,
+      itemId: id,
+      identity: 'owner',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+  }
   for (const id of ['F-001', 'F-002']) {
     enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
   }

@@ -1304,11 +1304,19 @@ export type ProofQualificationPolicy = z.infer<typeof proofQualificationPolicySc
  * both-evidence policy for current proofs; `migration` marks explicitly
  * trusted historical records. Absence is never treated as historical trust.
  */
+export const proofQualificationEntryIdSchema = z
+  .string()
+  .min(1)
+  .regex(
+    /^PQ-[A-Za-z0-9._-]+$/,
+    'Qualification entry ids start with PQ- and contain only letters, digits, dots, hyphens and underscores',
+  )
 export const proofQualificationSchema = z
   .strictObject({
-    schemaVersion: z.literal(2),
+    schemaVersion: z.literal(3),
     writtenBy: z.enum(['atlas', 'migration']),
     policy: proofQualificationPolicySchema,
+    entryId: proofQualificationEntryIdSchema,
   })
   .superRefine((qualification, ctx) => {
     if (qualification.policy === 'both-evidence-required' && qualification.writtenBy !== 'atlas') {

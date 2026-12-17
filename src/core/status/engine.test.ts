@@ -2,7 +2,18 @@ import { describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord, TicketFacts } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
 import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
+import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { countStatuses, deriveStatus, proofBlockers, rollUpStatus } from './engine.ts'
+
+const TRUST = { trustedLegacyQualification: true }
+
+function trustedProofBlockers(
+  proof: ProofRecord,
+  item?: PortItem,
+  options: { trustedLegacyQualification?: boolean } = TRUST,
+) {
+  return proofBlockers(proof, item, { trustedLegacyQualification: true, ...options })
+}
 
 const ISO = '2026-12-10T09:30:00.000Z'
 
@@ -89,11 +100,7 @@ function validProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 120, testLoc: 80 },
     ownerConfirmation: { by: 'Dana', at: ISO },
-    qualification: {
-      schemaVersion: 2,
-      writtenBy: 'migration',
-      policy: 'legacy-trusted-migration',
-    },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }
@@ -480,7 +487,7 @@ const STATUS_ROWS: StatusRow[] = [
 
 describe('deriveStatus', () => {
   it.each(STATUS_ROWS)('$name', ({ item: portItem, tickets, status, reason }) => {
-    const result = deriveStatus(portItem, tickets)
+    const result = deriveStatus(portItem, tickets, [], TRUST)
     expect(result.status).toBe(status)
     if (reason !== undefined) expect(result.reason).toMatch(reason)
   })
@@ -507,11 +514,11 @@ describe('rollUpStatus', () => {
 
 describe('proofBlockers', () => {
   it('finds no blockers in a complete proof record', () => {
-    expect(proofBlockers(validProof())).toEqual([])
+    expect(trustedProofBlockers(validProof())).toEqual([])
   })
 
   it('names every blocker at once', () => {
-    const blockers = proofBlockers(
+    const blockers = trustedProofBlockers(
       validProof({ behaviourChecks: [], tiers: [], ownerConfirmation: undefined }),
     )
     expect(blockers.length).toBeGreaterThanOrEqual(3)
@@ -527,7 +534,7 @@ describe('proofBlockers excepted tiers', () => {
     const tiers = proof.tiers.map((entry) =>
       entry.tier === 'tier1' ? { ...entry, outcome: 'excepted' as const } : entry,
     )
-    const blockers = proofBlockers({ ...proof, tiers, exceptions: [] })
+    const blockers = trustedProofBlockers({ ...proof, tiers, exceptions: [] })
     expect(blockers.join(' ')).toMatch(/Tier 1.*tier1|tier1/)
     expect(blockers.join(' ')).toMatch(/excepted/)
   })
@@ -537,7 +544,7 @@ describe('proofBlockers excepted tiers', () => {
     const tiers = proof.tiers.map((entry) =>
       entry.tier === 'tier2' ? { ...entry, outcome: 'excepted' as const } : entry,
     )
-    const blockers = proofBlockers({
+    const blockers = trustedProofBlockers({
       ...proof,
       tiers,
       exceptions: [
@@ -558,7 +565,7 @@ describe('proofBlockers excepted tiers', () => {
       entry.tier === 'tier2' ? { ...entry, outcome: 'excepted' as const } : entry,
     )
     expect(
-      proofBlockers({
+      trustedProofBlockers({
         ...proof,
         tiers,
         exceptions: [
@@ -585,11 +592,14 @@ describe('proofBlockers distinct D35 outcomes', () => {
   }
 
   it('passes matched and owner-approved genuinely-not-applicable with structured support', () => {
-    expect(proofBlockers(withTier(validProof().tiers[0] as ProofRecord['tiers'][number]))).toEqual(
-      [],
-    )
     expect(
-      proofBlockers(
+      trustedProofBlockers(withTier(validProof().tiers[0] as ProofRecord['tiers'][number])),
+    ).toEqual([])
+    expect(
+      trustedProofBlockers(withTier(validProof().tiers[0] as ProofRecord['tiers'][number])),
+    ).toEqual([])
+    expect(
+      trustedProofBlockers(
         withTier({
           tier: 'tier0',
           outcome: 'genuinely-not-applicable',
@@ -623,7 +633,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
   })
 
   it('blocks mismatched and names the tier', () => {
-    const blockers = proofBlockers(
+    const blockers = trustedProofBlockers(
       withTier({
         tier: 'tier1',
         outcome: 'mismatched',
@@ -648,7 +658,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
       'a library repository has no user-facing capability layer',
       'the repository produces no Tier 1 components',
     ]) {
-      const blockers = proofBlockers(
+      const blockers = trustedProofBlockers(
         withTier({
           tier: 'tier0',
           outcome: 'genuinely-not-applicable',
@@ -835,7 +845,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
       ),
       exceptions: [approvedException],
     })
-    const blockers = proofBlockers(proof)
+    const blockers = trustedProofBlockers(proof)
     expect(blockers.join('; ')).toContain(
       'Tier 2 code connections (tier2) is extraction-unavailable: tier not present in source/target extraction',
     )
@@ -843,7 +853,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
   })
 
   it('blocks missing expected functionality and keeps the message clear', () => {
-    const blockers = proofBlockers(
+    const blockers = trustedProofBlockers(
       withTier({
         tier: 'tier3',
         outcome: 'missing',
@@ -868,7 +878,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
         },
       ],
     })
-    const blockers = proofBlockers(proof)
+    const blockers = trustedProofBlockers(proof)
     expect(blockers.join('; ')).toContain('Tier 1 component (tier1) is legacy excepted')
     expect(blockers.join('; ')).toContain('legacy extraction gaps block complete conformance')
   })
@@ -896,10 +906,13 @@ describe('countStatuses', () => {
 
   it('blocks an unmarked proof record and accepts explicit trusted migration provenance', () => {
     const unmarked = validProof({ qualification: undefined, ownerConfirmation: undefined })
-    expect(proofBlockers(unmarked).join(' ')).toContain(
+    expect(trustedProofBlockers(unmarked).join(' ')).toContain(
       'proof record has no product-written qualification',
     )
     const trusted = validProof()
-    expect(proofBlockers(trusted)).toEqual([])
+    expect(proofBlockers(trusted).join(' ')).toContain(
+      'legacy-trusted-migration qualification is not verified',
+    )
+    expect(trustedProofBlockers(trusted)).toEqual([])
   })
 })

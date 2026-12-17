@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { migrateLegacyProofQualification } from '../core/board/qualification.ts'
 import { savePortItem } from '../core/registry/items.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import type { ProofRecord } from '../shared/contracts.ts'
@@ -9,8 +10,8 @@ import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
   legacyProofQualification,
-  productProofQualification,
-  writeAcceptanceSuiteFixture,
+  sealProductProofFixture,
+  verifiedProofFixture,
 } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -54,7 +55,6 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
-    qualification: productProofQualification(),
     authoritativeValidation: authoritativeValidationFixture(),
     independentAcceptance: acceptanceEvidenceFixture(),
     ownerConfirmation: { by: 'owner', at: ISO },
@@ -85,7 +85,6 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
     adapters: { substrate: 'graphify' },
     runner: 'hermes',
   })
-  writeAcceptanceSuiteFixture(workspace.registryDir, acceptanceEvidenceFixture())
   savePortItem(workspace.registryDir, {
     schemaVersion: 1,
     id: 'F-001',
@@ -96,7 +95,11 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
     links: [],
     tickets: [],
     criteria: criteria(),
-    proof: proof(),
+    proof: verifiedProofFixture(
+      workspace.registryDir,
+      { id: 'F-001', criteria: criteria() },
+      proof(),
+    ),
   })
   savePortItem(workspace.registryDir, {
     schemaVersion: 1,
@@ -108,7 +111,11 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
     links: [],
     tickets: [],
     criteria: criteria(),
-    proof: proof({ independentAcceptance: undefined }),
+    proof: sealProductProofFixture(
+      workspace.registryDir,
+      'F-002',
+      proof({ independentAcceptance: undefined }),
+    ),
   })
   savePortItem(workspace.registryDir, {
     schemaVersion: 1,
@@ -125,6 +132,12 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
       authoritativeValidation: undefined,
       independentAcceptance: undefined,
     }),
+  })
+  migrateLegacyProofQualification({
+    registryDir: workspace.registryDir,
+    itemId: 'F-003',
+    identity: 'owner',
+    by: 'owner',
   })
   const server = createServerApp({
     workspace,

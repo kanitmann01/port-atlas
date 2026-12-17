@@ -1,5 +1,6 @@
 import type { PortItem } from '../../shared/contracts.ts'
 import { isProofVerifiedDone } from '../board/derive.ts'
+import { registryProofAssessment } from '../board/registry-blockers.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { deriveStatus, isSkippedByEngineRules } from '../status/engine.ts'
 
@@ -68,8 +69,8 @@ export function orderQueuedItems(items: readonly PortItem[]): string[] {
  * engine rules (replaced parity, decision references, or a not-planned
  * issue, respecting full-link precedence), which never holds a queue back.
  */
-function isDependencySatisfied(item: PortItem): boolean {
-  return isProofVerifiedDone(item) || isSkippedByEngineRules(item, [])
+function isDependencySatisfied(item: PortItem, registryDir?: string): boolean {
+  return isProofVerifiedDone(item, registryDir) || isSkippedByEngineRules(item, [])
 }
 
 /**
@@ -81,6 +82,7 @@ function isDependencySatisfied(item: PortItem): boolean {
 export function queueBlockers(
   item: PortItem,
   itemsById: ReadonlyMap<string, PortItem>,
+  registryDir?: string,
 ): QueueBlocker[] {
   const blockers: QueueBlocker[] = []
   for (const message of criteriaGate(item.criteria).blockers) {
@@ -89,20 +91,40 @@ export function queueBlockers(
   for (const dependencyId of item.dependsOn ?? []) {
     const dependency = itemsById.get(dependencyId)
     if (dependency === undefined) continue
-    if (isDependencySatisfied(dependency)) continue
-    const { status } = deriveStatus(dependency, [])
+    if (isDependencySatisfied(dependency, registryDir)) continue
+    const assessment =
+      registryDir === undefined
+        ? {
+            blockers:
+              dependency.proof === undefined
+                ? []
+                : ['proof qualification requires the workspace qualification record'],
+            trustedLegacyQualification: false,
+          }
+        : registryProofAssessment(registryDir, dependency)
+    const { status } = deriveStatus(dependency, [], assessment.blockers, {
+      trustedLegacyQualification: assessment.trustedLegacyQualification,
+    })
+    const proofBlockersText =
+      dependency.proof === undefined
+        ? ''
+        : ` (${assessment.blockers.join('; ') || 'proof incomplete'})`
     blockers.push({
       kind: 'dependency',
       dependencyId,
       message:
         status === 'verified'
           ? `dependency ${dependencyId} is not done (verified override without complete proof)`
-          : `dependency ${dependencyId} is not done (${status})`,
+          : `dependency ${dependencyId} is not done (${status})${proofBlockersText}`,
     })
   }
   return blockers
 }
 
-export function isQueueReady(item: PortItem, itemsById: ReadonlyMap<string, PortItem>): boolean {
-  return queueBlockers(item, itemsById).length === 0
+export function isQueueReady(
+  item: PortItem,
+  itemsById: ReadonlyMap<string, PortItem>,
+  registryDir?: string,
+): boolean {
+  return queueBlockers(item, itemsById, registryDir).length === 0
 }

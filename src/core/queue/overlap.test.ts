@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
 import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
+import { migrateLegacyProofQualification } from '../board/qualification.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { savePortItem } from '../registry/items.ts'
 import { assignQueuedItem, enqueueItem, loadQueueRecord } from './store.ts'
@@ -60,6 +61,29 @@ function completeProof() {
 }
 
 function writeItem(registryDir: string, fields: Partial<PortItem> & { id: string }): PortItem {
+  const saved = savePortItem(registryDir, {
+    schemaVersion: 1,
+    title: `Item ${fields.id}`,
+    area: 'ask',
+    parity: 'none',
+    sourceNodeIds: ['legacy-app:File/src/a.py'],
+    links: [],
+    tickets: [],
+    criteria: gateCriteria(),
+    ...fields,
+  })
+  if (fields.proof?.qualification?.policy === 'legacy-trusted-migration') {
+    return migrateLegacyProofQualification({
+      registryDir,
+      itemId: saved.id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
+  return saved
+}
+
+function writeRawItem(registryDir: string, fields: Partial<PortItem> & { id: string }): PortItem {
   return savePortItem(registryDir, {
     schemaVersion: 1,
     title: `Item ${fields.id}`,
@@ -211,6 +235,18 @@ describe('queue source exclusivity (ticket #146)', () => {
       }),
     )
     expect(refused.message).toContain('F-001')
+  })
+
+  it('does not treat a hand-written legacy proof as proof-verified done for source overlap', () => {
+    const registryDir = throwawayRegistry()
+    writeRawItem(registryDir, { id: 'F-001', proof: completeProof() })
+    writeItem(registryDir, { id: 'F-002' })
+    // The hand-written marker is not authenticated: F-002 may still proceed.
+    const entry = enqueueItem({ registryDir, itemId: 'F-002', now })
+    expect(entry.itemId).toBe('F-002')
+    expect(loadQueueRecord(registryDir).entries.map((candidate) => candidate.itemId)).toEqual([
+      'F-002',
+    ])
   })
 
   it('queues and assigns siblings under one parent freely', () => {

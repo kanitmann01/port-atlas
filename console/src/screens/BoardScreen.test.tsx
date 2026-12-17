@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { join } from 'node:path'
 import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
+import { migrateLegacyProofQualification } from '../../../src/core/board/qualification.ts'
 import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
@@ -94,6 +95,14 @@ function seedBoard(workspace: Workspace): void {
       }),
     }),
   )
+  for (const id of ['F-001', 'F-003']) {
+    migrateLegacyProofQualification({
+      registryDir,
+      itemId: id,
+      identity: 'owner',
+      by: 'owner',
+    })
+  }
   for (const id of ['F-001', 'F-003']) {
     enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
   }
