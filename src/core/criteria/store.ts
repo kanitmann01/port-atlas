@@ -6,7 +6,10 @@ import type {
   GateRecord,
   PortItem,
 } from '../../shared/contracts.ts'
-import { isValidationOnlyAttribution } from '../../shared/gate-authority.ts'
+import {
+  gateRecordIsValidationOnly,
+  isValidationOnlyAttribution,
+} from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -148,6 +151,30 @@ function record(
   })
 }
 
+function productionNotes(notes: readonly AdvisorNote[]): AdvisorNote[] {
+  return notes
+    .filter((note) => !isValidationOnlyAttribution(note))
+    .map((note) => ({
+      id: note.id,
+      text: note.text,
+      ...(note.evidence === undefined ? {} : { evidence: [...note.evidence] }),
+      ...(note.disposition === undefined ? {} : { disposition: note.disposition }),
+    }))
+}
+
+function markedValidationNotes(
+  notes: ReadonlyArray<{ id: string; text: string; evidence?: string[] | undefined }>,
+  gateRecord: GateRecord | undefined,
+): AdvisorNote[] {
+  return notes.map((note) => ({
+    id: note.id,
+    text: note.text,
+    ...(note.evidence === undefined ? {} : { evidence: [...note.evidence] }),
+    validationOnly: true,
+    ...(gateRecord === undefined ? {} : { gateRecord }),
+  }))
+}
+
 /** Write the item with new criteria and log the event after the write. */
 function write(
   options: CriteriaWriteOptions,
@@ -167,6 +194,9 @@ export interface SaveCriteriaDraftInput extends CriteriaWriteOptions {
   entries: CriterionEntry[]
   /** Replaces the advisor notes when given; keeps them when omitted. */
   advisorNotes?: AdvisorNote[] | undefined
+  /** Override marking for completion of a recorded validation decision. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
 }
 
 /**
@@ -178,30 +208,39 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
   const authorization = authorizeCriteria(input, 'criteria.prepare')
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
+  const validationOnly = authorization?.validationOnly === true || input.validationOnly === true
+  if (validationOnly && current !== undefined && current.validationOnly !== true) {
+    return item
+  }
   const revision = currentRevision(item) + 1
-  const validationOnly = authorization?.validationOnly === true
   const draftGateRecord =
-    validationOnly && authorization !== null
+    input.gateRecord ??
+    (validationOnly && authorization !== null
       ? gateRecordFor(authorization, {
           at: clock(input),
           decision: 'criteria drafted',
           criteriaRevision: revision,
         })
-      : undefined
-  const providedNotes = input.advisorNotes?.map((note) => ({
-    ...note,
-    ...(validationOnly && !isValidationOnlyAttribution(note)
-      ? {
-          validationOnly: true,
-          ...(draftGateRecord === undefined ? {} : { gateRecord: draftGateRecord }),
-        }
-      : {}),
-  }))
-  const criteria: AcceptanceCriteria = {
-    revision,
-    entries: input.entries,
-    advisorNotes: providedNotes ?? current?.advisorNotes ?? [],
-  }
+      : undefined)
+  const criteria: AcceptanceCriteria = validationOnly
+    ? {
+        revision,
+        entries: input.entries,
+        advisorNotes:
+          input.advisorNotes === undefined
+            ? (current?.advisorNotes ?? [])
+            : markedValidationNotes(input.advisorNotes, draftGateRecord),
+        validationOnly: true,
+        ...(draftGateRecord === undefined ? {} : { gateRecord: draftGateRecord }),
+      }
+    : {
+        revision,
+        entries: input.entries,
+        advisorNotes:
+          input.advisorNotes === undefined
+            ? productionNotes(current?.advisorNotes ?? [])
+            : productionNotes(input.advisorNotes),
+      }
   return write(
     input,
     item,
@@ -241,14 +280,14 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
   const validationOnly = authorization?.validationOnly === true || input.validationOnly === true
   const nextRevision = currentRevision(item) + 1
   const gateRecord =
-    validationOnly && authorization !== null
-      ? (input.gateRecord ??
-        gateRecordFor(authorization, {
+    input.gateRecord ??
+    (validationOnly && authorization !== null
+      ? gateRecordFor(authorization, {
           at: clock(input),
           decision: 'advisor notes attached',
           criteriaRevision: nextRevision,
-        }))
-      : undefined
+        })
+      : undefined)
   if (current === undefined) {
     // Notes attach onto a draft; with no criteria there is nothing to attach to.
     return saveCriteriaDraft({
@@ -265,9 +304,42 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
             }
           : {}),
       })),
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(gateRecord === undefined ? {} : { gateRecord }),
     })
   }
-  const allIds = new Set(current.advisorNotes.map((note) => note.id))
+  if (validationOnly && current.validationOnly !== true) {
+    // Production criteria stay immutable to validation: store validation notes
+    // in a marked overlay without touching revision, entries, notes or approval.
+    const known = new Set([
+      ...current.advisorNotes.map((note) => note.id),
+      ...(current.validationAdvisorNotes ?? []).map((note) => note.id),
+    ])
+    const fresh = input.notes.filter((note) => !known.has(note.id))
+    if (fresh.length === 0) return item
+    const marked = markedValidationNotes(fresh, gateRecord)
+    const criteria: AcceptanceCriteria = {
+      ...current,
+      validationAdvisorNotes: [...(current.validationAdvisorNotes ?? []), ...marked],
+    }
+    return write(
+      input,
+      item,
+      criteria,
+      'criteria.advisorNotesAttached',
+      actorFor(input, authorization),
+      { revision: current.revision, attached: fresh.map((note) => note.id) },
+      {
+        authorization: authorization ?? undefined,
+        decision: 'advisor notes attached',
+        criteriaRevision: current.revision,
+      },
+    )
+  }
+  const allIds = new Set([
+    ...current.advisorNotes.map((note) => note.id),
+    ...(current.validationAdvisorNotes ?? []).map((note) => note.id),
+  ])
   const productionIds = new Set(
     current.advisorNotes
       .filter((note) => !isValidationOnlyAttribution(note))
@@ -288,17 +360,20 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
     }))
   // Already attached: keep the revision and every disposition as they are.
   if (fresh.length === 0) return item
-  const freshIds = new Set(fresh.map((note) => note.id))
-  const retained = validationOnly
-    ? current.advisorNotes
-    : current.advisorNotes.filter(
-        (note) => !(isValidationOnlyAttribution(note) && freshIds.has(note.id)),
-      )
-  const criteria: AcceptanceCriteria = {
-    revision: current.revision + 1,
-    entries: current.entries,
-    advisorNotes: [...retained, ...fresh],
-  }
+  const criteria: AcceptanceCriteria = validationOnly
+    ? {
+        ...current,
+        revision: current.revision + 1,
+        entries: current.entries,
+        advisorNotes: [...current.advisorNotes, ...fresh],
+        validationOnly: true,
+        ...(gateRecord === undefined ? {} : { gateRecord }),
+      }
+    : {
+        revision: current.revision + 1,
+        entries: current.entries,
+        advisorNotes: [...productionNotes(current.advisorNotes), ...fresh],
+      }
   return write(
     input,
     item,
@@ -328,17 +403,61 @@ function withDisposition(
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
   if (current === undefined) throw criteriaMissing(item)
-  if (!current.advisorNotes.some((note) => note.id === noteId)) {
+  const validationOnly = authorization?.validationOnly === true
+  const inAdvisorNotes = current.advisorNotes.some((note) => note.id === noteId)
+  const inValidationOverlay = (current.validationAdvisorNotes ?? []).some(
+    (note) => note.id === noteId,
+  )
+  if (!inAdvisorNotes && !(validationOnly && inValidationOverlay)) {
     throw noteUnknown(input.itemId, noteId)
   }
-  const staged = mutate(current)
-  const criteria: AcceptanceCriteria = {
-    revision: current.revision + 1,
-    entries: staged.entries,
-    advisorNotes: staged.advisorNotes.map((note) =>
-      note.id === noteId ? { ...note, disposition } : note,
-    ),
+  if (validationOnly && current.validationOnly !== true) {
+    const overlayIndex = (current.validationAdvisorNotes ?? []).findIndex(
+      (note) => note.id === noteId,
+    )
+    if (overlayIndex < 0) return item
+    const overlay = [...(current.validationAdvisorNotes ?? [])]
+    overlay[overlayIndex] = { ...(overlay[overlayIndex] as AdvisorNote), disposition }
+    const criteria: AcceptanceCriteria = { ...current, validationAdvisorNotes: overlay }
+    return write(
+      input,
+      item,
+      criteria,
+      kind,
+      disposition.by,
+      {
+        revision: current.revision,
+        note: noteId,
+        disposition: disposition.kind,
+        by: disposition.by,
+        at: disposition.at,
+        ...(disposition.kind === 'converted' ? { criterion: disposition.criterionId } : {}),
+        ...(disposition.gateRecord === undefined ? {} : { gateRecord: disposition.gateRecord }),
+      },
+      {
+        authorization: authorization ?? undefined,
+        decision: `advisor note ${disposition.kind}`,
+        criteriaRevision: current.revision,
+      },
+    )
   }
+  const staged = mutate(current)
+  const updatedNotes = staged.advisorNotes.map((note) =>
+    note.id === noteId ? { ...note, disposition } : note,
+  )
+  const criteria: AcceptanceCriteria = validationOnly
+    ? {
+        ...staged,
+        revision: current.revision + 1,
+        entries: staged.entries,
+        advisorNotes: updatedNotes,
+        validationOnly: true,
+      }
+    : {
+        revision: current.revision + 1,
+        entries: staged.entries,
+        advisorNotes: updatedNotes.filter((note) => !isValidationOnlyAttribution(note)),
+      }
   return write(
     input,
     item,
@@ -504,6 +623,15 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
   if (current === undefined) throw criteriaMissing(item)
+  const validationOnly = authorization?.validationOnly === true
+  if (
+    validationOnly &&
+    current.validationOnly !== true &&
+    current.approval !== undefined &&
+    !gateRecordIsValidationOnly(current.approval.gateRecord)
+  ) {
+    return item
+  }
   const blockers = approvalBlockers(current)
   if (blockers.length > 0) {
     throw new AtlasError({
@@ -529,15 +657,20 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
           decision: 'criteria approved',
           criteriaRevision: current.revision,
         })
-  const criteria: AcceptanceCriteria = {
-    ...current,
-    approval: {
-      revision: current.revision,
-      by: input.by,
-      at,
-      ...(gateRecord === undefined ? {} : { gateRecord }),
-    },
+  const approval = {
+    revision: current.revision,
+    by: input.by,
+    at,
+    ...(gateRecord === undefined ? {} : { gateRecord }),
   }
+  const criteria: AcceptanceCriteria = validationOnly
+    ? { ...current, approval }
+    : {
+        revision: current.revision,
+        entries: current.entries,
+        advisorNotes: productionNotes(current.advisorNotes),
+        approval,
+      }
   return write(
     input,
     item,

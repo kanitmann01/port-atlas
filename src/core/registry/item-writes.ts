@@ -1,5 +1,9 @@
 import { join } from 'node:path'
 import type { DecisionRefRecord, ItemWho, PortItem } from '../../shared/contracts.ts'
+import {
+  gateRecordRefusalReason,
+  isValidationOnlyAttribution,
+} from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -120,10 +124,24 @@ export function recordItemSkip(input: RecordItemSkipInput): PortItem {
       at,
       gateRecord,
     }
-    const existing = (item.decisionRefRecords ?? []).filter(
-      (record) => record.decisionRef !== decisionRef,
-    )
-    nextRecords = [...existing, entry]
+    const existing = item.decisionRefRecords ?? []
+    if (authorization.validationOnly) {
+      const productionRecord = existing.some(
+        (record) =>
+          record.decisionRef === decisionRef &&
+          !isValidationOnlyAttribution(record) &&
+          gateRecordRefusalReason(record.gateRecord, 'decision reference') === undefined,
+      )
+      if (!productionRecord && !before.includes(decisionRef)) {
+        const withoutValidationRecord = existing.filter(
+          (record) => !(record.decisionRef === decisionRef && isValidationOnlyAttribution(record)),
+        )
+        nextRecords = [...withoutValidationRecord, entry]
+      }
+    } else {
+      const withoutSameRef = existing.filter((record) => record.decisionRef !== decisionRef)
+      nextRecords = [...withoutSameRef, entry]
+    }
   }
   const saved = savePortItem(input.registryDir, {
     ...item,
@@ -151,6 +169,8 @@ export interface SetItemWhoInput extends ItemWriteOptions {
 /** Set who works an item (`A`): the owner, or an agent (ticket #16). */
 export function setItemWho(input: SetItemWhoInput): PortItem {
   const authorization = authorizeItem(input, 'item.edit', input.by)
+  if (authorization?.validationOnly === true)
+    return requirePortItem(input.registryDir, input.itemId)
   if (input.who !== 'owner' && input.who !== 'agent') {
     throw new AtlasError({
       code: ATLAS_CODES.itemWhoInvalid,
@@ -196,6 +216,7 @@ export interface EditItemFieldsInput extends ItemWriteOptions {
 export function editItemFields(input: EditItemFieldsInput): PortItem {
   const authorization = authorizeItem(input, 'item.edit', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
+  if (authorization?.validationOnly === true) return item
   const title = input.title?.trim()
   const area = input.area?.trim()
   const next: PortItem = {

@@ -82,6 +82,12 @@ export function criteriaGate(criteria: AcceptanceCriteria | undefined): Criteria
   }
   const { blockers, pendingNotes } = prerequisiteBlockers(criteria)
   let approved = criteria.approval?.revision === criteria.revision
+  if (criteria.validationOnly === true) {
+    approved = false
+    blockers.push(
+      `criteria revision ${criteria.revision} is validation-only and is not production criteria`,
+    )
+  }
   if (criteria.approval === undefined) {
     blockers.push(`criteria revision ${criteria.revision} is not approved by the owner`)
   } else {

@@ -88,11 +88,10 @@ function productionDecisionRefs(item: PortItem): string[] {
   return (item.decisionRefs ?? []).filter((ref) => {
     const matching = records.filter((record) => record.decisionRef === ref)
     if (matching.length === 0) return true
-    const latest = matching[matching.length - 1]
-    if (latest === undefined) return true
-    return (
-      !isValidationOnlyAttribution(latest) &&
-      gateRecordRefusalReason(latest.gateRecord, 'decision reference') === undefined
+    return matching.some(
+      (record) =>
+        !isValidationOnlyAttribution(record) &&
+        gateRecordRefusalReason(record.gateRecord, 'decision reference') === undefined,
     )
   })
 }

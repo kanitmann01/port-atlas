@@ -72,6 +72,27 @@ export function findFlow(registryDir: string, flowId: string): DocumentedFlow | 
  */
 export function saveFlow(registryDir: string, flow: DocumentedFlow): DocumentedFlow {
   const validated = documentedFlowSchema.parse(flow)
-  writeJsonAtomic(flowPath(registryDir, validated.id), asJson(validated))
+  const path = flowPath(registryDir, validated.id)
+  if (validated.validationOnly === true && existsSync(path)) {
+    let existing: DocumentedFlow | undefined
+    try {
+      const parsed = documentedFlowSchema.safeParse(JSON.parse(readFileSync(path, 'utf8')))
+      if (parsed.success) existing = parsed.data
+    } catch {
+      existing = undefined
+    }
+    if (existing === undefined) {
+      // A corrupt production file is never replaced by a validation write.
+      throw new AtlasError({
+        code: ATLAS_CODES.itemInvalid,
+        message: `Flow file ${validated.id} is not valid JSON or does not match the flow schema`,
+        why: `${path} could not be read as a documented flow`,
+        fix: 'Fix the flow file so it matches the documented flow schema, or remove it',
+        preserved: 'nothing was changed',
+      })
+    }
+    if (existing.validationOnly !== true) return existing
+  }
+  writeJsonAtomic(path, asJson(validated))
   return validated
 }

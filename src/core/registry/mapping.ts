@@ -13,7 +13,7 @@ import {
 } from '../../shared/proposal.ts'
 import type { EventLog } from '../events/log.ts'
 import { effectiveDecision, loadProposals, recordedDecisions } from '../review/queue.ts'
-import { saveFlow } from './flows.ts'
+import { loadFlows, saveFlow } from './flows.ts'
 import { findPortItem, savePortItem } from './items.ts'
 
 /**
@@ -47,7 +47,12 @@ import { findPortItem, savePortItem } from './items.ts'
  */
 export interface MappingSkip {
   label: string
-  reason: 'unknown-item' | 'invalid-flow' | 'duplicate-exception' | 'replaced-exception'
+  reason:
+    | 'unknown-item'
+    | 'invalid-flow'
+    | 'duplicate-exception'
+    | 'replaced-exception'
+    | 'production-conflict'
   detail?: string
 }
 
@@ -198,6 +203,7 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
     const at = tiers.findIndex((candidate) => candidate.tier === entry.tier)
     if (
       validationOnly &&
+      proof.validationOnly !== true &&
       at >= 0 &&
       !isValidationOnlyAttribution(tiers[at] as (typeof tiers)[number])
     ) {
@@ -240,38 +246,50 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
     })
   }
-  const replacedTiers = new Set<ProofException['tier']>([
-    ...content.conformance.map((entry) => entry.tier),
-    ...proposalExceptions.map((exception) => exception.tier),
-  ])
-  const priorExceptions = validationOnly
-    ? proof.exceptions
-    : proof.exceptions.filter((prior) => !isValidationOnlyAttribution(prior))
-  const priorByIdentity = new Map<string, ProofException>()
-  for (const prior of priorExceptions) {
-    const identity = exceptionIdentity(prior)
-    const known = priorByIdentity.get(identity)
-    if (known === undefined || (known.approver === undefined && prior.approver !== undefined)) {
-      priorByIdentity.set(identity, prior)
+  let exceptions: ProofException[]
+  if (validationOnly) {
+    // Validation simulation may add its own marked exceptions, but never
+    // replaces, removes or conceals an existing production exception.
+    exceptions = [...proof.exceptions]
+    const existingIdentities = new Set(exceptions.map(exceptionIdentity))
+    for (const exception of proposalExceptions) {
+      const identity = exceptionIdentity(exception)
+      if (existingIdentities.has(identity)) continue
+      existingIdentities.add(identity)
+      exceptions.push(exception)
     }
-  }
-  const exceptions: ProofException[] = []
-  for (const prior of priorExceptions) {
-    if (!replacedTiers.has(prior.tier)) {
-      exceptions.push(prior)
-    } else if (!proposalIdentities.has(exceptionIdentity(prior))) {
-      skipped.push({
-        label: exceptionLabel(prior),
-        reason: 'replaced-exception',
-        detail: prior.reason,
-      })
+  } else {
+    const replacedTiers = new Set<ProofException['tier']>([
+      ...content.conformance.map((entry) => entry.tier),
+      ...proposalExceptions.map((exception) => exception.tier),
+    ])
+    const priorExceptions = proof.exceptions.filter((prior) => !isValidationOnlyAttribution(prior))
+    const priorByIdentity = new Map<string, ProofException>()
+    for (const prior of priorExceptions) {
+      const identity = exceptionIdentity(prior)
+      const known = priorByIdentity.get(identity)
+      if (known === undefined || (known.approver === undefined && prior.approver !== undefined)) {
+        priorByIdentity.set(identity, prior)
+      }
     }
-  }
-  for (const exception of proposalExceptions) {
-    const prior = priorByIdentity.get(exceptionIdentity(exception))
-    // Keep an existing approval only for the identical exception (identity
-    // rule above: same tier, sourceBehaviour, targetDifference and reason).
-    exceptions.push(prior?.approver !== undefined ? prior : exception)
+    exceptions = []
+    for (const prior of priorExceptions) {
+      if (!replacedTiers.has(prior.tier)) {
+        exceptions.push(prior)
+      } else if (!proposalIdentities.has(exceptionIdentity(prior))) {
+        skipped.push({
+          label: exceptionLabel(prior),
+          reason: 'replaced-exception',
+          detail: prior.reason,
+        })
+      }
+    }
+    for (const exception of proposalExceptions) {
+      const prior = priorByIdentity.get(exceptionIdentity(exception))
+      // Keep an existing approval only for the identical exception (identity
+      // rule above: same tier, sourceBehaviour, targetDifference and reason).
+      exceptions.push(prior?.approver !== undefined ? prior : exception)
+    }
   }
   const tickets = validationOnly
     ? [...item.tickets]
@@ -284,17 +302,11 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       ...(validationOnly ? { validationOnly: true } : {}),
       ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
     }
-    if (
-      !tickets.some(
-        (ticket) =>
-          ticket.number === ref.number &&
-          ticket.kind === ref.kind &&
-          ticket.validationOnly === ref.validationOnly,
-      )
-    ) {
-      tickets.push(ref)
-      trackedByRefs.push(ref)
+    if (tickets.some((ticket) => ticket.number === ref.number && ticket.kind === ref.kind)) {
+      continue
     }
+    tickets.push(ref)
+    trackedByRefs.push(ref)
   }
   // A later mapping acceptance mutates the proof tiers and exceptions, so
   // any prior owner confirmation no longer confirms this proof record:
@@ -310,7 +322,29 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
   const acceptedFlowIds: string[] = []
   for (const flow of content.flows ?? []) {
     try {
-      const saved = saveFlow(input.registryDir, confirmedFlow(content, flow, provenance))
+      const confirmed = confirmedFlow(content, flow, provenance)
+      if (validationOnly) {
+        const existing = loadFlows(input.registryDir, { includeValidationOnly: true }).find(
+          (candidate) => candidate.id === confirmed.id,
+        )
+        if (existing !== undefined && existing.validationOnly !== true) {
+          skipped.push({
+            label: flow.id,
+            reason: 'production-conflict',
+            detail: `production flow ${existing.id} already exists`,
+          })
+          continue
+        }
+      }
+      const saved = saveFlow(input.registryDir, confirmed)
+      if (validationOnly && saved.validationOnly !== true) {
+        skipped.push({
+          label: flow.id,
+          reason: 'production-conflict',
+          detail: `production flow ${saved.id} already exists`,
+        })
+        continue
+      }
       acceptedFlowIds.push(saved.id)
     } catch (error) {
       skipped.push({

@@ -13,6 +13,7 @@ import { criteriaGate } from '../criteria/gate.ts'
 import {
   approveCriteria,
   attachAdvisorNotes,
+  convertAdvisorNote,
   saveCriteriaDraft,
   waiveAdvisorNote,
 } from '../criteria/store.ts'
@@ -21,7 +22,7 @@ import { EventLog } from '../events/log.ts'
 import { proofDigest } from '../proof/digest.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { loadFeatures } from '../registry/features.ts'
-import { loadFlows } from '../registry/flows.ts'
+import { loadFlows, saveFlow } from '../registry/flows.ts'
 import { recordItemSkip } from '../registry/item-writes.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
 import { rejectedMappingSignatures } from '../registry/mapping.ts'
@@ -531,11 +532,20 @@ describe('attributed core writes and stored gate metadata', () => {
       evidence: 'owner validation replay',
       now: new Date('2026-12-12T00:00:00.000Z'),
     })
-    item(registry)
+    savePortItem(registry, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Zoom',
+      area: 'Canvas',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/zoom.py'],
+      links: [],
+      tickets: [],
+    })
     saveCriteriaDraft({
       registryDir: registry,
       itemId: 'F-001',
-      expectedRevision: 1,
+      expectedRevision: 0,
       identity: 'validator',
       entries: [criterion],
       now: () => new Date(ISO),
@@ -543,7 +553,7 @@ describe('attributed core writes and stored gate metadata', () => {
     const approved = approveCriteria({
       registryDir: registry,
       itemId: 'F-001',
-      expectedRevision: 2,
+      expectedRevision: 1,
       by: 'validator',
       identity: 'validator',
       now: () => new Date('2026-12-13T01:00:00.000Z'),
@@ -945,10 +955,13 @@ describe('validation-only state never escapes into production', () => {
         (entry) => entry.validationOnly === true,
       ),
     ).toBe(true)
-    expect(findPortItem(workspace.registryDir, 'F-900')?.criteria?.advisorNotes[0]).toMatchObject({
+    expect(
+      findPortItem(workspace.registryDir, 'F-900')?.criteria?.validationAdvisorNotes?.[0],
+    ).toMatchObject({
       id: 'note-validation',
       validationOnly: true,
     })
+    expect(findPortItem(workspace.registryDir, 'F-900')?.criteria?.advisorNotes).toEqual([])
 
     // Reclassify to production: none of the validation state counts.
     setWorkspaceClassification(workspace.registryDir, 'production', credential)
@@ -1194,6 +1207,504 @@ describe('legacy identity store adoption', () => {
     expect(ensured.store.classificationEvidence).toContain('validation')
     expect(ensured.store.classificationEvidence).not.toContain('existing production')
     expect(ensureIdentityStore(registry).ownerCredential).toBeUndefined()
+  })
+})
+
+describe('validation writes leave production state intact', () => {
+  it('keeps production unapproved exceptions through validation mapping and never unlocks Done', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const credential = ownerCredentialFor(workspace.registryDir)
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    const productionException = {
+      tier: 'tier2' as const,
+      sourceBehaviour: 'old wording',
+      targetDifference: 'localise',
+      reason: 'localise copy',
+    }
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-950',
+      title: 'Validation exception target',
+      area: 'Canvas',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/zoom.py'],
+      links: [],
+      tickets: [],
+      criteria: {
+        revision: 1,
+        entries: [criterion],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+      proof: {
+        behaviourChecks: [{ kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-1' }],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+        })),
+        exceptions: [productionException],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+      },
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-validation-map',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: ISO,
+      item: 'F-950',
+      content: {
+        itemId: 'F-950',
+        conformance: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+          evidence: [`agent-desk:${tier}`],
+        })),
+        trackedBy: [],
+        flows: [],
+      },
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
+    const options = {
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+      identity: 'validator',
+    }
+    expect(decideProposal(options, 'run-validation-map/P-001', { action: 'accept' }).decision).toBe(
+      'accepted',
+    )
+    expect(findPortItem(workspace.registryDir, 'F-950')?.proof?.exceptions).toEqual([
+      productionException,
+    ])
+    confirmItemDone({
+      registryDir: workspace.registryDir,
+      itemId: 'F-950',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    const production = findPortItem(workspace.registryDir, 'F-950') as never as {
+      proof: ProofRecord
+    }
+    expect(production.proof.exceptions).toEqual([productionException])
+    expect(proofBlockers(production.proof).join(' ')).toContain(
+      'exception "localise" is not approved by the owner',
+    )
+    expect(deriveStatus(production as never, []).status).not.toBe('verified')
+    expect(() =>
+      confirmItemDone({
+        registryDir: workspace.registryDir,
+        itemId: 'F-950',
+        by: 'owner',
+        identity: 'owner',
+        now: () => new Date(ISO),
+      }),
+    ).toThrow(/localise/)
+  })
+
+  it('preserves production proof, tickets and flows when validation mapping accepts changes', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const credential = ownerCredentialFor(workspace.registryDir)
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    const productionFlow: Parameters<typeof saveFlow>[1] = {
+      schemaVersion: 1,
+      id: 'agent-desk:Flow/sign-in',
+      name: 'Sign in',
+      kind: 'prd-actions',
+      sourceDocument: {
+        repository: 'agent-desk',
+        path: 'docs/PRD.md',
+        startLine: 1,
+        endLine: 2,
+      },
+      provenance: 'confirmed',
+      steps: [
+        {
+          index: 1,
+          text: 'Production sign in step',
+          itemId: 'F-951',
+          evidence: {
+            repository: 'agent-desk',
+            path: 'docs/PRD.md',
+            startLine: 1,
+            endLine: 2,
+          },
+          mentions: [],
+        },
+      ],
+    }
+    const savedProductionFlow = saveFlow(workspace.registryDir, productionFlow)
+    const productionTiers = (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+      tier,
+      outcome: 'matched' as const,
+      sourcePointer: `agent-desk:${tier}`,
+      targetPointer: `nexuus-bot:${tier}`,
+    }))
+    const productionException = {
+      tier: 'tier2' as const,
+      sourceBehaviour: 'old wording',
+      targetDifference: 'prod-diff',
+      reason: 'localise',
+      approver: 'owner',
+    }
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-951',
+      title: 'Mapping target',
+      area: 'Canvas',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/zoom.py'],
+      links: [],
+      tickets: [{ number: 7, kind: 'pr' }],
+      criteria: {
+        revision: 1,
+        entries: [criterion],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+      proof: {
+        behaviourChecks: [{ kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-1' }],
+        tiers: productionTiers,
+        exceptions: [productionException],
+        leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+      },
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-validation-map-2',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: ISO,
+      item: 'F-951',
+      content: {
+        itemId: 'F-951',
+        conformance: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: tier === 'tier1' ? ('excepted' as const) : ('matched' as const),
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+          evidence: [`agent-desk:${tier}`],
+        })),
+        exceptions: [
+          {
+            tier: 'tier1',
+            sourceBehaviour: 'validation source',
+            targetDifference: 'validation-diff',
+            reason: 'validation reason',
+          },
+        ],
+        trackedBy: [
+          { number: 7, kind: 'pr' },
+          { number: 8, kind: 'issue' },
+        ],
+        flows: [
+          {
+            id: 'sign-in',
+            name: 'Changed sign in',
+            steps: [
+              {
+                index: 1,
+                text: 'Validation sign in step',
+                evidence: {
+                  repository: 'agent-desk',
+                  path: 'docs/PRD.md',
+                  startLine: 1,
+                  endLine: 2,
+                },
+              },
+            ],
+          },
+          {
+            id: 'new-flow',
+            name: 'New validation flow',
+            steps: [
+              {
+                index: 1,
+                text: 'Open validation flow',
+                evidence: {
+                  repository: 'agent-desk',
+                  path: 'docs/PRD.md',
+                  startLine: 1,
+                  endLine: 2,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
+    const result = decideProposal(
+      {
+        cacheDir: workspace.cacheDir,
+        registryDir: workspace.registryDir,
+        eventLog: workspace.eventLog,
+        identity: 'validator',
+      },
+      'run-validation-map-2/P-001',
+      { action: 'accept' },
+    )
+    expect(result.decision).toBe('accepted')
+    const itemAfter = findPortItem(workspace.registryDir, 'F-951')
+    expect(itemAfter?.proof?.tiers).toEqual(productionTiers)
+    expect(itemAfter?.proof?.exceptions[0]).toEqual(productionException)
+    expect(itemAfter?.proof?.exceptions[1]).toMatchObject({
+      targetDifference: 'validation-diff',
+      validationOnly: true,
+    })
+    expect(itemAfter?.tickets[0]).toEqual({ number: 7, kind: 'pr' })
+    expect(itemAfter?.tickets[1]).toMatchObject({
+      number: 8,
+      kind: 'issue',
+      validationOnly: true,
+    })
+    expect(result.acceptedFlowIds).toEqual(['agent-desk:Flow/new-flow'])
+    expect(result.skippedMappingEntries).toContainEqual(
+      expect.objectContaining({ label: 'sign-in', reason: 'production-conflict' }),
+    )
+    const allFlows = loadFlows(workspace.registryDir, { includeValidationOnly: true })
+    expect(allFlows.find((flow) => flow.id === productionFlow.id)).toEqual(savedProductionFlow)
+    expect(loadFlows(workspace.registryDir)).toEqual([savedProductionFlow])
+    expect(allFlows.find((flow) => flow.id === 'agent-desk:Flow/new-flow')).toMatchObject({
+      validationOnly: true,
+    })
+    setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    const productionItem = findPortItem(workspace.registryDir, 'F-951')
+    expect(productionItem?.proof?.tiers).toEqual(productionTiers)
+    expect(productionItem?.proof?.exceptions[0]).toEqual(productionException)
+    expect(productionItem?.proof?.exceptions[1]).toMatchObject({
+      targetDifference: 'validation-diff',
+      validationOnly: true,
+    })
+    expect(productionItem?.tickets).toMatchObject([
+      { number: 7, kind: 'pr' },
+      { number: 8, kind: 'issue', validationOnly: true },
+    ])
+    expect(loadFlows(workspace.registryDir)).toEqual([savedProductionFlow])
+  })
+
+  it('validates criteria overlays and dispositions without changing production criteria', () => {
+    const registry = configured()
+    item(registry)
+    const productionNote = {
+      id: 'prod-note',
+      text: 'Production risk',
+      disposition: { kind: 'waived' as const, by: 'owner', at: ISO },
+    }
+    savePortItem(registry, {
+      ...(findPortItem(registry, 'F-001') as never as Record<string, unknown>),
+      criteria: {
+        revision: 1,
+        entries: [criterion],
+        advisorNotes: [productionNote],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+    } as never)
+    const before = structuredClone(findPortItem(registry, 'F-001')?.criteria)
+    setWorkspaceClassification(registry, 'validation', ownerCredentialFor(registry))
+    const drafted = saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      identity: 'validator',
+      entries: [{ ...criterion, expectedBehaviour: 'Validation rewrite' }],
+      now: () => new Date(ISO),
+    })
+    expect(drafted.criteria).toEqual(before)
+    const attached = attachAdvisorNotes({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      identity: 'validator',
+      notes: [
+        { id: 'prod-note', text: 'Overwrite attempt' },
+        { id: 'validation-note', text: 'Validation risk' },
+      ],
+      now: () => new Date(ISO),
+    })
+    expect(attached.criteria?.revision).toBe(1)
+    expect(attached.criteria?.entries).toEqual(before?.entries)
+    expect(attached.criteria?.advisorNotes).toEqual(before?.advisorNotes)
+    expect(attached.criteria?.approval).toEqual(before?.approval)
+    expect(attached.criteria?.validationAdvisorNotes).toMatchObject([
+      { id: 'validation-note', validationOnly: true },
+    ])
+    const waived = waiveAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      identity: 'validator',
+      noteId: 'prod-note',
+      by: 'validator',
+      now: () => new Date(ISO),
+    })
+    expect(waived.criteria?.advisorNotes).toEqual(before?.advisorNotes)
+    expect(waived.criteria?.approval).toEqual(before?.approval)
+    const converted = convertAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      identity: 'validator',
+      noteId: 'prod-note',
+      by: 'validator',
+      newCriterion: {
+        id: 'validation-check',
+        tier: 'tier2',
+        currentBehaviour: 'old',
+        expectedBehaviour: 'new',
+        evidence: ['agent-desk:File/zoom.py'],
+      },
+      now: () => new Date(ISO),
+    })
+    expect(converted.criteria?.entries).toEqual(before?.entries)
+    expect(converted.criteria?.advisorNotes).toEqual(before?.advisorNotes)
+    expect(converted.criteria?.approval).toEqual(before?.approval)
+    const overlayDisposed = waiveAdvisorNote({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      identity: 'validator',
+      noteId: 'validation-note',
+      by: 'validator',
+      now: () => new Date(ISO),
+    })
+    expect(overlayDisposed.criteria?.advisorNotes).toEqual(before?.advisorNotes)
+    expect(overlayDisposed.criteria?.validationAdvisorNotes?.[0]?.disposition).toMatchObject({
+      kind: 'waived',
+      gateRecord: { validationOnly: true },
+    })
+    const approved = approveCriteria({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    expect(approved.criteria?.approval).toEqual(before?.approval)
+    expect(approved.criteria?.revision).toBe(1)
+    setWorkspaceClassification(registry, 'production', ownerCredentialFor(registry))
+    const production = findPortItem(registry, 'F-001')
+    expect(production?.criteria?.advisorNotes).toEqual(before?.advisorNotes)
+    expect(production?.criteria?.approval).toEqual(before?.approval)
+    expect(criteriaGate(production?.criteria).passes).toBe(true)
+  })
+
+  it('keeps a production skip visible when validation records the same decision reference', () => {
+    const registry = configured()
+    item(registry)
+    recordItemSkip({
+      registryDir: registry,
+      itemId: 'F-001',
+      decisionRef: 'adr-production',
+      by: 'owner',
+      identity: 'owner',
+    })
+    const productionRecord = findPortItem(registry, 'F-001')?.decisionRefRecords?.[0]
+    setWorkspaceClassification(registry, 'validation', ownerCredentialFor(registry))
+    recordItemSkip({
+      registryDir: registry,
+      itemId: 'F-001',
+      decisionRef: 'adr-production',
+      by: 'validator',
+      identity: 'validator',
+    })
+    recordItemSkip({
+      registryDir: registry,
+      itemId: 'F-001',
+      decisionRef: 'adr-validation-only',
+      by: 'validator',
+      identity: 'validator',
+    })
+    const validationItem = findPortItem(registry, 'F-001')
+    expect(validationItem?.decisionRefRecords).toContainEqual(productionRecord)
+    expect(
+      validationItem?.decisionRefRecords?.filter(
+        (record) => record.decisionRef === 'adr-production',
+      ),
+    ).toHaveLength(1)
+    expect(
+      validationItem?.decisionRefRecords?.find(
+        (record) => record.decisionRef === 'adr-validation-only',
+      ),
+    ).toMatchObject({ validationOnly: true })
+    setWorkspaceClassification(registry, 'production', ownerCredentialFor(registry))
+    const productionItem = findPortItem(registry, 'F-001')
+    expect(deriveStatus(productionItem as never, [])).toMatchObject({
+      status: 'skipped',
+      reason: 'Skipped by decision adr-production.',
+    })
+
+    const legacyRegistry = configured()
+    savePortItem(legacyRegistry, {
+      schemaVersion: 1,
+      id: 'F-952',
+      title: 'Legacy skip',
+      area: 'Canvas',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/legacy.py'],
+      links: [],
+      tickets: [],
+      decisionRefs: ['adr-legacy'],
+    })
+    setWorkspaceClassification(legacyRegistry, 'validation', ownerCredentialFor(legacyRegistry))
+    recordItemSkip({
+      registryDir: legacyRegistry,
+      itemId: 'F-952',
+      decisionRef: 'adr-legacy',
+      by: 'validator',
+      identity: 'validator',
+    })
+    setWorkspaceClassification(legacyRegistry, 'production', ownerCredentialFor(legacyRegistry))
+    expect(deriveStatus(findPortItem(legacyRegistry, 'F-952') as never, [])).toMatchObject({
+      status: 'skipped',
+      reason: 'Skipped by decision adr-legacy.',
+    })
+  })
+
+  it('refuses validation approval of production exceptions or leanness', () => {
+    const registry = configured()
+    item(registry, true)
+    const before = findPortItem(registry, 'F-001')?.proof
+    setWorkspaceClassification(registry, 'validation', ownerCredentialFor(registry))
+    const exceptionAttempt = approveProofException({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      targetDifference: 'new wording',
+      now: () => new Date(ISO),
+    })
+    expect(exceptionAttempt.proof?.exceptions).toEqual(before?.exceptions)
+    expect(exceptionAttempt.proof?.exceptions[0]?.validationOnly).toBeUndefined()
+    const leannessAttempt = approveLeannessBreach({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    expect(leannessAttempt.proof?.leanness).toEqual(before?.leanness)
+    setWorkspaceClassification(registry, 'production', ownerCredentialFor(registry))
+    expect(
+      proofBlockers(findPortItem(registry, 'F-001')?.proof as ProofRecord).join(' '),
+    ).toContain('exception "new wording" is not approved by the owner')
   })
 })
 

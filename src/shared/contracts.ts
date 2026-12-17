@@ -631,6 +631,11 @@ export const acceptanceCriteriaSchema = z
     entries: z.array(criterionEntrySchema),
     advisorNotes: z.array(advisorNoteSchema),
     approval: criteriaApprovalSchema.optional(),
+    /** True when a validation identity authored this criteria revision in simulation. */
+    validationOnly: z.boolean().optional(),
+    gateRecord: gateRecordSchema.optional(),
+    /** Validation-only advisor notes attached without changing production criteria state. */
+    validationAdvisorNotes: z.array(advisorNoteSchema).optional(),
   })
   .superRefine((criteria, ctx) => {
     const entryIds = new Set<string>()
