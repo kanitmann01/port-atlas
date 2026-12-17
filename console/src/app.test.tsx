@@ -347,14 +347,59 @@ describe('the console shell', () => {
       own.cleanup()
     }
   })
+
+  it('adopts a new active swarm job when focus reports it after the previous job ended', async () => {
+    const own = await bootConsole()
+    let view: ReturnType<typeof renderConsole> | undefined
+    try {
+      const firstId = seedLiveSwarmJob(own.workspace, new Date(Date.now() - 40_000))
+      view = renderConsole(own)
+      await screen.findByRole('button', {
+        name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/,
+      })
+      const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+      try {
+        store.update(firstId, {
+          state: 'cancelled',
+          phase: 'Cancelled',
+          endedAt: new Date().toISOString(),
+        })
+      } finally {
+        store.close()
+      }
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /Ontology run:/ })).toBeNull(),
+      )
+      seedLiveSwarmJob(own.workspace, new Date(Date.now() - 50_000), {
+        name: 'Mapping run',
+        keys: ['mapping:agent-desk:Item/F-001', 'mapping:agent-desk:Item/F-002'],
+      })
+      window.dispatchEvent(new Event('focus'))
+      const tray = await screen.findByRole('button', {
+        name: /Mapping run: Running mapping:agent-desk:Item\/F-002 \(1 of 2\)/,
+      })
+      expect(tray.textContent).toContain('(1 of 2)')
+    } finally {
+      view?.unmount()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      own.cleanup()
+    }
+  })
 })
 
-function seedLiveSwarmJob(workspace: Parameters<typeof seedRunningJob>[0], startedAt: Date): void {
+function seedLiveSwarmJob(
+  workspace: Parameters<typeof seedRunningJob>[0],
+  startedAt: Date,
+  options: { name?: string; keys?: [string, string] } = {},
+): string {
+  const name = options.name ?? 'Ontology run'
+  const keys = options.keys ?? ['ontology:agent-desk:Area/alpha', 'ontology:agent-desk:Area/beta']
+  const titleOf = (key: string): string => key.split('/').at(-1) ?? key
   const slices: JobSlice[] = [
     {
-      key: 'ontology:agent-desk:Area/alpha',
+      key: keys[0],
       index: 0,
-      title: 'alpha',
+      title: titleOf(keys[0]),
       phase: 'Succeeded',
       state: 'succeeded',
       itemId: null,
@@ -370,9 +415,9 @@ function seedLiveSwarmJob(workspace: Parameters<typeof seedRunningJob>[0], start
       originRunId: null,
     },
     {
-      key: 'ontology:agent-desk:Area/beta',
+      key: keys[1],
       index: 1,
-      title: 'beta',
+      title: titleOf(keys[1]),
       phase: 'Running',
       state: 'running',
       itemId: null,
@@ -392,7 +437,7 @@ function seedLiveSwarmJob(workspace: Parameters<typeof seedRunningJob>[0], start
   try {
     const job = store.createSwarmJob(
       {
-        name: 'Ontology run',
+        name,
         type: 'swarm',
         startedBy: 'cli',
         runner: 'opencode',
@@ -406,11 +451,12 @@ function seedLiveSwarmJob(workspace: Parameters<typeof seedRunningJob>[0], start
       },
     )
     store.updateSwarmProgress(job.id, {
-      phase: 'Running ontology:agent-desk:Area/beta',
+      phase: `Running ${keys[1]}`,
       done: 1,
       total: 2,
       slices,
     })
+    return job.id
   } finally {
     store.close()
   }

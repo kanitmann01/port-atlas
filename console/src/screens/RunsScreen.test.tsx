@@ -629,7 +629,7 @@ describe('the runs screen (real in-process handler)', () => {
       expect(cancelled.textContent).toContain('Failed slices: ontology:agent-desk:Area/beta.')
       const cancelledSlices = within(cancelled).getByRole('region', { name: 'Job slices' })
       expect(cancelledSlices.textContent).toContain(
-        '3 slices in plan order: 1 waiting, 1 succeeded, 1 failed',
+        '3 slices in plan order: 1 succeeded, 1 failed, 1 skipped',
       )
       expect(cancelledSlices.textContent).not.toContain('Running attempt')
       expect(screen.queryByRole('button', { name: 'Stop job' })).toBeNull()

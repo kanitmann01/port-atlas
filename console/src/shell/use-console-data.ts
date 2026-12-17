@@ -122,11 +122,17 @@ function useBuildJob(
   const now = useTrayClock(job)
   const startBuild = useStartBuild(api, setJob)
   const startSync = useStartSync(api, setJob)
-  // The server's last job is adopted once, so a reload reattaches to it.
+  // Adopt the server's active job on load and on focus when no job is held,
+  // when the held job is terminal, or when a different active job is reported.
   useEffect(() => {
     const reported = status?.job
     if (reported === null || reported === undefined) return
-    setJob((current) => current ?? reported)
+    setJob((current) => {
+      if (current === null) return reported
+      if (isTerminal(current.state)) return reported
+      if (current.id !== reported.id) return reported
+      return current
+    })
   }, [status])
   // Poll the running job; the last answer is the result everywhere on screen.
   useEffect(() => {
