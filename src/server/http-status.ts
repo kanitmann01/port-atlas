@@ -123,6 +123,22 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.extractorFailed]: 500,
   [ATLAS_CODES.graphInvalid]: 500,
   [ATLAS_CODES.loadFailed]: 500,
+  [ATLAS_CODES.absorptionInvalid]: 400,
+  [ATLAS_CODES.absorptionSelf]: 409,
+  [ATLAS_CODES.absorptionCycle]: 409,
+  [ATLAS_CODES.absorptionDuplicate]: 409,
+  [ATLAS_CODES.absorptionConflict]: 409,
+  [ATLAS_CODES.absorptionUnknownItem]: 404,
+  [ATLAS_CODES.absorptionUnknownCriterion]: 400,
+  [ATLAS_CODES.absorptionUnknownCheck]: 400,
+  [ATLAS_CODES.absorptionUnknownEvidence]: 400,
+  [ATLAS_CODES.absorptionStale]: 409,
+  [ATLAS_CODES.absorptionProofInvalid]: 409,
+  [ATLAS_CODES.absorptionIncomplete]: 409,
+  [ATLAS_CODES.absorptionDecisionRequired]: 400,
+  [ATLAS_CODES.absorptionMissing]: 409,
+  [ATLAS_CODES.absorptionAlreadyDisposed]: 409,
+  [ATLAS_CODES.absorptionOwnerRequired]: 403,
 }
 
 export function statusForCode(code: string): ContentfulStatusCode {

@@ -1,7 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Hono } from 'hono'
-import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
+import {
+  registryProofAssessment,
+  registryProofContextForItems,
+} from '../../core/board/registry-blockers.ts'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
@@ -619,12 +622,16 @@ function linkedItemsFromItems(
   registryDir: string,
 ): Map<string, LinkedItemRef[]> {
   const result = new Map<string, LinkedItemRef[]>()
+  const proofContext = registryProofContextForItems(registryDir, items)
   for (const item of items) {
     const assessment = registryProofAssessment(registryDir, item)
     const ref: LinkedItemRef = {
       id: item.id,
       status: deriveStatus(item, [], assessment.blockers, {
         trustedLegacyQualification: assessment.trustedLegacyQualification,
+        absorptionItems: items,
+        registryProofBlockersById: proofContext.registryProofBlockersById,
+        trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
       }).status,
     }
     for (const nodeId of item.sourceNodeIds) {

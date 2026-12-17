@@ -9,6 +9,7 @@ import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
 import { failIdentity, requestIdentity } from './identity.ts'
 import { defaultConsoleDir } from './paths.ts'
+import { absorptionResource } from './resources/absorption.ts'
 import { boardResource } from './resources/board.ts'
 import { chartsResource } from './resources/charts.ts'
 import { checklistResource } from './resources/checklist.ts'
@@ -85,6 +86,10 @@ export interface ServerApp {
  *             GET /api/items/:id (one item with proof, criteria, gate, queue
  *             state, both labelled status vocabularies and the proof digest
  *             this route solely issues; see resources/item.ts)
+ * - absorption: GET /api/items/:id/absorption, POST /api/items/:id/absorb and
+ *             POST /api/items/:id/dispose-absorbed (explicit absorbedBy
+ *             provenance, criterion-level traceability, owner disposal;
+ *             ticket #201; see resources/absorption.ts)
  * - checklist: GET/POST /api/checklist, rename/move/link/remove/tick posts
  *             (the proof-backed checklist tree; see resources/checklist.ts)
  * - review:   GET /api/review, GET /api/review/:runId/:proposalId,
@@ -176,6 +181,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     queueResource,
     boardResource,
     itemResource,
+    absorptionResource,
     checklistResource,
     reviewResource,
     ticketsResource,

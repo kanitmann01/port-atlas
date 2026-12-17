@@ -1,7 +1,10 @@
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { BOARD_COLUMN_LABELS } from '../../core/board/derive.ts'
-import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
+import {
+  registryProofAssessment,
+  registryProofContextForItems,
+} from '../../core/board/registry-blockers.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
@@ -15,7 +18,7 @@ import {
   setItemWho,
   whoRepositoryLabel,
 } from '../../core/registry/item-writes.ts'
-import { findPortItem } from '../../core/registry/items.ts'
+import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
 import { seedTier0Items } from '../../core/registry/seed.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
 import { repositoryByRole } from '../../core/workspace/config.ts'
@@ -297,9 +300,13 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       const entry = queueView(registryDir).entries.find((candidate) => candidate.itemId === itemId)
       const gate = criteriaGate(item.criteria)
       // No synced ticket facts are passed, matching every existing caller.
+      const allItems = loadPortItems(registryDir)
+      const proofContext = registryProofContextForItems(registryDir, allItems)
       const assessment = registryProofAssessment(registryDir, item)
       const lifecycle = deriveStatus(item, [], assessment.blockers, {
         trustedLegacyQualification: assessment.trustedLegacyQualification,
+        absorptionItems: allItems,
+        ...proofContext,
       })
       const column = row?.column ?? null
       const approvalActors = [
@@ -328,6 +335,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         proof: item.proof ?? null,
         proofPresent: item.proof !== undefined,
         proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
+        absorption: row?.absorption ?? null,
         leanness: item.proof?.leanness ?? null,
         authoritativeValidation: item.proof?.authoritativeValidation ?? null,
         independentAcceptance: item.proof?.independentAcceptance ?? null,
@@ -352,6 +360,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
           blockers: row?.blockers ?? [],
           proofBlockers: row?.proofBlockers ?? [],
           gateBlockers: row?.gateBlockers ?? gate.blockers,
+          absorptionBlockers: row?.absorptionBlockers ?? [],
           queueBlockers: row?.queueBlockers ?? [],
         },
         lifecycle: {
