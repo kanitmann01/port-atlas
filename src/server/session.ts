@@ -26,15 +26,27 @@ function cookieValue(header: string | undefined, name: string): string | null {
 export class SessionStore {
   private liveToken: string | null
   private readonly cookie: string
+  private activeIdentity: string | null
 
   constructor() {
     this.liveToken = randomBytes(32).toString('base64url')
     this.cookie = randomBytes(32).toString('base64url')
+    this.activeIdentity = null
   }
 
   /** The token while it is still unused; null once it has been exchanged. */
   get token(): string | null {
     return this.liveToken
+  }
+
+  /** The identity id the session currently acts as; null before the handshake. */
+  get identityId(): string | null {
+    return this.activeIdentity
+  }
+
+  /** Bind the session to a configured identity id (at handshake or by switch). */
+  setIdentityId(identityId: string): void {
+    this.activeIdentity = identityId
   }
 
   /** Spend the token if it matches. A wrong token changes nothing. */

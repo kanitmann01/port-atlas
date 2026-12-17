@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { z } from 'zod'
+import { identityKindSchema } from '../../shared/contracts.ts'
 import { canonicalJson, type Json } from '../../shared/json.ts'
 
 /**
@@ -45,6 +46,17 @@ export const eventRecordSchema = z.object({
   after: z.json().optional(),
   time: z.iso.datetime({ offset: true }),
   tokens: tokenUsageSchema.optional(),
+  // Identity attribution (D38, issue #198): optional so historical lines
+  // parse unchanged. New gate writes record the actual initiating identity,
+  // delegated authority reference, evidence revision, decision and the
+  // validation-only marker for simulated validation-workspace actions.
+  identityId: z.string().min(1).optional(),
+  identityKind: identityKindSchema.optional(),
+  delegatedAuthority: z.string().min(1).optional(),
+  evidenceRevision: z.string().min(1).optional(),
+  validationOnly: z.boolean().optional(),
+  criteriaRevision: z.number().int().nonnegative().optional(),
+  decision: z.string().min(1).optional(),
 })
 export type EventRecord = z.infer<typeof eventRecordSchema>
 

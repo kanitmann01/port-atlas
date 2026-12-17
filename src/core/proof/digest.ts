@@ -21,6 +21,7 @@ const OWNER_APPROVAL_FIELDS: ReadonlySet<string> = new Set([
   'ownerConfirmation',
   'approver',
   'breachApprover',
+  'gateRecord',
 ])
 
 function withoutOwnerApprovals(value: unknown): unknown {

@@ -1,9 +1,17 @@
 import { join } from 'node:path'
-import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import type { GateRecord, PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
+import {
+  type AuthorityScope,
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  gateRecordFor,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { loadQueueRecord } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
@@ -30,10 +38,51 @@ export interface BoardWriteOptions {
   registryDir: string
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /**
+   * The actual identity bound by the server/CLI. When present the gate
+   * authority rules (D38) run against the identity store before anything is
+   * written, and every approval carries its attribution record. Direct core
+   * callers without an identity keep the pre-identity legacy shape.
+   */
+  identity?: string | ResolvedIdentity | undefined
 }
 
 function clock(options: BoardWriteOptions): string {
   return (options.now ?? (() => new Date()))().toISOString()
+}
+
+function authorizeBoard(
+  options: BoardWriteOptions,
+  action: AuthorityScope,
+  by: string,
+): Authorization | null {
+  if (options.identity === undefined) return null
+  const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: identityId,
+    action,
+    by,
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
+}
+
+interface EventMeta {
+  authorization?: Authorization | undefined
+  decision?: string | undefined
+  criteriaRevision?: number | undefined
+}
+
+function eventIdentity(
+  meta: EventMeta | undefined,
+  actor: string,
+): Record<string, unknown> | { actor: string } {
+  if (meta?.authorization === undefined) return { actor }
+  return eventIdentityFields(meta.authorization, {
+    actor,
+    ...(meta.decision === undefined ? {} : { decision: meta.decision }),
+    ...(meta.criteriaRevision === undefined ? {} : { criteriaRevision: meta.criteriaRevision }),
+  })
 }
 
 function eventLogFor(options: BoardWriteOptions): EventLog {
@@ -46,14 +95,15 @@ function record(
   itemId: string,
   actor: string,
   after: Record<string, unknown>,
+  meta?: EventMeta,
 ): void {
   eventLogFor(options).append({
     kind,
     subjectId: itemId,
-    actor,
+    ...eventIdentity(meta, actor),
     time: clock(options),
     after: asJson(after),
-  })
+  } as Parameters<EventLog['append']>[0])
 }
 
 function write(
@@ -63,9 +113,10 @@ function write(
   kind: string,
   actor: string,
   after: Record<string, unknown>,
+  meta?: EventMeta,
 ): PortItem {
   const saved = savePortItem(options.registryDir, { ...item, proof })
-  record(options, kind, item.id, actor, after)
+  record(options, kind, item.id, actor, after, meta)
   return saved
 }
 
@@ -153,6 +204,7 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
  * criteria revision, writing nothing either way.
  */
 export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
+  const authorization = authorizeBoard(input, 'board.return', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const entry = loadQueueRecord(input.registryDir).entries.find(
     (candidate) => candidate.itemId === input.itemId,
@@ -167,10 +219,14 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
     })
   }
   const holder = entry.assignment?.agentId
-  if (holder !== input.by) {
+  const claimedReturner =
+    authorization?.identityKind === 'agent' ? authorization.identityId : input.by
+  if (holder !== claimedReturner) {
     throw gateBlocked(
       item.id,
-      [`${input.by} does not hold the job sheet for ${item.id}: held by ${holder ?? '(nobody)'}`],
+      [
+        `${claimedReturner} does not hold the job sheet for ${item.id}: held by ${holder ?? '(nobody)'}`,
+      ],
       'Return proof as the holding agent, or release and reassign the job sheet first',
     )
   }
@@ -186,15 +242,27 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   }
   const proof = agentProof(input.proof, input.preserveAuthoritativeValidation === true)
   const at = clock(input)
-  return write(input, item, proof, 'board.returned', input.by, {
-    by: input.by,
-    at,
-    behaviourChecks: proof.behaviourChecks.length,
-    failedChecks: proof.behaviourChecks
-      .filter((check) => check.result === 'failed')
-      .map((check) => check.name),
-    exceptions: proof.exceptions.length,
-  })
+  return write(
+    input,
+    item,
+    proof,
+    'board.returned',
+    input.by,
+    {
+      by: input.by,
+      at,
+      behaviourChecks: proof.behaviourChecks.length,
+      failedChecks: proof.behaviourChecks
+        .filter((check) => check.result === 'failed')
+        .map((check) => check.name),
+      exceptions: proof.exceptions.length,
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'proof returned',
+      criteriaRevision: currentRevision,
+    },
+  )
 }
 
 export interface ApproveProofExceptionInput extends BoardWriteOptions {
@@ -211,6 +279,7 @@ export interface ApproveProofExceptionInput extends BoardWriteOptions {
  * with that target difference, refuses without overwriting anything.
  */
 export function approveProofException(input: ApproveProofExceptionInput): PortItem {
+  const authorization = authorizeBoard(input, 'exception.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
   const index = proof.exceptions.findIndex(
@@ -234,14 +303,41 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
     )
   }
   const at = clock(input)
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'exception approved',
+          ...(item.criteria?.revision === undefined
+            ? {}
+            : { criteriaRevision: item.criteria.revision }),
+        })
   const exceptions = proof.exceptions.map((exception, candidateIndex) =>
-    candidateIndex === index ? { ...exception, approver: input.by } : exception,
+    candidateIndex === index
+      ? { ...exception, approver: input.by, ...(gateRecord === undefined ? {} : { gateRecord }) }
+      : exception,
   )
-  return write(input, item, { ...proof, exceptions }, 'board.exceptionApproved', input.by, {
-    by: input.by,
-    at,
-    targetDifference: input.targetDifference,
-  })
+  return write(
+    input,
+    item,
+    { ...proof, exceptions },
+    'board.exceptionApproved',
+    input.by,
+    {
+      by: input.by,
+      at,
+      targetDifference: input.targetDifference,
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'exception approved',
+      ...(item.criteria?.revision === undefined
+        ? {}
+        : { criteriaRevision: item.criteria.revision }),
+    },
+  )
 }
 
 export interface ApproveLeannessBreachInput extends BoardWriteOptions {
@@ -255,6 +351,7 @@ export interface ApproveLeannessBreachInput extends BoardWriteOptions {
  * unrecorded, when there is no breach, or when already approved.
  */
 export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortItem {
+  const authorization = authorizeBoard(input, 'leanness.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
   if (proof.leanness === undefined) {
@@ -279,12 +376,41 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
     )
   }
   const at = clock(input)
-  const leanness = { ...proof.leanness, breachApprover: input.by }
-  return write(input, item, { ...proof, leanness }, 'board.leannessApproved', input.by, {
-    by: input.by,
-    at,
-    singleUseHelpers: [...leanness.singleUseHelpers],
-  })
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'leanness breach approved',
+          ...(item.criteria?.revision === undefined
+            ? {}
+            : { criteriaRevision: item.criteria.revision }),
+        })
+  const leanness = {
+    ...proof.leanness,
+    breachApprover: input.by,
+    ...(gateRecord === undefined ? {} : { gateRecord }),
+  }
+  return write(
+    input,
+    item,
+    { ...proof, leanness },
+    'board.leannessApproved',
+    input.by,
+    {
+      by: input.by,
+      at,
+      singleUseHelpers: [...leanness.singleUseHelpers],
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'leanness breach approved',
+      ...(item.criteria?.revision === undefined
+        ? {}
+        : { criteriaRevision: item.criteria.revision }),
+    },
+  )
 }
 
 export interface ConfirmItemDoneInput extends BoardWriteOptions {
@@ -300,6 +426,7 @@ export interface ConfirmItemDoneInput extends BoardWriteOptions {
  * again once confirmed, so who confirmed and when is never overwritten.
  */
 export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
+  const authorization = authorizeBoard(input, 'done.confirm', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
   if (proof.ownerConfirmation !== undefined) {
@@ -323,12 +450,36 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
     )
   }
   const at = clock(input)
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'done confirmed',
+          ...(item.criteria?.revision === undefined
+            ? {}
+            : { criteriaRevision: item.criteria.revision }),
+        })
   return write(
     input,
     item,
-    { ...proof, ownerConfirmation: { by: input.by, at } },
+    {
+      ...proof,
+      ownerConfirmation: {
+        by: input.by,
+        at,
+        ...(gateRecord === undefined ? {} : { gateRecord }),
+      },
+    },
     'board.doneConfirmed',
     input.by,
-    { by: input.by, at },
+    { by: input.by, at, ...(gateRecord === undefined ? {} : { gateRecord }) },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'done confirmed',
+      ...(item.criteria?.revision === undefined
+        ? {}
+        : { criteriaRevision: item.criteria.revision }),
+    },
   )
 }

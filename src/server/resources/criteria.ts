@@ -13,6 +13,7 @@ import { findPortItem } from '../../core/registry/items.ts'
 import { advisorNoteSchema, criterionEntrySchema, type PortItem } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -149,11 +150,13 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
     const parsed = draftBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const saved = saveCriteriaDraft({
         registryDir,
         itemId,
         expectedRevision: parsed.data.expectedRevision,
         entries: parsed.data.entries,
+        identity: identity.id,
         ...(parsed.data.advisorNotes === undefined
           ? {}
           : { advisorNotes: parsed.data.advisorNotes }),
@@ -171,12 +174,14 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
     const parsed = waiveBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const saved = waiveAdvisorNote({
         registryDir,
         itemId,
         expectedRevision: parsed.data.expectedRevision,
         noteId: c.req.param('noteId'),
         by: parsed.data.by,
+        identity: identity.id,
         ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
       })
       return c.json(gateBody(saved))
@@ -192,11 +197,13 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
     const parsed = attachBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const saved = attachAdvisorNotes({
         registryDir,
         itemId,
         expectedRevision: parsed.data.expectedRevision,
         notes: parsed.data.notes,
+        identity: identity.id,
       })
       return c.json(gateBody(saved))
     } catch (error) {
@@ -211,12 +218,14 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
     const parsed = convertBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const saved = convertAdvisorNote({
         registryDir,
         itemId,
         expectedRevision: parsed.data.expectedRevision,
         noteId: c.req.param('noteId'),
         by: parsed.data.by,
+        identity: identity.id,
         ...(parsed.data.criterionId === undefined ? {} : { criterionId: parsed.data.criterionId }),
         ...(parsed.data.newCriterion === undefined
           ? {}
@@ -235,11 +244,13 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
     const parsed = approveBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const saved = approveCriteria({
         registryDir,
         itemId,
         expectedRevision: parsed.data.expectedRevision,
         by: parsed.data.by,
+        identity: identity.id,
       })
       return c.json(gateBody(saved))
     } catch (error) {

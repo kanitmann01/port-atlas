@@ -14,6 +14,7 @@ import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
 import { type PortItem, proofRecordSchema } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { authorizeRequest } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -155,12 +156,14 @@ export function boardResource(app: Hono, context: ResourceContext): void {
     const parsed = returnBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const { identity } = authorizeRequest(c, context, 'board.return', parsed.data.by)
       recordAgentReturn({
         registryDir,
         itemId,
         by: parsed.data.by,
         proof: parsed.data.proof,
         expectedCriteriaRevision: parsed.data.expectedCriteriaRevision,
+        identity: identity.id,
       })
       const view = loadWorkView(registryDir)
       return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })
@@ -175,14 +178,16 @@ export function boardResource(app: Hono, context: ResourceContext): void {
     if (item === null) return itemNotFound(c, itemId)
     const parsed = approveExceptionBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
-    if (stale !== null) return stale
     try {
+      const { identity } = authorizeRequest(c, context, 'exception.approve', parsed.data.by)
+      const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+      if (stale !== null) return stale
       approveProofException({
         registryDir,
         itemId,
         by: parsed.data.by,
         targetDifference: parsed.data.targetDifference,
+        identity: identity.id,
       })
       const view = loadWorkView(registryDir)
       return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })
@@ -197,10 +202,16 @@ export function boardResource(app: Hono, context: ResourceContext): void {
     if (item === null) return itemNotFound(c, itemId)
     const parsed = gateBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
-    if (stale !== null) return stale
     try {
-      approveLeannessBreach({ registryDir, itemId, by: parsed.data.by })
+      const { identity } = authorizeRequest(c, context, 'leanness.approve', parsed.data.by)
+      const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+      if (stale !== null) return stale
+      approveLeannessBreach({
+        registryDir,
+        itemId,
+        by: parsed.data.by,
+        identity: identity.id,
+      })
       const view = loadWorkView(registryDir)
       return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })
     } catch (error) {
@@ -214,10 +225,11 @@ export function boardResource(app: Hono, context: ResourceContext): void {
     if (item === null) return itemNotFound(c, itemId)
     const parsed = gateBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
-    if (stale !== null) return stale
     try {
-      confirmItemDone({ registryDir, itemId, by: parsed.data.by })
+      const { identity } = authorizeRequest(c, context, 'done.confirm', parsed.data.by)
+      const stale = staleDigestRefusal(c, item, parsed.data.expectedProofDigest)
+      if (stale !== null) return stale
+      confirmItemDone({ registryDir, itemId, by: parsed.data.by, identity: identity.id })
       const view = loadWorkView(registryDir)
       return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })
     } catch (error) {

@@ -35,6 +35,18 @@ export const VALUE_FLAGS = [
   'timeout',
   'check-kind',
   'test-command',
+  'identity',
+  'id',
+  'kind',
+  'name',
+  'to',
+  'scope',
+  'evidence-revision',
+  'valid-from',
+  'valid-until',
+  'reason',
+  'grant',
+  'workspace',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {

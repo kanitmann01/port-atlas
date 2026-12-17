@@ -747,6 +747,7 @@ export interface ProofRecordView {
  * synced ticket facts, exactly as the response labels it.
  */
 export interface ItemReadView {
+  approvalAnnotations?: EventAnnotationView[]
   itemId: string
   item: {
     id: string
@@ -1133,6 +1134,15 @@ export interface DiscoveredFeatureView {
   uncoveredNodeIds: string[]
 }
 
+/** One non-destructive annotation on an event record (D38, issue 198). */
+export interface EventAnnotationView {
+  kind: 'proxy-action' | 'recorded'
+  message: string
+  derived: boolean
+  proxyActors?: string[]
+  recordedActor?: string
+}
+
 /** One event-log record as the Runs surface reads it (ticket 155). */
 export interface EventView {
   kind: string
@@ -1140,6 +1150,33 @@ export interface EventView {
   actor: string
   time: string
   tokensTotal?: number
+  identityId?: string
+  identityKind?: string
+  delegatedAuthority?: string
+  evidenceRevision?: string
+  validationOnly?: boolean
+  criteriaRevision?: number
+  decision?: string
+  annotations?: EventAnnotationView[]
+}
+
+/** The console's active server-bound identity (D38). */
+export interface ActingIdentityView {
+  id: string
+  kind: 'owner' | 'delegated-operator' | 'agent' | 'validation'
+  displayName?: string
+  validationOnly: boolean
+  canRatify: boolean
+}
+
+/** GET/POST /api/session/identity and the session handshake answer. */
+export interface SessionView {
+  session: {
+    authenticated: true
+    identity: ActingIdentityView
+    workspaceClassification: 'production' | 'validation'
+    identities: Array<{ id: string; kind: ActingIdentityView['kind']; displayName?: string }>
+  }
 }
 
 /** The newest-first event window GET /api/events answers with. */

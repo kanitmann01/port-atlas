@@ -13,6 +13,7 @@ import { getProposal, loadProposals, recordedDecisions } from '../../core/review
 import { ontologyRelationSchema, ontologyTermSchema, proposalKey } from '../../shared/proposal.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -52,12 +53,14 @@ import { failWithCode } from '../security.ts'
 
 const decideBodySchema = z.object({
   action: z.enum(['accept', 'reject', 'duplicate', 'snooze']),
+  by: z.string().min(1).optional(),
   duplicateOf: z.string().min(1).optional(),
   /** Why a proposal is rejected; kept with the rejected proposal (ticket #14). */
   reason: z.string().min(1).optional(),
 })
 
 const editBodySchema = z.object({
+  by: z.string().min(1).optional(),
   note: z.string().optional(),
   title: z.string().min(1).optional(),
   types: z.array(ontologyTermSchema).optional(),
@@ -150,9 +153,11 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
     const parsed = decideBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const key = proposalKey(c.req.param('runId'), c.req.param('proposalId'))
-      const result = decideProposal(options(), key, {
+      const result = decideProposal({ ...options(), identity: identity.id }, key, {
         action: parsed.data.action,
+        ...(parsed.data.by === undefined ? {} : { by: parsed.data.by }),
         ...(parsed.data.duplicateOf === undefined ? {} : { duplicateOf: parsed.data.duplicateOf }),
         ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
       })
@@ -166,14 +171,20 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
     const parsed = editBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const key = proposalKey(c.req.param('runId'), c.req.param('proposalId'))
-      const opts = options()
-      editProposal(opts, key, {
-        ...(parsed.data.note === undefined ? {} : { note: parsed.data.note }),
-        ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }),
-        ...(parsed.data.types === undefined ? {} : { types: parsed.data.types }),
-        ...(parsed.data.relations === undefined ? {} : { relations: parsed.data.relations }),
-      })
+      const opts = { ...options(), identity: identity.id }
+      editProposal(
+        opts,
+        key,
+        {
+          ...(parsed.data.note === undefined ? {} : { note: parsed.data.note }),
+          ...(parsed.data.title === undefined ? {} : { title: parsed.data.title }),
+          ...(parsed.data.types === undefined ? {} : { types: parsed.data.types }),
+          ...(parsed.data.relations === undefined ? {} : { relations: parsed.data.relations }),
+        },
+        parsed.data.by,
+      )
       return c.json({ proposal: getProposal(opts, key) })
     } catch (error) {
       return failFromError(c, error)
@@ -182,8 +193,9 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
 
   app.post('/api/review/:runId/:proposalId/complete', async (c) => {
     try {
+      const identity = requestIdentity(c, context)
       const key = proposalKey(c.req.param('runId'), c.req.param('proposalId'))
-      return c.json(completeProposal(options(), key))
+      return c.json(completeProposal({ ...options(), identity: identity.id }, key))
     } catch (error) {
       return failFromError(c, error)
     }

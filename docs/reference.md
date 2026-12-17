@@ -25,6 +25,8 @@ Flag values accept both `--name value` and `--name=value` forms. A repeated flag
 | `atlas init` | Create the workspace: registry, cache, repositories and adapters |
 | `atlas build` | Pin, export and extract both repositories, then load the graph |
 | `atlas status` | Show pins, live heads, counts, staleness and the last sync |
+| `atlas item` | Work-queue writes, confirm-done and migration-unit selection |
+| `atlas identity` | Configure identities, delegation grants and workspace classification |
 | `atlas issues` | Preview target issues from the queue, and preview linking an item into a ticket (creation deferred) |
 | `atlas sync` | Read the target repository's issues and pull requests through `gh` |
 | `atlas serve` | Start the local console on 127.0.0.1 and print its URL |
@@ -91,7 +93,8 @@ The work-queue writes for one port item (`skip`, `who`, `edit`, `confirm-done`) 
 Actions:
 
 - `atlas item select`: derive the executable migration unit for one source file from a selection (ticket #146), the mechanism behind selection becoming a tracked port item. Options: `--node <node id>` (repeatable) and `--feature <id>` (repeatable, a discovered feature id such as `DF-001`); at least one is required. The selected nodes resolve to their source files (rollup kinds such as Capability are never owned): one file derives a unit item keyed `file:<source repo>:<path>` owning every source node in that file, hung under the seeded capability item for its ancestor when one exists, whatever that parent's lock state. A selection spanning several files writes nothing and lists the per-file candidates to narrow by. Unknown ids, an overlap with a non-skipped item, and an overlap with a locked item (proof, criteria, links, tickets or a queue entry) are refused writing nothing; an exact unit-key match on a non-skipped item returns the existing item, and a skipped item carrying the key is replaced by a fresh unit with the same key. The HTTP twin is `POST /api/items/select` with `{ nodeIds?, featureIds? }`.
-- `atlas item skip <item id>`: record a skip. Options: `--decision <ref>` names the decision the skip rests on (required; a skip without it is refused writing nothing) and `--by <actor>` records who acted (default: cli).
+- `atlas item` writes bind the actual identity through `--identity <id>` (default: the workspace owner identity from `registry/identities.json`, or the implicit single-owner `owner`). `--by <actor>` stays the recorded actor label, and a free `by` that claims the owner from a non-owner identity is refused with `ATLAS_IDENTITY_SPOOF_REFUSED`.
+- `atlas item skip <item id>`: record a skip (a scope reduction, owner-ratified). Options: `--decision <ref>` names the decision the skip rests on (required; a skip without it is refused writing nothing), `--identity <id>`, and `--by <actor>` records who acted (default: cli from the owner session, or the bound identity id).
 - `atlas item who <item id>`: set who works the item. Options: `--who <owner|agent>` and `--by <actor>`. The answer offers the repository label for that who (`ready-for-human` for the owner, `ready-for-agent` for an agent); label apply is not available in this build, so the offer is named and nothing is applied.
 - `atlas item edit <item id>`: edit non-gate fields only. Options: `--title <text>`, `--area <area>`, `--who <owner|agent>`, and `--by <actor>`. Proof and criteria are gate fields and are never editable here.
 - `atlas item confirm-done <item id>`: the owner confirmation gate. Options: `--by <actor>` and `--proof-digest <hex>` (the current proof digest, as read from the item facts). A stale digest is refused writing nothing; a matching digest confirms done only when every proof blocker and the criteria gate pass.
@@ -99,6 +102,22 @@ Actions:
 Output (text): one line naming the item and the recorded outcome (for `select`, the derived item id, its unit key and source node count, or one candidate line per file). Output (JSON): the action and the recorded fields (decision references, who and label offer, edited title and area, the owner confirmation, or for `select` the unit result `{ kind: 'unit', itemId, unitKey, sourceNodeIds }` or the candidates result `{ kind: 'candidates', units: [{ unitKey, file, nodeCount }] }`).
 
 Exit codes: 0 on success. 1 when the item does not exist, a skip has no decision reference, who is invalid, the digest is stale, the proof gates refuse, or a derivation is refused (no build, an unknown selection, or an overlap). 2 on usage errors.
+
+## atlas identity
+
+Configures the tracked identity store `registry/identities.json` (decision D38, issue #198): the four identity kinds (`owner`, `delegated-operator`, `agent`, `validation`), explicit delegation grants from the owner to a delegated operator (scope, validity window and evidence revision), and the workspace classification (`production` or `validation`). A workspace with no file uses the local-first single-owner default: one implicit owner identity `owner` in production. Schema validation refuses a store without exactly one owner identity, duplicate ids, unknown delegators or delegates, grants not from the owner to a delegated operator, and `validUntil` before `validFrom`.
+
+Actions:
+
+- `atlas identity list`: print the workspace classification, owner identity, identities and delegation grants, or the store JSON with `--json`. Reads only.
+- `atlas identity add`: add one identity. Options: `--id <id>`, `--kind <owner|delegated-operator|agent|validation>`, and optional `--name <display name>`. An existing id is refused rather than overwritten.
+- `atlas identity grant`: record an explicit owner delegation grant. Options: `--to <delegated-operator id>` (required), `--scope <comma-separated scopes>` (required: `criteria.prepare`, `criteria.disposition`, `item.edit`, `board.return`, `proposal.review`, `criteria.approve`, `exception.approve`, `leanness.approve`, `scope.reduce`, `done.confirm`; the owner-only final scopes are refused for delegated operators at execution even if listed), `--evidence-revision <rev>` (required), optional `--id <grant id>`, `--valid-from <iso>`, `--valid-until <iso>`, and `--reason <text>`.
+- `atlas identity revoke`: revoke a grant, keeping the record with `revokedAt` set. Option: `--grant <id>` (required).
+- `atlas identity classify`: set the workspace classification. Option: `--workspace <production|validation>` (required). A validation identity may act only in a validation-classified workspace; every action it takes is marked `validationOnly` and is simulated workflow evidence, never production owner authorization.
+
+Output (JSON): the stored identity store, identity entry, grant, revoked grant or updated store. Text output prints one line per record.
+
+Exit codes: 0 on success. 1 on an invalid store, unknown grant, duplicate id or schema violation. 2 on usage errors, including an unknown action, flag, identity kind, authority scope or classification.
 
 ## atlas issues
 
@@ -332,6 +351,21 @@ The criteria gate passes only when all of these hold, and its blockers are named
 
 Criteria are written in exactly one place: the criteria section of the proof detail surface in the console (D32), which is also where advisor notes are converted, waived, and approved. There is no CLI criteria command; the CLI reads gate state, it does not write criteria.
 
+## Identity, delegation and gate attribution
+
+Gate identity is explicit (decision D38, issue #198). The tracked store `registry/identities.json` names the four kinds (`owner`, `delegated-operator`, `agent`, `validation`) and the workspace classification (`production` or `validation`); absent, the local-first single-owner default is one implicit `owner` identity in production. The server binds the actual identity to every write: the handshake session carries the workspace owner identity by default, `x-atlas-identity: <id>` or `POST /api/session/identity` selects another configured identity, and the CLI uses `--identity <id>`. A free `by` string is never trusted to claim the owner: a non-owner identity whose `by` names the owner is refused with `ATLAS_IDENTITY_SPOOF_REFUSED`, unless it is a validation identity in a validation workspace simulating the workflow.
+
+Authority rules:
+
+- **Owner:** the only identity that can ratify final gates: criteria approval, final business exceptions on a proof record, leanness breach approval, scope reduction (item skip) and final Done confirmation. The single-owner owner session works unchanged.
+- **Delegated operator:** may prepare, draft, edit and review only inside an active explicit grant from the owner whose scope covers the action and whose validity window covers the time; the grant id and evidence revision are recorded on the event and approval metadata. Owner-only final gates are refused with `ATLAS_IDENTITY_OWNER_REQUIRED`; a missing, expired or revoked covering grant is refused with `ATLAS_IDENTITY_DELEGATION_REQUIRED`.
+- **Agent:** may return proof held under its job sheet; every approval, criteria gate and review decision is refused with `ATLAS_IDENTITY_DENIED`. An agent identity is never recorded as the human owner.
+- **Validation:** acts only when the workspace is classified `validation` (in production it is refused with `ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED`). It may exercise the full simulated workflow, including simulated approvals, and every event and stored approval metadata it writes carries `validationOnly: true`; validation evidence never qualifies as production owner authorization.
+
+Every identity-bound event record and stored approval metadata (`gateRecord` on criteria approval, advisor-note disposition, proof exception, leanness and owner confirmation, and on a review decision proposal) records the actual identity id and kind, the delegated authority grant reference when one was used, timestamp, evidence revision, criteria revision and decision word. Historical records without `gateRecord` remain readable and unchanged, and the proof digest still excludes every owner approval field, including `gateRecord`, so approvals never rotate the digest.
+
+Historical events are never rewritten. Event reads derive non-destructive annotations from previously disclosed proxy actors and evidence `by` values (for example `mig2-operator-proxy` or `opencode-*`), marking them as proxy actions and not human owner ratification; an optional separate tracked `registry/event-annotations.json` file can add explicit annotation rules matched by kind, subject, actor, time or index. Item reads carry the same derived annotations for historical proxy approval values.
+
 ## Job sheets, the queue, the board, and assignment
 
 Porting runs as a controlled swarm under a queue, a board, and gates (D19, D24). Port Atlas prepares and checks; coding agents port, one assigned job sheet at a time, working only in the new target project.
@@ -432,6 +466,7 @@ Documented from `src/server/serve.ts`, `src/server/session.ts`, `src/server/secu
 - **Origin and Host guards.** Every request's Host must be the loopback authority the server bound, and any Origin header must equal the console's own origin. State-changing requests must carry an Origin header at all, so a foreign page cannot drive the console.
 - **Response headers.** Every response, rejections included, carries a Content-Security-Policy of `default-src 'self'`, nosniff content-type handling, and a no-referrer policy. No CORS header is ever sent.
 - **Pins.** Graph facts come from pinned commits exported into the cache; a build never reads a moving live tree as its source of truth, and status names both the pin and the live head so drift is visible instead of silent.
+- **Bound identity, never a free claim.** The session starts as the owner identity and can be switched with `POST /api/session/identity` to another configured identity; `GET /api/session/identity` reports the bound identity, workspace classification and configured identities for display. A request header `x-atlas-identity` must name a configured identity and binds that identity for the request. Gate writes authorize that bound identity against `registry/identities.json` delegation grants and record it in events and approval metadata; spoofing the owner through `by` is refused with `ATLAS_IDENTITY_SPOOF_REFUSED`. Validation identities are refused in production workspaces.
 
 ## Adding a registry adapter
 

@@ -19,6 +19,31 @@ import {
 export const MAX_TIMEOUT_MS = 2_147_483_647
 export const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
 
+/** The four identity kinds a gate action can originate from (decision D38). */
+export const IDENTITY_KINDS = ['owner', 'delegated-operator', 'agent', 'validation'] as const
+export const identityKindSchema = z.enum(IDENTITY_KINDS)
+export type IdentityKind = z.infer<typeof identityKindSchema>
+
+/**
+ * The truthful attribution record stored beside a gate approval: the actual
+ * initiating identity (never a free `by` claim), the delegation grant when a
+ * delegated operator acted, the evidence revision and criteria revision the
+ * decision rested on, the timestamp, and the decision word. `validationOnly`
+ * marks simulated validation-workspace actions, which never authorize
+ * production work (D42). Historical records without this field remain valid.
+ */
+export const gateRecordSchema = z.object({
+  identityId: z.string().min(1),
+  identityKind: identityKindSchema,
+  delegatedAuthority: z.string().min(1).nullable().optional(),
+  validationOnly: z.boolean().optional(),
+  at: z.iso.datetime({ offset: true }),
+  evidenceRevision: z.string().min(1).optional(),
+  criteriaRevision: z.number().int().nonnegative().optional(),
+  decision: z.string().min(1),
+})
+export type GateRecord = z.infer<typeof gateRecordSchema>
+
 /**
  * Shared evidence nodes live under `shared`, so nodes allow that source too.
  * A repository value is any configured settings name (one safe token), never
@@ -221,6 +246,7 @@ export const proofExceptionSchema = z.object({
   targetDifference: z.string().min(1),
   reason: z.string().min(1),
   approver: z.string().min(1).optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type ProofException = z.infer<typeof proofExceptionSchema>
 
@@ -360,6 +386,7 @@ export const leannessSchema = z.object({
   testLoc: z.number().int().nonnegative(),
   normalized: normalizedLeannessSchema.optional(),
   breachApprover: z.string().min(1).optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type Leanness = z.infer<typeof leannessSchema>
 
@@ -367,6 +394,7 @@ export type Leanness = z.infer<typeof leannessSchema>
 export const ownerConfirmationSchema = z.object({
   by: z.string().min(1),
   at: z.iso.datetime({ offset: true }),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type OwnerConfirmation = z.infer<typeof ownerConfirmationSchema>
 
@@ -542,12 +570,14 @@ export const advisorNoteDispositionSchema = z.discriminatedUnion('kind', [
     criterionId: z.string().min(1),
     by: z.string().min(1),
     at: z.iso.datetime({ offset: true }),
+    gateRecord: gateRecordSchema.optional(),
   }),
   z.object({
     kind: z.literal('waived'),
     by: z.string().min(1),
     at: z.iso.datetime({ offset: true }),
     reason: z.string().min(1).optional(),
+    gateRecord: gateRecordSchema.optional(),
   }),
 ])
 export type AdvisorNoteDisposition = z.infer<typeof advisorNoteDispositionSchema>
@@ -566,6 +596,7 @@ export const criteriaApprovalSchema = z.object({
   revision: z.number().int().positive(),
   by: z.string().min(1),
   at: z.iso.datetime({ offset: true }),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type CriteriaApproval = z.infer<typeof criteriaApprovalSchema>
 

@@ -157,4 +157,13 @@ export const ATLAS_CODES = {
   checklistParentInvalid: 'ATLAS_CHECKLIST_PARENT_INVALID',
   ticketUnknown: 'ATLAS_TICKET_UNKNOWN',
   issueCreationDeferred: 'ATLAS_ISSUE_CREATION_DEFERRED',
+  identityStoreInvalid: 'ATLAS_IDENTITY_STORE_INVALID',
+  identityInvalid: 'ATLAS_IDENTITY_INVALID',
+  identityUnknown: 'ATLAS_IDENTITY_UNKNOWN',
+  identitySpoofRefused: 'ATLAS_IDENTITY_SPOOF_REFUSED',
+  identityOwnerRequired: 'ATLAS_IDENTITY_OWNER_REQUIRED',
+  identityDelegationRequired: 'ATLAS_IDENTITY_DELEGATION_REQUIRED',
+  identityDenied: 'ATLAS_IDENTITY_DENIED',
+  validationWorkspaceRequired: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+  identityAnnotationInvalid: 'ATLAS_IDENTITY_ANNOTATION_INVALID',
 } as const

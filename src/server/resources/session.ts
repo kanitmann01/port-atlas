@@ -1,13 +1,31 @@
 import type { Hono } from 'hono'
+import { z } from 'zod'
+import { loadIdentityStore, resolveIdentity } from '../../core/identity/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { failIdentity, sessionView } from '../identity.ts'
 import { failWithCode } from '../security.ts'
+
+const switchBodySchema = z.object({ identityId: z.string().min(1) })
 
 /**
  * POST /api/session
  * Body: { "token": "<the token atlas serve printed>" }
- * Sets the session cookie and answers { "session": { "authenticated": true } }.
+ * Sets the session cookie and answers { "session": { "identity": ... } }.
  * The token is single use: a second exchange, or a wrong token, is 401.
+ * The session starts bound to the workspace owner identity (local-first
+ * single-owner default).
+ *
+ * GET  /api/session/identity
+ *     The session's active identity, workspace classification and configured
+ *     identities (for the surface to display who is acting).
+ * POST /api/session/identity
+ *     { "identityId": "<configured id>" } binds this session to that identity
+ *     so delegated-operator or validation actions are never recorded as the
+ *     owner. A validation identity is refused in a production workspace.
+ * GET  /api/identities
+ *     The tracked identity store: identities, delegation grants, owner id and
+ *     workspace classification.
  */
 export function sessionResource(app: Hono, context: ResourceContext): void {
   app.post('/api/session', async (c) => {
@@ -32,7 +50,72 @@ export function sessionResource(app: Hono, context: ResourceContext): void {
         fix: 'Restart atlas serve and open the URL it prints',
       })
     }
+    try {
+      const store = loadIdentityStore(context.workspace.registryDir)
+      context.session.setIdentityId(store.ownerIdentityId)
+    } catch (error) {
+      return failIdentity(c, error)
+    }
     c.header('Set-Cookie', context.session.cookieHeader())
-    return c.json({ session: { authenticated: true } })
+    return c.json(sessionView(context))
+  })
+
+  app.get('/api/session/identity', (c) => {
+    try {
+      return c.json(sessionView(context))
+    } catch (error) {
+      return failIdentity(c, error)
+    }
+  })
+
+  app.post('/api/session/identity', async (c) => {
+    let raw: unknown
+    try {
+      raw = await c.req.json()
+    } catch {
+      raw = null
+    }
+    const parsed = switchBodySchema.safeParse(raw)
+    if (!parsed.success) {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'The identity switch body is not valid',
+        why: parsed.error.issues
+          .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+          .join('; '),
+        fix: 'Send { "identityId": "<configured identity id>" }',
+      })
+    }
+    try {
+      const store = loadIdentityStore(context.workspace.registryDir)
+      const identity = resolveIdentity(context.workspace.registryDir, parsed.data.identityId, store)
+      if (identity.kind === 'validation' && store.workspaceClassification !== 'validation') {
+        return failWithCode(c, {
+          code: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+          message: `Validation identity ${identity.id} cannot be used in a production workspace`,
+          why: `this workspace is classified ${store.workspaceClassification}; validation identities run only in a validation-classified workspace`,
+          fix: 'Classify the workspace validation with atlas identity classify --workspace validation, or select another identity',
+          preserved: 'the session identity is unchanged',
+        })
+      }
+      context.session.setIdentityId(identity.id)
+      return c.json(sessionView(context))
+    } catch (error) {
+      return failIdentity(c, error)
+    }
+  })
+
+  app.get('/api/identities', (c) => {
+    try {
+      const store = loadIdentityStore(context.workspace.registryDir)
+      return c.json({
+        workspaceClassification: store.workspaceClassification,
+        ownerIdentityId: store.ownerIdentityId,
+        identities: store.identities,
+        delegations: store.delegations,
+      })
+    } catch (error) {
+      return failIdentity(c, error)
+    }
   })
 }

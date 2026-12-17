@@ -7,6 +7,7 @@
  * say the same.
  */
 import { existsSync } from 'node:fs'
+import type { GateRecord } from '../../shared/contracts.ts'
 import { asJson, canonicalJson } from '../../shared/json.ts'
 import {
   DECISION_EVENT_KINDS,
@@ -26,6 +27,13 @@ import {
 import { attachAdvisorNotes } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
+import {
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  gateRecordFor,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { findPortItem } from '../registry/items.ts'
 import {
   acceptMappingProposal,
@@ -58,6 +66,24 @@ export interface ReviewReadOptions extends ReviewQueueOptions {
 
 export interface ReviewDecisionOptions extends ReviewReadOptions {
   now?: (() => Date) | undefined
+  /**
+   * Actual identity bound by the server/CLI (D38). Absent keeps the legacy
+   * owner actor for direct core calls; present authorizes review decisions
+   * against explicit delegation grants and records attribution.
+   */
+  identity?: string | ResolvedIdentity | undefined
+}
+
+function authorizeReview(options: ReviewDecisionOptions, by?: string): Authorization | null {
+  if (options.identity === undefined) return null
+  const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: identityId,
+    action: 'proposal.review',
+    ...(by === undefined ? {} : { by }),
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
 }
 
 /** The one actor part 1 records: the owner. */
@@ -74,6 +100,8 @@ const ACTION_DECISION: Record<DecisionAction, Exclude<ProposalDecision, 'pending
 
 export interface DecisionRequest {
   action: DecisionAction
+  /** Optional claimed actor label checked against the bound identity (spoof guard). */
+  by?: string | undefined
   /** A duplicate names the proposal it duplicates, by key. */
   duplicateOf?: string | undefined
   /**
@@ -222,13 +250,14 @@ function writeApprovedOntology(
   registryDir: string,
   proposal: OntologyProposal,
   at: string,
+  actor: string = REVIEW_ACTOR,
 ): Ontology {
   const ontology: Ontology = {
     schemaVersion: 1,
     version: 1,
     types: proposal.types,
     relations: proposal.relations,
-    approval: { by: REVIEW_ACTOR, at },
+    approval: { by: actor, at },
   }
   writeOntology(registryDir, ontology)
   return ontology
@@ -297,6 +326,8 @@ function needsDecisionWrite(proposal: ProposalRecord, recorded: RecordedDecision
     proposal.decidedBy !== recorded.decidedBy ||
     proposal.duplicateOf !== recorded.duplicateOf ||
     (recorded.note !== undefined && proposal.note !== recorded.note) ||
+    (recorded.gateRecord !== undefined &&
+      canonicalJson(asJson(proposal.gateRecord)) !== canonicalJson(asJson(recorded.gateRecord))) ||
     (recorded.decision === 'accepted' && proposal.provenance !== 'confirmed')
   )
 }
@@ -409,6 +440,7 @@ function attachAcceptedAdvisorNotes(
     expectedRevision: item.criteria.revision,
     notes: fresh,
     eventLog: options.eventLog,
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
   return { attached: fresh.map((note) => note.id) }
@@ -433,7 +465,12 @@ function completeRecorded(
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
     ontology = readOntology(options.registryDir)
     if (ontology === null) {
-      ontology = writeApprovedOntology(options.registryDir, before, recorded.decidedAt)
+      ontology = writeApprovedOntology(
+        options.registryDir,
+        before,
+        recorded.decidedAt,
+        recorded.decidedBy,
+      )
       completed.push('ontology')
     }
   }
@@ -473,6 +510,7 @@ function completeRecorded(
     decidedBy: recorded.decidedBy,
     ...(recorded.duplicateOf === undefined ? {} : { duplicateOf: recorded.duplicateOf }),
     ...(recorded.note === undefined ? {} : { note: recorded.note }),
+    ...(recorded.gateRecord === undefined ? {} : { gateRecord: recorded.gateRecord }),
     ...(recorded.decision === 'accepted' ? { provenance: 'confirmed' } : {}),
   })
   if (canonicalJson(asJson(after)) !== canonicalJson(asJson(before))) {
@@ -500,6 +538,7 @@ function completeRecorded(
  * is the explicit action Review calls; the queue read itself never writes.
  */
 export function completeProposal(options: ReviewDecisionOptions, key: string): CompletionResult {
+  authorizeReview(options)
   const stored = findProposal(options.cacheDir, key)
   const recorded = recordedDecisions(options.eventLog).get(key)
   if (recorded === undefined) {
@@ -570,6 +609,7 @@ function recordDecision(
   stored: StoredProposal,
   request: DecisionRequest,
 ): DecisionResult {
+  const authorization = authorizeReview(options, request.by)
   const before = stored.proposal
   const decision = ACTION_DECISION[request.action]
   const duplicateOf = resolveDuplicate(options, key, request)
@@ -578,26 +618,37 @@ function recordDecision(
   if (request.action === 'accept' && before.kind === 'ontology') {
     assertOntologyAvailable(options.registryDir)
   }
+  const decidedBy = authorization?.identityId ?? REVIEW_ACTOR
+  const gateRecord: GateRecord | undefined =
+    authorization === null ? undefined : gateRecordFor(authorization, { at: time, decision })
   const after = proposalRecordSchema.parse({
     ...before,
     decision,
     decidedAt: time,
-    decidedBy: REVIEW_ACTOR,
+    decidedBy,
     ...(duplicateOf === undefined ? {} : { duplicateOf }),
     ...(reason === undefined ? {} : { note: reason }),
+    ...(gateRecord === undefined ? {} : { gateRecord }),
     ...(decision === 'accepted' ? { provenance: 'confirmed' } : {}),
   })
+  const identityFields =
+    authorization === null
+      ? { actor: REVIEW_ACTOR }
+      : eventIdentityFields(authorization, {
+          actor: authorization.identityId,
+          decision,
+        })
   const event = options.eventLog.append({
     kind: DECISION_EVENT_KINDS[decision],
     subjectId: key,
-    actor: REVIEW_ACTOR,
+    ...identityFields,
     before: asJson(before),
     after: asJson(after),
     time,
   })
   const ontology =
     request.action === 'accept' && before.kind === 'ontology'
-      ? writeApprovedOntology(options.registryDir, before, time)
+      ? writeApprovedOntology(options.registryDir, before, time, decidedBy)
       : null
   // Accepting a mined feature proposal records its discovered features
   // (tickets #14, #146); a generic feature proposal records nothing. The
@@ -608,7 +659,7 @@ function recordDecision(
       ? acceptMinedProposal({
           registryDir: options.registryDir,
           proposal: before,
-          acceptedBy: REVIEW_ACTOR,
+          acceptedBy: decidedBy,
           now: () => new Date(time),
         })
       : null
@@ -634,7 +685,7 @@ function recordDecision(
     key,
     decision,
     decidedAt: time,
-    decidedBy: REVIEW_ACTOR,
+    decidedBy,
     duplicateOf: duplicateOf ?? null,
     event,
     ontology,
@@ -654,6 +705,7 @@ export function decideProposal(
   key: string,
   request: DecisionRequest,
 ): DecisionResult {
+  authorizeReview(options, request.by)
   const stored = findProposal(options.cacheDir, key)
   const recorded = recordedDecisions(options.eventLog).get(key)
   return (
@@ -736,7 +788,9 @@ export function editProposal(
   options: ReviewDecisionOptions,
   key: string,
   edit: ProposalEdit,
+  by?: string,
 ): ProposalRecord {
+  const authorization = authorizeReview(options, by)
   const { stored, before } = pendingProposal(options, key)
   assertEditable(before.kind, edit)
   const edited = editedProposal(before, edit)
@@ -745,10 +799,17 @@ export function editProposal(
   const alreadyLogged =
     logged !== null && canonicalJson(asJson(logged)) === canonicalJson(asJson(edited))
   if (!alreadyLogged) {
+    const identityFields =
+      authorization === null
+        ? { actor: REVIEW_ACTOR }
+        : eventIdentityFields(authorization, {
+            actor: authorization.identityId,
+            decision: 'proposal edited',
+          })
     options.eventLog.append({
       kind: EDIT_EVENT_KIND,
       subjectId: key,
-      actor: REVIEW_ACTOR,
+      ...identityFields,
       before: asJson(before),
       after: asJson(edited),
       time: clock(options),

@@ -21,9 +21,7 @@ import { Select } from '../kit/Select.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { Textarea } from '../kit/Textarea.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
-
-/** The single-owner console identity gate and criteria actions record. */
-const OWNER = 'owner'
+import { actingLabel, useActingIdentity } from './use-acting-identity.ts'
 
 const TIER_IDS = ['tier0', 'tier1', 'tier2', 'tier3'] as const satisfies readonly ProofTier[]
 
@@ -189,6 +187,9 @@ export interface ProofDetailScreenProps {
  * hijacking the editor (typing in a field never triggers list keys).
  */
 export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProps) {
+  const actingIdentity = useActingIdentity(api)
+  const actingBy = actingIdentity.id
+  const actingText = actingLabel(actingIdentity)
   const [data, setData] = useState<ItemReadView | null>(null)
   const dataRef = useRef<ItemReadView | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
@@ -324,7 +325,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
         entries: entriesDraft.map(entryOf),
       })
       setCriteriaNotice(
-        `Saved criteria revision ${saved.criteria?.revision ?? '-'} as owner. Approval is cleared until the current revision is approved again.`,
+        `Saved criteria revision ${saved.criteria?.revision ?? '-'} as ${actingText}. Approval is cleared until the current revision is approved again.`,
       )
       await load('afterWrite')
     } catch (cause) {
@@ -375,19 +376,22 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
   }
 
   const approveCriteriaAction = (): void => {
-    void runCriteriaWrite('approve-criteria', 'Criteria approved as owner.', () =>
-      api.approveCriteria(itemId, { expectedRevision: currentRevision(), by: OWNER }),
+    void runCriteriaWrite('approve-criteria', `Criteria approved as ${actingText}.`, () =>
+      api.approveCriteria(itemId, { expectedRevision: currentRevision(), by: actingBy }),
     )
   }
 
   const waiveNote = (note: AdvisorNote): void => {
     const reason = (waiveReasons[note.id] ?? '').trim()
-    void runCriteriaWrite(`waive-${note.id}`, `Waived advisor note ${note.id} as owner.`, () =>
-      api.waiveAdvisorNote(itemId, note.id, {
-        expectedRevision: currentRevision(),
-        by: OWNER,
-        ...(reason === '' ? {} : { reason }),
-      }),
+    void runCriteriaWrite(
+      `waive-${note.id}`,
+      `Waived advisor note ${note.id} as ${actingText}.`,
+      () =>
+        api.waiveAdvisorNote(itemId, note.id, {
+          expectedRevision: currentRevision(),
+          by: actingBy,
+          ...(reason === '' ? {} : { reason }),
+        }),
     )
   }
 
@@ -415,11 +419,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
       }
       void runCriteriaWrite(
         `convert-${note.id}`,
-        `Converted advisor note ${note.id} to named check ${draft.id.trim()} as owner.`,
+        `Converted advisor note ${note.id} to named check ${draft.id.trim()} as ${actingText}.`,
         () =>
           api.convertAdvisorNote(itemId, note.id, {
             expectedRevision: currentRevision(),
-            by: OWNER,
+            by: actingBy,
             newCriterion: entryOf(draft),
           }),
       )
@@ -437,11 +441,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
     }
     void runCriteriaWrite(
       `convert-${note.id}`,
-      `Converted advisor note ${note.id} to criterion ${criterionId} as owner.`,
+      `Converted advisor note ${note.id} to criterion ${criterionId} as ${actingText}.`,
       () =>
         api.convertAdvisorNote(itemId, note.id, {
           expectedRevision: currentRevision(),
-          by: OWNER,
+          by: actingBy,
           criterionId,
         }),
     )
@@ -481,7 +485,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
         setAttachText('')
         setAttachEvidence('')
         setAttachRefusal(null)
-        setCriteriaNotice(`Attached advisor note ${attachId.trim()} as owner.`)
+        setCriteriaNotice(`Attached advisor note ${attachId.trim()} as ${actingText}.`)
         await load('afterWrite')
       } catch (cause) {
         setAttachRefusal(refusalOf(cause))
@@ -595,9 +599,16 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
             {view.item.title} · {view.item.area} · parity {view.item.parity}
           </p>
           <p className="text-body-sm text-text-2">
-            Acting as owner, the single-owner console identity. Gate and criteria actions record who
-            acted, when, and at which criteria revision.
+            {actingIdentity.kind === 'owner'
+              ? 'Acting as owner, the single-owner console identity. Gate and criteria actions record who acted, when, and at which criteria revision.'
+              : `Acting as ${actingText}${actingIdentity.validationOnly ? ', validation-only simulated actions in a validation workspace' : ''}. Actions record the actual identity, delegated authority when applicable, and the criteria revision; final owner gates require the human owner.`}
           </p>
+          {view.approvalAnnotations === undefined ||
+          view.approvalAnnotations.length === 0 ? null : (
+            <p className="text-body-sm text-muted">
+              {view.approvalAnnotations.map((annotation) => annotation.message).join(' ')}
+            </p>
+          )}
           <p className="text-body-sm break-all text-muted">
             Proof digest issued by the item read route:{' '}
             <span className="font-mono text-text">{digest ?? 'none (no proof recorded)'}</span>
@@ -1284,11 +1295,11 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                               `exception:${exception.targetDifference}`,
                               () =>
                                 api.approveException(itemId, {
-                                  by: OWNER,
+                                  by: actingBy,
                                   targetDifference: exception.targetDifference,
                                   expectedProofDigest: digest ?? '',
                                 }),
-                              `Exception "${exception.targetDifference}" approved by owner.`,
+                              `Exception "${exception.targetDifference}" approved by ${actingText}.`,
                             )
                           }
                         >
@@ -1348,10 +1359,10 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                         'leanness',
                         () =>
                           api.approveLeanness(itemId, {
-                            by: OWNER,
+                            by: actingBy,
                             expectedProofDigest: digest ?? '',
                           }),
-                        'Leanness breach approved by owner.',
+                        `Leanness breach approved by ${actingText}.`,
                       )
                     }
                   >
@@ -1415,10 +1426,10 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                         'confirm-done',
                         () =>
                           api.confirmDone(itemId, {
-                            by: OWNER,
+                            by: actingBy,
                             expectedProofDigest: digest ?? '',
                           }),
-                        `Done confirmed by owner at criteria revision ${revisionNow}.`,
+                        `Done confirmed by ${actingText} at criteria revision ${revisionNow}.`,
                       )
                     }
                   >

@@ -10,6 +10,7 @@ Commands:
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
   item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
+  identity  Configure identities, delegation grants and workspace classification (list|add|grant|revoke|classify)
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
@@ -54,7 +55,8 @@ issues options:
   --confirm               Refused with ATLAS_ISSUE_CREATION_DEFERRED while creation is deferred (confirms a preview)
 
 item options:
-  --by <actor>            Who acts, recorded in the event log (default: cli)
+  --identity <id>         Configured identity bound to this action (default: the workspace owner)
+  --by <actor>            Who acts, recorded in the event log (default: cli; claiming owner from another identity is refused)
   --decision <ref>        Decision reference a skip rests on (required for skip)
   --who <owner|agent>     Who works the item
   --title <text>          New title (edit only, a non-gate field)
@@ -62,6 +64,20 @@ item options:
   --proof-digest <hex>    Current proof digest (required for confirm-done; a stale digest is refused)
   --node <id>             Source node id in the selection (select only, repeatable)
   --feature <id>          Discovered feature id in the selection (select only, repeatable)
+
+identity options:
+  --id <id>               New identity id (add) or grant id (grant)
+  --kind <kind>           Identity kind: owner, delegated-operator, agent or validation (add)
+  --name <name>           Display name (add)
+  --to <id>               Delegated-operator identity receiving the grant (grant)
+  --scope <scopes>        Comma-separated authority scopes (grant)
+  --evidence-revision <rev>
+                          Evidence revision the delegation grant rests on (grant)
+  --valid-from <iso>      Grant validity start timestamp (grant)
+  --valid-until <iso>     Grant validity end timestamp (grant)
+  --reason <text>         Reason for the grant (grant)
+  --grant <id>            Grant id to revoke (revoke)
+  --workspace <class>     Workspace classification: production or validation (classify)
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one

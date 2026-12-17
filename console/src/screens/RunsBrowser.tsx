@@ -614,9 +614,24 @@ function RecentEvents({
               >
                 <span className="font-mono text-caption text-text">{event.kind}</span>{' '}
                 {event.subjectId} by {event.actor} at {event.time}
+                {event.identityId === undefined || event.identityId === event.actor
+                  ? ''
+                  : ` (identity ${event.identityId}${event.identityKind === undefined ? '' : `, ${event.identityKind}`}${event.validationOnly === true ? ', validation-only' : ''})`}
+                {event.delegatedAuthority === undefined
+                  ? ''
+                  : `, delegated authority ${event.delegatedAuthority}`}
                 {event.tokensTotal === undefined
                   ? ''
                   : `, ${event.tokensTotal.toLocaleString()} tokens`}
+                {(event.annotations ?? []).map((annotation) => (
+                  <span
+                    key={`${annotation.kind}-${annotation.message}`}
+                    className="ml-1 text-caption text-muted"
+                    data-event-annotation={annotation.kind}
+                  >
+                    {annotation.message}
+                  </span>
+                ))}
               </li>
             ))}
           </ul>

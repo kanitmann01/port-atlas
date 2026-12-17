@@ -3,11 +3,20 @@ import type {
   AcceptanceCriteria,
   AdvisorNote,
   CriterionEntry,
+  GateRecord,
   PortItem,
 } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
+import {
+  type AuthorityScope,
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  gateRecordFor,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { criteriaGate } from './gate.ts'
 
@@ -27,12 +36,39 @@ export interface CriteriaWriteOptions {
   expectedRevision: number
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /**
+   * Actual identity bound by the server/CLI (D38). Absent keeps the legacy
+   * owner actor for direct core calls; present runs delegation authority and
+   * records attribution on events and stored dispositions/approvals.
+   */
+  identity?: string | ResolvedIdentity | undefined
 }
 
 const ACTOR = 'owner'
 
 function clock(options: CriteriaWriteOptions): string {
   return (options.now ?? (() => new Date()))().toISOString()
+}
+
+function authorizeCriteria(
+  options: CriteriaWriteOptions,
+  action: AuthorityScope,
+  by?: string,
+): Authorization | null {
+  if (options.identity === undefined) return null
+  const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: identityId,
+    action,
+    ...(by === undefined ? {} : { by }),
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
+}
+
+function actorFor(_options: CriteriaWriteOptions, authorization: Authorization | null): string {
+  if (authorization === null) return ACTOR
+  return authorization.identityId
 }
 
 function eventLogFor(options: CriteriaWriteOptions): EventLog {
@@ -78,17 +114,33 @@ function noteUnknown(itemId: string, noteId: string): AtlasError {
   })
 }
 
+interface EventMeta {
+  authorization?: Authorization | undefined
+  decision?: string | undefined
+  criteriaRevision?: number | undefined
+}
+
 function record(
   options: CriteriaWriteOptions,
   kind: string,
   itemId: string,
   actor: string,
   after: Record<string, unknown>,
+  meta?: EventMeta,
 ): void {
+  const fields =
+    meta?.authorization === undefined
+      ? { actor }
+      : eventIdentityFields(meta.authorization, {
+          ...(meta.decision === undefined ? {} : { decision: meta.decision }),
+          ...(meta.criteriaRevision === undefined
+            ? {}
+            : { criteriaRevision: meta.criteriaRevision }),
+        })
   eventLogFor(options).append({
     kind,
     subjectId: itemId,
-    actor,
+    ...fields,
     time: clock(options),
     after: asJson(after),
   })
@@ -102,9 +154,10 @@ function write(
   kind: string,
   actor: string,
   after: Record<string, unknown>,
+  meta?: EventMeta,
 ): PortItem {
   const saved = savePortItem(options.registryDir, { ...item, criteria })
-  record(options, kind, item.id, actor, after)
+  record(options, kind, item.id, actor, after, meta)
   return saved
 }
 
@@ -120,6 +173,7 @@ export interface SaveCriteriaDraftInput extends CriteriaWriteOptions {
  * revision. Any approval is cleared, because the text it approved changed.
  */
 export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
+  const authorization = authorizeCriteria(input, 'criteria.prepare')
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
   const criteria: AcceptanceCriteria = {
@@ -127,11 +181,23 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
     entries: input.entries,
     advisorNotes: input.advisorNotes ?? current?.advisorNotes ?? [],
   }
-  return write(input, item, criteria, 'criteria.drafted', ACTOR, {
-    revision: criteria.revision,
-    entries: criteria.entries.length,
-    advisorNotes: criteria.advisorNotes.length,
-  })
+  return write(
+    input,
+    item,
+    criteria,
+    'criteria.drafted',
+    actorFor(input, authorization),
+    {
+      revision: criteria.revision,
+      entries: criteria.entries.length,
+      advisorNotes: criteria.advisorNotes.length,
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'criteria drafted',
+      criteriaRevision: criteria.revision,
+    },
+  )
 }
 
 export interface AttachAdvisorNotesInput extends CriteriaWriteOptions {
@@ -145,6 +211,7 @@ export interface AttachAdvisorNotesInput extends CriteriaWriteOptions {
  * second time. Attaching new notes moves to a new revision.
  */
 export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
+  const authorization = authorizeCriteria(input, 'criteria.prepare')
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
   if (current === undefined) {
@@ -174,10 +241,22 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
     entries: current.entries,
     advisorNotes: [...current.advisorNotes, ...fresh],
   }
-  return write(input, item, criteria, 'criteria.advisorNotesAttached', ACTOR, {
-    revision: criteria.revision,
-    attached: fresh.map((note) => note.id),
-  })
+  return write(
+    input,
+    item,
+    criteria,
+    'criteria.advisorNotesAttached',
+    actorFor(input, authorization),
+    {
+      revision: criteria.revision,
+      attached: fresh.map((note) => note.id),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'advisor notes attached',
+      criteriaRevision: criteria.revision,
+    },
+  )
 }
 
 function withDisposition(
@@ -186,6 +265,7 @@ function withDisposition(
   disposition: NonNullable<AdvisorNote['disposition']>,
   kind: string,
   mutate: (criteria: AcceptanceCriteria) => AcceptanceCriteria,
+  authorization: Authorization | null = null,
 ): PortItem {
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
@@ -201,14 +281,27 @@ function withDisposition(
       note.id === noteId ? { ...note, disposition } : note,
     ),
   }
-  return write(input, item, criteria, kind, disposition.by, {
-    revision: criteria.revision,
-    note: noteId,
-    disposition: disposition.kind,
-    by: disposition.by,
-    at: disposition.at,
-    ...(disposition.kind === 'converted' ? { criterion: disposition.criterionId } : {}),
-  })
+  return write(
+    input,
+    item,
+    criteria,
+    kind,
+    disposition.by,
+    {
+      revision: criteria.revision,
+      note: noteId,
+      disposition: disposition.kind,
+      by: disposition.by,
+      at: disposition.at,
+      ...(disposition.kind === 'converted' ? { criterion: disposition.criterionId } : {}),
+      ...(disposition.gateRecord === undefined ? {} : { gateRecord: disposition.gateRecord }),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: `advisor note ${disposition.kind}`,
+      criteriaRevision: criteria.revision,
+    },
+  )
 }
 
 export interface WaiveAdvisorNoteInput extends CriteriaWriteOptions {
@@ -219,7 +312,18 @@ export interface WaiveAdvisorNoteInput extends CriteriaWriteOptions {
 
 /** Waive one advisor note by the owner, recorded with by, at and any reason. */
 export function waiveAdvisorNote(input: WaiveAdvisorNoteInput): PortItem {
+  const authorization = authorizeCriteria(input, 'criteria.disposition', input.by)
   const at = clock(input)
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'advisor note waived',
+          ...(input.expectedRevision === undefined
+            ? {}
+            : { criteriaRevision: input.expectedRevision + 1 }),
+        })
   return withDisposition(
     input,
     input.noteId,
@@ -228,9 +332,11 @@ export function waiveAdvisorNote(input: WaiveAdvisorNoteInput): PortItem {
       by: input.by,
       at,
       ...(input.reason === undefined ? {} : { reason: input.reason }),
+      ...(gateRecord === undefined ? {} : { gateRecord }),
     },
     'criteria.waived',
     (criteria) => ({ ...criteria, approval: undefined }),
+    authorization,
   )
 }
 
@@ -248,6 +354,7 @@ export interface ConvertAdvisorNoteInput extends CriteriaWriteOptions {
  * criterion, or by adding the new criterion it names. Recorded with by/at.
  */
 export function convertAdvisorNote(input: ConvertAdvisorNoteInput): PortItem {
+  const authorization = authorizeCriteria(input, 'criteria.disposition', input.by)
   if ((input.criterionId === undefined) === (input.newCriterion === undefined)) {
     throw new AtlasError({
       code: ATLAS_CODES.criteriaCriterionUnknown,
@@ -259,10 +366,26 @@ export function convertAdvisorNote(input: ConvertAdvisorNoteInput): PortItem {
   }
   const at = clock(input)
   const criterionId = input.newCriterion?.id ?? input.criterionId ?? ''
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'advisor note converted',
+          ...(input.expectedRevision === undefined
+            ? {}
+            : { criteriaRevision: input.expectedRevision + 1 }),
+        })
   return withDisposition(
     input,
     input.noteId,
-    { kind: 'converted', criterionId, by: input.by, at },
+    {
+      kind: 'converted',
+      criterionId,
+      by: input.by,
+      at,
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
     'criteria.converted',
     (criteria) => {
       if (
@@ -298,6 +421,7 @@ export function convertAdvisorNote(input: ConvertAdvisorNoteInput): PortItem {
             : [...criteria.entries, input.newCriterion],
       }
     },
+    authorization,
   )
 }
 
@@ -322,6 +446,7 @@ function approvalBlockers(criteria: AcceptanceCriteria): string[] {
  * returns the item unchanged.
  */
 export function approveCriteria(input: ApproveCriteriaInput): PortItem {
+  const authorization = authorizeCriteria(input, 'criteria.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
   if (current === undefined) throw criteriaMissing(item)
@@ -337,13 +462,39 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
   }
   if (current.approval?.revision === current.revision) return item
   const at = clock(input)
+  const gateRecord: GateRecord | undefined =
+    authorization === null
+      ? undefined
+      : gateRecordFor(authorization, {
+          at,
+          decision: 'criteria approved',
+          criteriaRevision: current.revision,
+        })
   const criteria: AcceptanceCriteria = {
     ...current,
-    approval: { revision: current.revision, by: input.by, at },
+    approval: {
+      revision: current.revision,
+      by: input.by,
+      at,
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
   }
-  return write(input, item, criteria, 'criteria.approved', input.by, {
-    revision: current.revision,
-    by: input.by,
-    at,
-  })
+  return write(
+    input,
+    item,
+    criteria,
+    'criteria.approved',
+    input.by,
+    {
+      revision: current.revision,
+      by: input.by,
+      at,
+      ...(gateRecord === undefined ? {} : { gateRecord }),
+    },
+    {
+      authorization: authorization ?? undefined,
+      decision: 'criteria approved',
+      criteriaRevision: current.revision,
+    },
+  )
 }

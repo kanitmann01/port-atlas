@@ -20,8 +20,7 @@ import { Textarea } from '../kit/Textarea.tsx'
 import { TextInput } from '../kit/TextInput.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { noPortItemsSentence } from './no-items-empty.ts'
-
-const OWNER = 'owner'
+import { actingLabel, useActingIdentity } from './use-acting-identity.ts'
 
 const KIND_LABELS: Record<ProposalKindView, string> = {
   ontology: 'Ontology',
@@ -196,6 +195,8 @@ export function ReviewBrowser(props: ScreenProps) {
     onOpenProof,
     onRefreshCounts,
   } = props
+  const actingIdentity = useActingIdentity(api)
+  const actingText = actingLabel(actingIdentity)
   const [view, setView] = useState<ReviewQueueView | null>(null)
   const viewRef = useRef<ReviewQueueView | null>(null)
   const [loadError, setLoadError] = useState<ApiError | null>(null)
@@ -457,7 +458,7 @@ export function ReviewBrowser(props: ScreenProps) {
     try {
       await api.editProposal(proposal.key, input)
       setEditOpen((current) => ({ ...current, [proposal.key]: false }))
-      setNotice(`Edit saved for ${proposal.key} as ${OWNER}.`)
+      setNotice(`Edit saved for ${proposal.key} as ${actingText}.`)
       await load('afterWrite')
     } catch (cause) {
       setRefusal({ key: proposal.key, scope: 'proposal', refusal: refusalOf(cause) })
@@ -526,8 +527,10 @@ export function ReviewBrowser(props: ScreenProps) {
       <header className="flex flex-col gap-1">
         <p className="max-w-[72ch] text-body-sm text-muted">
           The owner decision queue for swarm proposals. Each proposal shows its content and evidence
-          before any decision action. Acting as {OWNER}, the single-owner console identity: every
-          decision records who acted and when, in the proposal cache and the event log.
+          before any decision action.{' '}
+          {actingIdentity.kind === 'owner'
+            ? 'Acting as owner, the single-owner console identity: every decision records who acted and when, in the proposal cache and the event log.'
+            : `Acting as ${actingText}${actingIdentity.validationOnly ? ', validation-only simulated actions in a validation workspace' : ''}: every decision records the actual identity, delegated authority when applicable and when. Final owner gates stay with the human owner.`}
         </p>
         {view.total === 0 && view.incomplete.length === 0 ? null : (
           <div>

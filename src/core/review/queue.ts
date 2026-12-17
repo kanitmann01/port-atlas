@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Parity } from '../../shared/contracts.ts'
+import { type GateRecord, gateRecordSchema, type Parity } from '../../shared/contracts.ts'
 import type { Json } from '../../shared/json.ts'
 import {
   DECISION_EVENT_KINDS,
@@ -37,6 +37,8 @@ export interface RecordedDecision {
   duplicateOf?: string | undefined
   /** The owner note on the decided proposal (a rejection reason, ticket #14). */
   note?: string | undefined
+  /** Truthful attribution recorded beside the decision (D38); absent on legacy events. */
+  gateRecord?: GateRecord | undefined
 }
 
 /** Everything the Review screen shows for one proposal. */
@@ -62,6 +64,8 @@ export interface ReviewItem {
   decidedBy: string | null
   duplicateOf: string | null
   createdAt: string
+  /** Attribution of the recorded decision when the event encodes it (D38). */
+  gateRecord?: GateRecord | undefined
 }
 
 /** What a recorded decision still has to write, in repair order. */
@@ -138,6 +142,7 @@ const decisionAfterSchema = z.object({
   decidedBy: z.string().min(1),
   duplicateOf: z.string().min(1).optional(),
   note: z.string().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 
 const DECISION_KINDS: ReadonlySet<string> = new Set(Object.values(DECISION_EVENT_KINDS))
@@ -237,6 +242,7 @@ export function reviewItem(
     decidedBy: recorded?.decidedBy ?? null,
     duplicateOf: recorded?.duplicateOf ?? null,
     createdAt: proposal.createdAt,
+    ...(recorded?.gateRecord === undefined ? {} : { gateRecord: recorded.gateRecord }),
   }
 }
 

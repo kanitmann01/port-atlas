@@ -1,8 +1,14 @@
 import { join } from 'node:path'
 import type { Hono } from 'hono'
 import { EventLog } from '../../core/events/log.ts'
+import {
+  annotateEvent,
+  loadEventAnnotations,
+  loadIdentityStore,
+} from '../../core/identity/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { failIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 const DEFAULT_LIMIT = 25
@@ -33,17 +39,41 @@ export function eventsResource(app: Hono, context: ResourceContext): void {
       }
       limit = Math.min(Number.parseInt(rawLimit, 10), MAX_LIMIT)
     }
-    const all = new EventLog(join(context.workspace.registryDir, 'events.jsonl')).read()
-    const events = all
-      .slice(Math.max(0, all.length - limit))
-      .reverse()
-      .map((event) => ({
-        kind: event.kind,
-        subjectId: event.subjectId,
-        actor: event.actor,
-        time: event.time,
-        ...(event.tokens === undefined ? {} : { tokensTotal: event.tokens.total }),
+    try {
+      const all = new EventLog(join(context.workspace.registryDir, 'events.jsonl')).read()
+      const rules = loadEventAnnotations(context.workspace.registryDir)
+      const store = loadIdentityStore(context.workspace.registryDir)
+      const annotated = all.map((event, index) => ({
+        event,
+        annotations: annotateEvent(event, index, rules, store),
       }))
-    return c.json({ events, total: all.length })
+      const events = annotated
+        .slice(Math.max(0, annotated.length - limit))
+        .reverse()
+        .map(({ event, annotations }) => ({
+          kind: event.kind,
+          subjectId: event.subjectId,
+          actor: event.actor,
+          time: event.time,
+          ...(event.tokens === undefined ? {} : { tokensTotal: event.tokens.total }),
+          ...(event.identityId === undefined ? {} : { identityId: event.identityId }),
+          ...(event.identityKind === undefined ? {} : { identityKind: event.identityKind }),
+          ...(event.delegatedAuthority === undefined
+            ? {}
+            : { delegatedAuthority: event.delegatedAuthority }),
+          ...(event.evidenceRevision === undefined
+            ? {}
+            : { evidenceRevision: event.evidenceRevision }),
+          ...(event.validationOnly === undefined ? {} : { validationOnly: event.validationOnly }),
+          ...(event.criteriaRevision === undefined
+            ? {}
+            : { criteriaRevision: event.criteriaRevision }),
+          ...(event.decision === undefined ? {} : { decision: event.decision }),
+          annotations,
+        }))
+      return c.json({ events, total: all.length })
+    } catch (error) {
+      return failIdentity(c, error)
+    }
   })
 }

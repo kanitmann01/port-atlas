@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { paritySchema } from './contracts.ts'
+import { gateRecordSchema, paritySchema } from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
 import {
   isGenuineInapplicabilityRationale,
@@ -122,6 +122,8 @@ const proposalBaseFields = {
   decision: proposalDecisionSchema,
   decidedAt: z.iso.datetime({ offset: true }).optional(),
   decidedBy: z.string().min(1).optional(),
+  /** Truthful attribution of the recorded decision (D38); absent on legacy records. */
+  gateRecord: gateRecordSchema.optional(),
   /** For a duplicate decision: the key of the proposal this one duplicates. */
   duplicateOf: z.string().min(1).optional(),
   createdAt: z.iso.datetime({ offset: true }),

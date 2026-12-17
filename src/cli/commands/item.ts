@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { confirmItemDone } from '../../core/board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { resolveIdentity } from '../../core/identity/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
 import {
@@ -118,13 +119,14 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
   }
   for (const name of parsed.flags.keys()) {
     if (name === 'json' || name === 'help') continue
-    if (!['by', 'decision', 'who', 'title', 'area', 'proof-digest'].includes(name)) {
+    if (!['by', 'identity', 'decision', 'who', 'title', 'area', 'proof-digest'].includes(name)) {
       throw new UsageError(`Unknown flag for item: --${name}`)
     }
   }
   const workspace = loadWorkspace(io.cwd)
   const registryDir = workspace.registryDir
-  const by = stringFlag(parsed, 'by') ?? 'cli'
+  const identity = resolveIdentity(registryDir, stringFlag(parsed, 'identity'))
+  const by = stringFlag(parsed, 'by') ?? (identity.kind === 'owner' ? 'cli' : identity.id)
   const item = findPortItem(registryDir, itemId)
   if (item === null) {
     throw new AtlasError({
@@ -142,6 +144,7 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
       itemId,
       decisionRef: stringFlag(parsed, 'decision') ?? '',
       by,
+      identity,
     })
     if (parsed.json) {
       io.stdout(JSON.stringify({ itemId, action, decisionRefs: saved.decisionRefs ?? [] }, null, 2))
@@ -161,7 +164,7 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
         preserved: 'the item is unchanged',
       })
     }
-    const saved = setItemWho({ registryDir, itemId, who, by })
+    const saved = setItemWho({ registryDir, itemId, who, by, identity })
     const label = whoRepositoryLabel(saved.who ?? who)
     if (parsed.json) {
       io.stdout(
@@ -203,6 +206,7 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
       registryDir,
       itemId,
       by,
+      identity,
       title: stringFlag(parsed, 'title'),
       area: stringFlag(parsed, 'area'),
       who,
@@ -235,7 +239,7 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
       preserved: 'the newer proof record is unchanged, with no confirmation written',
     })
   }
-  const saved = confirmItemDone({ registryDir, itemId, by })
+  const saved = confirmItemDone({ registryDir, itemId, by, identity })
   if (parsed.json) {
     io.stdout(
       JSON.stringify(

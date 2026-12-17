@@ -4,6 +4,7 @@ import { BOARD_COLUMN_LABELS } from '../../core/board/derive.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { isKnownProxyActor } from '../../core/identity/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
@@ -21,6 +22,7 @@ import type { Edge, Node, NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
+import { requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -125,11 +127,13 @@ export function itemResource(app: Hono, context: ResourceContext): void {
     const parsed = skipBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badItemBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       recordItemSkip({
         registryDir,
         itemId,
         decisionRef: parsed.data.decisionRef,
         by: parsed.data.by,
+        identity: identity.id,
       })
       return c.json({ card: cardFor(itemId) })
     } catch (error) {
@@ -142,7 +146,14 @@ export function itemResource(app: Hono, context: ResourceContext): void {
     const parsed = whoBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badItemBody(c, parsed.error)
     try {
-      setItemWho({ registryDir, itemId, who: parsed.data.who, by: parsed.data.by })
+      const identity = requestIdentity(c, context)
+      setItemWho({
+        registryDir,
+        itemId,
+        who: parsed.data.who,
+        by: parsed.data.by,
+        identity: identity.id,
+      })
       return c.json({
         card: cardFor(itemId),
         // Label apply has no server capability yet (ticket #16 follow-up):
@@ -163,7 +174,8 @@ export function itemResource(app: Hono, context: ResourceContext): void {
     const parsed = editItemBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badItemBody(c, parsed.error)
     try {
-      editItemFields({ registryDir, itemId, ...parsed.data })
+      const identity = requestIdentity(c, context)
+      editItemFields({ registryDir, itemId, ...parsed.data, identity: identity.id })
       return c.json({ card: cardFor(itemId) })
     } catch (error) {
       return failFromError(c, error)
@@ -280,6 +292,26 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       // No synced ticket facts are passed, matching every existing caller.
       const lifecycle = deriveStatus(item, [])
       const column = row?.column ?? null
+      const approvalActors = [
+        ...(item.criteria?.approval === undefined ? [] : [item.criteria.approval.by]),
+        ...(item.criteria?.advisorNotes ?? []).flatMap((note) =>
+          note.disposition === undefined ? [] : [note.disposition.by],
+        ),
+        ...(item.proof?.exceptions ?? []).flatMap((exception) =>
+          exception.approver === undefined ? [] : [exception.approver],
+        ),
+        ...(item.proof?.leanness?.breachApprover === undefined
+          ? []
+          : [item.proof.leanness.breachApprover]),
+        ...(item.proof?.ownerConfirmation === undefined ? [] : [item.proof.ownerConfirmation.by]),
+      ]
+      const historicalProxyActors = [...new Set(approvalActors.filter(isKnownProxyActor))]
+      const approvalAnnotations = historicalProxyActors.map((actor) => ({
+        kind: 'proxy-action',
+        derived: true,
+        proxyActors: [actor],
+        message: `Historical proxy action by ${actor}; it is not human owner ratification.`,
+      }))
       return c.json({
         itemId: item.id,
         item,
@@ -291,6 +323,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         criteria: item.criteria ?? null,
         criteriaRevision: item.criteria?.revision ?? null,
         gate,
+        approvalAnnotations,
         queue: {
           state: entry?.state ?? 'not-queued',
           position: entry?.position ?? null,

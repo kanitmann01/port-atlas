@@ -3,6 +3,13 @@ import type { ItemWho, PortItem } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
+import {
+  type AuthorityScope,
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { requirePortItem, savePortItem } from './items.ts'
 
 /**
@@ -18,6 +25,24 @@ export interface ItemWriteOptions {
   registryDir: string
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /** Actual identity bound by the server/CLI (D38); absent keeps legacy direct calls. */
+  identity?: string | ResolvedIdentity | undefined
+}
+
+function authorizeItem(
+  options: ItemWriteOptions,
+  action: AuthorityScope,
+  by: string,
+): Authorization | null {
+  if (options.identity === undefined) return null
+  const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: identityId,
+    action,
+    by,
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
 }
 
 function clock(options: ItemWriteOptions): string {
@@ -35,11 +60,16 @@ function record(
   actor: string,
   before: Record<string, unknown>,
   after: Record<string, unknown>,
+  authorization?: Authorization | null,
 ): void {
+  const fields =
+    authorization === null || authorization === undefined
+      ? { actor }
+      : eventIdentityFields(authorization, { actor, decision: kind })
   eventLogFor(options).append({
     kind,
     subjectId: itemId,
-    actor,
+    ...fields,
     time: clock(options),
     before: asJson(before),
     after: asJson(after),
@@ -60,6 +90,7 @@ export interface RecordItemSkipInput extends ItemWriteOptions {
  * in the event log alike.
  */
 export function recordItemSkip(input: RecordItemSkipInput): PortItem {
+  const authorization = authorizeItem(input, 'scope.reduce', input.by)
   const decisionRef = input.decisionRef.trim()
   if (decisionRef === '') {
     throw new AtlasError({
@@ -81,6 +112,7 @@ export function recordItemSkip(input: RecordItemSkipInput): PortItem {
     input.by,
     { decisionRefs: before },
     { decisionRefs: after },
+    authorization,
   )
   return saved
 }
@@ -93,6 +125,7 @@ export interface SetItemWhoInput extends ItemWriteOptions {
 
 /** Set who works an item (`A`): the owner, or an agent (ticket #16). */
 export function setItemWho(input: SetItemWhoInput): PortItem {
+  const authorization = authorizeItem(input, 'item.edit', input.by)
   if (input.who !== 'owner' && input.who !== 'agent') {
     throw new AtlasError({
       code: ATLAS_CODES.itemWhoInvalid,
@@ -111,6 +144,7 @@ export function setItemWho(input: SetItemWhoInput): PortItem {
     input.by,
     { who: item.who ?? null },
     { who: input.who, repositoryLabel: whoRepositoryLabel(input.who) },
+    authorization,
   )
   return saved
 }
@@ -135,6 +169,7 @@ export interface EditItemFieldsInput extends ItemWriteOptions {
  * an edit here can never manufacture proof or move the criteria gate.
  */
 export function editItemFields(input: EditItemFieldsInput): PortItem {
+  const authorization = authorizeItem(input, 'item.edit', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const title = input.title?.trim()
   const area = input.area?.trim()
@@ -161,6 +196,7 @@ export function editItemFields(input: EditItemFieldsInput): PortItem {
     input.by,
     { title: item.title, area: item.area, who: item.who ?? null },
     { title: saved.title, area: saved.area, who: saved.who ?? null },
+    authorization,
   )
   return saved
 }
