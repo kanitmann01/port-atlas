@@ -459,5 +459,6 @@ export function absorptionStateFor(
     items: options?.absorptionItems ?? [item],
     registryProofBlockersById: options?.registryProofBlockersById,
     trustedLegacyQualificationById: options?.trustedLegacyQualificationById,
+    ownerIdentityId: options?.ownerIdentityId,
   })
 }

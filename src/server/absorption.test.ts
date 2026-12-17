@@ -510,4 +510,66 @@ describe('absorption HTTP surface (real handler and registry)', () => {
     const after = JSON.parse(readFileSync(itemPath, 'utf8')) as PortItem
     expect(after.absorbedBy?.criteria).toHaveLength(2)
   })
+  it('keeps item read, absorption route and board consistent when the current owner identity changes', async () => {
+    const { workspace, server, cookie } = await boot()
+    const absorbing = findPortItem(workspace.registryDir, 'F-017') as PortItem
+    const recorded = await call(
+      server,
+      cookie,
+      '/api/items/F-015/absorb',
+      absorbPayload(absorbing, fullCriteria()),
+    )
+    expect(recorded.status).toBe(200)
+    const disposed = await call(server, cookie, '/api/items/F-015/dispose-absorbed', {
+      by: 'owner',
+      decisionRef: 'shared:Decision/adr-d',
+    })
+    expect(disposed.status).toBe(200)
+    const before = await call(server, cookie, '/api/items/F-015')
+    const beforeBody = before.json as unknown as ItemReadBody
+    expect(beforeBody.lifecycle.status).toBe('skipped')
+    expect(beforeBody.absorption?.disposed).toBe(true)
+
+    const store = loadIdentityStore(workspace.registryDir)
+    saveIdentityStore(workspace.registryDir, {
+      ...store,
+      ownerIdentityId: 'alice',
+      identities: [{ id: 'alice', kind: 'owner' }],
+    })
+    const absorptionRoute = await call(server, cookie, '/api/items/F-015/absorption')
+    const absorptionBody = absorptionRoute.json as unknown as {
+      absorption: AbsorbBody['absorption']
+    }
+    expect(absorptionBody.absorption?.disposed).toBe(false)
+    expect(absorptionBody.absorption?.blockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+    const read = await call(server, cookie, '/api/items/F-015')
+    const readBody = read.json as unknown as ItemReadBody
+    expect(readBody.absorption?.disposed).toBe(false)
+    expect(readBody.absorption?.blockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+    expect(readBody.lifecycle.status).not.toBe('skipped')
+    expect(readBody.board.column).toBe('blocked')
+    expect(readBody.board.absorptionBlockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+    const board = await call(server, cookie, '/api/board')
+    const boardBody = board.json as unknown as {
+      rows: Array<{
+        itemId: string
+        status: string
+        column: string | null
+        absorption: { disposed: boolean; blockers: string[] } | null
+      }>
+    }
+    const row = boardBody.rows.find((entry) => entry.itemId === 'F-015')
+    expect(row?.status).not.toBe('skipped')
+    expect(row?.column).toBe('blocked')
+    expect(row?.absorption?.disposed).toBe(false)
+    expect(row?.absorption?.blockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+  })
 })

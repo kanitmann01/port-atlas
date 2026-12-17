@@ -18,14 +18,15 @@ import {
 } from '../../testing/acceptance-fixture.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { qualifyProductProofWrite } from '../board/qualification.ts'
+import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { confirmItemDone } from '../board/store.ts'
 import { buildWorkView } from '../board/view.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { loadIdentityStore, saveIdentityStore } from '../identity/store.ts'
 import { proofDigest } from '../proof/digest.ts'
-import { findPortItem, savePortItem } from '../registry/items.ts'
-import { deriveStatus } from '../status/engine.ts'
-import { type AbsorptionContext, assessAbsorption } from './rules.ts'
+import { findPortItem, loadPortItems, savePortItem } from '../registry/items.ts'
+import { deriveStatus, isSkippedByEngineRules } from '../status/engine.ts'
+import { type AbsorptionContext, absorptionStateFor, assessAbsorption } from './rules.ts'
 import { assessRegistryAbsorption, disposeAbsorbedItem, recordAbsorption } from './store.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -727,6 +728,24 @@ describe('absorption provenance rule table', () => {
     )
     expect(disposedAttempt.why).toContain('absorbed by F-017 and disposed')
     expect(findPortItem(registry, 'F-015')?.proof?.ownerConfirmation).toBeUndefined()
+    const identityStore = loadIdentityStore(registry)
+    saveIdentityStore(registry, {
+      ...identityStore,
+      ownerIdentityId: 'alice',
+      identities: [{ id: 'alice', kind: 'owner' }],
+    })
+    const identityMismatchAttempt = expectAtlasCode(
+      () =>
+        confirmItemDone({
+          registryDir: registry,
+          itemId: 'F-015',
+          by: 'owner',
+          now: () => new Date(LATER),
+        }),
+      ATLAS_CODES.boardGateBlocked,
+    )
+    expect(identityMismatchAttempt.why).toContain('does not match the current owner identity alice')
+    expect(findPortItem(registry, 'F-015')?.proof?.ownerConfirmation).toBeUndefined()
 
     const stored = findPortItem(registry, 'F-015') as PortItem
     const record = stored.absorbedBy as AbsorptionRecord
@@ -1000,5 +1019,112 @@ describe('absorption provenance rule table', () => {
         }),
       ATLAS_CODES.absorptionAlreadyDisposed,
     )
+  })
+  it('reports an owner identity mismatch consistently on skip, status, board and work view surfaces', () => {
+    const { registry, absorbing: storedAbsorbing } = registryWithAbsorbing()
+    const proof = storedAbsorbing.proof as ProofRecord
+    recordAbsorption({
+      registryDir: registry,
+      itemId: 'F-015',
+      absorbingItemId: 'F-017',
+      targetRevision: targetRevisionOf(proof),
+      proofDigest: proofDigest(proof),
+      criteria: fullMapping(),
+      decisionRef: 'shared:Decision/adr-1',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    disposeAbsorbedItem({
+      registryDir: registry,
+      itemId: 'F-015',
+      decisionRef: 'shared:Decision/adr-dispose',
+      by: 'owner',
+      now: () => new Date(LATER),
+    })
+    const validItems = loadPortItems(registry)
+    const validOptions = absorptionOptionsForRegistry(registry, validItems)
+    const validAbsorbed = validItems.find((item) => item.id === 'F-015') as PortItem
+    expect(validOptions.ownerIdentityId).toBe('owner')
+    expect(isSkippedByEngineRules(validAbsorbed, [], validOptions)).toBe(true)
+    expect(deriveStatus(validAbsorbed, [], [], validOptions).status).toBe('skipped')
+
+    // A different current owner identity invalidates the stored owner gates on every surface.
+    const store = loadIdentityStore(registry)
+    saveIdentityStore(registry, {
+      ...store,
+      ownerIdentityId: 'alice',
+      identities: [{ id: 'alice', kind: 'owner' }],
+    })
+    const items = loadPortItems(registry)
+    const absorbed = items.find((item) => item.id === 'F-015') as PortItem
+    const options = absorptionOptionsForRegistry(registry, items)
+    expect(options.ownerIdentityId).toBe('alice')
+    expect(findPortItem(registry, 'F-015')?.absorbedBy?.disposition).toBeDefined()
+    expect(assessRegistryAbsorption(registry, 'F-015')?.disposed).toBe(false)
+    const state = absorptionStateFor(absorbed, options)
+    expect(state?.disposed).toBe(false)
+    expect(state?.blockers.join(' ')).toContain('does not match the current owner identity alice')
+    expect(isSkippedByEngineRules(absorbed, [], options)).toBe(false)
+    const status = deriveStatus(absorbed, [], [], options)
+    expect(status.status).not.toBe('skipped')
+    expect(status.reason).toContain('does not match the current owner identity alice')
+    const board = deriveBoardState(absorbed, undefined, [], [], options)
+    expect(board.column).toBe('blocked')
+    expect(board.absorptionBlockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+    const row = buildWorkView(items, { schemaVersion: 1, entries: [] }, registry).rows.find(
+      (entry) => entry.itemId === 'F-015',
+    )
+    expect(row?.status).not.toBe('skipped')
+    expect(row?.column).toBe('blocked')
+    expect(row?.absorption?.disposed).toBe(false)
+    expect(row?.absorption?.blockers.join(' ')).toContain(
+      'does not match the current owner identity alice',
+    )
+  })
+
+  it('allows valid disposal once for a renamed non-default owner identity', () => {
+    const { registry, absorbing: storedAbsorbing } = registryWithAbsorbing()
+    const store = loadIdentityStore(registry)
+    saveIdentityStore(registry, {
+      ...store,
+      ownerIdentityId: 'alice',
+      identities: [{ id: 'alice', kind: 'owner' }],
+    })
+    const proof = storedAbsorbing.proof as ProofRecord
+    recordAbsorption({
+      registryDir: registry,
+      itemId: 'F-015',
+      absorbingItemId: 'F-017',
+      targetRevision: targetRevisionOf(proof),
+      proofDigest: proofDigest(proof),
+      criteria: fullMapping(),
+      decisionRef: 'shared:Decision/adr-alice',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    expect(findPortItem(registry, 'F-015')?.absorbedBy?.recordedBy).toBe('alice')
+    disposeAbsorbedItem({
+      registryDir: registry,
+      itemId: 'F-015',
+      decisionRef: 'shared:Decision/adr-alice-dispose',
+      by: 'owner',
+      now: () => new Date(LATER),
+    })
+    const items = loadPortItems(registry)
+    const absorbed = items.find((item) => item.id === 'F-015') as PortItem
+    const options = absorptionOptionsForRegistry(registry, items)
+    expect(options.ownerIdentityId).toBe('alice')
+    expect(absorbed.absorbedBy?.disposition?.gateRecord.identityId).toBe('alice')
+    expect(assessRegistryAbsorption(registry, 'F-015')?.disposed).toBe(true)
+    expect(isSkippedByEngineRules(absorbed, [], options)).toBe(true)
+    expect(deriveStatus(absorbed, [], [], options).status).toBe('skipped')
+    const row = buildWorkView(items, { schemaVersion: 1, entries: [] }, registry).rows.find(
+      (entry) => entry.itemId === 'F-015',
+    )
+    expect(row?.status).toBe('skipped')
+    expect(row?.column).toBeNull()
+    expect(row?.absorption?.disposed).toBe(true)
   })
 })

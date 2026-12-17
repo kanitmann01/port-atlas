@@ -724,6 +724,7 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
     items: allItems,
     registryProofBlockersById: absorptionContext.registryProofBlockersById,
     trustedLegacyQualificationById: absorptionContext.trustedLegacyQualificationById,
+    ownerIdentityId: absorptionContext.ownerIdentityId,
   })
   const trustOptions = {
     trustedLegacyQualification: assessment.trustedLegacyQualification,
