@@ -678,12 +678,13 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     actingIdentity?.kind === 'validation' ||
     (actingIdentity === undefined && agentIdentity?.kind === 'validation')
   const validationWorkspace = store.workspaceClassification === 'validation'
+  const validationAgentHolder =
+    validationWorkspace && (actingIdentity?.kind === 'agent' || agentIdentity?.kind === 'agent')
   const baseEntry = loadQueueRecord(registryDir).entries.find(
     (candidate) => candidate.itemId === input.itemId,
   )
   let entry =
-    validationActor ||
-    (validationWorkspace && (actingIdentityId !== undefined || agentId !== undefined))
+    validationActor || validationAgentHolder
       ? loadQueueRecordForActor(registryDir, { validationOnly: true }).entries.find(
           (candidate) => candidate.itemId === input.itemId,
         )
