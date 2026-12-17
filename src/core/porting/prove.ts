@@ -33,16 +33,19 @@ import {
 import { parseNulPaths } from './git-status.ts'
 import { newPortingRunId } from './run-port.ts'
 import {
+  assertTimeoutBound,
+  assertWorktreeContained,
   authoritativeSourceManifestFromHashes,
   buildEffectiveValidationConfig,
-  type CachedFileHash,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   findUndeclaredRuntimeDuplicates,
   generatedArtifactRecordsAtState,
   isTestPath,
   listWorktreeFiles,
+  MAX_FILE_BYTES,
   validationConfigDigest,
   verifyGeneratedArtifacts,
-  worktreeFileHashes,
+  worktreeFileHashesAsync,
 } from './validation-contract.ts'
 
 export { isTestPath }
@@ -318,9 +321,20 @@ export function computeTreeHash(
     .filter((path) => path !== '')
     .sort()
   for (const path of untracked) {
+    const real = assertWorktreeContained(worktreePath, path)
+    const info = statSync(real)
+    if (info.size > MAX_FILE_BYTES) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationUnavailable,
+        message: `Untracked file ${path} exceeds the ${MAX_FILE_BYTES} byte hashing bound`,
+        why: `the file is ${info.size} bytes; proving hashes untracked worktree content within a bounded memory budget`,
+        fix: 'Move large untracked assets out of the worktree, then retry',
+        preserved: 'nothing was changed: no proof was recorded and no test ran',
+      })
+    }
     let content: Buffer
     try {
-      content = readFileSync(join(worktreePath, path))
+      content = readFileSync(real)
     } catch (error) {
       throw new AtlasError({
         code: ATLAS_CODES.provingTreeChanged,
@@ -550,6 +564,7 @@ export function planProving(input: ProvePortedItemInput): ProvingPlan {
 
 function resolveProving(input: ProvePortedItemInput): Resolved {
   assertRunIdValid(input.runId)
+  assertTimeoutBound(input.timeoutMs, '--timeout')
   const registryDir = registryDirOf(input)
   const workspaceRoot = input.workspace?.root ?? dirname(registryDir)
   const workspace = input.workspace ?? loadWorkspace(workspaceRoot)
@@ -1373,6 +1388,11 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   } = resolved
   const now = input.now ?? (() => new Date())
 
+  // Validate worktree containment before any tree-hash read: skipping or
+  // following an escaping symlink/junction must refuse SYMLINK_ESCAPE, never
+  // surface as a generic tree-read failure.
+  const worktreeFiles = listWorktreeFiles(plan.worktreePath)
+
   // Tree binding (ticket #158): recompute at the start, before any run
   // folder, test run, or proof write. A recorded treeHash that no longer
   // matches refuses coded writing nothing. A legacy outcome without one
@@ -1441,7 +1461,6 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   // write: declared sources must exist, no undeclared same-stem runtime
   // twin may sit beside them, and every declared generated artifact must
   // reproduce with matching hashes.
-  const worktreeFiles = listWorktreeFiles(plan.worktreePath)
   const duplicates = findUndeclaredRuntimeDuplicates(worktreeFiles, contract)
   if (duplicates.length > 0) {
     const named = duplicates
@@ -1455,21 +1474,20 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       preserved: MISSING_CONTRACT_PRESERVED,
     })
   }
-  const fileHashCache = new Map<string, CachedFileHash>()
-  const relevantBefore = worktreeFileHashes(
+  const relevantBefore = await worktreeFileHashesAsync(
     plan.worktreePath,
     worktreeFiles,
-    fileHashCache,
     untrackedHashes,
   )
   authoritativeSourceManifestFromHashes(relevantBefore, contract)
-  const reproduceFallbackTimeout = input.timeoutMs ?? plan.validationConfig.tests.timeoutMs
+  const reproduceFallbackTimeout =
+    input.timeoutMs ?? plan.validationConfig.tests.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
   await verifyGeneratedArtifacts({
     worktreePath: plan.worktreePath,
     files: worktreeFiles,
     contract,
     env,
-    ...(reproduceFallbackTimeout === undefined ? {} : { timeoutMs: reproduceFallbackTimeout }),
+    timeoutMs: reproduceFallbackTimeout,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   })
 
@@ -1502,7 +1520,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     const commandLogRelative = workspaceRelativePath(workspaceRoot, commandLogAbsolute)
     const commandStartedAt = now().toISOString()
     const commandStartMs = Date.now()
-    const timeoutMs = command.timeoutMs ?? input.timeoutMs
+    const timeoutMs = command.timeoutMs ?? input.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
     let code: number
     let stdout = ''
     let stderr = ''
@@ -1628,10 +1646,9 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   const afterValidationHead = git(plan.worktreePath, ['rev-parse', 'HEAD'])
   const validationHead = afterValidationHead.ok ? afterValidationHead.stdout : '(unreadable)'
   const postValidationFiles = listWorktreeFiles(plan.worktreePath)
-  const relevantAfterValidation = worktreeFileHashes(
+  const relevantAfterValidation = await worktreeFileHashesAsync(
     plan.worktreePath,
     postValidationFiles,
-    fileHashCache,
   )
   const validationContentChanged = !sameFileHashLists(relevantBefore, relevantAfterValidation)
   if (validationContentChanged || validationHead !== plan.headCommit) {
@@ -1728,7 +1745,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   const afterHead = git(plan.worktreePath, ['rev-parse', 'HEAD'])
   const testHead = afterHead.ok ? afterHead.stdout : '(unreadable)'
   const postTestFiles = listWorktreeFiles(plan.worktreePath)
-  const relevantAfterTest = worktreeFileHashes(plan.worktreePath, postTestFiles, fileHashCache)
+  const relevantAfterTest = await worktreeFileHashesAsync(plan.worktreePath, postTestFiles)
   const testContentChanged = !sameFileHashLists(relevantAfterValidation, relevantAfterTest)
   if (testContentChanged || testHead !== plan.headCommit) {
     const changedFiles = changedFilePaths(relevantAfterValidation, relevantAfterTest)

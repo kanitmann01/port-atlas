@@ -23,6 +23,7 @@ import {
   releaseQueuedItem,
 } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { MAX_TIMEOUT_MS } from '../workspace/config.ts'
 import {
   computeTreeHash,
   parseExecutedCount,
@@ -31,6 +32,7 @@ import {
   planProving,
   provePortedItem,
 } from './prove.ts'
+import { DEFAULT_COMMAND_TIMEOUT_MS } from './validation-contract.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const roots: string[] = []
@@ -1710,7 +1712,7 @@ describe('authoritative implementation validation contract (issue #196)', () => 
     const validator = stubScript(
       s,
       'validator-in-place.cjs',
-      "const fs = require('node:fs')\nconst file = 'src/ported.ts'\nfs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('usedHelper', 'changedHelper'))\nconsole.log('validated')\n",
+      "const fs = require('node:fs')\nconst file = 'src/ported.ts'\nfs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('usedHelper', 'usedHelpeX'))\nconsole.log('validated')\n",
     )
     const contract = currentPorting(s).authoritativeImplementation
     writePorting(s, {
@@ -1846,6 +1848,7 @@ describe('authoritative implementation validation contract (issue #196)', () => 
     const record = requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation
       ?.generatedArtifacts[0]
     expect(record?.artifacts).toEqual([{ path: artifactRel, sha256: sha256Hex(expected) }])
+    expect(record?.timeoutMs).toBe(DEFAULT_COMMAND_TIMEOUT_MS)
   })
 
   it('refuses a stale generated artifact declared in an ignored directory', async () => {
@@ -1972,5 +1975,276 @@ describe('authoritative implementation validation contract (issue #196)', () => 
         /^\.atlas\/runs\/run-prove-log-collision\/validation-[12]-(a-b)-[0-9a-f]{8}\.log$/,
       )
     }
+  })
+
+  it('derives duplicate candidates from brace and extglob artifact patterns without runtimeTwins', async () => {
+    const s = setup()
+    const artifactRel = 'dist/ported.js'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    const sourceContent = readFileSync(join(s.worktreePath, 'src', 'ported.ts'), 'utf8')
+    writeFileSync(artifactAbsolute, `GENERATED\n${sourceContent}`)
+    const builder = stubScript(
+      s,
+      'build-brace.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    const base = {
+      sources: contract.sources,
+      validationCommands: contract.validationCommands,
+      tests: contract.tests,
+    }
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...base,
+        generatedArtifacts: [
+          {
+            id: 'brace-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.{js,cjs}'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const first = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-brace-fallback',
+    })
+    expect(first.outcome).toBe('passed')
+    writeFileSync(join(s.worktreePath, 'src', 'app.js'), 'module.exports = 1\n')
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-brace-duplicate',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+
+    rmSync(join(s.worktreePath, 'src', 'app.js'))
+    writeFileSync(join(s.worktreePath, 'src', 'app.cjs'), 'module.exports = 1\n')
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...base,
+        generatedArtifacts: [
+          {
+            id: 'extglob-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.@(js|cjs)'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-extglob-duplicate',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+    rmSync(join(s.worktreePath, 'src', 'app.cjs'))
+    const extglobPass = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-extglob-pass',
+    })
+    expect(extglobPass.outcome).toBe('passed')
+  })
+
+  it('uses an extensionless artifact pattern fallback without flagging non-runtime assets', async () => {
+    const s = setup()
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    const sourceContent = readFileSync(join(s.worktreePath, 'src', 'ported.ts'), 'utf8')
+    writeFileSync(artifactAbsolute, `GENERATED\n${sourceContent}`)
+    const builder = stubScript(
+      s,
+      'build-any.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        sources: contract.sources,
+        validationCommands: contract.validationCommands,
+        generatedArtifacts: [
+          {
+            id: 'any-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+        tests: contract.tests,
+      },
+    })
+    mkdirSync(join(s.worktreePath, 'docs'), { recursive: true })
+    writeFileSync(join(s.worktreePath, 'docs', 'app.md'), '# app\n')
+    writeFileSync(join(s.worktreePath, 'src', 'app.html'), '<html></html>\n')
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const clean = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-any-fallback-clean',
+    })
+    expect(clean.outcome).toBe('passed')
+    writeFileSync(join(s.worktreePath, 'src', 'app.js'), 'module.exports = 1\n')
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-any-fallback-duplicate',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+  })
+
+  it('refuses a hand-maintained duplicate inside ignored node_modules', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'node_modules/\n')
+    mkdirSync(join(s.worktreePath, 'node_modules', 'local-pkg'), { recursive: true })
+    writeFileSync(
+      join(s.worktreePath, 'node_modules', 'local-pkg', 'app.js'),
+      'module.exports = 1\n',
+    )
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    let caught: unknown
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-node-modules-duplicate',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+    expect((caught as Error & { why?: string }).why).toContain('node_modules/local-pkg/app.js')
+  })
+
+  it('includes contract-selected node_modules sources and generated artifacts', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'node_modules/\n')
+    mkdirSync(join(s.worktreePath, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(
+      join(s.worktreePath, 'node_modules', 'pkg', 'extra.ts'),
+      'export const extra = 1\n',
+    )
+    const artifactRel = 'node_modules/gen/generated.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    const sourceContent = readFileSync(join(s.worktreePath, 'src', 'ported.ts'), 'utf8')
+    writeFileSync(artifactAbsolute, `GENERATED\n${sourceContent}`)
+    const builder = stubScript(
+      s,
+      'build-node-modules.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        sources: { include: ['**/*.ts'], exclude: ['**/*.test.ts'] },
+        generatedArtifacts: [
+          {
+            id: 'node-modules-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['node_modules/gen/**/*.out'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-node-modules-selected',
+    })
+    expect(result.outcome).toBe('passed')
+    const binding = requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation
+    expect(binding?.implementationRevision.authoritativeSourceCount).toBe(3)
+    expect(binding?.generatedArtifacts[0]?.artifacts).toEqual([
+      { path: artifactRel, sha256: sha256Hex(`GENERATED\n${sourceContent}`) },
+    ])
+  })
+
+  it('refuses an escaping junction or symlink named node_modules', async () => {
+    const s = setup()
+    const outside = join(s.root, 'outside-node-modules')
+    mkdirSync(outside, { recursive: true })
+    writeFileSync(join(outside, 'package.json'), '{}\n')
+    symlinkSync(
+      outside,
+      join(s.worktreePath, 'node_modules'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-node-modules-escape',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_SYMLINK_ESCAPE' })
+  })
+
+  it('refuses an internal directory symlink explicitly', async () => {
+    const s = setup()
+    symlinkSync(
+      join(s.worktreePath, 'src'),
+      join(s.worktreePath, 'src', 'linked'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-internal-symlink',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_SYMLINK_UNSUPPORTED' })
+  })
+
+  it('refuses a direct core timeout above the Node timer bound', async () => {
+    const s = setup()
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        timeoutMs: MAX_TIMEOUT_MS + 1,
+        runId: 'run-prove-timeout-bound',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_CONFIG_MISMATCH' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-timeout-bound'))).toBe(false)
   })
 })

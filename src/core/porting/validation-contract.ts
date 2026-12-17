@@ -11,12 +11,14 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
+import { readFile as readFileAsync } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
-import type {
-  EffectiveValidationConfig,
-  FileHash,
-  GeneratedArtifactRecord,
+import {
+  type EffectiveValidationConfig,
+  type FileHash,
+  type GeneratedArtifactRecord,
+  MAX_TIMEOUT_MS,
 } from '../../shared/contracts.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -28,10 +30,14 @@ import type {
 } from '../workspace/config.ts'
 
 const NOTHING_CHANGED = 'nothing was changed: no proof was recorded and no test ran'
-const MAX_WORKTREE_FILES = 200_000
-const MAX_WORKTREE_DEPTH = 64
-/** Skipped during worktree enumeration: git metadata and dependency trees. */
-const SKIPPED_ENTRY_NAMES = new Set(['.git', 'node_modules'])
+export const MAX_WORKTREE_FILES = 200_000
+export const MAX_WORKTREE_DEPTH = 64
+/** Per-file hashing bound; larger matched files refuse instead of being read whole. */
+export const MAX_FILE_BYTES = 64 * 1024 * 1024
+/** Default timeout for validation and generated-artifact reproduce commands. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 120_000
+/** Only git metadata is skipped during enumeration; dependency trees are scanned. */
+const SKIPPED_ENTRY_NAMES = new Set(['.git'])
 
 /** Escape one literal character for a regular expression. */
 function escapeRegExp(value: string): string {
@@ -41,7 +47,8 @@ function escapeRegExp(value: string): string {
 /**
  * Translate one repository-relative glob into a regular expression source.
  * Supports `**` (any depth including none), `*` (one path segment), `?` (one
- * non-slash character) and simple `{a,b}` alternatives. Generic across
+ * non-slash character), simple `{a,b}` alternatives and extglob groups
+ * `@(a|b)`, `+(a|b)`, `?(a|b)`, `*(a|b)` and `!(a|b)`. Generic across
  * languages: the contract supplies the patterns.
  */
 function globSource(pattern: string): string {
@@ -49,6 +56,52 @@ function globSource(pattern: string): string {
   let index = 0
   while (index < pattern.length) {
     const character = pattern[index] as string
+    if (
+      (character === '@' ||
+        character === '+' ||
+        character === '?' ||
+        character === '*' ||
+        character === '!') &&
+      pattern[index + 1] === '('
+    ) {
+      let depth = 0
+      let close = -1
+      for (let scan = index + 1; scan < pattern.length; scan += 1) {
+        if (pattern[scan] === '(') depth += 1
+        else if (pattern[scan] === ')') {
+          depth -= 1
+          if (depth === 0) {
+            close = scan
+            break
+          }
+        }
+      }
+      if (close !== -1) {
+        const inner = pattern.slice(index + 2, close)
+        const alternatives: string[] = []
+        let current = ''
+        let innerDepth = 0
+        for (const innerCharacter of inner) {
+          if (innerCharacter === '(') innerDepth += 1
+          else if (innerCharacter === ')') innerDepth -= 1
+          if (innerCharacter === '|' && innerDepth === 0) {
+            alternatives.push(current)
+            current = ''
+          } else {
+            current += innerCharacter
+          }
+        }
+        alternatives.push(current)
+        const body = alternatives.map((part) => globSource(part)).join('|')
+        if (character === '@') out += `(?:${body})`
+        else if (character === '+') out += `(?:${body})+`
+        else if (character === '?') out += `(?:${body})?`
+        else if (character === '*') out += `(?:${body})*`
+        else out += `(?:(?!(?:${body})(?:/|$))[^/]*)`
+        index = close + 1
+        continue
+      }
+    }
     if (character === '*') {
       if (pattern[index + 1] === '*') {
         if (pattern[index + 2] === '/') {
@@ -140,6 +193,20 @@ function isGeneratedArtifactSource(
   )
 }
 
+/** Refuse a timeout outside the positive Node timer bound. */
+export function assertTimeoutBound(value: number | undefined, label: string): void {
+  if (value === undefined) return
+  if (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: `${label} timeout is outside the allowed bound`,
+      why: `got ${value}; timeouts must be positive whole numbers no greater than ${MAX_TIMEOUT_MS}`,
+      fix: `Set ${label} timeoutMs to a positive whole number no greater than ${MAX_TIMEOUT_MS}, then retry`,
+      preserved: NOTHING_CHANGED,
+    })
+  }
+}
+
 export interface EffectiveConfigOptions {
   testCommand: readonly string[]
   checkKind: BehaviourCheckKind
@@ -154,6 +221,7 @@ export function buildEffectiveValidationConfig(
   const validationCommands: EffectiveValidationConfig['validationCommands'] =
     contract.validationCommands.map((command, index) => {
       const timeoutMs = command.timeoutMs
+      assertTimeoutBound(timeoutMs, `validationCommands[${index}]`)
       return {
         id: command.id ?? `validation-${index + 1}`,
         argv: [...command.argv],
@@ -164,6 +232,7 @@ export function buildEffectiveValidationConfig(
     contract.generatedArtifacts ?? []
   ).map((artifact, index) => {
     const timeoutMs = artifact.timeoutMs
+    assertTimeoutBound(timeoutMs, `generatedArtifacts[${index}]`)
     return {
       id: artifact.id ?? `artifact-${index + 1}`,
       sources: [...artifact.sources],
@@ -173,6 +242,7 @@ export function buildEffectiveValidationConfig(
     }
   })
   const timeoutMs = options.timeoutMs
+  assertTimeoutBound(timeoutMs, 'tests')
   const tests: EffectiveValidationConfig['tests'] = {
     command: [...options.testCommand],
     checkKind: options.checkKind,
@@ -307,8 +377,22 @@ export function assertWorktreeContained(worktreePath: string, repoRelativePath: 
   return candidateReal
 }
 
-/** SHA-256 of one file's bytes. */
+function assertFileSizeBound(path: string): void {
+  const info = statSync(path)
+  if (info.size > MAX_FILE_BYTES) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationUnavailable,
+      message: `File ${path} exceeds the ${MAX_FILE_BYTES} byte hashing bound`,
+      why: `the file is ${info.size} bytes; proving hashes worktree files within a bounded memory budget`,
+      fix: 'Move large generated or binary assets out of the scanned worktree contract, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+}
+
+/** SHA-256 of one file's bytes, refusing files above the documented bound. */
 export function fileSha256(path: string): string {
+  assertFileSizeBound(path)
   return hashBytes('sha256', readFileSync(path), 'hex')
 }
 
@@ -339,18 +423,33 @@ function safeFileSha256(worktreePath: string, repoRelativePath: string): string 
 }
 
 /**
- * Enumerate every file in the worktree, including ignored and test
- * directories, so undeclared runtime duplicates and ignored generated
- * artifacts are visible to the contract. `.git` and `node_modules` are
- * skipped by explicit policy: they are git metadata and installed
- * dependency trees rather than target implementation content. Directory
- * symlinks are checked for containment and not traversed; escaping links
- * refuse coded. Enumeration is bounded by file count and depth.
+ * Enumerate every file in the worktree, including ignored, test and
+ * dependency directories, so undeclared runtime duplicates, ignored
+ * generated artifacts and node_modules content are visible to the contract.
+ * Only `.git` metadata is skipped, after checking any skipped link for
+ * containment; contract patterns cannot select `.git`. Symbolic links and
+ * junctions are resolved against the worktree real path: escaping links
+ * refuse `ATLAS_PROVING_SYMLINK_ESCAPE`, and directory links refuse
+ * `ATLAS_PROVING_SYMLINK_UNSUPPORTED` rather than being silently omitted.
+ * Enumeration is bounded by file count and depth.
  */
 export function listWorktreeFiles(worktreePath: string): string[] {
   const rootReal = worktreeRootReal(worktreePath)
   const files: string[] = []
   let visited = 0
+  const addFile = (rel: string): void => {
+    files.push(rel)
+    visited += 1
+    if (visited > MAX_WORKTREE_FILES) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationUnavailable,
+        message: 'The porting worktree has too many files to enumerate safely',
+        why: `file count exceeded ${MAX_WORKTREE_FILES}`,
+        fix: 'Reduce the worktree content or narrow the target repository, then retry',
+        preserved: NOTHING_CHANGED,
+      })
+    }
+  }
   const walk = (dir: string, relativeDir: string, depth: number): void => {
     if (depth > MAX_WORKTREE_DEPTH) {
       throw new AtlasError({
@@ -374,11 +473,14 @@ export function listWorktreeFiles(worktreePath: string): string[] {
       })
     }
     for (const entry of entries) {
-      if (SKIPPED_ENTRY_NAMES.has(entry.name)) continue
       const rel = relativeDir === '' ? entry.name : `${relativeDir}/${entry.name}`
       const full = join(dir, entry.name)
       let isLink = entry.isSymbolicLink()
-      if (!isLink && entry.isDirectory()) {
+      if (
+        !isLink &&
+        (entry.isDirectory() || entry.name === '.git') &&
+        (process.platform === 'win32' || entry.name === '.git')
+      ) {
         try {
           isLink = lstatSync(full).isSymbolicLink()
         } catch (error) {
@@ -419,28 +521,25 @@ export function listWorktreeFiles(worktreePath: string): string[] {
         } catch {
           continue
         }
-        if (targetInfo.isFile()) {
-          files.push(rel)
-          visited += 1
+        if (targetInfo.isDirectory()) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingSymlinkUnsupported,
+            message: `Directory symbolic link ${rel} is not traversed`,
+            why: 'internal directory links are refused explicitly instead of being silently omitted from authenticity checks',
+            fix: 'Replace the linked directory with a real directory or remove the link, then retry',
+            preserved: NOTHING_CHANGED,
+          })
         }
+        if (targetInfo.isFile() && entry.name !== '.git') addFile(rel)
         continue
       }
+      if (SKIPPED_ENTRY_NAMES.has(entry.name)) continue
       if (entry.isDirectory()) {
         walk(full, rel, depth + 1)
         continue
       }
       if (entry.isFile()) {
-        files.push(rel)
-        visited += 1
-        if (visited > MAX_WORKTREE_FILES) {
-          throw new AtlasError({
-            code: ATLAS_CODES.provingValidationUnavailable,
-            message: 'The porting worktree has too many files to enumerate safely',
-            why: `file count exceeded ${MAX_WORKTREE_FILES}`,
-            fix: 'Reduce the worktree content or narrow the target repository, then retry',
-            preserved: NOTHING_CHANGED,
-          })
-        }
+        addFile(rel)
       } else {
         let info: ReturnType<typeof lstatSync>
         try {
@@ -454,10 +553,7 @@ export function listWorktreeFiles(worktreePath: string): string[] {
             preserved: NOTHING_CHANGED,
           })
         }
-        if (info.isFile()) {
-          files.push(rel)
-          visited += 1
-        }
+        if (info.isFile()) addFile(rel)
       }
     }
   }
@@ -476,33 +572,128 @@ function extensionOf(repoRelativePath: string): string {
   return dot > 0 ? base.slice(dot) : ''
 }
 
-function artifactPatternExtensions(contract: AuthoritativeImplementationConfig): Set<string> {
-  const extensions = new Set<string>()
-  for (const declaration of contract.generatedArtifacts ?? []) {
-    for (const pattern of declaration.artifacts) {
-      const lastSegment = pattern.split('/').pop() ?? pattern
-      for (const match of lastSegment.matchAll(/\.[A-Za-z0-9_-]+/g)) {
-        extensions.add((match[0] as string).toLowerCase())
+/** Non-code assets never treated as runtime twins by extensionless fallbacks. */
+const DEFAULT_NON_RUNTIME_EXTENSIONS = new Set([
+  '.md',
+  '.txt',
+  '.html',
+  '.css',
+  '.svg',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.ico',
+  '.pdf',
+  '.lock',
+])
+
+function expandBraces(pattern: string): string[] {
+  const open = pattern.indexOf('{')
+  if (open === -1) return [pattern]
+  let depth = 0
+  let close = -1
+  for (let index = open; index < pattern.length; index += 1) {
+    const character = pattern[index]
+    if (character === '{') depth += 1
+    else if (character === '}') {
+      depth -= 1
+      if (depth === 0) {
+        close = index
+        break
       }
     }
   }
-  return extensions
+  if (close === -1) return [pattern]
+  const inner = pattern.slice(open + 1, close)
+  const parts: string[] = []
+  let current = ''
+  let innerDepth = 0
+  for (const character of inner) {
+    if (character === '{') innerDepth += 1
+    else if (character === '}') innerDepth -= 1
+    if (character === ',' && innerDepth === 0) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += character
+    }
+  }
+  parts.push(current)
+  if (parts.length < 2) return [pattern]
+  return parts.flatMap((part) =>
+    expandBraces(`${pattern.slice(0, open)}${part}${pattern.slice(close + 1)}`),
+  )
+}
+
+interface ArtifactExtensionInfo {
+  extensions: Set<string>
+  anyExtension: boolean
+}
+
+/**
+ * Derive compatible artifact extensions from declared artifact patterns,
+ * handling brace alternatives, extglob groups and literal suffixes such as
+ * `*.{js,cjs}`, `*.@(js|cjs)` and `*.js`. A pattern with no extension token
+ * marks anyExtension: all same-stem files are candidates except documented
+ * non-runtime assets and configured allow patterns.
+ */
+function artifactExtensionInfo(contract: AuthoritativeImplementationConfig): ArtifactExtensionInfo {
+  const extensions = new Set<string>()
+  let anyExtension = false
+  for (const declaration of contract.generatedArtifacts ?? []) {
+    for (const pattern of declaration.artifacts) {
+      for (const variant of expandBraces(pattern)) {
+        const segment = variant.split('/').pop() ?? variant
+        let found = false
+        for (const match of segment.matchAll(/\.(?:@|\+|\?|\*|!)?\(([^()]*)\)/g)) {
+          found = true
+          for (const alternative of (match[1] as string).split('|')) {
+            const token = alternative.trim().replace(/^\./, '').toLowerCase()
+            if (/^[a-z0-9_-]+$/i.test(token)) {
+              extensions.add(`.${token}`)
+            } else if (token.includes('*')) {
+              anyExtension = true
+            }
+          }
+        }
+        for (const match of segment.matchAll(/\.([A-Za-z0-9_-]+)(?=$|[^A-Za-z0-9_-])/g)) {
+          found = true
+          extensions.add(`.${(match[1] as string).toLowerCase()}`)
+        }
+        if (!found) anyExtension = true
+      }
+    }
+  }
+  return { extensions, anyExtension }
 }
 
 /**
  * Same-stem files that are neither declared authoritative sources nor
  * declared generated artifacts. Candidate runtime files come from explicit
  * `runtimeTwins.patterns` (with optional `allow` exemptions), or when that
- * field is absent from extensions named by generated artifact declarations,
- * so unrelated same-stem documentation is never refused by default. Ignored
- * and test directories are included in the scan. The detection is driven
- * only by configured patterns and file names, never a language extension
- * list.
+ * field is absent from extensions named by generated artifact declarations.
+ * A contract with neither runtimeTwins nor generatedArtifacts refuses coded
+ * instead of silently disabling duplicate detection. Ignored, dependency and
+ * test directories are included in the scan. The detection is driven only by
+ * configured patterns and file names, never a language extension list.
  */
 export function findUndeclaredRuntimeDuplicates(
   files: readonly string[],
   contract: AuthoritativeImplementationConfig,
 ): RuntimeDuplicate[] {
+  if (contract.runtimeTwins === undefined && (contract.generatedArtifacts ?? []).length === 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: 'Runtime duplicate detection is not configured',
+      why: 'neither runtimeTwins.patterns nor a generatedArtifacts declaration is present, so undeclared runtime twins cannot be detected',
+      fix: 'Declare runtimeTwins.patterns (with allow exemptions if needed) or at least one generatedArtifacts declaration, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
   const authoritative = files.filter((file) => isAuthoritativeSource(contract, file))
   const declared = new Set(files.filter((file) => isDeclaredGeneratedArtifact(contract, file)))
   const exempt = new Set([...authoritative, ...declared])
@@ -513,7 +704,7 @@ export function findUndeclaredRuntimeDuplicates(
     list.push(source)
     sourcesByStem.set(stem, list)
   }
-  const compatibleExtensions = artifactPatternExtensions(contract)
+  const compatible = artifactExtensionInfo(contract)
   const isCandidate = (file: string): boolean => {
     if (contract.runtimeTwins !== undefined) {
       const matched = contract.runtimeTwins.patterns.some((pattern) =>
@@ -525,7 +716,10 @@ export function findUndeclaredRuntimeDuplicates(
       )
     }
     const extension = extensionOf(file).toLowerCase()
-    return extension !== '' && compatibleExtensions.has(extension)
+    if (extension === '') return false
+    if (compatible.extensions.has(extension)) return true
+    if (!compatible.anyExtension) return false
+    return !DEFAULT_NON_RUNTIME_EXTENSIONS.has(extension)
   }
   const duplicates: RuntimeDuplicate[] = []
   for (const file of files) {
@@ -604,47 +798,51 @@ export function authoritativeSourceManifestFromHashes(
  * Content hashes for every file in the worktree listing. Used before and
  * after validation and tests so content-only rewrites (tracked, untracked,
  * ignored or generated) are refused even when git status is unchanged.
+ * Snapshots after validation and tests re-read and hash every file without
+ * metadata caching, so same-size rewrites cannot be masked. The initial
+ * snapshot may reuse content hashes already computed from the same bytes by
+ * computeTreeHash for untracked files.
  */
-export interface CachedFileHash {
-  path: string
-  sha256: string
-  size: number
-  mtimeMs: number
-  ctimeMs: number
-  birthtimeMs: number
-}
-
 export function worktreeFileHashes(
   worktreePath: string,
   files: readonly string[],
-  cache?: Map<string, CachedFileHash>,
   knownHashes?: ReadonlyMap<string, string>,
 ): FileHash[] {
   const hashes = files.map((file) => {
-    const full = join(worktreePath, file)
-    const info = statSync(full)
-    const previous = cache?.get(file)
-    if (
-      previous !== undefined &&
-      previous.size === info.size &&
-      previous.mtimeMs === info.mtimeMs &&
-      previous.ctimeMs === info.ctimeMs &&
-      previous.birthtimeMs === info.birthtimeMs
-    ) {
-      return { path: file, sha256: previous.sha256 }
-    }
     const known = knownHashes?.get(file)
-    const sha256 = known ?? fileSha256(full)
-    cache?.set(file, {
-      path: file,
-      sha256,
-      size: info.size,
-      mtimeMs: info.mtimeMs,
-      ctimeMs: info.ctimeMs,
-      birthtimeMs: info.birthtimeMs,
-    })
+    const sha256 = known ?? fileSha256(join(worktreePath, file))
     return { path: file, sha256 }
   })
+  return hashes.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+/**
+ * Same content hashing as worktreeFileHashes, reading files in bounded
+ * parallel batches for speed on large worktrees. No metadata cache is used:
+ * every file without a known content hash is re-read from disk.
+ */
+export async function worktreeFileHashesAsync(
+  worktreePath: string,
+  files: readonly string[],
+  knownHashes?: ReadonlyMap<string, string>,
+): Promise<FileHash[]> {
+  const hashes = new Array<FileHash>(files.length)
+  const batchSize = 64
+  for (let start = 0; start < files.length; start += batchSize) {
+    const batch = files.slice(start, start + batchSize)
+    await Promise.all(
+      batch.map(async (file, offset) => {
+        const known = knownHashes?.get(file)
+        let sha256 = known
+        if (sha256 === undefined) {
+          const full = join(worktreePath, file)
+          assertFileSizeBound(full)
+          sha256 = hashBytes('sha256', await readFileAsync(full), 'hex')
+        }
+        hashes[start + offset] = { path: file, sha256 }
+      }),
+    )
+  }
   return hashes.sort((a, b) => a.path.localeCompare(b.path))
 }
 
@@ -747,7 +945,8 @@ export async function verifyGeneratedArtifacts(
       path: file,
       sha256: safeFileSha256(input.worktreePath, file),
     }))
-    const timeoutMs = declaration.timeoutMs ?? input.timeoutMs
+    const timeoutMs = declaration.timeoutMs ?? input.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
+    assertTimeoutBound(timeoutMs, `generatedArtifacts ${declaration.id}`)
 
     const tempRoot = mkdtempSync(join(tmpdir(), 'atlas-reproduce-'))
     const copyRoot = join(tempRoot, 'worktree')
@@ -770,7 +969,7 @@ export async function verifyGeneratedArtifacts(
           {
             cwd: copyRoot,
             env: input.env,
-            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            timeoutMs,
             ...(input.signal === undefined ? {} : { signal: input.signal }),
           },
         )
