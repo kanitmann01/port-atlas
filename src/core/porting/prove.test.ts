@@ -13,16 +13,20 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { verifiedProofFixture } from '../../testing/acceptance-fixture.ts'
+import { disposeAbsorbedItem, recordAbsorption } from '../absorption/store.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { confirmItemDone } from '../board/store.ts'
 import { JobStore } from '../jobs/store.ts'
+import { proofDigest } from '../proof/digest.ts'
 import {
   assignQueuedItem,
   enqueueItem,
   loadQueueRecord,
   releaseQueuedItem,
 } from '../queue/store.ts'
-import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { findPortItem, requirePortItem, savePortItem } from '../registry/items.ts'
 import { MAX_TIMEOUT_MS } from '../workspace/config.ts'
 import {
   computeTreeHash,
@@ -2263,5 +2267,116 @@ describe('authoritative implementation validation contract (issue #196)', () => 
     ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_CONFIG_MISMATCH' })
     expect(sha256Hex(itemBytes(s))).toBe(before)
     expect(existsSync(join(s.cacheDir, 'runs', 'run-prove-timeout-bound'))).toBe(false)
+  })
+
+  it('keeps the return card blocked when a disposed absorption loses its supporting proof context', async () => {
+    const s = setup()
+    const absorbingBase: PortItem = {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Absorbing item',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/absorb.py'],
+      links: [],
+      tickets: [],
+      criteria: {
+        revision: 1,
+        entries: [
+          {
+            id: 'A-1',
+            tier: 'tier2',
+            currentBehaviour: 'greets by name',
+            expectedBehaviour: 'greets by name',
+            evidence: ['agent-desk:File/src/app.py'],
+          },
+          {
+            id: 'A-2',
+            tier: 'tier3',
+            currentBehaviour: 'empty name preserved',
+            expectedBehaviour: 'empty name preserved',
+            evidence: ['agent-desk:File/src/app.py'],
+          },
+        ],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+    }
+    const absorbingProof = verifiedProofFixture(
+      s.registryDir,
+      absorbingBase,
+      {
+        behaviourChecks: [
+          { kind: 'unit', name: 'absorb check', result: 'passed', evidence: 'pr-absorb output' },
+        ],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: 'agent-desk:' + tier,
+          targetPointer: 'nexuus-bot:' + tier,
+        })),
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+      },
+      { criteriaRevision: 1, criteria: ['A-1', 'A-2'] },
+    )
+    savePortItem(s.registryDir, { ...absorbingBase, proof: absorbingProof })
+    const implementation = (absorbingProof as ProofRecord).authoritativeValidation
+      ?.implementationRevision
+    if (implementation === undefined) throw new Error('no binding')
+    recordAbsorption({
+      registryDir: s.registryDir,
+      itemId: 'F-001',
+      absorbingItemId: 'F-002',
+      targetRevision: {
+        portingRunId: implementation.portingRunId,
+        branch: implementation.branch,
+        baseCommit: implementation.baseCommit,
+        headCommit: implementation.headCommit,
+        treeHash: implementation.treeHash,
+      },
+      proofDigest: proofDigest(absorbingProof),
+      criteria: [
+        {
+          criterionId: 'hello-works',
+          coveredBy: [
+            { criterionId: 'A-1', checkNames: ['absorb check'], evidence: ['pr-absorb output'] },
+          ],
+        },
+        {
+          criterionId: 'hello-empty',
+          coveredBy: [
+            { criterionId: 'A-2', checkNames: ['absorb check'], evidence: ['pr-absorb output'] },
+          ],
+        },
+      ],
+      decisionRef: 'shared:Decision/adr-a',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    disposeAbsorbedItem({
+      registryDir: s.registryDir,
+      itemId: 'F-001',
+      decisionRef: 'shared:Decision/adr-d',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    expect(findPortItem(s.registryDir, 'F-001')?.absorbedBy?.disposition).toBeDefined()
+    writeFileSync(
+      join(s.registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'case.cjs'),
+      'process.exit(1)',
+    )
+    const pass = stubScript(s, 'pass-absorption.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-absorption-invalidated',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.card.column).toBe('blocked')
+    expect(result.card.status).not.toBe('skipped')
+    expect(result.card.absorptionBlockers.length).toBeGreaterThan(0)
   })
 })

@@ -9,12 +9,20 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { disposeAbsorbedItem, recordAbsorption } from '../core/absorption/store.ts'
 import { sha256Hex } from '../core/acceptance/specification.ts'
+import { qualifyProductProofWrite } from '../core/board/qualification.ts'
 import { addIdentity, loadIdentityStore } from '../core/identity/store.ts'
+import { proofDigest } from '../core/proof/digest.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
 import { requirePortItem, savePortItem } from '../core/registry/items.ts'
-import type { IndependentAcceptance } from '../shared/contracts.ts'
-import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
+import type { IndependentAcceptance, PortItem, ProofRecord } from '../shared/contracts.ts'
+import {
+  acceptanceEvidenceFixture,
+  authoritativeValidationFixture,
+  legacyProofQualification,
+  writeAcceptanceSuiteFixture,
+} from '../testing/acceptance-fixture.ts'
 import { createSeam, git, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -1611,5 +1619,146 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(facts.item.status).toBe('verified')
     expect(facts.item.boardColumn).toBe('done')
     expect(facts.item.independentAcceptance).toBeNull()
+  }, 120000)
+
+  it('keeps the verify return card blocked when a disposed absorption loses its supporting proof context', async () => {
+    const setup = await setupVerification()
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const absorbingBase: PortItem = {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Absorbing item',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/absorb.py'],
+      links: [],
+      tickets: [],
+      criteria: {
+        revision: 1,
+        entries: [
+          {
+            id: 'A-1',
+            tier: 'tier2',
+            currentBehaviour: 'greets by name',
+            expectedBehaviour: 'greets by name',
+            evidence: ['agent-desk:File/src/app.py'],
+          },
+          {
+            id: 'A-2',
+            tier: 'tier3',
+            currentBehaviour: 'empty name preserved',
+            expectedBehaviour: 'empty name preserved',
+            evidence: ['agent-desk:File/src/app.py'],
+          },
+        ],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+    }
+    const evidence = acceptanceEvidenceFixture({
+      itemId: 'F-002',
+      criteriaRevision: 1,
+      criteria: ['A-1', 'A-2'],
+      suiteId: 'SUITE-ABSORB',
+    })
+    writeAcceptanceSuiteFixture(registryDir, evidence)
+    const sealed = qualifyProductProofWrite({
+      registryDir,
+      itemId: 'F-002',
+      actor: 'fixture',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'absorb check', result: 'passed', evidence: 'pr-absorb output' },
+        ],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched' as const,
+          sourcePointer: 'agent-desk:' + tier,
+          targetPointer: 'nexuus-bot:' + tier,
+        })),
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+        authoritativeValidation: authoritativeValidationFixture(
+          evidence.target,
+          evidence.validationConfig.digest,
+        ),
+        independentAcceptance: evidence,
+      },
+    })
+    savePortItem(registryDir, { ...absorbingBase, proof: sealed })
+    const implementation = (sealed as ProofRecord).authoritativeValidation?.implementationRevision
+    if (implementation === undefined) throw new Error('no binding')
+    recordAbsorption({
+      registryDir,
+      itemId: 'F-001',
+      absorbingItemId: 'F-002',
+      targetRevision: {
+        portingRunId: implementation.portingRunId,
+        branch: implementation.branch,
+        baseCommit: implementation.baseCommit,
+        headCommit: implementation.headCommit,
+        treeHash: implementation.treeHash,
+      },
+      proofDigest: proofDigest(sealed),
+      criteria: [
+        {
+          criterionId: 'greets-name',
+          coveredBy: [
+            { criterionId: 'A-1', checkNames: ['absorb check'], evidence: ['pr-absorb output'] },
+          ],
+        },
+        {
+          criterionId: 'handles-empty',
+          coveredBy: [
+            { criterionId: 'A-2', checkNames: ['absorb check'], evidence: ['pr-absorb output'] },
+          ],
+        },
+      ],
+      decisionRef: 'shared:Decision/adr-a',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    disposeAbsorbedItem({
+      registryDir,
+      itemId: 'F-001',
+      decisionRef: 'shared:Decision/adr-d',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    const absorbing = requirePortItem(registryDir, 'F-002') as PortItem
+    const absorbingProof = absorbing.proof as ProofRecord
+    const currentImplementation = absorbingProof.authoritativeValidation?.implementationRevision
+    if (currentImplementation === undefined) throw new Error('no binding')
+    savePortItem(registryDir, {
+      ...absorbing,
+      proof: {
+        ...absorbingProof,
+        authoritativeValidation: {
+          ...absorbingProof.authoritativeValidation!,
+          implementationRevision: {
+            ...currentImplementation,
+            headCommit: 'changed-head',
+            treeHash: 'f'.repeat(64),
+          },
+        },
+      },
+    })
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      'F-001',
+      ...identityArgs(setup, setup.verifierCredential),
+      '--json',
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    const verified = parseJson<{
+      outcome: string
+      card: { column: string; status: string; absorptionBlockers: string[] }
+    }>(result)
+    expect(verified.outcome).toBe('passed')
+    expect(verified.card.column).toBe('blocked')
+    expect(verified.card.status).not.toBe('skipped')
+    expect(verified.card.absorptionBlockers.length).toBeGreaterThan(0)
   }, 120000)
 })

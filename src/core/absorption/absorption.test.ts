@@ -708,6 +708,26 @@ describe('absorption provenance rule table', () => {
     expect(doneAttempt.why).toContain('owner disposal decision reference is missing')
     expect(findPortItem(registry, 'F-015')?.proof?.ownerConfirmation).toBeUndefined()
 
+    disposeAbsorbedItem({
+      registryDir: registry,
+      itemId: 'F-015',
+      decisionRef: 'shared:Decision/adr-dispose',
+      by: 'owner',
+      now: () => new Date(LATER),
+    })
+    const disposedAttempt = expectAtlasCode(
+      () =>
+        confirmItemDone({
+          registryDir: registry,
+          itemId: 'F-015',
+          by: 'owner',
+          now: () => new Date(LATER),
+        }),
+      ATLAS_CODES.boardGateBlocked,
+    )
+    expect(disposedAttempt.why).toContain('absorbed by F-017 and disposed')
+    expect(findPortItem(registry, 'F-015')?.proof?.ownerConfirmation).toBeUndefined()
+
     const stored = findPortItem(registry, 'F-015') as PortItem
     const record = stored.absorbedBy as AbsorptionRecord
     const duplicateRecord: AbsorptionRecord = {
@@ -875,5 +895,110 @@ describe('absorption provenance rule table', () => {
       registry,
     )
     expect(workAfter.rows.find((row) => row.itemId === 'F-015')?.column).toBe('blocked')
+  })
+  it('cross-checks stored owner identity against the current owner and remediates an invalid disposition', () => {
+    const absorbedBase = item('F-015', { criteriaIds: ['C-1', 'C-2'] })
+    const absorbingBase = item('F-017', { criteriaIds: ['A-1', 'A-2'] })
+    const absorbing = { ...absorbingBase, proof: pureAbsorbingProof(absorbingBase) }
+    const record = disposableRecord(absorbedBase, absorbing, fullMapping())
+    const ghostRecord = {
+      ...record,
+      recordedBy: 'ghost-owner',
+      gateRecord: {
+        ...ownerGateRecord('absorption.record'),
+        identityId: 'ghost-owner',
+        identityKind: 'owner' as const,
+      },
+    }
+    const ghostAbsorbed: PortItem = { ...absorbedBase, absorbedBy: ghostRecord }
+    const ghostState = assessAbsorption(ghostAbsorbed, {
+      items: [ghostAbsorbed, absorbing],
+      ownerIdentityId: 'owner',
+      trustedLegacyQualificationById: new Set(['F-017']),
+    })
+    expect(ghostState.complete).toBe(false)
+    expect(ghostState.blockers.join(' ')).toContain(
+      'does not match the current owner identity owner',
+    )
+    const ghostDisposed: PortItem = {
+      ...absorbedBase,
+      absorbedBy: {
+        ...record,
+        disposition: {
+          decisionRef: 'shared:Decision/adr-d',
+          by: 'ghost-owner',
+          at: ISO,
+          gateRecord: {
+            ...ownerGateRecord('absorption.dispose', ISO, 'absorbed item disposed'),
+            identityId: 'ghost-owner',
+            identityKind: 'owner' as const,
+          },
+        },
+      },
+    }
+    const ghostDisposedState = assessAbsorption(ghostDisposed, {
+      items: [ghostDisposed, absorbing],
+      ownerIdentityId: 'owner',
+      trustedLegacyQualificationById: new Set(['F-017']),
+    })
+    expect(ghostDisposedState.disposed).toBe(false)
+    expect(ghostDisposedState.blockers.join(' ')).toContain(
+      'does not match the current owner identity owner',
+    )
+
+    const { registry, absorbing: storedAbsorbing } = registryWithAbsorbing()
+    const proof = storedAbsorbing.proof as ProofRecord
+    recordAbsorption({
+      registryDir: registry,
+      itemId: 'F-015',
+      absorbingItemId: 'F-017',
+      targetRevision: targetRevisionOf(proof),
+      proofDigest: proofDigest(proof),
+      criteria: fullMapping(),
+      decisionRef: 'shared:Decision/adr-1',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    const current = findPortItem(registry, 'F-015') as PortItem
+    const tampered = savePortItem(registry, {
+      ...current,
+      absorbedBy: {
+        ...(current.absorbedBy as AbsorptionRecord),
+        disposition: {
+          decisionRef: 'tampered',
+          by: 'agent-1',
+          at: ISO,
+          gateRecord: {
+            ...ownerGateRecord('absorption.dispose', ISO, 'absorbed item disposed'),
+            identityId: 'agent-1',
+            identityKind: 'agent' as const,
+          },
+        },
+      },
+    })
+    expect(tampered.absorbedBy?.disposition?.decisionRef).toBe('tampered')
+    const remediated = disposeAbsorbedItem({
+      registryDir: registry,
+      itemId: 'F-015',
+      decisionRef: 'shared:Decision/adr-remediated',
+      by: 'owner',
+      now: () => new Date(LATER),
+    })
+    expect(remediated.absorbedBy?.disposition).toMatchObject({
+      decisionRef: 'shared:Decision/adr-remediated',
+      by: 'owner',
+    })
+    expect(remediated.absorbedBy?.disposition?.gateRecord.identityKind).toBe('owner')
+    expectAtlasCode(
+      () =>
+        disposeAbsorbedItem({
+          registryDir: registry,
+          itemId: 'F-015',
+          decisionRef: 'shared:Decision/adr-again',
+          by: 'owner',
+          now: () => new Date(LATER),
+        }),
+      ATLAS_CODES.absorptionAlreadyDisposed,
+    )
   })
 })
