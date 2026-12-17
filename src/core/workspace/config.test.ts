@@ -116,6 +116,24 @@ describe('workspaceConfigSchema', () => {
     expect(parsed.porting?.testCommand).toEqual(['node', '--test'])
   })
 
+  it('requires runtimeTwins or generatedArtifacts with a clear error', () => {
+    const parsed = workspaceConfigSchema.safeParse({
+      ...valid,
+      porting: {
+        authoritativeImplementation: {
+          sources: { include: ['src/**/*.ts'] },
+          validationCommands: [{ argv: ['node', 'check.js'] }],
+          tests: { command: ['node', 'test.js'] },
+        },
+      },
+    })
+    expect(parsed.success).toBe(false)
+    if (!parsed.success) {
+      expect(JSON.stringify(parsed.error.issues)).toContain('runtimeTwins.patterns')
+      expect(JSON.stringify(parsed.error.issues)).toContain('generatedArtifacts')
+    }
+  })
+
   it.each([
     ['a shell string test command', { porting: { testCommand: 'node --test' } }],
     [
@@ -183,6 +201,30 @@ describe('workspaceConfigSchema', () => {
             generatedArtifacts: [
               { sources: ['src/**/*.ts'], artifacts: ['dist/**/*.js'], reproduce: [] },
             ],
+          },
+        },
+      },
+    ],
+    [
+      'no runtimeTwins and no generatedArtifacts',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            tests: { command: ['node', 'test.js'] },
+          },
+        },
+      },
+    ],
+    [
+      'a pattern selecting .git metadata',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['.git/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            runtimeTwins: { patterns: ['**/*.js'] },
           },
         },
       },

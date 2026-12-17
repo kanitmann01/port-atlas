@@ -8,7 +8,12 @@ import {
 } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
-import { type SubstrateName, substrateNameSchema } from '../../shared/contracts.ts'
+import {
+  MAX_TIMEOUT_MS,
+  type SubstrateName,
+  substrateNameSchema,
+  timeoutMsSchema,
+} from '../../shared/contracts.ts'
 import { behaviourCheckKindSchema } from '../../shared/vocab.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 
@@ -21,9 +26,7 @@ export const CACHE_DIR = '.atlas'
 /** The SQLite graph database inside the cache. */
 export const DB_FILE = 'graph.db'
 
-/** Largest delay a Node timer accepts; configured timeouts never exceed it. */
-export const MAX_TIMEOUT_MS = 2_147_483_647
-const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
+export { MAX_TIMEOUT_MS }
 
 /** `preserved` line for errors raised while only reading a workspace. */
 const READ_ONLY_PRESERVED = 'nothing was changed: the workspace was only read'
@@ -130,6 +133,7 @@ export const pathPatternSchema = z
     (value) => !value.split('/').some((segment) => segment === '..'),
     'Patterns must not contain parent traversal segments',
   )
+  .refine((value) => !value.split('/').includes('.git'), 'Patterns must not select .git metadata')
 export type PathPattern = z.infer<typeof pathPatternSchema>
 
 /** One validation command: an argv array run directly, never a shell string. */
@@ -211,6 +215,14 @@ export const authoritativeImplementationConfigSchema = z
   })
   .strict()
   .superRefine((contract, ctx) => {
+    if (contract.runtimeTwins === undefined && (contract.generatedArtifacts ?? []).length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'runtimeTwins.patterns or at least one generatedArtifacts declaration is required so runtime duplicate detection is not silently disabled',
+        path: ['runtimeTwins'],
+      })
+    }
     const commandIds = contract.validationCommands.map((command, index) =>
       command.id === undefined ? `validation-${index + 1}` : command.id,
     )

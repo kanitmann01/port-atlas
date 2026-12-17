@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   buildMetadataSchema,
   edgeSchema,
+  MAX_TIMEOUT_MS,
   nodeSchema,
   portItemSchema,
+  proofRecordSchema,
   ticketFactsSchema,
 } from './contracts.ts'
 import {
@@ -467,5 +469,53 @@ describe('vocabularies', () => {
 
   it('rejects a status outside the list', () => {
     expect(statusSchema.safeParse('done').success).toBe(false)
+  })
+})
+
+describe('authoritative validation proof schema', () => {
+  const hash = 'a'.repeat(64)
+  const proofWithTimeout = (timeoutMs: number) => ({
+    behaviourChecks: [],
+    tiers: [],
+    exceptions: [],
+    authoritativeValidation: {
+      contractVersion: 1 as const,
+      implementationRevision: {
+        portingRunId: 'run-port-1',
+        branch: 'port/F-001-run-port-1',
+        baseCommit: 'base1',
+        headCommit: 'head1',
+        treeHash: hash,
+        authoritativeSourceCount: 1,
+        authoritativeSourceDigest: hash,
+      },
+      configDigest: hash,
+      config: {
+        sources: { include: ['**/*.ts'], exclude: [] },
+        validationCommands: [{ id: 'check', argv: ['node', 'check.cjs'], timeoutMs }],
+        generatedArtifacts: [],
+        tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+      },
+      validationResults: [
+        {
+          id: 'check',
+          argv: ['node', 'check.cjs'],
+          exitCode: 0,
+          outcome: 'passed' as const,
+          startedAt: ISO,
+          endedAt: ISO,
+          durationMs: 1,
+          logPath: '.atlas/runs/run-prove-1/validation-1-check-aaaaaaaa.log',
+          logDigest: hash,
+        },
+      ],
+      generatedArtifacts: [],
+      tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+    },
+  })
+
+  it('bounds timeout fields in the proof schema at MAX_TIMEOUT_MS', () => {
+    expect(proofRecordSchema.safeParse(proofWithTimeout(MAX_TIMEOUT_MS)).success).toBe(true)
+    expect(proofRecordSchema.safeParse(proofWithTimeout(MAX_TIMEOUT_MS + 1)).success).toBe(false)
   })
 })

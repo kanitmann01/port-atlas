@@ -13,6 +13,10 @@ import {
   tierConformanceOutcomeSchema,
 } from './vocab.ts'
 
+/** Largest delay a Node timer accepts; every timeout field is bounded to it. */
+export const MAX_TIMEOUT_MS = 2_147_483_647
+export const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
+
 /**
  * Shared evidence nodes live under `shared`, so nodes allow that source too.
  * A repository value is any configured settings name (one safe token), never
@@ -253,7 +257,7 @@ export const generatedArtifactRecordSchema = z.object({
   sources: z.array(fileHashSchema).min(1),
   artifacts: z.array(fileHashSchema).min(1),
   reproduce: z.array(z.string().min(1)).min(1),
-  timeoutMs: z.number().int().positive().optional(),
+  timeoutMs: timeoutMsSchema.optional(),
   state: z.literal('reproduced'),
 })
 export type GeneratedArtifactRecord = z.infer<typeof generatedArtifactRecordSchema>
@@ -269,7 +273,7 @@ export const effectiveValidationConfigSchema = z.object({
       z.object({
         id: z.string().min(1),
         argv: z.array(z.string().min(1)).min(1),
-        timeoutMs: z.number().int().positive().optional(),
+        timeoutMs: timeoutMsSchema.optional(),
       }),
     )
     .min(1),
@@ -279,7 +283,7 @@ export const effectiveValidationConfigSchema = z.object({
       sources: z.array(z.string().min(1)).min(1),
       artifacts: z.array(z.string().min(1)).min(1),
       reproduce: z.array(z.string().min(1)).min(1),
-      timeoutMs: z.number().int().positive().optional(),
+      timeoutMs: timeoutMsSchema.optional(),
     }),
   ),
   runtimeTwins: z
@@ -291,7 +295,7 @@ export const effectiveValidationConfigSchema = z.object({
   tests: z.object({
     command: z.array(z.string().min(1)).min(1),
     checkKind: behaviourCheckKindSchema,
-    timeoutMs: z.number().int().positive().optional(),
+    timeoutMs: timeoutMsSchema.optional(),
   }),
 })
 export type EffectiveValidationConfig = z.infer<typeof effectiveValidationConfigSchema>
@@ -320,7 +324,7 @@ export const authoritativeValidationSchema = z.object({
   tests: z.object({
     command: z.array(z.string().min(1)).min(1),
     checkKind: behaviourCheckKindSchema,
-    timeoutMs: z.number().int().positive().optional(),
+    timeoutMs: timeoutMsSchema.optional(),
   }),
 })
 export type AuthoritativeValidation = z.infer<typeof authoritativeValidationSchema>
