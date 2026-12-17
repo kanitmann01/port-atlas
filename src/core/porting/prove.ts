@@ -677,14 +677,17 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   const validationActor =
     actingIdentity?.kind === 'validation' ||
     (actingIdentity === undefined && agentIdentity?.kind === 'validation')
+  const validationWorkspace = store.workspaceClassification === 'validation'
   const baseEntry = loadQueueRecord(registryDir).entries.find(
     (candidate) => candidate.itemId === input.itemId,
   )
-  let entry = validationActor
-    ? loadQueueRecordForActor(registryDir, { validationOnly: true }).entries.find(
-        (candidate) => candidate.itemId === input.itemId,
-      )
-    : baseEntry
+  let entry =
+    validationActor ||
+    (validationWorkspace && (actingIdentityId !== undefined || agentId !== undefined))
+      ? loadQueueRecordForActor(registryDir, { validationOnly: true }).entries.find(
+          (candidate) => candidate.itemId === input.itemId,
+        )
+      : baseEntry
   if (
     (entry === undefined || entry.state !== 'assigned' || entry.assignment === undefined) &&
     actingIdentityId === undefined &&

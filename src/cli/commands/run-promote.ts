@@ -97,7 +97,7 @@ function resultText(result: PromotionResult): string {
     `branch      ${result.branch}`,
     ...(simulated
       ? [
-          `commit      simulated (worktree head ${result.headCommit}; no commit made)`,
+          `commit      ${result.commit} (validation branch commit; target not fast-forwarded)`,
           `target      unchanged at ${result.targetHeadBefore} (simulation never fast-forwards the target)`,
         ]
       : [
