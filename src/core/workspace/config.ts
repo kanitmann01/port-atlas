@@ -183,6 +183,12 @@ export type RuntimeTwinsConfig = z.infer<typeof runtimeTwinsConfigSchema>
  * unnecessary overhead; `reason` documents why. This declaration only
  * classifies measurements: it never approves a breach or waives a gate.
  */
+function isCatchAllCompatibilityPattern(pattern: string): boolean {
+  const normalised = pattern.replace(/^\.\//, '').replace(/\/+$/, '')
+  if (normalised === '') return true
+  return !/[A-Za-z0-9_-]/.test(normalised)
+}
+
 export const compatibilityDeclarationSchema = z
   .object({
     path: pathPatternSchema.optional(),
@@ -196,6 +202,14 @@ export const compatibilityDeclarationSchema = z
         code: 'custom',
         message: 'A requiredPublicApi entry needs a path pattern or a name',
         path: [],
+      })
+    }
+    if (entry.path !== undefined && isCatchAllCompatibilityPattern(entry.path)) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'compatibility.requiredPublicApi path must name at least one literal path character or extension, not a catch-all pattern',
+        path: ['path'],
       })
     }
   })

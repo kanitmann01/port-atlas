@@ -154,6 +154,9 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         )
       }
       lines.push(`exceptions ${item.proof?.exceptions.length ?? 0} recorded`)
+      if (item.proof !== undefined && item.proof.leanness === undefined) {
+        lines.push('leanness   not recorded on this proof (historical or incomplete proof)')
+      }
       if (item.proof?.leanness !== undefined) {
         const leanness = item.proof.leanness
         lines.push(

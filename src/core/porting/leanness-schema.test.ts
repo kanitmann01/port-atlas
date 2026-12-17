@@ -99,6 +99,15 @@ describe('normalized leanness schema and compatibility declarations', () => {
         contract({ requiredPublicApi: [{ name: 'same' }, { name: 'same' }] }),
       ).success,
     ).toBe(false)
+    expect(
+      workspaceConfigSchema.safeParse(contract({ requiredPublicApi: [{ path: '**' }] })).success,
+    ).toBe(false)
+    expect(
+      workspaceConfigSchema.safeParse(contract({ requiredPublicApi: [{ path: '**/*' }] })).success,
+    ).toBe(false)
+    expect(
+      workspaceConfigSchema.safeParse(contract({ requiredPublicApi: [{ path: '*.*' }] })).success,
+    ).toBe(false)
   })
 
   it('keeps the legacy proof shape valid with no normalized field', () => {

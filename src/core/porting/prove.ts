@@ -1,6 +1,14 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, hash as hashBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type {
@@ -867,11 +875,20 @@ export async function computeLeanness(
     if (isTestPath(path)) testLoc += added + deleted
     else productionLoc += added + deleted
   }
-  const diffStats = new Map<string, { added: number; deleted: number }>()
+  // Rename-aware zero-delimited numstat: a normal record is
+  // `added\tdeleted\tpath\0`; a rename record is
+  // `added\tdeleted\t\0old\0new\0`, so paths with spaces, quotes or
+  // non-ASCII bytes are never munged into combined brace notation.
+  const diffEntries: Array<{
+    oldPath?: string
+    path: string
+    added: number
+    deleted: number
+  }> = []
 
   const numstat = git(
     worktreePath,
-    ['-c', 'core.quotePath=false', 'diff', '--numstat', baseCommit],
+    ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', '-M', baseCommit],
     false,
   )
   if (!numstat.ok) {
@@ -879,18 +896,41 @@ export async function computeLeanness(
       `git diff --numstat ${baseCommit} failed${numstat.stderr === '' ? '' : `: ${numstat.stderr}`}`,
     )
   }
-  for (const line of numstat.stdout.split('\n')) {
-    if (line.trim() === '') continue
-    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line)
-    if (match === null) continue
-    const added = match[1] === '-' ? 0 : Number(match[1])
-    const deleted = match[2] === '-' ? 0 : Number(match[2])
-    const path = match[3] as string
-    classifyLegacy(path, added, deleted)
-    diffStats.set(path, { added, deleted })
+  const numstatTokens = numstat.stdout.split('\0')
+  for (let index = 0; index < numstatTokens.length; index += 1) {
+    const token = numstatTokens[index] as string
+    if (token === '') continue
+    const firstTab = token.indexOf('\t')
+    const secondTab = firstTab < 0 ? -1 : token.indexOf('\t', firstTab + 1)
+    if (firstTab < 0 || secondTab < 0) continue
+    const addedText = token.slice(0, firstTab)
+    const deletedText = token.slice(firstTab + 1, secondTab)
+    const added = /^\d+$/.test(addedText) ? Number(addedText) : 0
+    const deleted = /^\d+$/.test(deletedText) ? Number(deletedText) : 0
+    const remainder = token.slice(secondTab + 1)
+    if (remainder === '') {
+      const oldPath = numstatTokens[index + 1]
+      const newPath = numstatTokens[index + 2]
+      if (oldPath === undefined || newPath === undefined) continue
+      index += 2
+      diffEntries.push({ oldPath, path: newPath, added, deleted })
+      // Added lines belong to the target path category; deleted lines belong
+      // to the source path category, so a cross-category rename is counted
+      // once in each side without double counting.
+      classifyLegacy(oldPath, 0, deleted)
+      classifyLegacy(newPath, added, 0)
+    } else {
+      diffEntries.push({ path: remainder, added, deleted })
+      classifyLegacy(remainder, added, deleted)
+    }
+  }
+  const changedPaths = new Set<string>()
+  for (const entry of diffEntries) {
+    changedPaths.add(entry.path)
+    if (entry.oldPath !== undefined) changedPaths.add(entry.oldPath)
   }
 
-  const patch = git(worktreePath, ['-c', 'core.quotePath=false', 'diff', baseCommit], false)
+  const patch = git(worktreePath, ['-c', 'core.quotePath=false', 'diff', '-M', baseCommit], false)
   if (!patch.ok) {
     throw leannessUnavailable(
       `git diff ${baseCommit} failed${patch.stderr === '' ? '' : `: ${patch.stderr}`}`,
@@ -930,9 +970,16 @@ export async function computeLeanness(
       const absolute = join(worktreePath, path)
       let content: string
       try {
-        if (!statSync(absolute).isFile()) continue
+        const info = statSync(absolute)
+        if (!info.isFile()) continue
+        if (info.size > MAX_FILE_BYTES) {
+          throw leannessUnavailable(
+            `untracked file ${path} exceeds the ${MAX_FILE_BYTES} byte leanness read bound`,
+          )
+        }
         content = readFileSync(absolute, 'utf8')
       } catch (error) {
+        if (error instanceof AtlasError) throw error
         throw leannessUnavailable(
           `untracked file ${path} listed by git could not be read: ${error instanceof Error ? error.message : String(error)}`,
         )
@@ -1019,12 +1066,39 @@ export async function computeLeanness(
       ? listWorktreeFiles(worktreePath)
       : [...options.worktreeFiles].sort()
   const fileSet = new Set(files)
+  const symlinkCache = new Map<string, boolean>()
+  const isSymlink = (path: string): boolean => {
+    const cached = symlinkCache.get(path)
+    if (cached !== undefined) return cached
+    let link = false
+    try {
+      link = lstatSync(join(worktreePath, path)).isSymbolicLink()
+    } catch {
+      link = false
+    }
+    symlinkCache.set(path, link)
+    return link
+  }
   const textCache = new Map<string, string | null>()
   const readText = (path: string): string | null => {
     if (textCache.has(path)) return textCache.get(path) ?? null
+    const absolute = join(worktreePath, path)
+    let info: ReturnType<typeof statSync>
+    try {
+      info = statSync(absolute)
+    } catch (error) {
+      throw leannessUnavailable(
+        `file ${path} could not be read for normalized leanness: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    if (info.size > MAX_FILE_BYTES) {
+      throw leannessUnavailable(
+        `file ${path} exceeds the ${MAX_FILE_BYTES} byte normalized leanness read bound`,
+      )
+    }
     let bytes: Buffer
     try {
-      bytes = readFileSync(join(worktreePath, path))
+      bytes = readFileSync(absolute)
     } catch (error) {
       throw leannessUnavailable(
         `file ${path} could not be read for normalized leanness: ${error instanceof Error ? error.message : String(error)}`,
@@ -1037,11 +1111,17 @@ export async function computeLeanness(
   const digestOf = (path: string): string | undefined => {
     const known = options.fileHashes?.get(path)
     if (known !== undefined) return known
+    const absolute = join(worktreePath, path)
     try {
-      return createHash('sha256')
-        .update(readFileSync(join(worktreePath, path)))
-        .digest('hex')
+      const info = statSync(absolute)
+      if (info.size > MAX_FILE_BYTES) {
+        throw leannessUnavailable(
+          `file ${path} exceeds the ${MAX_FILE_BYTES} byte normalized leanness read bound`,
+        )
+      }
+      return createHash('sha256').update(readFileSync(absolute)).digest('hex')
     } catch (error) {
+      if (error instanceof AtlasError) throw error
       throw leannessUnavailable(
         `file ${path} could not be hashed for normalized leanness: ${error instanceof Error ? error.message : String(error)}`,
       )
@@ -1053,6 +1133,7 @@ export async function computeLeanness(
     contract,
     contentFor: readText,
     digestFor: digestOf,
+    isSymlink,
   })
   const duplicatePaths = new Set(duplicateImplementations.map((entry) => entry.path))
   const classify = (path: string): LeannessCategory =>
@@ -1072,8 +1153,8 @@ export async function computeLeanness(
     ).map((category) => [category, emptyFileMeasure()]),
   ) as Record<LeannessCategory, { files: number; lines: number }>
   const snapshotPaths = new Set<string>()
-  for (const path of diffStats.keys()) {
-    if (fileSet.has(path)) snapshotPaths.add(path)
+  for (const entry of diffEntries) {
+    if (fileSet.has(entry.path)) snapshotPaths.add(entry.path)
   }
   for (const path of untrackedPaths) {
     if (fileSet.has(path)) snapshotPaths.add(path)
@@ -1111,8 +1192,14 @@ export async function computeLeanness(
     totalDiff.added += added
     totalDiff.deleted += deleted
   }
-  for (const [path, stats] of diffStats) {
-    addDiff(classify(path), stats.added, stats.deleted)
+  for (const entry of diffEntries) {
+    const addedCategory = classify(entry.path)
+    if (entry.oldPath !== undefined) {
+      addDiff(addedCategory, entry.added, 0)
+      addDiff(classify(entry.oldPath), 0, entry.deleted)
+    } else {
+      addDiff(addedCategory, entry.added, entry.deleted)
+    }
   }
   const untrackedSet = new Set(untrackedPaths)
   for (const path of untrackedPaths) {
@@ -1122,16 +1209,20 @@ export async function computeLeanness(
   }
   for (const path of files) {
     if (classify(path) !== 'generatedArtifacts') continue
-    if (diffStats.has(path) || untrackedSet.has(path)) continue
+    if (changedPaths.has(path) || untrackedSet.has(path)) continue
     const text = readText(path)
     if (text === null) continue
     const inBase = git(worktreePath, ['cat-file', '-e', `${baseCommit}:${path}`]).ok
     if (!inBase) addDiff('generatedArtifacts', countLeannessLines(text), 0)
   }
 
-  const authoredFiles = files.filter((path) => classify(path) === 'authoredImplementation')
+  const authoredFiles = files.filter(
+    (path) => !isSymlink(path) && classify(path) === 'authoredImplementation',
+  )
+  const testFiles = files.filter((path) => !isSymlink(path) && classify(path) === 'tests')
   const analysis = analyzeAuthoredLeanness({
     authoredFiles,
+    testFiles,
     contentFor: readText,
     contract,
     singleUseHelpers,

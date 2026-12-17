@@ -28,13 +28,19 @@ import {
  * are recorded evidence, and the owner gate policy (the existing single-use
  * helper breach) is unchanged.
  *
- * Structural measures (declarations, exports, single-use helpers,
- * compatibility surfaces) are computed over the final tree at one explicit
- * snapshot (base commit, head commit, tree hash), so a later commit cannot
- * silently stale them. Declaration recognition is line-based and
- * deliberately bounded: it covers common function/class/arrow/assignment
- * declaration shapes across several language families, and anything outside
- * those shapes is simply not counted, never guessed.
+ * Structural measures (declarations, exports, helpers, compatibility
+ * surfaces) are computed over the final tree at one explicit snapshot (base
+ * commit, head commit, tree hash), so a later commit cannot silently stale
+ * them. The scanners are top-level public-surface scanners: a line counts
+ * only at column zero outside brace-delimited blocks (so local variables,
+ * local declarations inside function bodies and indented code are
+ * excluded), type aliases are not compatibility surfaces, and compatibility
+ * entries require a top-level exported declaration (or an explicit
+ * top-level `export { original as alias }`). Helpers labelled unused are
+ * top-level callable declarations with no references across authored
+ * implementation or test files and not declared as required public API.
+ * Recognition is line-based over common declaration shapes; anything
+ * outside those shapes is omitted openly, never guessed.
  */
 
 export const LEANNESS_CATEGORIES = [
@@ -155,6 +161,8 @@ export interface DuplicateImplementationScanInput {
   contentFor: (path: string) => string | null
   /** SHA-256 for a path when already computed by the caller; optional. */
   digestFor?: ((path: string) => string | undefined) | undefined
+  /** Whether a worktree path is a symbolic link or junction; excluded from duplicate scans. */
+  isSymlink?: ((path: string) => boolean) | undefined
 }
 
 /**
@@ -164,12 +172,16 @@ export interface DuplicateImplementationScanInput {
  * declared authoritative source (both declared into runtimeTwins, so E1
  * authenticity exempts them; classified here as overhead instead of
  * authored implementation), and (3) byte-identical authored files.
- * Declared reproducibly generated artifacts are never duplicates.
+ * Declared reproducibly generated artifacts are never duplicates, and
+ * symbolic links or junctions are excluded from duplicate comparisons so a
+ * link and its target are not counted as two implementations.
  */
 export function detectDuplicateImplementations(
   input: DuplicateImplementationScanInput,
 ): LeannessDuplicateImplementation[] {
-  const { files, contract } = input
+  const { contract } = input
+  const isSymlink = input.isSymlink ?? (() => false)
+  const files = input.files.filter((file) => !isSymlink(file))
   const generated = new Set(files.filter((file) => isDeclaredGeneratedArtifact(contract, file)))
   const found = new Map<
     string,
@@ -181,6 +193,7 @@ export function detectDuplicateImplementations(
     reason: LeannessDuplicateImplementation['reason'],
   ): void => {
     if (path === duplicateOf || generated.has(path)) return
+    if (isSymlink(path) || isSymlink(duplicateOf)) return
     if (!found.has(path)) found.set(path, { duplicateOf, reason })
   }
 
@@ -243,47 +256,47 @@ export function detectDuplicateImplementations(
 }
 
 // ---------------------------------------------------------------------------
-// Structural final-tree analysis: declarations, helpers, exports,
-// compatibility surfaces. All patterns are line-based and language-generic
-// across common declaration shapes; unrecognised shapes are omitted openly.
+// Top-level structural final-tree analysis: declarations, helpers, exports,
+// compatibility surfaces. All patterns are anchored at column zero and only
+// applied at top level outside brace-delimited blocks / comments / strings;
+// indented local declarations and local type aliases are never counted.
 // ---------------------------------------------------------------------------
 
 const DECLARATION_PATTERNS: RegExp[] = [
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*[(<]/,
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|<[^>]*>|[\w$]+)\s*(?::[^=]+)?=>/,
-  /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/,
-  /^\s*def\s+([A-Za-z_][\w]*)\s*\(/,
-  /^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*[(]/,
-  /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][\w]*)\s*[<(]/,
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/,
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*[(<]/,
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|<[^>]*>|[\w$]+)\s*(?::[^=]+)?=>/,
+  /^(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)\b/,
+  /^def\s+([A-Za-z_][\w]*)\s*\(/,
+  /^func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*[(]/,
+  /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][\w]*)\s*[<(]/,
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/,
 ]
 
-const EXPORTED_BLOCK_PATTERN = /^\s*export\s*\{([^}]*)\}\s*(?:from\s+['"][^'"]+['"])?\s*;?\s*$/
-const EXPORTED_MEMBER_PATTERN = /^\s*(?:module\.exports\.|exports\.)([A-Za-z_$][\w$]*)\s*=/
+const EXPORTED_BLOCK_PATTERN = /^export\s*\{([^}]*)\}\s*(?:from\s+['"][^'"]+['"])?\s*;?\s*$/
+const EXPORTED_MEMBER_PATTERN = /^(?:module\.exports\.|exports\.)([A-Za-z_$][\w$]*)\s*=/
 const ALIAS_ASSIGNMENT_PATTERNS: RegExp[] = [
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*$/,
-  /^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*$/,
-  /^([A-Za-z_][\w]*)\s*=\s*([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)\s*$/,
+  /^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*$/,
+  /^(?:module\.exports\.|exports\.)([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*$/,
 ]
 const WRAPPER_LINE_PATTERNS: RegExp[] = [
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*return\s+(?:await\s+)?(?:(new)\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\([^)]*\)\s*;?\s*\}\s*$/,
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*(?:\{\s*return\s+)?(?:(new)\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\([^)]*\)\s*;?\s*\}?\s*$/,
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*return\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*\}\s*$/,
-  /^\s*def\s+([A-Za-z_][\w]*)\s*\([^)]*\)\s*(?:->[^:]+)?:\s*return\s+(?:(new)\s+)?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)\s*\([^)]*\)\s*$/,
-  /^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*\([^)]*\)[^{]*\{\s*return\s+(?:(new)\s+)?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)\s*\([^)]*\)\s*;?\s*\}\s*$/,
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*return\s+(?:await\s+)?(?:(new)\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\([^)]*\)\s*;?\s*\}\s*$/,
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*(?:\{\s*return\s+)?(?:(new)\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\([^)]*\)\s*;?\s*\}?\s*$/,
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*return\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;?\s*\}\s*$/,
+  /^def\s+([A-Za-z_][\w]*)\s*\([^)]*\)\s*(?:->[^:]+)?:\s*return\s+(?:(new)\s+)?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)\s*\([^)]*\)\s*$/,
+  /^func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*\([^)]*\)[^{]*\{\s*return\s+(?:(new)\s+)?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)\s*\([^)]*\)\s*;?\s*\}\s*$/,
 ]
 const FUNCTION_HEADER_PATTERN =
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*$/
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{\s*$/
 const ARROW_HEADER_PATTERN =
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*\{\s*$/
-const PYTHON_DEF_HEADER_PATTERN = /^\s*def\s+([A-Za-z_][\w]*)\s*\([^)]*\)\s*(?:->[^:]+)?:\s*$/
-const GO_FUNC_HEADER_PATTERN = /^\s*func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*\([^)]*\)[^{]*\{\s*$/
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>\s*\{\s*$/
+const PYTHON_DEF_HEADER_PATTERN = /^def\s+([A-Za-z_][\w]*)\s*\([^)]*\)\s*(?:->[^:]+)?:\s*$/
+const GO_FUNC_HEADER_PATTERN = /^func\s+(?:\([^)]*\)\s+)?([A-Za-z_][\w]*)\s*\([^)]*\)[^{]*\{\s*$/
 const RETURN_CALL_PATTERN =
   /^\s*return\s+(?:await\s+)?(?:(new)\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\([^)]*\)\s*;?\s*$/
 const PLACEHOLDER_VALUE_PATTERN =
-  /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(null|undefined|void\s+0|None|nil)\s*;?\s*$/
+  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(null|undefined|void\s+0|None|nil)\s*;?\s*$/
 const EMPTY_BODY_PATTERN =
-  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))\s*(?:\([^)]*\))?\s*(?::[^{]+)?\{\s*\}\s*$/
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))\s*(?:\([^)]*\))?\s*(?::[^{]+)?\{\s*\}\s*$/
 const TRIVIAL_RETURN_PATTERN = /^\s*return\s+(?:null|undefined|void\s+0|None|nil)\s*;?\s*$/
 const PLACEHOLDER_NAME_PATTERN = /placeholder|stub|todo/i
 const NON_ALIAS_TARGETS = new Set(['null', 'undefined', 'true', 'false', 'none', 'nil', 'void'])
@@ -302,6 +315,13 @@ interface RawCompatibility {
   name: string
   file: string
   target?: string | undefined
+  requiresCallableTarget?: boolean | undefined
+}
+
+interface LexState {
+  depth: number
+  blockComment: boolean
+  quote: "'" | '"' | '`' | null
 }
 
 function declarationNameOf(line: string): string | null {
@@ -317,12 +337,13 @@ function isCallableDeclarationLine(line: string): boolean {
   return DECLARATION_PATTERNS.slice(0, 6).some((pattern) => pattern.test(line))
 }
 
-function isExportedLine(line: string): boolean {
+function isExportedDeclaration(line: string): boolean {
   return (
-    /^\s*export\b/.test(line) ||
-    /^\s*public\b/.test(line) ||
-    /^\s*module\.exports\b/.test(line) ||
-    /^\s*exports\./.test(line)
+    /^export\b/.test(line) ||
+    /^public\b/.test(line) ||
+    /^module\.exports\b/.test(line) ||
+    /^exports\./.test(line) ||
+    /^pub(?:\([^)]*\))?\s/.test(line)
   )
 }
 
@@ -339,6 +360,63 @@ function compatibilityKindForCall(target: string, explicitNew: boolean): Leannes
   if (explicitNew) return 'duplicated-constructor'
   const leaf = target.split('.').pop() ?? target
   return /^[A-Z]/.test(leaf) ? 'duplicated-constructor' : 'wrapper'
+}
+
+function advanceLexState(line: string, state: LexState): void {
+  let index = 0
+  while (index < line.length) {
+    const character = line[index] as string
+    const next = line[index + 1]
+    if (state.quote !== null) {
+      if (character === '\\') {
+        index += 2
+        continue
+      }
+      if (character === state.quote) state.quote = null
+      index += 1
+      continue
+    }
+    if (state.blockComment) {
+      if (character === '*' && next === '/') {
+        state.blockComment = false
+        index += 2
+        continue
+      }
+      index += 1
+      continue
+    }
+    if (character === '/' && next === '/') break
+    if (character === '/' && next === '*') {
+      state.blockComment = true
+      index += 2
+      continue
+    }
+    if (character === "'" || character === '"' || character === '`') {
+      state.quote = character
+      index += 1
+      continue
+    }
+    if (character === '{') state.depth += 1
+    else if (character === '}') state.depth = Math.max(0, state.depth - 1)
+    index += 1
+  }
+}
+
+function nextLineClosesBlock(
+  lines: readonly string[],
+  bodyIndex: number,
+  bodyLine: string,
+): boolean {
+  const next = lines[bodyIndex + 1]
+  if (next === undefined) return true
+  const trimmed = next.trim()
+  if (trimmed === '') {
+    return lines.slice(bodyIndex + 2).every((line) => line.trim() === '')
+  }
+  if (/^}\s*;?\s*$/.test(trimmed)) return true
+  const bodyIndent = bodyLine.match(/^[\t ]*/)?.[0].length ?? 0
+  const nextIndent = next.match(/^[\t ]*/)?.[0].length ?? 0
+  return bodyIndent > 0 && nextIndent === 0
 }
 
 function scanFileStructure(
@@ -360,138 +438,135 @@ function scanFileStructure(
     seenCompatibility.add(key)
     compatibility.push(entry)
   }
-
+  const lexState: LexState = { depth: 0, blockComment: false, quote: null }
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] as string
     const lineNumber = index + 1
-    const declaration = declarationNameOf(line)
-    if (declaration !== null) {
-      const exported = isExportedLine(line)
-      let placeholderShape =
-        PLACEHOLDER_NAME_PATTERN.test(declaration) || EMPTY_BODY_PATTERN.test(line)
-      if (!placeholderShape) {
-        let bodyIndex = index + 1
-        while (bodyIndex < lines.length && (lines[bodyIndex] as string).trim() === '') {
-          bodyIndex += 1
+    const topLevel =
+      lexState.depth === 0 &&
+      !lexState.blockComment &&
+      lexState.quote === null &&
+      line.length > 0 &&
+      !/^[\t ]/.test(line)
+    if (topLevel) {
+      const declaration = declarationNameOf(line)
+      if (declaration !== null) {
+        const exported = isExportedDeclaration(line)
+        let placeholderShape =
+          PLACEHOLDER_NAME_PATTERN.test(declaration) ||
+          EMPTY_BODY_PATTERN.test(line) ||
+          PLACEHOLDER_VALUE_PATTERN.test(line)
+        if (!placeholderShape && isCallableDeclarationLine(line)) {
+          let bodyIndex = index + 1
+          while (bodyIndex < lines.length && (lines[bodyIndex] as string).trim() === '') {
+            bodyIndex += 1
+          }
+          const bodyLine = lines[bodyIndex]
+          if (
+            bodyLine !== undefined &&
+            TRIVIAL_RETURN_PATTERN.test(bodyLine) &&
+            nextLineClosesBlock(lines, bodyIndex, bodyLine)
+          ) {
+            placeholderShape = true
+          }
         }
-        const bodyLine = lines[bodyIndex]
-        if (bodyLine !== undefined && TRIVIAL_RETURN_PATTERN.test(bodyLine)) {
-          const closeLine = lines[bodyIndex + 1]
-          const closesHere =
-            closeLine === undefined ||
-            /^\s*}\s*;?\s*$/.test(closeLine) ||
-            bodyLine.startsWith('    ') ||
-            bodyLine.startsWith('\t')
-          if (closesHere) placeholderShape = true
-        }
-      }
-      declarations.push({
-        name: declaration,
-        path: file,
-        line: lineNumber,
-        exported,
-        placeholderShape,
-        callable: isCallableDeclarationLine(line),
-      })
-      if (exported) exportedNames.push({ name: declaration, path: file })
-    }
-    const placeholderValue = PLACEHOLDER_VALUE_PATTERN.exec(line)
-    if (placeholderValue?.[1] !== undefined) {
-      const name = placeholderValue[1]
-      if (declarations.every((entry) => entry.name !== name || entry.line !== lineNumber)) {
         declarations.push({
-          name,
+          name: declaration,
           path: file,
           line: lineNumber,
-          exported: isExportedLine(line),
-          placeholderShape: true,
-          callable: false,
+          exported,
+          placeholderShape,
+          callable: isCallableDeclarationLine(line),
         })
+        if (exported) exportedNames.push({ name: declaration, path: file })
       }
-      if (isExportedLine(line)) exportedNames.push({ name, path: file })
-    }
 
-    for (const pattern of ALIAS_ASSIGNMENT_PATTERNS) {
-      const match = pattern.exec(line)
-      if (match?.[1] !== undefined && match[2] !== undefined) {
-        if (NON_ALIAS_TARGETS.has(match[2].toLowerCase())) continue
-        addCompatibility({
-          kind: 'alias',
-          name: match[1],
-          target: match[2],
-          file,
-        })
-      }
-    }
-    const exportBlock = EXPORTED_BLOCK_PATTERN.exec(line)
-    if (exportBlock?.[1] !== undefined) {
-      for (const part of exportBlock[1].split(',')) {
-        const pieces = part.trim().split(/\s+as\s+/)
-        const origin = pieces[0]
-        const alias = pieces[1]
-        if (
-          pieces.length === 2 &&
-          origin !== undefined &&
-          alias !== undefined &&
-          origin !== '' &&
-          alias !== ''
-        ) {
-          const aliasName = alias.trim()
+      for (const pattern of ALIAS_ASSIGNMENT_PATTERNS) {
+        const match = pattern.exec(line)
+        if (match?.[1] !== undefined && match[2] !== undefined) {
+          if (NON_ALIAS_TARGETS.has(match[2].toLowerCase())) continue
           addCompatibility({
             kind: 'alias',
-            name: aliasName,
-            target: origin.trim(),
-            file,
-          })
-          exportedNames.push({ name: aliasName, path: file })
-        } else if (pieces.length === 1 && origin !== undefined && origin !== '') {
-          exportedNames.push({ name: origin.trim(), path: file })
-        }
-      }
-    }
-    const memberExport = EXPORTED_MEMBER_PATTERN.exec(line)
-    if (memberExport?.[1] !== undefined) {
-      exportedNames.push({ name: memberExport[1], path: file })
-    }
-
-    for (const pattern of WRAPPER_LINE_PATTERNS) {
-      const match = pattern.exec(line)
-      if (match?.[1] !== undefined) {
-        const target = match[3] ?? match[2] ?? ''
-        if (target !== '') {
-          addCompatibility({
-            kind: compatibilityKindForCall(target, match[2] === 'new'),
             name: match[1],
-            target,
+            target: match[2],
             file,
+            requiresCallableTarget: true,
           })
         }
       }
-    }
+      const exportBlock = EXPORTED_BLOCK_PATTERN.exec(line)
+      if (exportBlock?.[1] !== undefined) {
+        for (const part of exportBlock[1].split(',')) {
+          const pieces = part.trim().split(/\s+as\s+/)
+          const origin = pieces[0]
+          const alias = pieces[1]
+          if (
+            pieces.length === 2 &&
+            origin !== undefined &&
+            alias !== undefined &&
+            origin !== '' &&
+            alias !== ''
+          ) {
+            const aliasName = alias.trim()
+            addCompatibility({
+              kind: 'alias',
+              name: aliasName,
+              target: origin.trim(),
+              file,
+            })
+            exportedNames.push({ name: aliasName, path: file })
+          } else if (pieces.length === 1 && origin !== undefined && origin !== '') {
+            exportedNames.push({ name: origin.trim(), path: file })
+          }
+        }
+      }
+      const memberExport = EXPORTED_MEMBER_PATTERN.exec(line)
+      if (memberExport?.[1] !== undefined) {
+        exportedNames.push({ name: memberExport[1], path: file })
+      }
 
-    const headerName =
-      FUNCTION_HEADER_PATTERN.exec(line)?.[1] ??
-      ARROW_HEADER_PATTERN.exec(line)?.[1] ??
-      PYTHON_DEF_HEADER_PATTERN.exec(line)?.[1] ??
-      GO_FUNC_HEADER_PATTERN.exec(line)?.[1]
-    if (headerName !== undefined) {
-      let bodyIndex = index + 1
-      while (bodyIndex < lines.length && (lines[bodyIndex] as string).trim() === '') {
-        bodyIndex += 1
-      }
-      const bodyLine = lines[bodyIndex]
-      if (bodyLine !== undefined) {
-        const returnMatch = RETURN_CALL_PATTERN.exec(bodyLine)
-        if (returnMatch?.[2] !== undefined) {
-          addCompatibility({
-            kind: compatibilityKindForCall(returnMatch[2], returnMatch[1] === 'new'),
-            name: headerName,
-            target: returnMatch[2],
-            file,
-          })
+      if (isExportedDeclaration(line)) {
+        for (const pattern of WRAPPER_LINE_PATTERNS) {
+          const match = pattern.exec(line)
+          if (match?.[1] !== undefined) {
+            const target = match[3] ?? match[2] ?? ''
+            if (target !== '') {
+              addCompatibility({
+                kind: compatibilityKindForCall(target, match[2] === 'new'),
+                name: match[1],
+                target,
+                file,
+              })
+            }
+          }
+        }
+
+        const headerName =
+          FUNCTION_HEADER_PATTERN.exec(line)?.[1] ??
+          ARROW_HEADER_PATTERN.exec(line)?.[1] ??
+          PYTHON_DEF_HEADER_PATTERN.exec(line)?.[1] ??
+          GO_FUNC_HEADER_PATTERN.exec(line)?.[1]
+        if (headerName !== undefined) {
+          let bodyIndex = index + 1
+          while (bodyIndex < lines.length && (lines[bodyIndex] as string).trim() === '') {
+            bodyIndex += 1
+          }
+          const bodyLine = lines[bodyIndex]
+          if (bodyLine !== undefined) {
+            const returnMatch = RETURN_CALL_PATTERN.exec(bodyLine)
+            if (returnMatch?.[2] !== undefined && nextLineClosesBlock(lines, bodyIndex, bodyLine)) {
+              addCompatibility({
+                kind: compatibilityKindForCall(returnMatch[2], returnMatch[1] === 'new'),
+                name: headerName,
+                target: returnMatch[2],
+                file,
+              })
+            }
+          }
         }
       }
     }
+    advanceLexState(line, lexState)
   }
   return { declarations, compatibility, exportedNames }
 }
@@ -513,8 +588,24 @@ function groupDuplicateNames(
   return duplicates.sort((a, b) => a.name.localeCompare(b.name))
 }
 
+function matchesRequiredPublicApi(
+  declarations: NonNullable<
+    AuthoritativeImplementationConfig['compatibility']
+  >['requiredPublicApi'],
+  file: string,
+  name: string,
+): boolean {
+  return (declarations ?? []).some(
+    (declaration) =>
+      (declaration.name !== undefined && declaration.name === name) ||
+      (declaration.path !== undefined && matchesPathPattern(file, declaration.path)),
+  )
+}
+
 export interface AuthoredLeannessAnalysisInput {
   authoredFiles: readonly string[]
+  /** Test-path files whose references count as usage for unused-helper classification. */
+  testFiles?: readonly string[] | undefined
   contentFor: (path: string) => string | null
   contract: AuthoritativeImplementationConfig
   /** The existing single-use helper list mapped into normalized helpers. */
@@ -522,15 +613,16 @@ export interface AuthoredLeannessAnalysisInput {
 }
 
 /**
- * Analyze the final-tree authored implementation files: helpers, duplicate
- * declarations/exports, and compatibility surface entries. Every result is
- * measured against the same snapshot content the caller supplies.
+ * Analyze final-tree authored implementation files: helpers, duplicate
+ * declarations/exports, and compatibility surface entries. All structural
+ * measures use the same snapshot content the caller supplies.
  */
 export function analyzeAuthoredLeanness(input: AuthoredLeannessAnalysisInput): {
   helpers: NormalizedLeanness['helpers']
   compatibilitySurface: LeannessCompatibilitySurface
 } {
   const files = [...input.authoredFiles].sort()
+  const testFiles = [...(input.testFiles ?? [])].sort()
   const texts = new Map<string, string>()
   const declarations: DeclarationLocation[] = []
   const rawCompatibility: RawCompatibility[] = []
@@ -544,17 +636,27 @@ export function analyzeAuthoredLeanness(input: AuthoredLeannessAnalysisInput): {
     rawCompatibility.push(...scanned.compatibility)
     exportedNames.push(...scanned.exportedNames)
   }
+  const referenceTexts = [...texts.values()]
+  for (const file of testFiles) {
+    const text = input.contentFor(file)
+    if (text !== null) referenceTexts.push(text)
+  }
 
   const declaredNames = new Set(declarations.map((entry) => entry.name))
   const counts = new Map<string, number>()
   for (const name of declaredNames) {
     let total = 0
-    for (const text of texts.values()) total += countIdentifier(text, name)
+    for (const text of referenceTexts) total += countIdentifier(text, name)
     counts.set(name, total)
   }
+  const requiredApi = input.contract.compatibility?.requiredPublicApi
   const unusedCandidates = new Set(
     declarations
-      .filter((entry) => entry.callable || entry.placeholderShape)
+      .filter(
+        (entry) =>
+          (entry.callable || entry.placeholderShape) &&
+          !matchesRequiredPublicApi(requiredApi, entry.path, entry.name),
+      )
       .map((entry) => entry.name),
   )
   const unused = [...unusedCandidates].filter((name) => (counts.get(name) ?? 0) <= 1).sort()
@@ -564,21 +666,32 @@ export function analyzeAuthoredLeanness(input: AuthoredLeannessAnalysisInput): {
   )
   const duplicateExports = groupDuplicateNames(exportedNames)
 
+  const callableNames = new Set(
+    declarations.filter((entry) => entry.callable).map((entry) => entry.name),
+  )
+  const compatibilityCandidates = rawCompatibility.filter((entry) => {
+    if (entry.requiresCallableTarget !== true) return true
+    const target = entry.target ?? ''
+    const root = target.split('.')[0] ?? target
+    return callableNames.has(target) || callableNames.has(root)
+  })
+
   for (const declaration of declarations) {
+    if (!declaration.exported) continue
     const occurrenceCount = counts.get(declaration.name) ?? 0
     const isUnused = occurrenceCount <= 1
     const isTrivialPlaceholder =
       declaration.placeholderShape || PLACEHOLDER_NAME_PATTERN.test(declaration.name)
     if (!isUnused || !isTrivialPlaceholder) continue
-    rawCompatibility.push({
+    compatibilityCandidates.push({
       kind: 'unused-placeholder',
       name: declaration.name,
       file: declaration.path,
     })
   }
 
-  const declarationsConfig = input.contract.compatibility?.requiredPublicApi ?? []
-  const entries: LeannessCompatibilityEntry[] = rawCompatibility.map((raw) => {
+  const declarationsConfig = requiredApi ?? []
+  const entries: LeannessCompatibilityEntry[] = compatibilityCandidates.map((raw) => {
     const matchedDeclaration = declarationsConfig.find(
       (declaration) =>
         (declaration.name !== undefined && declaration.name === raw.name) ||

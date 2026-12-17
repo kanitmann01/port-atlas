@@ -272,5 +272,13 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
     expect(historicalText.stdout).toContain(
       'leanness   normalized measures not recorded (historical proof)',
     )
+    const withoutLeanness = completeProof()
+    delete withoutLeanness.leanness
+    writeItem(s, 'F-022', withoutLeanness)
+    const noLeannessText = await runInProcess(s, ['status', '--item', 'F-022'])
+    expect(noLeannessText.code, noLeannessText.stderr).toBe(0)
+    expect(noLeannessText.stdout).toContain(
+      'leanness   not recorded on this proof (historical or incomplete proof)',
+    )
   })
 })

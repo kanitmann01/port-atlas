@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { detectDuplicateImplementations } from './leanness.ts'
 import { computeLeanness, provePortedItem } from './prove.ts'
-import { listWorktreeFiles } from './validation-contract.ts'
+import { listWorktreeFiles, MAX_FILE_BYTES } from './validation-contract.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const roots: string[] = []
@@ -516,5 +517,161 @@ describe('normalized leanness measurement (D41 / issue #200)', () => {
       deleted: 0,
     })
     expect(result.authoritativeValidation.implementationRevision.authoritativeSourceCount).toBe(1)
+  })
+})
+
+function resetWorktree(s: Setup, appContent?: string): void {
+  rmSync(join(s.worktreePath, 'src', 'ported.ts'))
+  rmSync(join(s.worktreePath, 'src', 'ported.test.ts'))
+  git(s.worktreePath, 'checkout', '--', 'src/app.ts')
+  if (appContent !== undefined) writeWorktreeFile(s, 'src/app.ts', appContent)
+}
+
+describe('normalized leanness rename, scanner and boundary handling', () => {
+  it('measures a renamed path as target final-tree and classifies churn by source and target paths', async () => {
+    const s = setup()
+    resetWorktree(s)
+    git(s.worktreePath, 'mv', 'src/app.ts', 'src/new name.ts')
+    writeWorktreeFile(s, 'src/new name.ts', 'export const x = 1\nexport const y = 2\n')
+    const result = await runProve(s, { runId: 'run-lean-rename' })
+    expect(result.outcome).toBe('passed')
+    const normalized = result.leanness.normalized
+    expect(normalized?.finalTree.authoredImplementation).toEqual({ files: 1, lines: 2 })
+    expect(normalized?.finalTree.other).toEqual({ files: 0, lines: 0 })
+    expect(normalized?.diffChurn.authoredImplementation).toEqual({ added: 1, deleted: 0 })
+    expect(normalized?.diffChurn.other).toEqual({ added: 0, deleted: 0 })
+    expect(normalized?.diffChurn.total).toEqual({ added: 1, deleted: 0 })
+    expect(result.leanness.productionLoc).toBe(1)
+    expect(result.leanness.testLoc).toBe(0)
+  })
+
+  it('handles a non-ASCII rename with spaces without losing the final-tree target', async () => {
+    const s = setup()
+    resetWorktree(s)
+    git(s.worktreePath, 'mv', 'src/app.ts', "src/naïve 'quoted' file.ts")
+    writeWorktreeFile(s, "src/naïve 'quoted' file.ts", 'export const x = 1\nexport const y = 2\n')
+    const result = await runProve(s, { runId: 'run-lean-rename-nonascii' })
+    expect(result.outcome).toBe('passed')
+    expect(result.leanness.normalized?.finalTree.authoredImplementation).toEqual({
+      files: 1,
+      lines: 2,
+    })
+    expect(result.leanness.normalized?.diffChurn.authoredImplementation).toEqual({
+      added: 1,
+      deleted: 0,
+    })
+    expect(result.leanness.normalized?.diffChurn.other).toEqual({ added: 0, deleted: 0 })
+  })
+
+  it('handles delete plus add as separate source deletion and target addition', async () => {
+    const s = setup()
+    resetWorktree(s)
+    rmSync(join(s.worktreePath, 'src', 'app.ts'))
+    writeWorktreeFile(s, 'src/added.ts', 'export const a = 1\nexport const b = 2\n')
+    const result = await runProve(s, { runId: 'run-lean-delete-add' })
+    expect(result.outcome).toBe('passed')
+    const normalized = result.leanness.normalized
+    expect(normalized?.finalTree.authoredImplementation).toEqual({ files: 1, lines: 2 })
+    expect(normalized?.finalTree.other).toEqual({ files: 0, lines: 0 })
+    expect(normalized?.diffChurn.authoredImplementation).toEqual({ added: 2, deleted: 1 })
+    expect(normalized?.diffChurn.total).toEqual({ added: 2, deleted: 1 })
+    expect(result.leanness.productionLoc).toBe(3)
+  })
+
+  it('scans only top-level public declarations and accounts for tests and required public API in unused helpers', async () => {
+    const s = setup()
+    const contract = currentContract(s)
+    setContract(s, {
+      ...contract,
+      compatibility: {
+        requiredPublicApi: [{ name: 'publicApi', reason: 'approved public API' }],
+      },
+    })
+    writeWorktreeFile(
+      s,
+      'src/scanner.ts',
+      [
+        'export type UserId = string',
+        "const settings = { mode: 'safe' }",
+        'export const config = settings',
+        'export function outer() {',
+        '  const localCopy = 1',
+        '  return localCopy',
+        '}',
+        'export function other() {',
+        '  const localCopy = 2',
+        '  return localCopy',
+        '}',
+        'export function usedByTests() {',
+        '  return 1',
+        '}',
+        'export function trulyUnused() {',
+        '  return 2',
+        '}',
+        'export function publicApi() {',
+        '  return 3',
+        '}',
+        'export const exportedAlias = outer',
+        'export function forwarder(value: number) {',
+        '  return outer()',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    writeWorktreeFile(
+      s,
+      'src/usage.test.ts',
+      "import { outer, other, usedByTests, forwarder } from './scanner.ts'\n" +
+        'export const testCalls = [outer, other, usedByTests, forwarder]\n',
+    )
+    const result = await runProve(s, { runId: 'run-lean-scanner' })
+    expect(result.outcome).toBe('passed')
+    const normalized = result.leanness.normalized
+    const surface = normalized?.compatibilitySurface
+    expect(surface?.aliases.map((entry) => entry.name)).toEqual(['exportedAlias'])
+    expect(surface?.wrappers.map((entry) => entry.name)).toEqual(['forwarder'])
+    expect(
+      surface?.aliases.some(
+        (entry) => entry.name === 'UserId' || entry.name === 'config' || entry.name === 'localCopy',
+      ),
+    ).toBe(false)
+    expect(normalized?.helpers.duplicateDeclarations).toEqual([])
+    expect(normalized?.helpers.unused).toContain('trulyUnused')
+    for (const name of ['outer', 'other', 'usedByTests', 'publicApi', 'localCopy']) {
+      expect(normalized?.helpers.unused).not.toContain(name)
+    }
+  })
+
+  it('bounds direct computeLeanness reads at MAX_FILE_BYTES', async () => {
+    const s = setup()
+    const big = join(s.worktreePath, 'src', 'big.ts')
+    writeFileSync(big, '')
+    truncateSync(big, MAX_FILE_BYTES + 1)
+    await expect(
+      computeLeanness(s.worktreePath, s.baseCommit, process.env, {
+        contract: currentContract(s),
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_LEANNESS_UNAVAILABLE' })
+  })
+
+  it('excludes symbolic link paths from duplicate implementation detection', () => {
+    const contract: PortingConfigFixture = {
+      sources: { include: ['src/**/*.ts'], exclude: [] },
+      validationCommands: [{ argv: ['node', 'check.cjs'] }],
+      runtimeTwins: { patterns: ['**/*.ts'] },
+    }
+    const content = 'export function same() {\n  return 1\n}\n'
+    const text = new Map([
+      ['src/app.ts', content],
+      ['src/linked.ts', content],
+    ])
+    const duplicates = detectDuplicateImplementations({
+      files: ['src/app.ts', 'src/linked.ts'],
+      contract,
+      contentFor: (path) => text.get(path) ?? null,
+      digestFor: () => 'a'.repeat(64),
+      isSymlink: (path) => path === 'src/linked.ts',
+    })
+    expect(duplicates).toEqual([])
   })
 })
