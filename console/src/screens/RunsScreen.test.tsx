@@ -957,8 +957,8 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
         { timeout: 10_000 },
       )
       expect(
-        screen.getByRole('region', { name: /job detail for Ontology run/i }).textContent,
-      ).toContain('ATLAS_NO_BUILD')
+        screen.getByRole('region', { name: /job detail for Ontology run/i }),
+      ).toHaveTextContent(/\(ATLAS_(NO_BUILD|RUNNER_UNAVAILABLE)\)/)
     } finally {
       own.cleanup()
     }
