@@ -9,15 +9,15 @@ Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
-  item    Work-queue writes: atlas item skip|who|edit|confirm-done|absorb|dispose-absorbed <item id> [options]; atlas item select derives a migration unit from a selection
-  identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
-  discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
-  scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list)
-  acceptance  Author/freeze behavioural specifications and verifier-owned acceptance suites; list acceptance state; owner-only migrate-proof qualifies historical proofs
+  item    Work-queue writes: atlas item skip|who|edit|confirm-done|absorb|dispose-absorbed <item id> [options]; atlas item select derives a migration unit from a selection; a validation-classified workspace runs these writes as isolated validation-only simulation
+  identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify); a validation-classified workspace is the isolated replay sandbox
+  discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection; a validation-classified workspace marks discovery records validation-only
+  scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list); a validation-classified workspace uses the separate validation scope store
+  acceptance  Author/freeze behavioural specifications and verifier-owned acceptance suites; list acceptance state; owner-only migrate-proof qualifies historical proofs; a validation-classified workspace stores verifier and owner simulation under acceptance.validation
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
-  run     Run a swarm task over the graph: atlas run ontology | mining | mapping [--item <id>] | advisor --item <id> | criteria-draft [--item <id>] | criteria-draft [--item <id>] (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach; criteria-draft proposals land in Review and accepting one saves an unapproved criteria draft revision without approving criteria, converting advisor notes or starting porting); atlas run retry --job <id> resumes a failed, partial, interrupted or cancelled swarm job by retrying its failed and unstarted slices and serving cached succeeded slices from the slice cache; atlas run port --item <id> ports one assigned item in an isolated target worktree under the recorded queue concurrency limit (porting runners: opencode, claude, codex; hermes and pi are refused for porting; a configured holder presents its credential; an over-limit launch refuses with ATLAS_QUEUE_LIMIT_REACHED writing nothing); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run verify --item <id> runs the verifier-owned acceptance suite against a sandbox copy of the proof-bound target worktree as a verifier identity and records independent acceptance evidence; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it
+  run     Run a swarm task over the graph: atlas run ontology | mining | mapping [--item <id>] | advisor --item <id> | criteria-draft [--item <id>] | criteria-draft [--item <id>] (mining proposals land in Review; accepting one records discovered features, creates no port item and starts no porting; mapping proposals record per-tier conformance on acceptance; advisor proposals land in Review for note attach; criteria-draft proposals land in Review and accepting one saves an unapproved criteria draft revision without approving criteria, converting advisor notes or starting porting); atlas run retry --job <id> resumes a failed, partial, interrupted or cancelled swarm job by retrying its failed and unstarted slices and serving cached succeeded slices from the slice cache; atlas run port --item <id> ports one assigned item in an isolated target worktree under the recorded queue concurrency limit (porting runners: opencode, claude, codex; hermes and pi are refused for porting; a configured holder presents its credential; an over-limit launch refuses with ATLAS_QUEUE_LIMIT_REACHED writing nothing); atlas run prove --item <id> runs the declared target test command in the porting worktree and returns machine-generated proof as the holder; atlas run verify --item <id> runs the verifier-owned acceptance suite against a sandbox copy of the proof-bound target worktree as a verifier identity and records independent acceptance evidence; atlas run promote --item <id> commits the proven porting worktree diff on its port branch and fast-forwards the target HEAD to it; in a validation-classified workspace every verb runs as an isolated validation-only simulation and never changes production state
   mcp     Serve the checklist MCP tools over stdio for coding agents
   publish-checklist
           Write the Markdown checklist to its configured path in the target
@@ -58,7 +58,7 @@ issues options:
   --confirm               Refused with ATLAS_ISSUE_CREATION_DEFERRED while creation is deferred (confirms a preview)
 
 item options:
-  --identity <id>         Configured identity bound to this action (default: the workspace owner)
+  --identity <id>         Configured identity bound to this action (default: the workspace owner; in a validation-classified workspace owner or validation identity actions run as validation-only simulation)
   --identity-credential <token>
                           Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
@@ -98,7 +98,7 @@ discover options:
   --model <name>        Model passed to the grouping runner, when one is named
   --no-ai               Run deterministic structural discovery only, without starting a runner
   --select <capability id>  Return the selection (required units, dependencies, exclusions) for one discovered capability, read-only
-  --identity <id>       Configured identity bound to the discovery write (default: the workspace owner)
+  --identity <id>       Configured identity bound to the discovery write (default: the workspace owner); in a validation-classified workspace an owner or validation identity runs validation-only discovery simulation
   --identity-credential <token>
                         Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
@@ -119,7 +119,7 @@ scope options:
   --title <text>         Plan metadata title (non-material)
   --notes <text>         Plan metadata notes (non-material)
   --non-material         Explicitly classify a metadata or estimate amendment as non-material
-  --identity <id>        Configured identity bound to the scope plan write (default: the workspace owner)
+  --identity <id>        Configured identity bound to the scope plan write (default: the workspace owner); in a validation-classified workspace an owner or validation identity runs validation-only scope simulation
   --identity-credential <token>
                          Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
@@ -127,7 +127,7 @@ scope options:
   --by <actor>           Who acts, recorded in the event log (claims of owner from another identity are refused)
 
 acceptance options:
-  --identity <id>         Configured identity bound to this action (verifier for drafting/freezing/authoring, owner for resolution/approval)
+  --identity <id>         Configured identity bound to this action (default: the workspace owner; in a validation-classified workspace owner or validation identity actions run as validation-only simulation)
   --identity-credential <token>
                           Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL and ATLAS_IDENTITY_CREDENTIAL_FILE)
   --credential-file <path>
@@ -161,11 +161,11 @@ run options:
   --item <id>           Port item an advisor, mapping or criteria-draft run is scoped to (optional for mapping and criteria-draft, where it plans only that item's slice instead of every item; when present it scopes to that item's job sheet and module), the assigned item a port run consumes, the assigned item a prove run tests, the item a verify run independently verifies, or the proven item a promote run commits (required for advisor, port, prove, verify and promote; refused for ontology and mining)
   --job <id>            The failed, partial, interrupted or cancelled swarm job a retry resumes (retry only); the original job record stays untouched and the new job records parentJobId pointing at it
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
-  --identity <id>       Configured verifier identity bound to a verify run (required for verify; implementation agents and the owner cannot act as verifier)
+  --identity <id>       Configured identity bound to a run: the verifier for verify (required there), the assignment holder for port, prove and promote, or a validation identity for a swarm, retry, port, prove or promote simulation; in a validation-classified workspace an owner or validation identity runs a validation-only simulation, while implementation agents, delegated operators and the owner cannot act as verifier
   --identity-credential <token>
-                          Credential of the configured assignment holder on a port or prove run, or verifier on a verify run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE; an uncredentialed prove refuses a validation overlay assignment held by an unconfigured or non-validation identity)
+                          Credential of the bound run identity: the assignment holder for port, prove and promote, a validation identity for a swarm, retry, port, prove or promote simulation, or the verifier for verify (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE; an uncredentialed prove in a validation workspace refuses a validation overlay assignment held by an unconfigured or non-validation identity)
   --credential-file <path>
-                          File holding the assignment holder credential (port or prove) or verifier credential (verify)
+                          File holding the bound run identity credential (holder for port, prove or promote, validation identity for a validation simulation, or verifier for verify)
   --suite <id>          Verifier-owned acceptance suite id a verify run executes (verify only; default: the single suite whose scope covers the item)
   --suite-version <n>   Acceptance suite version a verify run executes (verify only; default: the latest authored version)
   --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.authoritativeImplementation.tests.command, then legacy porting.testCommand in atlas.config.json; a part starting with dashes needs the --test-command=<part> form, and an empty part is a usage error; for node --test include --test-reporter=tap so the counts parse)
@@ -174,7 +174,7 @@ run options:
   --yes                 Start without asking
   --dry-run             Print the preflight (slices, cached, estimate) and stop; for port, print the worktree plan and write nothing; for prove, print the proving plan and write nothing; for verify, print the verification plan and write nothing; for promote, print the promotion plan and write nothing
 
-A real swarm run records a live job with canonical per-slice state that Runs and the status tray read; Stop job in the console cancels it cooperatively, and a server restart marks an unfinished job interrupted while keeping its slice state. A retry is refused with a coded error for an active job, a succeeded or non-swarm job, a duplicate concurrent retry, or a missing build, repository or runner precondition; the console and POST /api/jobs/:id/retry expose the same retry, and a settled swarm job's result opens safely at GET /api/jobs/:id/result.
+A real swarm run records a live job with canonical per-slice state that Runs and the status tray read; Stop job in the console cancels it cooperatively, and a server restart marks an unfinished job interrupted while keeping its slice state. A retry is refused with a coded error for an active job, a succeeded or non-swarm job, a duplicate concurrent retry, or a missing build, repository or runner precondition; the console and POST /api/jobs/:id/retry expose the same retry, and a settled swarm job's result opens safely at GET /api/jobs/:id/result. In a validation-classified workspace swarm runs, retries, port, prove, promote, verify, build and sync jobs are recorded validationOnly, and job reads, results, retries and cancels see only that classification's jobs; production workspaces never see validation jobs and refuse validation identities.
 
 An --import path is resolved against the workspace root, and its commit must
 exist in that repository. Each import is merged beside the pinned extraction,
