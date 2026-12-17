@@ -1167,11 +1167,12 @@ function goPackageSelection(
 /**
  * Generic wiring fan-out bound for Go files. A file whose unqualified code
  * references declarations in four or more sibling files in the same package
- * is treated as wiring/aggregation only when it either both references
- * declarations in at least four sibling files and imports at least two local
- * module packages, or is the only file in a package directly under a layer
- * directory (an aggregate contract or entry module such as a unit-of-work or
- * router package) and imports at least two local module packages. Local
+ * is treated as wiring/aggregation only when it either references
+ * declarations in at least four sibling files from distinct business anchors
+ * and imports at least two local module packages, or is the only file in a
+ * package directly under a layer directory (an aggregate contract or entry
+ * module such as a unit-of-work or router package) and imports at least two
+ * local module packages. Local
  * traversal then stops at that file so a capability does not inherit every
  * vertical the wiring assembles; ordinary support helpers, including a module
  * with several sibling references but one local import, keep their transitive
@@ -1232,9 +1233,12 @@ function resolveImports(
     (go?.filesByDir.get(dir)?.length ?? 0) === 1 &&
     LAYER_DIRS.has(parentDirName) &&
     (ROLE_TOKENS.has(stem) || stem === parentDirName)
+  const goWiringSiblingAnchors = new Set(goSiblings.map((sibling) => anchorOfPath(sibling)))
   const goWiring =
     goLocalImportCount >= GO_WIRING_LOCAL_IMPORTS &&
-    (goSiblings.length >= GO_WIRING_SAME_PACKAGE_FILES || singleFileLayerAggregate)
+    ((goSiblings.length >= GO_WIRING_SAME_PACKAGE_FILES &&
+      goWiringSiblingAnchors.size >= GO_WIRING_SAME_PACKAGE_FILES) ||
+      singleFileLayerAggregate)
   for (const entry of specs) {
     const { spec, line, raw } = entry
     const evidence = pointerOf(file.path, line)
