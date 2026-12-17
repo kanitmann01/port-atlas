@@ -77,6 +77,117 @@ describe('workspaceConfigSchema', () => {
     }
   })
 
+  it('accepts the authoritative implementation validation contract with argv arrays', () => {
+    const parsed = workspaceConfigSchema.parse({
+      ...valid,
+      porting: {
+        checkKind: 'integration',
+        authoritativeImplementation: {
+          sources: { include: ['src/**/*.rs'], exclude: ['src/**/*.test.rs'] },
+          validationCommands: [
+            { id: 'typecheck', argv: ['cargo', 'check'], timeoutMs: 60000 },
+            { argv: ['custom-validator', '--strict'] },
+          ],
+          generatedArtifacts: [
+            {
+              id: 'bundle',
+              sources: ['src/**/*.rs'],
+              artifacts: ['dist/**/*.wasm'],
+              reproduce: ['cargo', 'build', '--release'],
+            },
+          ],
+          tests: { command: ['cargo', 'test'], timeoutMs: 120000 },
+        },
+      },
+    })
+    expect(parsed.porting?.authoritativeImplementation?.sources.include).toEqual(['src/**/*.rs'])
+    expect(parsed.porting?.authoritativeImplementation?.validationCommands).toHaveLength(2)
+  })
+
+  it('accepts an existing workspace config without the new contract', () => {
+    const parsed = workspaceConfigSchema.parse({
+      ...valid,
+      porting: { testCommand: ['node', '--test'] },
+    })
+    expect(parsed.porting?.authoritativeImplementation).toBeUndefined()
+    expect(parsed.porting?.testCommand).toEqual(['node', '--test'])
+  })
+
+  it.each([
+    ['a shell string test command', { porting: { testCommand: 'node --test' } }],
+    [
+      'a shell string validation argv',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: 'npm run typecheck' }],
+          },
+        },
+      },
+    ],
+    [
+      'empty validation commands',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [],
+          },
+        },
+      },
+    ],
+    [
+      'an empty source include list',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: [] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'an absolute source pattern',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['/tmp/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'a parent traversal pattern',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['../src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+          },
+        },
+      },
+    ],
+    [
+      'an empty reproduce command',
+      {
+        porting: {
+          authoritativeImplementation: {
+            sources: { include: ['src/**/*.ts'] },
+            validationCommands: [{ argv: ['node', 'check.js'] }],
+            generatedArtifacts: [
+              { sources: ['src/**/*.ts'], artifacts: ['dist/**/*.js'], reproduce: [] },
+            ],
+          },
+        },
+      },
+    ],
+  ])('rejects the validation contract with %s', (_name, value) => {
+    expect(workspaceConfigSchema.safeParse({ ...valid, ...value }).success).toBe(false)
+  })
+
   it('accepts a renamed pair beside the built-in names', () => {
     const renamed = {
       schemaVersion: 1,

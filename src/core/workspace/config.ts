@@ -105,6 +105,97 @@ export const DEFAULT_ADAPTER_KINDS: ResolvedAdapterKinds = {
 
 const adapterKindSchema = z.string().min(1)
 
+/**
+ * Repository-relative path pattern for the authoritative implementation
+ * contract. Patterns use forward slashes and glob syntax (`*`, `**`, `?`);
+ * absolute paths, backslashes and `..` segments are refused so a contract
+ * can never name a file outside the target worktree.
+ */
+export const pathPatternSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) => !value.includes('\0') && !value.includes('\\'),
+    'Patterns use forward slashes and no null bytes',
+  )
+  .refine(
+    (value) => !isAbsolute(value) && !/^[A-Za-z]:/.test(value),
+    'Patterns are repository-relative',
+  )
+  .refine(
+    (value) => !value.split('/').some((segment) => segment === '..'),
+    'Patterns must not contain parent traversal segments',
+  )
+export type PathPattern = z.infer<typeof pathPatternSchema>
+
+/** One validation command: an argv array run directly, never a shell string. */
+export const validationCommandConfigSchema = z.object({
+  id: z.string().min(1).optional(),
+  argv: z.array(z.string().min(1)).min(1),
+  timeoutMs: z.number().int().positive().optional(),
+})
+export type ValidationCommandConfig = z.infer<typeof validationCommandConfigSchema>
+
+/**
+ * One generated artifact declaration: the authoritative source patterns
+ * that produce the artifact, the artifact patterns themselves, and the argv
+ * command that reproduces them from those sources.
+ */
+export const generatedArtifactConfigSchema = z.object({
+  id: z.string().min(1).optional(),
+  sources: z.array(pathPatternSchema).min(1),
+  artifacts: z.array(pathPatternSchema).min(1),
+  reproduce: z.array(z.string().min(1)).min(1),
+})
+export type GeneratedArtifactConfig = z.infer<typeof generatedArtifactConfigSchema>
+
+/**
+ * Language-neutral authoritative implementation contract (issue #196).
+ * Nothing here names a language, extension or tool: settings declare which
+ * paths are authoritative, which commands validate them, which artifacts
+ * are reproducible outputs, and how tests execute.
+ */
+export const authoritativeImplementationConfigSchema = z
+  .object({
+    sources: z.object({
+      include: z.array(pathPatternSchema).min(1),
+      exclude: z.array(pathPatternSchema).optional(),
+    }),
+    validationCommands: z.array(validationCommandConfigSchema).min(1),
+    generatedArtifacts: z.array(generatedArtifactConfigSchema).optional(),
+    tests: z
+      .object({
+        command: z.array(z.string().min(1)).min(1).optional(),
+        timeoutMs: z.number().int().positive().optional(),
+      })
+      .optional(),
+  })
+  .superRefine((contract, ctx) => {
+    const commandIds = contract.validationCommands.map((command, index) =>
+      command.id === undefined ? `validation-${index + 1}` : command.id,
+    )
+    if (new Set(commandIds).size !== commandIds.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Validation command ids must be unique, found ${commandIds.join(', ')}`,
+        path: ['validationCommands'],
+      })
+    }
+    const artifactIds = (contract.generatedArtifacts ?? []).map((artifact, index) =>
+      artifact.id === undefined ? `artifact-${index + 1}` : artifact.id,
+    )
+    if (new Set(artifactIds).size !== artifactIds.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Generated artifact ids must be unique, found ${artifactIds.join(', ')}`,
+        path: ['generatedArtifacts'],
+      })
+    }
+  })
+export type AuthoritativeImplementationConfig = z.infer<
+  typeof authoritativeImplementationConfigSchema
+>
+
 export const workspaceConfigSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -133,8 +224,15 @@ export const workspaceConfigSchema = z
      */
     porting: z
       .object({
+        /** Legacy direct test command; still accepted for old workspaces. */
         testCommand: z.array(z.string().min(1)).optional(),
         checkKind: behaviourCheckKindSchema.optional(),
+        /**
+         * Explicit authoritative implementation validation contract (issue
+         * #196). Optional so existing workspaces stay readable; proving
+         * refuses coded until it is configured.
+         */
+        authoritativeImplementation: authoritativeImplementationConfigSchema.optional(),
       })
       .optional(),
   })
