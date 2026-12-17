@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
 import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { migrateLegacyProofQualification } from '../board/qualification.ts'
+import { ensureIdentityStore, setWorkspaceClassification } from '../identity/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { orderQueuedItems, queueBlockers } from './ordering.ts'
@@ -240,6 +241,37 @@ describe('queue readiness rule table', () => {
     })
     const all = byId([done, skipped, ready])
     expect(queueBlockers(ready, all, registry)).toEqual([])
+  })
+
+  it('accepts validation-only implementation proof as a validation dependency without relaxing production', () => {
+    const validationRegistry = tempRegistry()
+    const ensured = ensureIdentityStore(validationRegistry)
+    setWorkspaceClassification(validationRegistry, 'validation', ensured.ownerCredential)
+    const productionRegistry = tempRegistry()
+    ensureIdentityStore(productionRegistry)
+    const proof = {
+      ...completeProof(),
+      validationOnly: true,
+      qualification: undefined,
+    } as unknown as PortItem['proof']
+    const dependency = item({
+      id: 'F-001',
+      validationOnly: true,
+      criteria: criteria(),
+      proof,
+    })
+    const dependent = item({
+      id: 'F-002',
+      validationOnly: true,
+      criteria: criteria(),
+      dependsOn: ['F-001'],
+    })
+    const all = byId([dependency, dependent])
+    expect(queueBlockers(dependent, all, validationRegistry)).toEqual([])
+    expect(queueBlockers(dependent, all, productionRegistry)[0]).toMatchObject({
+      kind: 'dependency',
+      dependencyId: 'F-001',
+    })
   })
 
   it('blocks a dependency whose proof carries only a hand-written legacy marker', () => {
