@@ -187,7 +187,7 @@ export const criteriaProposalSchema = z.strictObject({
   ...proposalBaseFields,
   kind: z.literal('criteria'),
   /** The item these criteria are drafted for (a port item id such as F-012). */
-  item: z.string().min(1),
+  item: itemIdSchema,
   /** The slice key this answer came from. */
   slice: z.string().min(1),
   entries: z.array(criterionEntrySchema).min(1),

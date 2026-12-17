@@ -355,6 +355,57 @@ describe('the review screen (real in-process handler)', () => {
     }
   }, 60000)
 
+  it('renders a criteria-draft proposal and accepts it as an unapproved draft (ticket 203)', async () => {
+    const fixture = await boot((workspace) => {
+      savePortItem(
+        workspace.registryDir,
+        item({ id: 'F-001', title: 'Hello capability', area: 'greeting' }),
+      )
+      writeProposalFixture(workspace.cacheDir, {
+        runId: RUN,
+        id: 'P-001',
+        kind: 'criteria',
+        createdAt: '2026-12-11T10:00:00.000Z',
+        item: 'F-001',
+        title: 'Criteria draft for F-001',
+        entries: [
+          {
+            id: 'criterion-1',
+            tier: 'tier2',
+            currentBehaviour: 'hello returns hi plus the name',
+            expectedBehaviour: 'hello returns hi plus the name',
+            evidence: ['src/app.py:1'],
+          },
+        ],
+      })
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Criteria draft for F-001')).toBeVisible()
+      expect(screen.getAllByText('Item F-001').length).toBeGreaterThan(0)
+      expect(
+        screen.getByText(
+          'Criterion criterion-1 (tier2): current hello returns hi plus the name; expected hello returns hi plus the name; evidence src/app.py:1',
+        ),
+      ).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: `Accept proposal ${KEY1}` }))
+      expect(
+        await screen.findByText(
+          /Saved criteria entries as draft revision 1 on F-001: no criteria was approved, no advisor note was converted, and no porting started; approve the criteria revision on the proof detail\./,
+        ),
+      ).toBeVisible()
+      const saved = JSON.parse(
+        readFileSync(join(fixture.workspace.registryDir, 'items', 'F-001.json'), 'utf8'),
+      ) as { criteria: { revision: number; approval?: unknown; entries: Array<{ id: string }> } }
+      expect(saved.criteria.revision).toBe(1)
+      expect(saved.criteria.entries.map((entry) => entry.id)).toEqual(['criterion-1'])
+      expect(saved.criteria.approval).toBeUndefined()
+      expect(eventKinds(fixture)).toContain('criteria.drafted')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
   it('says to draft criteria first when an accepted advisor proposal has nothing to attach to (ticket 162)', async () => {
     const fixture = await boot((workspace) => {
       advisorProposal(workspace, 'F-012')

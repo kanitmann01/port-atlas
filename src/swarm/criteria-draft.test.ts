@@ -212,6 +212,7 @@ describe('planning criteria-draft slices', () => {
     expect(slice?.nodeIndex?.ids).toEqual(['agent-desk:File/src/app.py', 'agent-desk:Symbol/hello'])
     expect(slice?.tierAvailability?.source).toEqual(['tier2'])
     expect(slice?.criteriaDraft?.itemId).toBe('F-001')
+    expect(slice?.criteriaDraft?.sourceRepository).toBe('agent-desk')
     expect(slice?.criteriaDraft?.modules).toEqual(['src'])
     expect(slice?.criteriaDraft?.jobSheet).toEqual(storedSheet)
     expect(slice?.criteriaDraft?.tierPointers).toHaveLength(1)
@@ -298,6 +299,52 @@ describe('building a criteria-draft proposal', () => {
       createdAt: ISO,
     })
     expect(built.proposal?.entries.map((entry) => entry.id)).toEqual(['criterion-2', 'criterion-1'])
+  })
+
+  it('refuses criteria claiming tiers absent from the source extraction', () => {
+    const built = buildCriteriaDraftProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: testSlice(),
+      answer: {
+        entries: [{ ...VALID_ENTRY, tier: 'tier0' }],
+      },
+      createdAt: ISO,
+    })
+    expect(built.proposal).toBeNull()
+    expect(built.answerRefusal?.issues.join(' ')).toContain('not present in the source extraction')
+  })
+
+  it('refuses wrong repo tokens, arbitrary prefixes and unprovided ids from a truncated index', () => {
+    for (const pointer of [
+      'nexuus-bot:src/app.py:1',
+      'nexuus-bot:File/src/app.py',
+      'File/src/app.py:1',
+      'src/app.py extra',
+    ]) {
+      const built = buildCriteriaDraftProposal({
+        id: 'P-001',
+        runId: 'run-1',
+        slice: testSlice(),
+        answer: { entries: [{ ...VALID_ENTRY, evidence: [pointer] }] },
+        createdAt: ISO,
+      })
+      expect(built.proposal, pointer).toBeNull()
+      expect(built.answerRefusal?.issues.join(' '), pointer).toContain('not grounded')
+    }
+    const truncated = buildCriteriaDraftProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: testSlice({
+        nodeIndex: { ids: ['agent-desk:File/src/app.py'], omitted: 3 },
+      }),
+      answer: {
+        entries: [{ ...VALID_ENTRY, evidence: ['agent-desk:Symbol/hidden'] }],
+      },
+      createdAt: ISO,
+    })
+    expect(truncated.proposal).toBeNull()
+    expect(truncated.answerRefusal?.issues.join(' ')).toContain('agent-desk:Symbol/hidden')
   })
 
   it('refuses fabricated node or file evidence instead of writing it', () => {

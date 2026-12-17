@@ -22,6 +22,8 @@ export { type CriteriaProposal, criteriaProposalSchema }
 export interface CriteriaDraftScope {
   itemId: string
   title?: string | undefined
+  /** The configured source repository token that owns the slice provenance. */
+  sourceRepository?: string | undefined
   modules?: readonly string[] | undefined
   jobSheet?: JobSheet | undefined
   tierPointers?: readonly TierPointer[] | undefined
@@ -146,60 +148,81 @@ export interface BuiltCriteriaDraftProposal {
   answerRefusal?: { issues: string[] }
 }
 
-/** The file path a non-node-id pointer refers to, or null when none parses. */
-function filePathCandidate(pointer: string): string | null {
+/** The file path a pointer refers to, or null when its shape or repo is wrong. */
+function filePathCandidate(pointer: string, sourceRepository: string): string | null {
   let value = pointer.trim()
   if (value === '') return null
   value = value.replace(/:\d+(?:-\d+)?$/, '')
   const hash = value.indexOf('#')
   if (hash > 0) value = value.slice(0, hash)
-  const repoMatch = /^[A-Za-z][A-Za-z0-9_.-]*:(.+)$/.exec(value)
-  if (repoMatch !== null) value = repoMatch[1] ?? ''
+  const colon = value.indexOf(':')
+  if (colon !== -1) {
+    const prefix = value.slice(0, colon)
+    if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(prefix)) return null
+    if (sourceRepository === '' || prefix !== sourceRepository) return null
+    value = value.slice(colon + 1)
+  }
   value = value.replace(/^\.\//, '').replace(/\\/g, '/')
-  return value === '' ? null : value
+  if (value === '' || value.startsWith('/') || value.split('/').includes('..')) return null
+  return value
 }
 
 interface EvidenceGrounding {
   nodeIds: Set<string>
   files: Set<string>
-  /** True when the slice's node index is complete, so absence proves fabrication. */
-  indexComplete: boolean
+  sourceRepository: string
+}
+
+function sourceRepositoryOf(slice: PlannedSlice): string {
+  const scoped = slice.criteriaDraft?.sourceRepository
+  if (scoped !== undefined && scoped !== '') return scoped
+  for (const id of slice.nodeIds) {
+    const parsed = parseNodeId(id)
+    if (parsed !== null && parsed.repo !== 'item') return parsed.repo
+  }
+  const parts = slice.key.split(':')
+  if (parts[0] === 'criteria-draft' && parts.length > 2) return parts[1] ?? ''
+  return ''
 }
 
 function groundingOf(slice: PlannedSlice): EvidenceGrounding {
   const nodeIds = new Set<string>(slice.nodeIds)
   for (const id of slice.nodeIndex?.ids ?? []) nodeIds.add(id)
   const files = new Set(slice.files.map((file) => file.path.replace(/\\/g, '/')))
-  const indexComplete = slice.nodeIndex !== undefined && slice.nodeIndex.omitted === 0
-  return { nodeIds, files, indexComplete }
+  return { nodeIds, files, sourceRepository: sourceRepositoryOf(slice) }
 }
 
 /**
- * Whether one evidence pointer is grounded in the slice provenance, using the
- * same convention as mapping pointer validation: a node id missing from a
- * complete index (and the slice's node cover) is fabricated, while absence
- * from a truncated index proves nothing. File pointers must name a file the
- * slice actually carries; anything else is ungrounded and refused.
+ * Whether one evidence pointer is grounded in the slice provenance. Node ids
+ * must be present in the slice's node cover or the index ids actually sent
+ * (a truncated index is not a licence to cite unseen ids), and must carry the
+ * slice's own source repository token. File pointers must name a file the
+ * slice actually carries, optionally prefixed only by that same source
+ * repository token. Anything else is ungrounded and refused.
  */
 function evidencePointerGrounded(pointer: string, grounding: EvidenceGrounding): boolean {
   const trimmed = pointer.trim()
   if (trimmed === '') return false
   const lower = trimmed.toLowerCase()
   if (lower.includes('north-star') || lower.includes('north_star')) return false
-  if (grounding.nodeIds.has(trimmed)) return true
-  const candidate = filePathCandidate(trimmed)
-  if (candidate !== null) {
-    if (grounding.files.has(candidate)) return true
-    if (candidate.startsWith('File/') && grounding.files.has(candidate.slice('File/'.length))) {
-      return true
-    }
-  }
   const parsed = parseNodeId(trimmed)
   if (parsed !== null && parsed.repo !== 'item') {
-    if (!grounding.indexComplete) return true
-    return false
+    if (parsed.repo !== grounding.sourceRepository) return false
+    if (grounding.nodeIds.has(trimmed)) return true
+    const withoutLine = trimmed.replace(/:\d+(?:-\d+)?$/, '')
+    if (withoutLine !== trimmed) {
+      const base = parseNodeId(withoutLine)
+      if (
+        base !== null &&
+        base.repo === grounding.sourceRepository &&
+        grounding.nodeIds.has(withoutLine)
+      ) {
+        return true
+      }
+    }
   }
-  return false
+  const candidate = filePathCandidate(trimmed, grounding.sourceRepository)
+  return candidate !== null && grounding.files.has(candidate)
 }
 
 /** Assign deterministic ids to entries that arrive without one, keeping explicit ids. */
@@ -262,7 +285,13 @@ export function buildCriteriaDraftProposal(
   const entries = withEntryIds(answerCheck.data.entries)
   const grounding = groundingOf(input.slice)
   const issues: string[] = []
+  const sourceTiers = input.slice.tierAvailability?.source
   entries.forEach((entry, index) => {
+    if (sourceTiers !== undefined && !sourceTiers.includes(entry.tier)) {
+      issues.push(
+        `entry ${index + 1} (${entry.id}) claims tier ${entry.tier}, which is not present in the source extraction (${sourceTiers.join(', ') || 'none'})`,
+      )
+    }
     const ungrounded = entry.evidence.filter(
       (pointer) => !evidencePointerGrounded(pointer, grounding),
     )

@@ -607,6 +607,7 @@ export function planCriteriaDraftSlices(input: PlanCriteriaDraftSlicesInput): Pl
       const criteriaDraft: CriteriaDraftScope = {
         itemId: item.id,
         title: item.title,
+        sourceRepository: repo,
         modules,
         jobSheet,
         tierPointers: (item.tierPointers ?? []).map((pointer) => ({ ...pointer })),
