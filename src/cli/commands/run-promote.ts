@@ -45,8 +45,10 @@ export function runPromoteCommand(parsed: ParsedArgs, io: CliIo): number {
   }
   const workspace = loadWorkspace(io.cwd)
   const requestedIdentity = stringFlag(parsed, 'identity')
+  let actingIdentityId: string | undefined
   if (requestedIdentity !== undefined || presentedCredential(parsed, io) !== undefined) {
     const identity = authenticateCliIdentity({ registryDir: workspace.registryDir, parsed, io })
+    actingIdentityId = identity.id
     if (identity.kind === 'validation' || identity.workspaceClassification === 'validation') {
       authorizeAction({
         registryDir: workspace.registryDir,
@@ -62,7 +64,11 @@ export function runPromoteCommand(parsed: ParsedArgs, io: CliIo): number {
     return EXIT_OK
   }
 
-  const result = promotePortedItem({ workspace, itemId })
+  const result = promotePortedItem({
+    workspace,
+    itemId,
+    ...(actingIdentityId === undefined ? {} : { identityId: actingIdentityId }),
+  })
   io.stdout(parsed.json ? resultJson(result) : resultText(result))
   return EXIT_OK
 }

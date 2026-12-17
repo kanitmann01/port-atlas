@@ -84,6 +84,8 @@ export interface PromotePortedItemInput {
   itemId: string
   /** Optional caller identity; when given it must be the assignment holder. */
   agentId?: string | undefined
+  /** Bound acting identity for validation simulation queue release and attribution. */
+  identityId?: string | undefined
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
 }
@@ -809,7 +811,7 @@ function simulatePromotion(
         registryDir,
         itemId: plan.itemId,
         by: plan.holderAgentId,
-        identity: plan.holderAgentId,
+        identity: input.identityId ?? plan.holderAgentId,
         eventLog,
         ...(input.now === undefined ? {} : { now: input.now }),
       })
