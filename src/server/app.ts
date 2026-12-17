@@ -23,6 +23,7 @@ import { jobsResource } from './resources/jobs.ts'
 import { closeCachedMapStore, mapResource } from './resources/map.ts'
 import { queueResource } from './resources/queue.ts'
 import { reviewResource } from './resources/review.ts'
+import { scopePlansResource } from './resources/scope-plans.ts'
 import { sessionResource } from './resources/session.ts'
 import { statusResource } from './resources/status.ts'
 import { ticketsResource } from './resources/tickets.ts'
@@ -100,6 +101,11 @@ export interface ServerApp {
  *             POST /api/discovery/select (hybrid capability discovery
  *             records, structural run and read-only capability selection;
  *             ticket #212; see resources/discovery.ts)
+ * - scope plans: GET /api/scope-plans, GET /api/scope-plans/:planId,
+ *             POST /api/scope-plans/preview, /amend, /:planId/approve and
+ *             /:planId/create (preview-first capability scope planning with
+ *             immutable revisions, owner approval and atomic creation;
+ *             ticket #213; see resources/scope-plans.ts)
  * - events:   GET /api/events (newest event-log records; read-only,
  *             ticket #155; see resources/events.ts)
  */
@@ -176,6 +182,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     chartsResource,
     featuresResource,
     discoveryResource,
+    scopePlansResource,
     eventsResource,
   ]
   for (const register of resources) register(app, context)
