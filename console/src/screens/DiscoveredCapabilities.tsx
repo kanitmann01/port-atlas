@@ -76,6 +76,29 @@ export function DiscoveredCapabilities({
     void load()
   }, [load, graphVersion])
 
+  const latest = view?.latest ?? null
+  const latestRunId = latest?.runId ?? null
+  const stale =
+    latest !== null &&
+    pinnedCommit !== null &&
+    latest.sourceCommit !== pinnedCommit &&
+    latest.sourceCommit !== ''
+
+  // A refetched record or stale record never keeps an old selection preview.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a graphVersion bump clears the preview.
+  useEffect(() => {
+    setSelection(null)
+    setSelectError(null)
+  }, [graphVersion])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a stale record or a new record id clears the preview.
+  useEffect(() => {
+    if (stale) {
+      setSelection(null)
+      setSelectError(null)
+    }
+  }, [stale, latestRunId])
+
   if (!available) return null
 
   const runDiscovery = async (): Promise<void> => {
@@ -124,12 +147,6 @@ export function DiscoveredCapabilities({
       </section>
     )
   }
-  const latest = view.latest
-  const stale =
-    latest !== null &&
-    pinnedCommit !== null &&
-    latest.sourceCommit !== pinnedCommit &&
-    latest.sourceCommit !== ''
   const capabilities = latest?.capabilities ?? []
   const selected =
     capabilities.find((capability) => capability.id === selectedId) ?? capabilities[0] ?? null
@@ -402,6 +419,17 @@ function CapabilityDetail({
   )
 }
 
+function conformanceBlockedText(selection: CapabilitySelection): string {
+  if (!selection.blocksCompleteConformance) return 'not blocked'
+  const blockers = selection.conformanceBlockers ?? []
+  const unavailable = blockers.some((blocker) => blocker.includes('is extraction-unavailable'))
+  const gaps = blockers.some((blocker) => blocker.startsWith('extraction gap'))
+  if (unavailable && gaps) return 'blocked by extraction-unavailable and extraction gaps'
+  if (gaps) return 'blocked by extraction gaps'
+  if (unavailable) return 'blocked by extraction-unavailable'
+  return 'blocked by extraction gaps'
+}
+
 function SelectionPreview({ selection }: { selection: CapabilitySelection }) {
   return (
     <section
@@ -418,10 +446,9 @@ function SelectionPreview({ selection }: { selection: CapabilitySelection }) {
       </p>
       <p className="text-body-sm text-text-2">
         Scope {selection.blocksCompleteScope ? 'blocked' : 'complete'}; complete conformance{' '}
-        {selection.blocksCompleteConformance ? 'blocked by extraction-unavailable' : 'not blocked'}.{' '}
-        {selection.units.length} required units, {selection.requiredFiles.length} files,{' '}
-        {selection.sharedDependencies.length} shared dependencies, {selection.exclusions.length}{' '}
-        exclusions.
+        {conformanceBlockedText(selection)}. {selection.units.length} required units,{' '}
+        {selection.requiredFiles.length} files, {selection.sharedDependencies.length} shared
+        dependencies, {selection.exclusions.length} exclusions.
       </p>
       <p className="text-caption break-words text-muted">
         Required files: {selection.requiredFiles.join(', ')}
