@@ -40,7 +40,7 @@ const DEFAULT_ENTRIES: Record<TierName, MappingConformanceEntry> = {
     outcome: 'matched',
     sourcePointer: 'alpha:Capability/ask',
     targetPointer: 'beta:Capability/ask',
-    evidence: ['docs/ask.md:1'],
+    evidence: ['src/ask.py:1'],
   },
   tier1: ENTRY,
   tier2: {
@@ -132,17 +132,47 @@ const MISSING_TIER_BEHAVIOUR = textEvent({
   conformance: ANSWER.conformance.filter((entry) => entry.tier !== 'tier2'),
 })
 
+function lines(count: number, prefix = 'line'): string {
+  return `${Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`).join('\n')}\n`
+}
+
 function testSlice(): PlannedSlice {
   return {
     key: 'mapping:alpha:Item/F-001',
     title: 'Ask panel',
-    nodeIds: ['alpha:Screen/main'],
-    files: [{ path: 'src/ask.py', text: 'class Ask:\n    pass\n' }],
-    targetFiles: [{ path: 'src/ask.ts', text: 'export class Ask {}\n' }],
+    nodeIds: ['alpha:File/src/ask.py', 'alpha:Screen/main'],
+    files: [{ path: 'src/ask.py', text: lines(60) }],
+    targetFiles: [{ path: 'src/ask.ts', text: lines(60, 'target') }],
+    sourceRepository: 'alpha',
+    targetRepository: 'beta',
+    sourceFileLineCounts: { 'src/ask.py': 60 },
+    targetFileLineCounts: { 'src/ask.ts': 60 },
+    nodeIndex: {
+      ids: [
+        'alpha:File/src/ask.py',
+        'alpha:Screen/main',
+        'alpha:Capability/ask',
+        'alpha:Symbol/ask',
+        'alpha:Symbol/Ask',
+        'alpha:DataPoint/ask',
+      ],
+      omitted: 0,
+    },
+    targetNodeIndex: {
+      ids: [
+        'beta:File/src/ask.ts',
+        'beta:Screen/main',
+        'beta:Capability/ask',
+        'beta:Symbol/ask',
+        'beta:Symbol/Ask',
+        'beta:DataPoint/ask',
+      ],
+      omitted: 0,
+    },
     report: {
       filesIncluded: 2,
       filesCut: 0,
-      charsIncluded: 40,
+      charsIncluded: 80,
       charsCut: 0,
       charsWindowCut: 0,
       missingPaths: [],
@@ -214,7 +244,6 @@ describe('the mapping answer schema', () => {
         ...ENTRY,
         outcome: 'genuinely-not-applicable' as const,
         targetPointer: undefined,
-        rationale: 'a library repository has no component layer',
         inapplicability: {
           basis: 'no-component-layer' as const,
           evidence: ['alpha:File/src/ask.py'],
@@ -237,12 +266,11 @@ describe('the mapping answer schema', () => {
     }
   })
 
-  it('requires a specific rationale and structured support for genuinely-not-applicable and refuses n/a, extraction failure text and placeholders', () => {
+  it('requires structured support with tier-matching basis and refuses n/a, extraction prose and arbitrary rationale', () => {
     const supported = {
       ...ENTRY,
       outcome: 'genuinely-not-applicable',
       targetPointer: undefined,
-      rationale: 'the repository is a library with no user-facing component layer',
       inapplicability: {
         basis: 'no-component-layer',
         evidence: ['alpha:File/src/ask.py'],
@@ -258,12 +286,22 @@ describe('the mapping answer schema', () => {
       mappingAnswerSchema.safeParse({
         ...ANSWER,
         conformance: completeConformance({
+          tier1: {
+            ...supported,
+            rationale: 'No tier 1 component layer applies to the source.',
+          },
+        }),
+      }).success,
+    ).toBe(true)
+    expect(
+      mappingAnswerSchema.safeParse({
+        ...ANSWER,
+        conformance: completeConformance({
           tier1: { ...supported, approver: 'owner' },
         }),
       }).success,
     ).toBe(false)
     for (const rationale of [
-      undefined,
       '',
       '   ',
       'n/a',
@@ -280,15 +318,14 @@ describe('the mapping answer schema', () => {
       'the source did not yield any nodes for this tier',
       'the parser did not produce tier 3 nodes',
       'the tier was not captured in the graph',
+      'the repository produces no Tier 1 components',
+      'the scanner was never run, so there are no data points at tier3',
+      'Ruby is not handled by the scanner, so there is no data point layer',
     ]) {
-      const entry =
-        rationale === undefined
-          ? { ...supported, rationale: undefined }
-          : { ...supported, rationale }
       expect(
         mappingAnswerSchema.safeParse({
           ...ANSWER,
-          conformance: completeConformance({ tier1: entry }),
+          conformance: completeConformance({ tier1: { ...supported, rationale } }),
         }).success,
         String(rationale),
       ).toBe(false)
@@ -537,7 +574,6 @@ describe('the mapping answer schema', () => {
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'alpha:File/src/ask.py',
       evidence: ['src/ask.py:1'],
-      rationale: 'a library repository has no capabilities, components, connections or data points',
       inapplicability: {
         basis: bases[tier],
         evidence: ['agent-desk:File/does-not-exist.ts'],
@@ -557,13 +593,31 @@ describe('the mapping answer schema', () => {
     expect(built.answerRefusal?.issues.join(' ')).toContain('does-not-exist.ts')
   })
 
+  it('refuses ungrounded ordinary conformance evidence and never persists it', () => {
+    const built = buildMappingProposal({
+      id: 'P-001',
+      runId: 'run-1',
+      slice: SLICE,
+      answer: {
+        ...ANSWER,
+        conformance: completeConformance({
+          tier1: { ...ENTRY, evidence: ['src/ghost.py:42'] },
+        }),
+      },
+      createdAt: '2026-12-13T10:00:00.000Z',
+    })
+    expect(built.proposal).toBeNull()
+    const issues = built.answerRefusal?.issues.join(' ') ?? ''
+    expect(issues).toContain('Conformance evidence for tier1 is not grounded in this slice')
+    expect(issues).toContain('src/ghost.py:42')
+  })
+
   it('refuses an invented repository token or out-of-range line pointer in inapplicability evidence', () => {
     const entry = (evidence: string) => ({
       tier: 'tier0' as const,
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'alpha:File/src/ask.py',
       evidence: ['src/ask.py:1'],
-      rationale: 'the repository has no user-facing capabilities',
       inapplicability: { basis: 'no-capability-layer' as const, evidence: [evidence] },
     })
     for (const evidence of ['bogus:File/src/ask.py', 'src/ask.py:999999']) {
@@ -637,15 +691,17 @@ describe('unavailable tiers (ticket #148)', () => {
     expect(instruction).toContain('need no target pointer')
     expect(instruction).toContain('never a match and never')
     expect(instruction).toContain(
-      'genuinely-not-applicable requires a non-empty supporting rationale',
+      'genuinely-not-applicable requires structured support, never a free-text rationale',
     )
     expect(instruction).toContain('structured "inapplicability"')
     expect(instruction).toContain('no-capability-layer')
     expect(instruction).toContain('no-data-point-layer')
     expect(instruction).toContain('listed in this bundle')
+    expect(instruction).toContain('canonical product string')
     expect(instruction).toContain('owner approves')
     expect(instruction).toContain('no approver here')
     expect(instruction).toContain('"n/a", vague phrases, placeholder evidence')
+    expect(instruction).toContain('repository identity and line bounds')
     expect(instruction).toContain(TARGET_EVIDENCE_UNAVAILABLE_REASON)
     expect(instruction).toContain('targetNodeIndex section is empty')
   })
@@ -978,7 +1034,6 @@ describe('unavailable tiers (ticket #148)', () => {
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'alpha:File/src/ask.py',
             evidence: ['src/ask.py:1'],
-            rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer',
               evidence: ['alpha:File/src/ask.py'],
@@ -992,7 +1047,6 @@ describe('unavailable tiers (ticket #148)', () => {
     const content = mappingContentSchema.parse(built.proposal?.content)
     expect(content.conformance[0]).toMatchObject({
       outcome: 'genuinely-not-applicable',
-      rationale: 'the repository is a library with no user-facing capability layer',
       inapplicability: {
         basis: 'no-capability-layer',
         evidence: ['alpha:File/src/ask.py'],
@@ -1139,7 +1193,7 @@ describe('pointer validation on every tier (ticket #158)', () => {
           outcome: 'matched',
           sourcePointer: 'alpha:Screen/main',
           targetPointer: 'beta:Screen/main',
-          evidence: ['src/ask.py:0'],
+          evidence: ['src/ask.py:1'],
         },
         {
           tier: 'tier1',
@@ -1268,8 +1322,8 @@ describe('a mapping run', () => {
       targetContent: Array<{ path: string }>
     }
     expect(bundle.task).toBe('mapping')
-    expect(bundle.content).toEqual([{ path: 'src/ask.py', text: 'class Ask:\n    pass\n' }])
-    expect(bundle.targetContent).toEqual([{ path: 'src/ask.ts', text: 'export class Ask {}\n' }])
+    expect(bundle.content).toEqual(SLICE.files)
+    expect(bundle.targetContent).toEqual(SLICE.targetFiles)
 
     expect(readdirSync(join(cacheDir, 'proposals', 'ports_to', 'run-1'))).toEqual(['P-001.json'])
     const written = JSON.parse(

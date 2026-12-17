@@ -64,9 +64,9 @@ Port Atlas removes those failure modes:
    integration, or recorded manual scenarios, each tied to a criterion,
    with an evidence pointer); per-tier conformance shows the new item in
    the same ontology position as its old item using six distinct outcomes
-   (matched, mismatched, genuinely-not-applicable with a positive
-   structural-absence rationale tied to its tier, slice-grounded evidence
-   and owner approval, extraction-unavailable,
+   (matched, mismatched, genuinely-not-applicable with a structured
+   tier-matching basis code, grounded evidence and owner approval,
+   extraction-unavailable,
    missing expected functionality, or an explicitly approved exception), with
    extraction gaps blocking complete conformance and Done; deliberate
    differences are exceptions approved by the owner

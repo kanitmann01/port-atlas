@@ -1,5 +1,11 @@
 import type { DocumentedFlow } from '../../extract/flows/shapes.ts'
-import type { GateRecord, ProofException, TicketRef } from '../../shared/contracts.ts'
+import type {
+  GateRecord,
+  MappingEvidenceEntry,
+  MappingEvidenceRecord,
+  ProofException,
+  TicketRef,
+} from '../../shared/contracts.ts'
 import { isValidationOnlyAttribution } from '../../shared/gate-authority.ts'
 import {
   type GenericProposal,
@@ -12,6 +18,7 @@ import {
   proposalKey,
 } from '../../shared/proposal.ts'
 import type { EventLog } from '../events/log.ts'
+import { verifyMappingEvidenceRecord } from '../evidence-grounding.ts'
 import { effectiveDecision, loadProposals, recordedDecisions } from '../review/queue.ts'
 import { loadFlows, saveFlow } from './flows.ts'
 import { findPortItem, savePortItem } from './items.ts'
@@ -322,20 +329,29 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
   // onto conformance the owner never confirmed.
   const proofWithoutConfirmation = { ...proof }
   if (!validationOnly) delete proofWithoutConfirmation.ownerConfirmation
-  const mappingEvidence = validationOnly
+  const existingRecords = (item.mappingEvidence ?? []).filter(
+    (entry): entry is MappingEvidenceRecord =>
+      typeof entry !== 'string' && verifyMappingEvidenceRecord(entry),
+  )
+  const allowedPointers = new Set([
+    ...content.conformance.flatMap((entry) => [
+      ...entry.evidence,
+      ...(entry.inapplicability?.evidence ?? []),
+    ]),
+    ...input.proposal.sourceEvidence,
+    ...(input.proposal.targetEvidence ?? []),
+  ])
+  const newRecords = (content.evidenceGrounding ?? []).filter(
+    (record) => verifyMappingEvidenceRecord(record) && allowedPointers.has(record.pointer),
+  )
+  const recordKey = (record: MappingEvidenceRecord): string =>
+    `${record.pointer}\u0000${record.digest}`
+  const mappingEvidence: MappingEvidenceEntry[] | undefined = validationOnly
     ? item.mappingEvidence
     : [
-        ...new Set([
-          ...(item.mappingEvidence ?? []),
-          ...input.proposal.sourceEvidence,
-          ...(input.proposal.targetEvidence ?? []),
-          ...content.conformance.flatMap((entry) => [
-            entry.sourcePointer,
-            ...(entry.targetPointer === undefined ? [] : [entry.targetPointer]),
-            ...entry.evidence,
-            ...(entry.inapplicability?.evidence ?? []),
-          ]),
-        ]),
+        ...new Map(
+          [...existingRecords, ...newRecords].map((record) => [recordKey(record), record]),
+        ).values(),
       ]
   savePortItem(input.registryDir, {
     ...item,

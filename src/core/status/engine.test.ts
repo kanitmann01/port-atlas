@@ -184,7 +184,6 @@ const STATUS_ROWS: StatusRow[] = [
                 tier: 'tier0' as const,
                 outcome: 'genuinely-not-applicable' as const,
                 sourcePointer: 'agent-desk:File/src/lib.py',
-                rationale: 'a library repository has no user-facing capability layer',
                 inapplicability: {
                   basis: 'no-capability-layer' as const,
                   evidence: ['agent-desk:File/src/lib.py'],
@@ -590,7 +589,6 @@ describe('proofBlockers distinct D35 outcomes', () => {
           tier: 'tier0',
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
-          rationale: 'a library repository has no user-facing capability layer',
           inapplicability: {
             basis: 'no-capability-layer',
             evidence: ['agent-desk:File/src/lib.py', 'agent-desk:File/package.json'],
@@ -608,7 +606,6 @@ describe('proofBlockers distinct D35 outcomes', () => {
         tier: 'tier0',
         outcome: 'genuinely-not-applicable',
         sourcePointer: 'agent-desk:File/src/lib.py',
-        rationale: 'a library repository has no user-facing capability layer',
         inapplicability: {
           basis: 'no-capability-layer',
           evidence: ['agent-desk:File/src/lib.py'],
@@ -632,7 +629,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
     expect(blockers.join('; ')).toContain('Tier 1 component (tier1) is mismatched')
   })
 
-  it('blocks genuinely-not-applicable without structured support, including n/a, vague and extraction failure text', () => {
+  it('blocks genuinely-not-applicable without structured support, including arbitrary prose', () => {
     for (const rationale of [
       undefined,
       '   ',
@@ -644,6 +641,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
       'tier not extracted on the target side',
       'extraction failed for this tier',
       'a library repository has no user-facing capability layer',
+      'the repository produces no Tier 1 components',
     ]) {
       const blockers = proofBlockers(
         withTier({
@@ -665,7 +663,6 @@ describe('proofBlockers distinct D35 outcomes', () => {
       tier: 'tier0' as const,
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'agent-desk:File/src/lib.py',
-      rationale: 'a library repository has no user-facing capability layer',
     }
     const wrongBasis = proofBlockers(
       withTier({
@@ -696,13 +693,15 @@ describe('proofBlockers distinct D35 outcomes', () => {
     )
   })
 
-  it('blocks extraction-failure paraphrases despite matching structured support', () => {
+  it('blocks free-form and extraction-failure rationales even with valid structured support', () => {
     for (const rationale of [
       'no nodes were generated for this tier by the extraction pipeline',
       'the source did not yield any nodes for this tier',
       'the parser did not produce tier 3 nodes',
       'the tier was not captured in the graph',
       'there are no tier 3 nodes in the graph',
+      'the scanner was never run, so there are no data points at tier3',
+      'Ruby is not handled by the scanner, so there is no data point layer',
     ]) {
       const blockers = proofBlockers(
         withTier({
@@ -719,7 +718,7 @@ describe('proofBlockers distinct D35 outcomes', () => {
         }),
       )
       expect(blockers.join('; '), rationale).toContain('structured support required')
-      expect(blockers.join('; '), rationale).toContain('describes an extraction failure')
+      expect(blockers.join('; '), rationale).toContain('canonical product string')
     }
   })
 
@@ -728,7 +727,6 @@ describe('proofBlockers distinct D35 outcomes', () => {
       tier: 'tier0' as const,
       outcome: 'genuinely-not-applicable' as const,
       sourcePointer: 'agent-desk:File/src/lib.py',
-      rationale: 'a library repository has no user-facing capability layer',
       inapplicability: {
         basis: 'no-capability-layer' as const,
         evidence: ['agent-desk:File/src/lib.py'],
@@ -762,56 +760,19 @@ describe('proofBlockers distinct D35 outcomes', () => {
     expect(validation.length).toBeGreaterThan(0)
   })
 
-  it('accepts structural absence rationales and rejects extraction tooling paraphrases', () => {
+  it('accepts structured basis support for every tier and refuses free-form rationales even with valid support', () => {
     const valid = [
-      {
-        tier: 'tier1',
-        rationale: 'the repository produces no Tier 1 components',
-        basis: 'no-component-layer',
-      },
-      {
-        tier: 'tier3',
-        rationale: 'the library produces no UI and no data points at tier3',
-        basis: 'no-data-point-layer',
-      },
-      {
-        tier: 'tier3',
-        rationale: 'this component generates no screens and no data points at tier3',
-        basis: 'no-data-point-layer',
-      },
-      {
-        tier: 'tier3',
-        rationale: 'the module emits no tier3 data points',
-        basis: 'no-data-point-layer',
-      },
-      {
-        tier: 'tier1',
-        rationale: 'the codebase builds no tier1 components',
-        basis: 'no-component-layer',
-      },
-      {
-        tier: 'tier0',
-        rationale: 'the repository has no UI and produces no Tier 0 capabilities',
-        basis: 'no-capability-layer',
-      },
-      {
-        tier: 'tier3',
-        rationale: 'the library contains no data points at tier3',
-        basis: 'no-data-point-layer',
-      },
-      {
-        tier: 'tier1',
-        rationale: 'this library contains no component layer at tier1',
-        basis: 'no-component-layer',
-      },
-    ]
-    for (const { tier, rationale, basis } of valid) {
+      { tier: 'tier0', basis: 'no-capability-layer' },
+      { tier: 'tier1', basis: 'no-component-layer' },
+      { tier: 'tier2', basis: 'no-connection-layer' },
+      { tier: 'tier3', basis: 'no-data-point-layer' },
+    ] as const
+    for (const { tier, basis } of valid) {
       const blockers = proofBlockers(
         withTier({
           tier,
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
-          rationale,
           inapplicability: {
             basis,
             evidence: ['agent-desk:File/src/lib.py'],
@@ -820,24 +781,20 @@ describe('proofBlockers distinct D35 outcomes', () => {
           gateRecord: ownerInapplicabilityGateRecord(),
         } as ProofRecord['tiers'][number]),
       )
-      expect(blockers, rationale).toEqual([])
+      expect(blockers, basis).toEqual([])
     }
     const invalid = [
-      'the extractor cannot read Ruby files',
-      'the scanner lacks Ruby support',
-      'the extraction tool was unable to parse Ruby files',
-      'this tier was omitted because Ruby is not supported',
-      'tier 3 could not be retrieved because the Ruby grammar is missing',
-      'the parser failed to read Ruby files',
-      'this tier was not built because the parser crashes on Ruby files',
+      'the scanner was never run, so there are no data points at tier3',
+      'the scanner was never executed, so there are no data points',
+      'Ruby is not handled by the scanner, so there is no data point layer',
+      'we do not support Ruby, so the library has no data points at tier3',
+      "Ruby isn't supported, so there is no tier3 data point layer",
+      'there is no doubt this repository has full user-facing UI screens',
+      'the repository has no tests and ships user-facing screens',
+      'the repository produces no Tier 1 components',
       'Ruby support is unavailable',
-      'no support for Ruby',
       'the scanner is not installed',
-      'the scanner is not available',
-      'the extractor is incompatible with Ruby',
-      'the extractor struggles with Ruby files',
-      'the tool cannot handle Ruby files',
-      'the tool has no Ruby support',
+      'n/a',
     ]
     for (const rationale of invalid) {
       const blockers = proofBlockers(

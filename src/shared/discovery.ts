@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { nodeIdSchema } from './ids.ts'
-import { isGenuineInapplicabilityRationale } from './vocab.ts'
 
 /**
  * Hybrid capability discovery contracts (ticket #212, decision D36).
@@ -190,18 +189,6 @@ export const discoveryTierStatusSchema = z
       ctx.addIssue({
         code: 'custom',
         message: `A ${entry.tier} ${entry.outcome} outcome needs a rationale`,
-        path: ['rationale'],
-      })
-      return
-    }
-    if (
-      entry.outcome === 'genuinely-not-applicable' &&
-      !isGenuineInapplicabilityRationale(entry.rationale)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message:
-          'A genuinely-not-applicable tier outcome needs a structural rationale that is not an extraction failure',
         path: ['rationale'],
       })
     }

@@ -252,12 +252,13 @@ function checkTierConformanceBase(
   checkTierPointers(entry, ctx)
   if (
     entry.outcome === 'genuinely-not-applicable' &&
+    entry.inapplicability === undefined &&
     !isReadableInapplicabilityRationale(entry.rationale)
   ) {
     ctx.addIssue({
       code: 'custom',
       message:
-        'A genuinely-not-applicable tier entry needs a non-empty supporting rationale that is not an extraction failure',
+        'A genuinely-not-applicable tier entry needs structured inapplicability support or a historical non-empty rationale',
       path: ['rationale'],
     })
   }
@@ -800,6 +801,30 @@ export const tierPointerSchema = z.object({
 })
 export type TierPointer = z.infer<typeof tierPointerSchema>
 
+/**
+ * One grounded mapping evidence record persisted with an item: the exact
+ * pointer, the repository and file facts that grounded it in the mapping
+ * slice, and a digest over those facts so a hand-edited item cannot pass
+ * owner approval as a trusted mapping record.
+ */
+export const mappingEvidenceRecordSchema = z.object({
+  pointer: z.string().min(1),
+  repository: z.string().refine(isRepositoryToken, 'A repository name is one safe token'),
+  kind: z.enum(['file', 'node']),
+  path: z.string().min(1).optional(),
+  startLine: z.number().int().positive().optional(),
+  endLine: z.number().int().positive().optional(),
+  lineCount: z.number().int().nonnegative().optional(),
+  side: z.enum(['source', 'target']).optional(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/, 'A digest is 64 lowercase hex characters'),
+})
+export type MappingEvidenceRecord = z.infer<typeof mappingEvidenceRecordSchema>
+export type MappingEvidenceDraft = Omit<MappingEvidenceRecord, 'digest'>
+
+/** Stored mapping evidence: new accepted records or legacy bare strings (never trusted). */
+export const mappingEvidenceEntrySchema = z.union([mappingEvidenceRecordSchema, z.string().min(1)])
+export type MappingEvidenceEntry = z.infer<typeof mappingEvidenceEntrySchema>
+
 /** One decision reference recorded by a skip, with its identity provenance. */
 export const decisionRefRecordSchema = z.object({
   decisionRef: z.string().min(1),
@@ -827,10 +852,11 @@ export const portItemSchema = z.object({
   evidence: z.array(z.string().min(1)).optional(),
   /**
    * Mapping slice evidence accepted with conformance on this item (source and
-   * target files, node ids and pointers), kept so later inapplicability
-   * approval can verify pointers against the real accepted evidence.
+   * target files, node ids and pointers), persisted as grounded records with
+   * repository identity, line bounds and a digest. Legacy bare strings stay
+   * readable but are never trusted by owner approval.
    */
-  mappingEvidence: z.array(z.string().min(1)).optional(),
+  mappingEvidence: z.array(mappingEvidenceEntrySchema).optional(),
   links: z.array(portLinkSchema),
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),

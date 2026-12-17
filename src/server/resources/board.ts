@@ -222,6 +222,7 @@ export function boardResource(app: Hono, context: ResourceContext): void {
         by: parsed.data.by,
         tier: parsed.data.tier,
         identity: identity.id,
+        workspace: context.workspace,
       })
       const view = loadWorkView(registryDir)
       return c.json({ card: view.rows.find((row) => row.itemId === itemId) ?? null })

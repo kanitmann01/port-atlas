@@ -177,7 +177,6 @@ function seed(workspace: Workspace): void {
             tier: 'tier0',
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/src/lib.py',
-            rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer',
               evidence: ['agent-desk:File/src/lib.py'],
@@ -312,7 +311,6 @@ function seed(workspace: Workspace): void {
             tier: 'tier0',
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/src/lib.py',
-            rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer',
               evidence: ['agent-desk:File/F-013.py'],
@@ -356,7 +354,6 @@ function seed(workspace: Workspace): void {
             tier: 'tier0',
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/src/lib.py',
-            rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-data-point-layer',
               evidence: ['x'],
@@ -400,7 +397,6 @@ function seed(workspace: Workspace): void {
             tier: 'tier0',
             outcome: 'genuinely-not-applicable',
             sourcePointer: 'agent-desk:File/F-015.py',
-            rationale: 'the repository is a library with no user-facing capability layer',
             inapplicability: {
               basis: 'no-capability-layer',
               evidence: ['agent-desk:File/F-015.py'],
@@ -450,7 +446,17 @@ function seed(workspace: Workspace): void {
 }
 
 async function boot(options: BootOptions = {}): Promise<ConsoleFixture> {
-  return bootConsole({ afterBuild: seed, ...options })
+  return bootConsole({
+    afterBuild: seed,
+    sourceFiles: {
+      'src/app.py': 'def hello(name):\n    return "hi " + name\n',
+      'src/util.py': 'def add(a, b):\n    return a + b\n',
+      'F-013.py': 'ask 1\n',
+      'F-015.py': 'ask 2\n',
+      ...options.sourceFiles,
+    },
+    ...options,
+  })
 }
 
 function bodyText(): string {
@@ -621,9 +627,7 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(screen.getByText('Outcome: extraction-unavailable')).toBeVisible()
       expect(screen.getByText('Outcome: missing')).toBeVisible()
       expect(
-        screen.getByText(
-          /Rationale: the repository is a library with no user-facing capability layer/,
-        ),
+        screen.getByText(/Rationale: No tier 0 capability layer applies to the source\./),
       ).toBeVisible()
       expect(
         screen.getByText(/Rationale: tier not present in source\/target extraction/),
@@ -647,7 +651,7 @@ describe('the proof detail screen (real in-process handler)', () => {
       expect(screen.getByText('Rationale: n/a')).toBeVisible()
       expect(
         screen.getByText(
-          /Inapplicability support invalid or unverifiable: its rationale is missing, vague, lacks a tier-appropriate structural absence claim/,
+          /Inapplicability support invalid or unverifiable: it needs structured inapplicability support/,
         ),
       ).toBeVisible()
       expect(bodyText()).toContain(

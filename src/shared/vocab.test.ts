@@ -1,65 +1,160 @@
 import { describe, expect, it } from 'vitest'
 import {
-  hasStructuralAbsenceClaim,
+  canonicalInapplicabilityRationale,
+  displayedInapplicabilityRationale,
+  inapplicabilityRationaleIssue,
   inapplicabilitySupportIssue,
+  isCanonicalInapplicabilityRationale,
   isExtractionFailureRationale,
+  isReadableInapplicabilityRationale,
   isSpecificExtractionReason,
-  isSubstantiveInapplicabilityRationale,
   isVagueInapplicabilityRationale,
 } from './vocab.ts'
 
-describe('inapplicability rationale classification', () => {
+describe('structured inapplicability support', () => {
+  const base = {
+    tier: 'tier0' as const,
+    inapplicability: { basis: 'no-capability-layer', evidence: ['agent-desk:File/src/lib.py'] },
+  }
+
+  it('derives deterministic canonical rationale strings from basis codes', () => {
+    expect(canonicalInapplicabilityRationale('no-capability-layer')).toBe(
+      'No tier 0 capability layer applies to the source.',
+    )
+    expect(canonicalInapplicabilityRationale('no-component-layer')).toBe(
+      'No tier 1 component layer applies to the source.',
+    )
+    expect(canonicalInapplicabilityRationale('no-connection-layer')).toBe(
+      'No tier 2 connection layer applies to the source.',
+    )
+    expect(canonicalInapplicabilityRationale('no-data-point-layer')).toBe(
+      'No tier 3 data point layer applies to the source.',
+    )
+    expect(isCanonicalInapplicabilityRationale(undefined, 'no-capability-layer')).toBe(true)
+    expect(
+      isCanonicalInapplicabilityRationale(
+        canonicalInapplicabilityRationale('no-capability-layer'),
+        'no-capability-layer',
+      ),
+    ).toBe(true)
+    expect(isCanonicalInapplicabilityRationale('n/a', 'no-capability-layer')).toBe(false)
+    expect(displayedInapplicabilityRationale('n/a', 'no-capability-layer')).toBe('n/a')
+    expect(displayedInapplicabilityRationale(undefined, 'no-capability-layer')).toBe(
+      'No tier 0 capability layer applies to the source.',
+    )
+    expect(displayedInapplicabilityRationale(undefined, 'unknown')).toBeUndefined()
+  })
+
+  it.each([
+    ['tier0', 'no-capability-layer'],
+    ['tier1', 'no-component-layer'],
+    ['tier2', 'no-connection-layer'],
+    ['tier3', 'no-data-point-layer'],
+  ] as const)('accepts structured support for %s with %s and no free text', (tier, basis) => {
+    const entry = { tier, inapplicability: { basis, evidence: ['src/ask.py:1'] } }
+    expect(inapplicabilitySupportIssue(entry)).toBeUndefined()
+    expect(inapplicabilityRationaleIssue(entry)).toBeUndefined()
+    expect(
+      inapplicabilityRationaleIssue({
+        ...entry,
+        rationale: canonicalInapplicabilityRationale(basis),
+      }),
+    ).toBeUndefined()
+  })
+
+  it('rejects missing, wrong-basis and placeholder structured support and refuses free-form rationale', () => {
+    expect(inapplicabilitySupportIssue({ tier: 'tier0' })).toContain('structured inapplicability')
+    expect(
+      inapplicabilitySupportIssue({
+        tier: 'tier0',
+        rationale: 'n/a',
+        inapplicability: { basis: 'no-data-point-layer', evidence: ['src/ask.py:1'] },
+      }),
+    ).toEqual('its inapplicability basis must be no-capability-layer for tier0')
+    for (const pointer of [
+      'n/a',
+      'x',
+      'the',
+      '   ',
+      'placeholder',
+      'todo',
+      'fabricated',
+      'xxxx',
+      'abcd',
+      'file.txt',
+    ]) {
+      expect(
+        inapplicabilitySupportIssue({
+          tier: 'tier0',
+          inapplicability: { basis: 'no-capability-layer', evidence: [pointer] },
+        }),
+        pointer,
+      ).toContain('concrete pointer')
+    }
+    for (const pointer of ['package.json', 'src/ask.py:1', 'agent-desk:File/src/lib.py']) {
+      expect(
+        inapplicabilitySupportIssue({
+          tier: 'tier0',
+          inapplicability: { basis: 'no-capability-layer', evidence: [pointer] },
+        }),
+        pointer,
+      ).toBeUndefined()
+    }
+    expect(inapplicabilitySupportIssue({ ...base, rationale: 'n/a' })).toContain(
+      'canonical product string',
+    )
+    expect(
+      inapplicabilitySupportIssue({
+        ...base,
+        rationale: 'no nodes were generated for this tier by the extraction pipeline',
+      }),
+    ).toContain('canonical product string')
+  })
+
   it.each([
     'n/a',
     'N/A',
-    'na',
     'not applicable',
-    'this tier is not applicable',
-    'does not apply',
-    'not relevant here',
-  ])('treats %s as vague', (rationale) => {
-    expect(isVagueInapplicabilityRationale(rationale)).toBe(true)
+    'no doubt this repository has full user-facing UI screens',
+    'the repository has no tests and ships user-facing screens',
+    'the repository has no tests, but the UI screens are present',
+    'user-facing screens are absent from this repository',
+    'screens do not exist in this library',
+    'UI screens are not present',
+    'Ruby support is unavailable',
+    'no support for Ruby',
+    'the scanner is not installed',
+    'the scanner is not available',
+    'the extractor is incompatible with Ruby',
+    'the extractor struggles with Ruby files',
+    'the tool cannot handle Ruby files',
+    'the tool has no Ruby support',
+    'the scanner was never run, so there are no data points at tier3',
+    'the scanner was never executed, so there are no data points',
+    'Ruby is not handled by the scanner, so there is no data point layer',
+    'we do not support Ruby, so the library has no data points at tier3',
+    "Ruby isn't supported, so there is no tier3 data point layer",
+    'the repository has no UI capabilities, and its extraction succeeded',
+    'the repository has no UI capabilities, and the extraction pipeline was complete',
+    'the extraction found no UI capabilities',
+    'the repository produces no Tier 1 components',
+  ])('refuses arbitrary free text in the strict rationale field: %s', (rationale) => {
+    expect(inapplicabilityRationaleIssue({ ...base, rationale })).toContain(
+      'canonical product string',
+    )
   })
 
-  it.each([
-    'a library repository has no user-facing capability layer',
-    'the parser holds no data points inside functions',
-    'the repository exports a parser library and ships no screens',
-    'the library contains no data points at tier3',
-    'this library contains no component layer at tier1',
-  ])('accepts a substantive structural rationale: %s', (rationale) => {
-    expect(isVagueInapplicabilityRationale(rationale)).toBe(false)
-    expect(isExtractionFailureRationale(rationale)).toBe(false)
+  it('keeps historical free text readable without treating it as qualification', () => {
+    for (const rationale of [
+      'n/a',
+      'the repository produces no Tier 1 components',
+      'the scanner was never run, so there are no data points at tier3',
+    ]) {
+      expect(isReadableInapplicabilityRationale(rationale)).toBe(true)
+    }
+    expect(isReadableInapplicabilityRationale(undefined)).toBe(false)
+    expect(isReadableInapplicabilityRationale('   ')).toBe(false)
   })
-
-  it.each([
-    ['tier0', 'the repository has no UI and produces no Tier 0 capabilities'],
-    ['tier1', 'the repository produces no Tier 1 components'],
-    ['tier1', 'the codebase builds no tier1 components'],
-    ['tier3', 'the library produces no UI and no data points at tier3'],
-    ['tier3', 'this component generates no screens and no data points at tier3'],
-    ['tier3', 'the module emits no tier3 data points'],
-    ['tier2', 'the repository contains no connections or links between modules'],
-    ['tier0', 'the source does not have user-facing screens'],
-    ['tier1', 'without a component layer, the module is a plain library'],
-  ])('accepts a structural absence rationale tied to %s: %s', (tier, rationale) => {
-    expect(hasStructuralAbsenceClaim(rationale, tier as 'tier0')).toBe(true)
-    expect(isExtractionFailureRationale(rationale)).toBe(false)
-    expect(isSubstantiveInapplicabilityRationale(rationale, tier as 'tier0')).toBe(true)
-  })
-
-  it.each([
-    ['tier0', 'the repository is a plain library'],
-    ['tier1', 'nothing to port here'],
-    ['tier3', 'the repository has no Tier 1 components'],
-    ['tier1', 'the repository has no Tier 3 data points'],
-    ['tier0', 'the library has a small footprint'],
-  ])(
-    'rejects a rationale without a tier-appropriate structural absence (%s): %s',
-    (tier, rationale) => {
-      expect(isSubstantiveInapplicabilityRationale(rationale, tier as 'tier0')).toBe(false)
-    },
-  )
 
   it.each([
     'no nodes were generated for this tier by the extraction pipeline',
@@ -87,15 +182,12 @@ describe('inapplicability rationale classification', () => {
     'the extractor struggles with Ruby files',
     'the tool cannot handle Ruby files',
     'the tool has no Ruby support',
-    'the tool does not support Ruby',
-    'the analyzer cannot parse Ruby files',
-    'Ruby files could not be parsed by the importer',
-    'no Ruby support is available',
-    'the parser is not compatible with Ruby',
-  ])('detects extraction-failure language including paraphrases: %s', (rationale) => {
-    expect(isExtractionFailureRationale(rationale)).toBe(true)
-    expect(isSubstantiveInapplicabilityRationale(rationale, 'tier0')).toBe(false)
-  })
+  ])(
+    'keeps extraction-failure detection for normalization of extraction reasons: %s',
+    (rationale) => {
+      expect(isExtractionFailureRationale(rationale)).toBe(true)
+    },
+  )
 
   it('recognizes concrete specific extraction reasons but not generic or unrelated text', () => {
     for (const rationale of [
@@ -119,48 +211,10 @@ describe('inapplicability rationale classification', () => {
     }
   })
 
-  it('rejects placeholder evidence and extraction-failure rationales in structured support', () => {
-    const base = {
-      tier: 'tier0' as const,
-      outcome: 'genuinely-not-applicable' as const,
-      rationale: 'a library repository has no user-facing capability layer',
-      inapplicability: { basis: 'no-capability-layer', evidence: ['agent-desk:File/src/lib.py'] },
-    }
-    expect(inapplicabilitySupportIssue(base)).toBeUndefined()
-    for (const pointer of [
-      'n/a',
-      'x',
-      'the',
-      '   ',
-      'placeholder',
-      'todo',
-      'fabricated',
-      'xxxx',
-      'abcd',
-      'file.txt',
-    ]) {
-      expect(
-        inapplicabilitySupportIssue({
-          ...base,
-          inapplicability: { basis: 'no-capability-layer', evidence: [pointer] },
-        }),
-        pointer,
-      ).toContain('concrete pointer')
-    }
-    for (const pointer of ['package.json', 'src/ask.py:1', 'agent-desk:File/src/lib.py']) {
-      expect(
-        inapplicabilitySupportIssue({
-          ...base,
-          inapplicability: { basis: 'no-capability-layer', evidence: [pointer] },
-        }),
-        pointer,
-      ).toBeUndefined()
-    }
-    expect(
-      inapplicabilitySupportIssue({
-        ...base,
-        rationale: 'no nodes were generated for this tier by the extraction pipeline',
-      }),
-    ).toContain('extraction failure')
+  it('retains vague-text classification for normalization only', () => {
+    expect(isVagueInapplicabilityRationale('n/a')).toBe(true)
+    expect(isVagueInapplicabilityRationale('the repository produces no Tier 1 components')).toBe(
+      false,
+    )
   })
 })

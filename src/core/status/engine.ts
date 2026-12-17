@@ -137,7 +137,7 @@ export function proofBlockers(proof: ProofRecord): string[] {
       const issue = inapplicabilitySupportIssue(entry)
       if (issue !== undefined) {
         blockers.push(
-          `${label} (${tier}) is genuinely-not-applicable without a supporting rationale that is not an extraction failure (structured support required: ${issue})`,
+          `${label} (${tier}) is genuinely-not-applicable without a supporting rationale backed by structured inapplicability support (structured support required: ${issue})`,
         )
       } else if (entry.approver === undefined) {
         blockers.push(

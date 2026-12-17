@@ -50,6 +50,11 @@ function testWorkspace(): Workspace {
   roots.push(root)
   mkdirSync(join(root, CACHE_DIR), { recursive: true })
   mkdirSync(join(root, 'registry', 'items'), { recursive: true })
+  mkdirSync(join(root, 'agent-desk', 'src'), { recursive: true })
+  mkdirSync(join(root, 'nexuus-bot'), { recursive: true })
+  writeFileSync(join(root, 'agent-desk', 'zoom.py'), 'zoom 1\nzoom 2\nzoom 3\n', 'utf8')
+  writeFileSync(join(root, 'agent-desk', 'src', 'lib.py'), 'lib 1\nlib 2\nlib 3\n', 'utf8')
+  writeFileSync(join(root, 'agent-desk', 'package.json'), '{}\n', 'utf8')
   writeItem(root, 'F-001')
   writeItem(root, 'F-002')
   // A hand-set verified override with no proof at all (gate bypass attempt).
@@ -616,7 +621,6 @@ describe('the board HTTP surface (real builder, real handler)', () => {
           tier: 'tier0',
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/lib.py',
-          rationale: 'a library repository has no user-facing capability layer',
           inapplicability: {
             basis: 'no-capability-layer',
             evidence: ['agent-desk:File/zoom.py'],
@@ -700,7 +704,6 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       tier: 'tier0',
       outcome: 'genuinely-not-applicable',
       sourcePointer: 'agent-desk:File/src/lib.py',
-      rationale: 'a library repository has no user-facing capability layer',
       inapplicability: {
         basis: 'no-capability-layer',
         evidence: ['agent-desk:File/src/lib.py'],

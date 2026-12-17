@@ -1,9 +1,13 @@
 import { z } from 'zod'
-import { criterionEntrySchema, gateRecordSchema, paritySchema } from './contracts.ts'
+import {
+  criterionEntrySchema,
+  gateRecordSchema,
+  mappingEvidenceRecordSchema,
+  paritySchema,
+} from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
 import {
   inapplicabilitySupportIssue,
-  isReadableInapplicabilityRationale,
   outcomeNeedsTargetPointer,
   PROOF_TIERS,
   proofTierSchema,
@@ -325,37 +329,25 @@ function checkMappingEntryPointers(
 
 /**
  * One stored per-tier conformance entry (ticket #18, decision D35). The read
- * schema stays tolerant of historical genuinely-not-applicable records that
- * carry only a rationale: they remain readable and unchanged, while the
- * status engine blocks unsupported claims and new answers use
- * `mappingAnswerConformanceEntrySchema` (ticket #211).
+ * schema stays tolerant of historical genuinely-not-applicable records,
+ * including free-form rationales and missing structured support: they remain
+ * readable and unchanged, while status blocks unsupported claims and new
+ * answers use `mappingAnswerConformanceEntrySchema` (ticket #211).
  */
 export const mappingConformanceEntrySchema = z
   .strictObject(mappingConformanceEntryFields)
   .superRefine((entry, ctx) => {
     checkMappingEntryPointers(entry, ctx)
-    if (
-      entry.outcome === 'genuinely-not-applicable' &&
-      !isReadableInapplicabilityRationale(entry.rationale)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message:
-          'A genuinely-not-applicable entry needs a non-empty supporting rationale that is not an extraction failure',
-        path: ['rationale'],
-      })
-    }
   })
 export type MappingConformanceEntry = z.infer<typeof mappingConformanceEntrySchema>
 
 /**
- * The strict entry shape required of every new mapping answer (ticket #211):
- * a genuinely-not-applicable entry needs a substantive rationale (never "n/a",
- * a vague phrase or an extraction failure), a tier-matching inapplicability
- * basis, and at least one concrete supporting evidence pointer; the mapping
- * builder refuses pointers not present in the slice, and the owner approves
- * the tier later on the proof record (no approver rides here). There is
- * deliberately no parity value and no confidence on an entry.
+ * The strict entry shape required of every new mapping answer: a
+ * genuinely-not-applicable entry needs a tier-matching basis code, grounded
+ * concrete evidence, and either no rationale or exactly the canonical product
+ * string for that basis. Free text never satisfies support. The mapping
+ * builder grounds all evidence pointers in the slice and the owner approves
+ * the tier later on the proof record (no approver rides here).
  */
 export const mappingAnswerConformanceEntrySchema = z
   .strictObject(mappingConformanceEntryFields)
@@ -488,6 +480,12 @@ const mappingContentFields = {
   trackedBy: z.array(mappingTrackedBySchema).optional(),
   flows: z.array(mappingFlowSchema).optional(),
   rationale: z.string().optional(),
+  /**
+   * Grounded evidence records attached by the mapping builder after it
+   * validates every conformance and inapplicability evidence pointer against
+   * the slice; acceptance persists these and approval re-checks them.
+   */
+  evidenceGrounding: z.array(mappingEvidenceRecordSchema).optional(),
 }
 
 /**

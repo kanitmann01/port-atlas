@@ -68,6 +68,9 @@ function testWorkspace(withIdentities = false): {
   roots.push(root)
   mkdirSync(join(root, CACHE_DIR), { recursive: true })
   mkdirSync(join(root, 'registry', 'items'), { recursive: true })
+  mkdirSync(join(root, 'agent-desk'), { recursive: true })
+  mkdirSync(join(root, 'nexuus-bot'), { recursive: true })
+  writeFileSync(join(root, 'agent-desk', 'ask.py'), 'ask 1\nask 2\nask 3\n', 'utf8')
   const workspace = workspaceFrom(root, {
     schemaVersion: 1,
     repositories: [
@@ -547,7 +550,6 @@ describe('the server identity binding (real builder, real handler)', () => {
                 tier,
                 outcome: 'genuinely-not-applicable' as const,
                 sourcePointer: 'agent-desk:File/ask.py',
-                rationale: 'a library repository has no user-facing capability layer',
                 inapplicability: {
                   basis: 'no-capability-layer' as const,
                   evidence: ['agent-desk:File/ask.py'],

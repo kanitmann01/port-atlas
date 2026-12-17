@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { evidencePointerAvailable, normalizeEvidencePath } from '../shared/evidence.ts'
+import { makeMappingEvidenceRecord } from '../core/evidence-grounding.ts'
+import type { MappingEvidenceRecord } from '../shared/contracts.ts'
+import {
+  type EvidenceAvailabilityContext,
+  type EvidenceFileFact,
+  matchEvidencePointer,
+  normalizeEvidencePath,
+} from '../shared/evidence.ts'
 import { parseNodeId } from '../shared/ids.ts'
 import type { Json } from '../shared/json.ts'
 import {
@@ -13,6 +20,7 @@ import {
   mappingFlowSignature,
   mappingTrackedBySignature,
 } from '../shared/proposal.ts'
+import { isRepositoryToken } from '../shared/repos.ts'
 import {
   EXTRACTION_GAP_REASON,
   isLegacyExtractionGapException,
@@ -82,19 +90,25 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'owner approves exceptions later.',
     'An exception is an explicit owner decision, never a default for absence',
     'or for a tier that could not be extracted.',
-    'genuinely-not-applicable requires a non-empty supporting rationale that',
-    'explains why the tier structurally does not apply (for example a library',
-    'with no user-facing capabilities), plus a structured "inapplicability"',
-    'object whose "basis" matches the tier ("no-capability-layer" for tier0,',
-    '"no-component-layer" for tier1, "no-connection-layer" for tier2,',
-    '"no-data-point-layer" for tier3) and whose "evidence" names at least one',
-    'concrete pointer listed in this bundle (a slice file path or an id from',
-    'nodeIndex or targetNodeIndex; invented pointers are refused by the',
-    'builder); "n/a", vague phrases, placeholder evidence, extraction failure',
-    'paraphrases and unrelated rationales are refused, and an extraction',
-    'failure is never recorded as genuinely-not-applicable. The owner approves',
-    'each genuinely-not-applicable tier later on the proof record, so include',
-    'no approver here.',
+    'genuinely-not-applicable requires structured support, never a free-text',
+    'rationale: include a structured "inapplicability" object whose "basis" matches the',
+    'tier ("no-capability-layer" for tier0, "no-component-layer" for tier1,',
+    '"no-connection-layer" for tier2, "no-data-point-layer" for tier3) and',
+    'whose "evidence" names at least one concrete pointer listed in this',
+    'bundle (a slice file path or an id from nodeIndex or targetNodeIndex;',
+    'invented pointers are refused by the builder). The basis code is the',
+    'structured rationale; omit the "rationale" field for this outcome or',
+    'use exactly the canonical product string for that basis ("No tier 0',
+    'capability layer applies to the source.", "No tier 1 component layer',
+    'applies to the source.", "No tier 2 connection layer applies to the',
+    'source.", "No tier 3 data point layer applies to the source."). "n/a",',
+    'vague phrases, placeholder evidence, extraction failure paraphrases and',
+    'arbitrary free text are refused, and an extraction failure is never',
+    'recorded as genuinely-not-applicable. Every evidence pointer in every',
+    'conformance entry is grounded against slice files or node index with',
+    'repository identity and line bounds. The owner approves each',
+    'genuinely-not-applicable tier later on the proof record, so include no',
+    'approver here.',
     'extraction-unavailable records honestly that the tier could not be',
     'extracted on a side; it is a product limitation, never a match and never',
     'an approved exception, and it blocks claims of complete capability',
@@ -219,40 +233,139 @@ function normalizeSlicePath(path: string): string {
   return normalizeEvidencePath(path)
 }
 
+function lineCountOfText(text: string): number {
+  if (text === '') return 0
+  const parts = text.split('\n')
+  return parts.length - (parts[parts.length - 1] === '' ? 1 : 0)
+}
+
+function sliceRepoToken(value: string | undefined): string | undefined {
+  return value !== undefined && isRepositoryToken(value) && value !== 'item' ? value : undefined
+}
+
+function lineCountsFor(
+  files: readonly { path: string; text: string }[],
+  provided: Readonly<Record<string, number>> | undefined,
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const file of files) {
+    const path = normalizeSlicePath(file.path)
+    const known = provided?.[file.path] ?? provided?.[path]
+    if (known !== undefined) {
+      counts.set(path, Math.max(counts.get(path) ?? 0, known))
+    } else {
+      counts.set(path, lineCountOfText(file.text))
+    }
+  }
+  return counts
+}
+
+interface SliceGrounding {
+  sourceRepos: Set<string>
+  targetRepos: Set<string>
+  all: EvidenceAvailabilityContext
+  source: EvidenceAvailabilityContext
+  target: EvidenceAvailabilityContext
+}
+
 /**
- * Whether an inapplicability evidence pointer names real evidence present in
- * this slice: a listed source or target file path (optionally within its real
- * line count), a graph node named in the slice cover or node index, or a File
- * node id whose repository token and path both belong to the slice (D4). An
- * invented node id, repository token or out-of-range line pointer is refused.
+ * Build the repository, node and real line-count context for a mapping
+ * slice. Hand-built slices fall back to their declared key and node indexes;
+ * the mapping planner supplies explicit repositories and full-file counts.
  */
-function sliceEvidenceAvailable(pointer: string, slice: PlannedSlice): boolean {
-  const nodeIds = new Set([
+function sliceGrounding(slice: PlannedSlice): SliceGrounding {
+  const keyRepo = sliceRepoToken(slice.key.split(':')[1])
+  const sourceRepos = new Set<string>()
+  const targetRepos = new Set<string>()
+  const declaredSource = sliceRepoToken(slice.sourceRepository) ?? keyRepo
+  if (declaredSource !== undefined) sourceRepos.add(declaredSource)
+  const declaredTarget = sliceRepoToken(slice.targetRepository)
+  if (declaredTarget !== undefined) targetRepos.add(declaredTarget)
+  const nodeIds = new Set<string>([
     ...slice.nodeIds,
     ...(slice.nodeIndex?.ids ?? []),
     ...(slice.targetNodeIndex?.ids ?? []),
   ])
-  const repos = new Set<string>()
+  for (const id of slice.nodeIds) {
+    const parsed = parseNodeId(id)
+    if (parsed === null || parsed.repo === 'item' || parsed.repo === 'shared') continue
+    if (parsed.repo === declaredSource) sourceRepos.add(parsed.repo)
+    else targetRepos.add(parsed.repo)
+  }
+  for (const id of slice.nodeIndex?.ids ?? []) {
+    const parsed = parseNodeId(id)
+    if (parsed !== null && parsed.repo !== 'item' && parsed.repo !== 'shared') {
+      sourceRepos.add(parsed.repo)
+    }
+  }
+  for (const id of slice.targetNodeIndex?.ids ?? []) {
+    const parsed = parseNodeId(id)
+    if (parsed !== null && parsed.repo !== 'item' && parsed.repo !== 'shared') {
+      targetRepos.add(parsed.repo)
+    }
+  }
+  if (sourceRepos.size === 0) {
+    for (const id of slice.nodeIds) {
+      const parsed = parseNodeId(id)
+      if (parsed !== null && parsed.repo !== 'item' && parsed.repo !== 'shared') {
+        sourceRepos.add(parsed.repo)
+        break
+      }
+    }
+  }
+  const sourceCounts = lineCountsFor(slice.files, slice.sourceFileLineCounts)
+  const targetCounts = lineCountsFor(slice.targetFiles ?? [], slice.targetFileLineCounts)
+  const files: EvidenceFileFact[] = []
+  for (const [path, lineCount] of sourceCounts) {
+    for (const repository of sourceRepos) files.push({ repository, path, lineCount })
+  }
+  for (const [path, lineCount] of targetCounts) {
+    for (const repository of targetRepos) files.push({ repository, path, lineCount })
+  }
+  const repos = new Set<string>([...sourceRepos, ...targetRepos])
   for (const id of nodeIds) {
     const parsed = parseNodeId(id)
     if (parsed !== null && parsed.repo !== 'item') repos.add(parsed.repo)
   }
-  for (const segment of slice.key.split(':')) {
-    if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(segment)) repos.add(segment)
-  }
-  repos.delete('mapping')
-  repos.delete('mining')
-  repos.delete('ontology')
-  const fileLineCounts = new Map<string, number>()
-  for (const file of [...slice.files, ...(slice.targetFiles ?? [])]) {
-    const path = normalizeSlicePath(file.path)
-    fileLineCounts.set(path, (fileLineCounts.get(path) ?? 0) + file.text.split('\n').length)
-  }
-  return evidencePointerAvailable(pointer, {
-    repos,
+  const all: EvidenceAvailabilityContext = { repos, nodeIds, files }
+  const source: EvidenceAvailabilityContext = {
+    repos: new Set([...sourceRepos]),
     nodeIds,
-    filePaths: new Set(fileLineCounts.keys()),
-    fileLineCounts,
+    files: files.filter((file) => sourceRepos.has(file.repository)),
+  }
+  const target: EvidenceAvailabilityContext = {
+    repos: new Set([...targetRepos]),
+    nodeIds,
+    files: files.filter((file) => targetRepos.has(file.repository)),
+  }
+  return { sourceRepos, targetRepos, all, source, target }
+}
+
+function groundSlicePointer(
+  pointer: string,
+  grounding: SliceGrounding,
+  side?: 'source' | 'target',
+): MappingEvidenceRecord | null {
+  const context =
+    side === 'target' ? grounding.target : side === 'source' ? grounding.source : grounding.all
+  const matched = matchEvidencePointer(pointer, context)
+  if (matched === null) return null
+  const resolvedSide =
+    side ??
+    (grounding.sourceRepos.has(matched.repository)
+      ? 'source'
+      : grounding.targetRepos.has(matched.repository)
+        ? 'target'
+        : undefined)
+  return makeMappingEvidenceRecord({
+    pointer,
+    repository: matched.repository,
+    kind: matched.kind,
+    ...(matched.path === undefined ? {} : { path: matched.path }),
+    ...(matched.startLine === undefined ? {} : { startLine: matched.startLine }),
+    ...(matched.endLine === undefined ? {} : { endLine: matched.endLine }),
+    ...(matched.lineCount === undefined ? {} : { lineCount: matched.lineCount }),
+    ...(resolvedSide === undefined ? {} : { side: resolvedSide }),
   })
 }
 
@@ -358,20 +471,32 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       },
     }
   }
-  const fabricatedInapplicabilityEvidence: Array<{
-    tier: MappingConformanceEntry['tier']
-    pointer: string
-  }> = []
+  const grounding = sliceGrounding(input.slice)
+  const groundedRecords = new Map<string, MappingEvidenceRecord>()
+  const ungroundedEvidence: string[] = []
   for (const entry of input.answer.conformance) {
-    if (entry.outcome !== 'genuinely-not-applicable' || entry.inapplicability === undefined)
-      continue
-    for (const pointer of entry.inapplicability.evidence) {
-      if (!sliceEvidenceAvailable(pointer, input.slice)) {
-        fabricatedInapplicabilityEvidence.push({ tier: entry.tier, pointer })
+    for (const pointer of entry.evidence) {
+      const record = groundSlicePointer(pointer, grounding)
+      if (record === null) {
+        ungroundedEvidence.push(
+          `Conformance evidence for ${entry.tier} is not grounded in this slice: ${pointer}`,
+        )
+      } else {
+        groundedRecords.set(pointer, record)
+      }
+    }
+    for (const pointer of entry.inapplicability?.evidence ?? []) {
+      const record = groundSlicePointer(pointer, grounding)
+      if (record === null) {
+        ungroundedEvidence.push(
+          `Inapplicability evidence for ${entry.tier} is not in this slice: ${pointer}`,
+        )
+      } else {
+        groundedRecords.set(pointer, record)
       }
     }
   }
-  if (fabricatedInapplicabilityEvidence.length > 0) {
+  if (ungroundedEvidence.length > 0) {
     const present = presentAnswerTiers(input.answer)
     return {
       proposal: null,
@@ -382,10 +507,7 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       droppedPointers: [],
       answerRefusal: {
         missingTiers: PROOF_TIERS.filter((tier) => !present.has(tier)),
-        issues: fabricatedInapplicabilityEvidence.map(
-          ({ tier, pointer }) =>
-            `Inapplicability evidence for ${tier} is not in this slice: ${pointer}`,
-        ),
+        issues: ungroundedEvidence,
       },
     }
   }
@@ -566,6 +688,41 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       answerRefusal: { missingTiers, issues },
     }
   }
+  const finalRecords = new Map<string, MappingEvidenceRecord>()
+  const sourceEvidence: string[] = []
+  const targetEvidence: string[] = []
+  const addGrounded = (pointer: string, record: MappingEvidenceRecord | null): void => {
+    if (record === null) return
+    finalRecords.set(pointer, record)
+    if (record.side === 'target') targetEvidence.push(pointer)
+    else sourceEvidence.push(pointer)
+  }
+  for (const [path] of lineCountsFor(input.slice.files, input.slice.sourceFileLineCounts)) {
+    addGrounded(path, groundSlicePointer(path, grounding, 'source'))
+  }
+  for (const [path] of lineCountsFor(
+    input.slice.targetFiles ?? [],
+    input.slice.targetFileLineCounts,
+  )) {
+    addGrounded(path, groundSlicePointer(path, grounding, 'target'))
+  }
+  for (const id of input.slice.nodeIds) {
+    addGrounded(id, groundSlicePointer(id, grounding))
+  }
+  for (const entry of conformance) {
+    addGrounded(entry.sourcePointer, groundSlicePointer(entry.sourcePointer, grounding, 'source'))
+    if (entry.targetPointer !== undefined) {
+      addGrounded(entry.targetPointer, groundSlicePointer(entry.targetPointer, grounding, 'target'))
+    }
+    for (const pointer of entry.evidence) {
+      const record = groundedRecords.get(pointer) ?? groundSlicePointer(pointer, grounding)
+      addGrounded(pointer, record ?? null)
+    }
+    for (const pointer of entry.inapplicability?.evidence ?? []) {
+      const record = groundedRecords.get(pointer) ?? groundSlicePointer(pointer, grounding)
+      addGrounded(pointer, record ?? null)
+    }
+  }
   // The strict content schema re-validates the complete result (issue #189):
   // explicit drops that removed a tier were refused above, never padded.
   const content = mappingCompleteContentSchema.parse({
@@ -575,27 +732,8 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     ...(trackedBy.length > 0 ? { trackedBy } : {}),
     ...(flows.length > 0 ? { flows } : {}),
     ...(input.answer.rationale === undefined ? {} : { rationale: input.answer.rationale }),
+    ...(finalRecords.size > 0 ? { evidenceGrounding: [...finalRecords.values()] } : {}),
   } satisfies MappingContent)
-  const sourceEvidence = [
-    input.slice.key,
-    ...input.slice.nodeIds,
-    ...input.slice.files.map((file) => file.path),
-    ...conformance.map((entry) => entry.sourcePointer),
-    ...conformance.flatMap((entry) => entry.evidence),
-    ...flows.flatMap((flow) =>
-      flow.steps.map(
-        (step) =>
-          `${step.evidence.repository}:${step.evidence.path}:${step.evidence.startLine}-${step.evidence.endLine}`,
-      ),
-    ),
-  ]
-  const targetEvidence = [
-    ...(input.slice.targetFiles ?? []).map((file) => file.path),
-    ...conformance.flatMap((entry) =>
-      entry.targetPointer === undefined ? [] : [entry.targetPointer],
-    ),
-    ...trackedBy.map((hint) => `${hint.kind}#${hint.number}`),
-  ]
   const rationale =
     traceParts.length === 0
       ? (input.answer.rationale ?? '')

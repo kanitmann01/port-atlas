@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { inapplicabilityApprovalRefusal } from '../../../src/shared/gate-authority.ts'
 import {
+  displayedInapplicabilityRationale,
   inapplicabilitySupportIssue,
   isLegacyExtractionGapException,
   isLegacyExtractionGapOutcome,
@@ -751,16 +752,17 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 Each tier entry is judged with one of six outcomes: matched means the new code shows
                 the same behaviour as the old at that tier and passes; mismatched means conformance
                 contradicts the source and blocks; genuinely-not-applicable means the tier
-                structurally does not apply, needs a specific recorded rationale that is not an
-                extraction failure plus structured inapplicability support (a tier-matching basis
-                and at least one evidence pointer grounded in the mapped slice), and passes only
-                once the owner approves that structured support below; it remains distinct from
-                extraction failure; extraction-unavailable means the tier could not be extracted (a
-                product limitation, never an approved match or exception) and blocks complete
-                capability conformance and Done; missing means expected functionality is absent and
-                blocks; excepted means a deliberate difference recorded with its reason, and passes
-                only once the owner approves that exception. Legacy stored records keep their
-                `excepted` outcome with honest legacy labelling and are never reclassified.
+                structurally does not apply and qualifies only through structured support (a
+                tier-matching basis code plus grounded evidence pointers; any displayed rationale is
+                the deterministic product string for that basis, and historical free text never
+                qualifies), and passes only once the owner approves that structured support below;
+                it remains distinct from extraction failure; extraction-unavailable means the tier
+                could not be extracted (a product limitation, never an approved match or exception)
+                and blocks complete capability conformance and Done; missing means expected
+                functionality is absent and blocks; excepted means a deliberate difference recorded
+                with its reason, and passes only once the owner approves that exception. Legacy
+                stored records keep their `excepted` outcome with honest legacy labelling and are
+                never reclassified.
               </p>
             </>
           ) : (
@@ -778,6 +780,13 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                   entry?.outcome === 'genuinely-not-applicable' && entry.approver !== undefined
                     ? inapplicabilityApprovalRefusal(entry)
                     : undefined
+                const displayedRationale =
+                  entry === undefined
+                    ? undefined
+                    : displayedInapplicabilityRationale(
+                        entry.rationale,
+                        entry.inapplicability?.basis,
+                      )
                 return (
                   <li
                     key={tier}
@@ -803,9 +812,9 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                             exception.
                           </span>
                         ) : null}
-                        {entry.rationale === undefined ? null : (
+                        {displayedRationale === undefined ? null : (
                           <span className="text-body-sm break-words text-text-2">
-                            Rationale: {entry.rationale}
+                            Rationale: {displayedRationale}
                           </span>
                         )}
                         {entry.inapplicability === undefined ? null : (
@@ -1438,8 +1447,12 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                   return (
                     <li key={entry.tier} className="flex flex-col gap-1">
                       <p className="text-body-sm break-words text-text">
-                        Evidence for {label}: rationale {entry.rationale ?? '(none)'}, basis{' '}
-                        {entry.inapplicability?.basis ?? '(none)'}, evidence{' '}
+                        Evidence for {label}: rationale{' '}
+                        {displayedInapplicabilityRationale(
+                          entry.rationale,
+                          entry.inapplicability?.basis,
+                        ) ?? '(none)'}
+                        , basis {entry.inapplicability?.basis ?? '(none)'}, evidence{' '}
                         {entry.inapplicability?.evidence.join(', ') ?? '(none)'}.
                       </p>
                       {issue !== undefined ? (

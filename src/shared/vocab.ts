@@ -216,6 +216,58 @@ export const TIER_INAPPLICABILITY_BASES = {
   tier3: 'no-data-point-layer',
 } as const satisfies Record<ProofTier, InapplicabilityBasis>
 
+const CANONICAL_INAPPLICABILITY_RATIONALES = {
+  'no-capability-layer': 'No tier 0 capability layer applies to the source.',
+  'no-component-layer': 'No tier 1 component layer applies to the source.',
+  'no-connection-layer': 'No tier 2 connection layer applies to the source.',
+  'no-data-point-layer': 'No tier 3 data point layer applies to the source.',
+} as const satisfies Record<InapplicabilityBasis, string>
+
+/** The deterministic product string for one structured basis code. */
+export function canonicalInapplicabilityRationale(basis: InapplicabilityBasis): string {
+  return CANONICAL_INAPPLICABILITY_RATIONALES[basis]
+}
+
+/** Whether a supplied free-text rationale is exactly the canonical string for its basis. */
+export function isCanonicalInapplicabilityRationale(
+  rationale: string | undefined,
+  basis: InapplicabilityBasis,
+): boolean {
+  return rationale === undefined || rationale === canonicalInapplicabilityRationale(basis)
+}
+
+/** The displayed rationale: historical free text when present, otherwise derived from the basis. */
+export function displayedInapplicabilityRationale(
+  rationale: string | undefined,
+  basis: string | undefined,
+): string | undefined {
+  const trimmed = rationale?.trim()
+  if (trimmed !== undefined && trimmed !== '') return trimmed
+  if (basis !== undefined && (INAPPLICABILITY_BASES as readonly string[]).includes(basis)) {
+    return canonicalInapplicabilityRationale(basis as InapplicabilityBasis)
+  }
+  return undefined
+}
+
+/**
+ * The strict write-shape rationale check: new genuinely-not-applicable claims
+ * are structured (basis plus grounded evidence); free text is either absent
+ * or exactly the canonical product string for the basis, never arbitrary prose.
+ */
+export function inapplicabilityRationaleIssue(
+  entry: InapplicabilitySupportEntry,
+): string | undefined {
+  const support = entry.inapplicability
+  if (support === undefined) return undefined
+  if (!(INAPPLICABILITY_BASES as readonly string[]).includes(support.basis)) return undefined
+  if (
+    !isCanonicalInapplicabilityRationale(entry.rationale, support.basis as InapplicabilityBasis)
+  ) {
+    return 'its rationale must be omitted or exactly equal the canonical product string for its basis'
+  }
+  return undefined
+}
+
 export const tierInapplicabilitySchema = z.strictObject({
   basis: inapplicabilityBasisSchema,
   evidence: z.array(z.string().min(1)).min(1),
@@ -563,18 +615,18 @@ export function isSubstantiveInapplicabilityRationale(
 }
 
 /**
- * Read tolerance for historical genuinely-not-applicable records: a stored
- * claim written before ticket #211 may carry a vague rationale such as
- * "n/a". It stays readable (never rewritten), while the status engine blocks
- * it until structured support is supplied and new writes use the strict shape.
+ * Read tolerance for historical genuinely-not-applicable records: any stored
+ * free-text rationale stays readable and unchanged. Prose text is never an
+ * acceptance criterion; status blocks records without structured support.
  */
 export function isReadableInapplicabilityRationale(rationale: string | undefined): boolean {
-  return (
-    rationale !== undefined && rationale.trim() !== '' && !isExtractionFailureRationale(rationale)
-  )
+  return rationale !== undefined && rationale.trim() !== ''
 }
 
-/** Backward-compatible name for the substantive (new-write) structural rationale check. */
+/**
+ * Legacy name retained for discovery's generated structural outcome schema;
+ * proof and mapping acceptance use structured support instead.
+ */
 export function isGenuineInapplicabilityRationale(rationale: string | undefined): boolean {
   return isSubstantiveInapplicabilityRationale(rationale)
 }
@@ -591,15 +643,12 @@ interface InapplicabilitySupportEntry {
 
 /**
  * Why a `genuinely-not-applicable` entry lacks structured support, or
- * undefined when its rationale is substantive, its structured basis matches
- * the tier, and it carries at least one concrete evidence pointer.
+ * undefined when its tier-matching basis code and concrete evidence pointer
+ * are present. Free-text rationale is never evaluated here.
  */
 export function inapplicabilitySupportIssue(
   entry: InapplicabilitySupportEntry,
 ): string | undefined {
-  if (!isSubstantiveInapplicabilityRationale(entry.rationale, entry.tier)) {
-    return 'its rationale is missing, vague, lacks a tier-appropriate structural absence claim, or describes an extraction failure or tooling/support failure rather than structural inapplicability'
-  }
   const support = entry.inapplicability
   if (support === undefined) {
     return 'it needs structured inapplicability support: a tier-matching basis and at least one evidence pointer'
@@ -614,6 +663,8 @@ export function inapplicabilitySupportIssue(
   ) {
     return 'its inapplicability evidence needs at least one concrete pointer, not a placeholder'
   }
+  const rationaleIssue = inapplicabilityRationaleIssue(entry)
+  if (rationaleIssue !== undefined) return rationaleIssue
   return undefined
 }
 

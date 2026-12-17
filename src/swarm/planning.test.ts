@@ -972,7 +972,7 @@ describe('automatic candidate linking in mapping slices (ticket #148)', () => {
       store,
       sourceRepository: 'agent-desk',
       targetRepository: 'nexuus-bot',
-      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\n' }),
+      sourceExportDir: exportWith({ 'src/ask.py': 'text = ask()\nline 2\nline 3\n' }),
       targetExportDir: exportWith({ 'src/ask.ts': 'export const text = ask()\n' }),
       items: [item],
     })

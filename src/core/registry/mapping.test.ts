@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { MappingContent } from '../../shared/proposal.ts'
 import {
@@ -69,6 +70,35 @@ function seedItem(registryDir: string): void {
     links: [],
     tickets: [],
   })
+}
+
+function seedReviewWorkspaceFiles(root: string): void {
+  mkdirSync(join(root, 'agent-desk', 'src'), { recursive: true })
+  mkdirSync(join(root, 'nexuus-bot'), { recursive: true })
+  writeFileSync(join(root, 'agent-desk', 'src', 'ask.py'), 'ask 1\nask 2\nask 3\n', 'utf8')
+  writeFileSync(
+    join(root, 'atlas.config.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      repositories: [
+        {
+          name: 'agent-desk',
+          path: join(root, 'agent-desk'),
+          role: 'source',
+          github: { owner: 'kanitmann01', name: 'agent-desk' },
+        },
+        {
+          name: 'nexuus-bot',
+          path: join(root, 'nexuus-bot'),
+          role: 'target',
+          github: { owner: 'kanitmann01', name: 'nexuus-bot' },
+        },
+      ],
+      adapters: { substrate: 'graphify' },
+      runner: 'hermes',
+    }),
+    'utf8',
+  )
 }
 
 function mappingProposal(cacheDir: string, runId = 'run-1', id = 'P-001') {
@@ -309,8 +339,24 @@ describe('cross-mapping acceptance', () => {
     const slice: PlannedSlice = {
       key: 'mapping:agent-desk:Item/F-001',
       title: 'Ask panel',
-      nodeIds: ['agent-desk:Screen/main'],
+      nodeIds: [
+        'agent-desk:Screen/main',
+        'agent-desk:DataPoint/zoom',
+        'agent-desk:Capability/ask',
+        'agent-desk:Symbol/ask',
+      ],
       files: [{ path: 'src/ask.py', text: 'class Ask:\n    pass\n' }],
+      sourceRepository: 'agent-desk',
+      sourceFileLineCounts: { 'src/ask.py': 2 },
+      nodeIndex: {
+        ids: [
+          'agent-desk:Screen/main',
+          'agent-desk:DataPoint/zoom',
+          'agent-desk:Capability/ask',
+          'agent-desk:Symbol/ask',
+        ],
+        omitted: 0,
+      },
       report: {
         filesIncluded: 1,
         filesCut: 0,
@@ -641,8 +687,9 @@ describe('mapping exception sets (ticket #170)', () => {
     ])
   })
 
-  it('accepts the six distinct outcomes verbatim with rationale and blocks mismatched, missing and extraction-unavailable', () => {
-    const { cacheDir, registryDir } = reviewWorkspace()
+  it('accepts the six distinct outcomes verbatim without prose and blocks mismatched, missing and extraction-unavailable', () => {
+    const { root, cacheDir, registryDir } = reviewWorkspace()
+    seedReviewWorkspaceFiles(root)
     seedItem(registryDir)
     const content: MappingContent = {
       itemId: 'F-001',
@@ -652,7 +699,6 @@ describe('mapping exception sets (ticket #170)', () => {
           outcome: 'genuinely-not-applicable',
           sourcePointer: 'agent-desk:File/src/ask.py',
           evidence: ['agent-desk:File/src/ask.py'],
-          rationale: 'a library repository has no user-facing capability layer',
           inapplicability: {
             basis: 'no-capability-layer',
             evidence: ['agent-desk:File/src/ask.py'],
@@ -689,7 +735,6 @@ describe('mapping exception sets (ticket #170)', () => {
         tier: 'tier0',
         outcome: 'genuinely-not-applicable',
         sourcePointer: 'agent-desk:File/src/ask.py',
-        rationale: 'a library repository has no user-facing capability layer',
         inapplicability: {
           basis: 'no-capability-layer',
           evidence: ['agent-desk:File/src/ask.py'],

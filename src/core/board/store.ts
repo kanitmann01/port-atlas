@@ -1,17 +1,10 @@
-import { existsSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   type GateRecord,
-  type NodeRepo,
   type PortItem,
   type ProofRecord,
   proofRecordWriteSchema,
 } from '../../shared/contracts.ts'
-import {
-  type EvidenceAvailabilityContext,
-  evidencePointerAvailable,
-  parseEvidencePointer,
-} from '../../shared/evidence.ts'
 import {
   gateRecordRefusalReason,
   INAPPLICABILITY_APPROVAL_ACTION,
@@ -26,7 +19,11 @@ import {
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
-import { GraphStore } from '../graph/store.ts'
+import {
+  approvalEvidenceAvailable,
+  mappingEvidenceIntegrityIssue,
+  openGroundingContext,
+} from '../evidence-grounding.ts'
 import {
   type AuthorityScope,
   type Authorization,
@@ -39,7 +36,7 @@ import {
 import { loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
-import { loadWorkspace } from '../workspace/config.ts'
+import type { Workspace } from '../workspace/config.ts'
 
 /**
  * Board writes (ticket #72): the agent return and the owner gate actions.
@@ -65,6 +62,8 @@ export interface BoardWriteOptions {
   registryDir: string
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /** The loaded workspace when a server or CLI already has it in memory. */
+  workspace?: Workspace | undefined
   /**
    * The actual identity bound by the server/CLI. When present the gate
    * authority rules (D38) run against the identity store before anything is
@@ -112,99 +111,6 @@ function authorizeInapplicabilityGate(options: BoardWriteOptions, by: string): A
     store,
     ...(options.now === undefined ? {} : { now: options.now() }),
   })
-}
-
-/** Recorded source evidence on an item, used to verify inapplicability pointers before approval. */
-function itemEvidenceContext(item: PortItem): EvidenceAvailabilityContext {
-  const nodeIds = new Set<string>()
-  const filePaths = new Set<string>()
-  const addPointer = (pointer: string): void => {
-    const parsed = parseEvidencePointer(pointer)
-    if (parsed === null) return
-    if (parsed.kind === 'node') {
-      nodeIds.add(pointer.trim())
-      if (parsed.filePath !== undefined) filePaths.add(parsed.filePath)
-    } else {
-      filePaths.add(parsed.path)
-    }
-  }
-  for (const nodeId of item.sourceNodeIds) {
-    nodeIds.add(nodeId)
-    addPointer(nodeId)
-  }
-  for (const pointer of item.tierPointers ?? []) {
-    addPointer(pointer.pointer)
-    if (pointer.sourceNodeId !== undefined) {
-      nodeIds.add(pointer.sourceNodeId)
-      addPointer(pointer.sourceNodeId)
-    }
-  }
-  for (const pointer of item.evidence ?? []) addPointer(pointer)
-  for (const pointer of item.mappingEvidence ?? []) addPointer(pointer)
-  return { nodeIds, filePaths }
-}
-
-/** Graph build evidence: exact graph node ids and real File nodes by repo/path. */
-function graphEvidenceAvailable(pointer: string, registryDir: string): boolean {
-  const parsed = parseEvidencePointer(pointer)
-  if (parsed === null) return false
-  const dbPath = [
-    join(dirname(registryDir), '.atlas', 'graph.db'),
-    join(registryDir, '.atlas', 'graph.db'),
-  ].find((candidate) => existsSync(candidate))
-  if (dbPath === undefined) return false
-  let store: GraphStore | null = null
-  try {
-    store = new GraphStore(dbPath, { readonly: true })
-    if (parsed.kind === 'node') {
-      return store.getNodes([pointer.trim()]).length > 0
-    }
-    if (parsed.repo !== undefined) {
-      const repo = parsed.repo as NodeRepo
-      if (store.listNodes({ kind: 'File', repo, file: parsed.path }).nodes.length > 0) return true
-      return store.listNodes({ repo, file: parsed.path }).nodes.length > 0
-    }
-    return store.listNodes({ file: parsed.path }).nodes.length > 0
-  } catch {
-    return false
-  } finally {
-    store?.close()
-  }
-}
-
-/** Pinned repository files on disk when the workspace config and repository paths exist. */
-function workspaceFileAvailable(pointer: string, registryDir: string): boolean {
-  const parsed = parseEvidencePointer(pointer)
-  if (parsed === null) return false
-  const path = parsed.kind === 'node' ? parsed.filePath : parsed.path
-  if (path === undefined) return false
-  const repo = parsed.repo
-  const workspaceRoot = [dirname(registryDir), registryDir].find((candidate) =>
-    existsSync(join(candidate, 'atlas.config.json')),
-  )
-  if (workspaceRoot === undefined) return false
-  try {
-    const workspace = loadWorkspace(workspaceRoot)
-    for (const repository of workspace.config.repositories) {
-      if (repo !== undefined && repository.name !== repo) continue
-      const candidate = join(resolve(workspace.root, repository.path), path)
-      if (existsSync(candidate) && statSync(candidate).isFile()) return true
-    }
-    return false
-  } catch {
-    return false
-  }
-}
-
-/** Approval evidence union: item evidence, accepted mapping evidence, graph build and pinned files. */
-function approvalEvidenceAvailable(
-  pointer: string,
-  itemContext: EvidenceAvailabilityContext,
-  registryDir: string,
-): boolean {
-  if (evidencePointerAvailable(pointer, itemContext)) return true
-  if (graphEvidenceAvailable(pointer, registryDir)) return true
-  return workspaceFileAvailable(pointer, registryDir)
 }
 
 interface EventMeta {
@@ -496,18 +402,32 @@ export function approveProofInapplicability(input: ApproveProofInapplicabilityIn
       'The recorded approval stands; no second approval is written',
     )
   }
-  const evidenceContext = itemEvidenceContext(item)
-  const missingEvidence = existing.inapplicability?.evidence.find(
-    (pointer) => !approvalEvidenceAvailable(pointer, evidenceContext, input.registryDir),
-  )
-  if (missingEvidence !== undefined) {
-    throw gateBlocked(
-      item.id,
-      [
-        `${label} (${input.tier}) inapplicability evidence is not recorded on this item: ${missingEvidence}`,
-      ],
-      'Have the holding agent return evidence present in the mapped slice or this item source evidence, then approve again',
+  const grounding = openGroundingContext(input.registryDir, input.workspace)
+  try {
+    const mappingIssue = mappingEvidenceIntegrityIssue(item.mappingEvidence, grounding)
+    if (mappingIssue !== undefined) {
+      throw gateBlocked(
+        item.id,
+        [
+          `${label} (${input.tier}) inapplicability evidence is not recorded on this item or unverified mapping evidence blocks approval: ${mappingIssue}`,
+        ],
+        'Re-accept the grounded mapping proposal or hand the item back for valid grounded evidence, then approve again',
+      )
+    }
+    const missingEvidence = existing.inapplicability?.evidence.find(
+      (pointer) => !approvalEvidenceAvailable(pointer, item.mappingEvidence, grounding),
     )
+    if (missingEvidence !== undefined) {
+      throw gateBlocked(
+        item.id,
+        [
+          `${label} (${input.tier}) inapplicability evidence is not recorded on this item or grounded in workspace evidence: ${missingEvidence}`,
+        ],
+        'Have the holding agent return evidence grounded in the real source or target tree, graph or accepted mapping evidence, then approve again',
+      )
+    }
+  } finally {
+    grounding.close()
   }
   const at = clock(input)
   const gateRecord: GateRecord | undefined =

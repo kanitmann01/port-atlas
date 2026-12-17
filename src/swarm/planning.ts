@@ -121,6 +121,14 @@ export interface PlannedSlice {
    * slices, whose bundles carry the source side only.
    */
   targetFiles?: SliceFile[]
+  /** Mapping slice source repository token, set by the mapping planner. */
+  sourceRepository?: string
+  /** Mapping slice target repository token, set by the mapping planner. */
+  targetRepository?: string
+  /** Full-file line counts for the source excerpts (grounding bounds). */
+  sourceFileLineCounts?: Readonly<Record<string, number>>
+  /** Full-file line counts for the target excerpts (grounding bounds). */
+  targetFileLineCounts?: Readonly<Record<string, number>>
   /**
    * Real node ids present in this slice's source files, from the current
    * graph build (ticket #143). Mining and mapping slices carry it so the
@@ -536,6 +544,10 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
         nodeIds: [...new Set([...item.sourceNodeIds, ...shownTargetIds])].sort(),
         files: source.files,
         targetFiles: target.files,
+        sourceRepository: repo,
+        targetRepository: targetRepo,
+        sourceFileLineCounts: Object.fromEntries(source.lineCounts),
+        targetFileLineCounts: Object.fromEntries(target.lineCounts),
         nodeIndex: sliceNodeIndex,
         targetNodeIndex: sliceTargetNodeIndex,
         ...(sliceTargetNodeIndex.ids.length === 0 && sliceTargetNodeIndex.omitted === 0
@@ -772,11 +784,17 @@ function applyCutChars(report: SliceReport, cutChars: ReadonlyMap<string, CutCha
 function readExcerpts(
   exportDir: string,
   paths: readonly SlicePath[],
-): { files: SliceFile[]; report: SliceReport; cutChars: Map<string, CutChars> } {
+): {
+  files: SliceFile[]
+  report: SliceReport
+  cutChars: Map<string, CutChars>
+  lineCounts: Map<string, number>
+} {
   const root = resolve(exportDir)
   const files: SliceFile[] = []
   const report = emptyReport()
   const cutChars = new Map<string, CutChars>()
+  const lineCounts = new Map<string, number>()
   let budget = MAX_SLICE_CHARS
   let filesStarted = 0
   for (const entry of paths) {
@@ -799,6 +817,7 @@ function readExcerpts(
     const windowCut = text.length - planned
     let sentChars = 0
     const available = filesStarted < MAX_FILES_PER_SLICE && budget > 0
+    lineCounts.set(entry.path.split(sep).join('/'), lineCountOf(text))
     if (available) {
       const path = entry.path.split(sep).join('/')
       let started = false
@@ -820,7 +839,7 @@ function readExcerpts(
     cutChars.set(entry.path, { slice: planned - sentChars, window: windowCut })
   }
   applyCutChars(report, cutChars)
-  return { files, report, cutChars }
+  return { files, report, cutChars, lineCounts }
 }
 
 function screenName(node: Node): string {
@@ -842,6 +861,10 @@ const ROOT_SCREEN = 'root'
 export function sliceContent(slice: {
   files: readonly SliceFile[]
   targetFiles?: readonly SliceFile[]
+  sourceRepository?: string
+  targetRepository?: string
+  sourceFileLineCounts?: Readonly<Record<string, number>>
+  targetFileLineCounts?: Readonly<Record<string, number>>
   nodeIndex?: SliceNodeIndex
   targetNodeIndex?: SliceNodeIndex
   targetEvidenceUnavailable?: string
@@ -852,6 +875,14 @@ export function sliceContent(slice: {
   return canonicalJson({
     files: slice.files,
     ...(slice.targetFiles === undefined ? {} : { targetFiles: slice.targetFiles }),
+    ...(slice.sourceRepository === undefined ? {} : { sourceRepository: slice.sourceRepository }),
+    ...(slice.targetRepository === undefined ? {} : { targetRepository: slice.targetRepository }),
+    ...(slice.sourceFileLineCounts === undefined
+      ? {}
+      : { sourceFileLineCounts: slice.sourceFileLineCounts }),
+    ...(slice.targetFileLineCounts === undefined
+      ? {}
+      : { targetFileLineCounts: slice.targetFileLineCounts }),
     ...(slice.nodeIndex === undefined ? {} : { nodeIndex: slice.nodeIndex }),
     ...(slice.targetNodeIndex === undefined ? {} : { targetNodeIndex: slice.targetNodeIndex }),
     ...(slice.targetEvidenceUnavailable === undefined

@@ -187,15 +187,19 @@ const PLACEHOLDER_STEMS = new Set([
   'unknown',
 ])
 
+export interface EvidenceFileFact {
+  repository: string
+  path: string
+  lineCount: number
+}
+
 export interface EvidenceAvailabilityContext {
-  /** Repository tokens the evidence may name (mapping slices know their repos). */
-  repos?: ReadonlySet<string> | undefined
+  /** Repository tokens the evidence may name. Required: no repo checks are ever skipped. */
+  repos: ReadonlySet<string>
   /** Exact graph node ids available in the context. */
   nodeIds?: ReadonlySet<string> | undefined
-  /** Relative file paths available in the context. */
-  filePaths?: ReadonlySet<string> | undefined
-  /** Known line count per file path, used to reject out-of-range line pointers. */
-  fileLineCounts?: ReadonlyMap<string, number> | undefined
+  /** Real files with repository identity and full line count. Required. */
+  files: readonly EvidenceFileFact[]
 }
 
 export type ParsedEvidencePointer =
@@ -336,35 +340,97 @@ export function isConcreteEvidencePointer(raw: string): boolean {
   return parseEvidencePointer(raw) !== null
 }
 
+/** One grounded pointer matched to repository identity and file line facts. */
+export interface MatchedEvidenceFact {
+  pointer: string
+  parsed: ParsedEvidencePointer
+  repository: string
+  kind: 'file' | 'node'
+  path?: string | undefined
+  startLine?: number | undefined
+  endLine?: number | undefined
+  lineCount?: number | undefined
+}
+
+function fileFactFor(
+  context: EvidenceAvailabilityContext,
+  repository: string,
+  path: string,
+): EvidenceFileFact | undefined {
+  return context.files.find((file) => file.repository === repository && file.path === path)
+}
+
+/**
+ * Resolve one parsed evidence pointer against real repository, file and line
+ * facts. Node ids need a known repository and exact node or File path; file
+ * pointers need a repository and a real file whose line count covers any
+ * requested range. No repository or line check is ever skipped.
+ */
+export function matchEvidencePointer(
+  raw: string,
+  context: EvidenceAvailabilityContext,
+): MatchedEvidenceFact | null {
+  const parsed = parseEvidencePointer(raw)
+  if (parsed === null) return null
+  const nodeIds = context.nodeIds ?? new Set<string>()
+  const trimmed = raw.trim()
+  if (parsed.kind === 'node') {
+    const repoKnown =
+      context.repos.has(parsed.repo) || (parsed.repo === 'shared' && nodeIds.has(trimmed))
+    if (!repoKnown) return null
+    const file =
+      parsed.filePath === undefined ? undefined : fileFactFor(context, parsed.repo, parsed.filePath)
+    if (nodeIds.has(trimmed)) {
+      return {
+        pointer: raw,
+        parsed,
+        repository: parsed.repo,
+        kind: 'node',
+        ...(parsed.filePath === undefined ? {} : { path: parsed.filePath }),
+        ...(file === undefined ? {} : { lineCount: file.lineCount }),
+      }
+    }
+    if (parsed.filePath === undefined || file === undefined) return null
+    return {
+      pointer: raw,
+      parsed,
+      repository: parsed.repo,
+      kind: 'node',
+      path: parsed.filePath,
+      lineCount: file.lineCount,
+    }
+  }
+  if (parsed.repo !== undefined && !context.repos.has(parsed.repo)) return null
+  const endLine = parsed.endLine ?? parsed.startLine
+  const candidates = context.files.filter(
+    (file) =>
+      file.path === parsed.path &&
+      context.repos.has(file.repository) &&
+      (parsed.repo === undefined || file.repository === parsed.repo) &&
+      (parsed.startLine === undefined ||
+        endLine === undefined ||
+        (parsed.startLine <= file.lineCount && endLine <= file.lineCount)),
+  )
+  const file = candidates[0]
+  if (file === undefined) return null
+  return {
+    pointer: raw,
+    parsed,
+    repository: file.repository,
+    kind: 'file',
+    path: parsed.path,
+    ...(parsed.startLine === undefined ? {} : { startLine: parsed.startLine }),
+    ...(parsed.endLine === undefined ? {} : { endLine: parsed.endLine }),
+    lineCount: file.lineCount,
+  }
+}
+
 /**
  * Whether a parsed pointer resolves to real evidence in the supplied context.
- * Node ids must be named node ids (or a File node id whose repo and path are
- * both known); file pointers must name a known path and, when lines are given,
- * stay within the known line count. Repos are checked when the context names
- * its repositories, so an invented repository token cannot borrow a real path.
  */
 export function evidencePointerAvailable(
   raw: string,
   context: EvidenceAvailabilityContext,
 ): boolean {
-  const parsed = parseEvidencePointer(raw)
-  if (parsed === null) return false
-  const nodeIds = context.nodeIds ?? new Set<string>()
-  const filePaths = context.filePaths ?? new Set<string>()
-  const repos = context.repos
-  if (parsed.kind === 'node') {
-    if (nodeIds.has(raw.trim())) return true
-    if (parsed.filePath === undefined || !filePaths.has(parsed.filePath)) return false
-    if (repos !== undefined && !repos.has(parsed.repo)) return false
-    return true
-  }
-  if (repos !== undefined && parsed.repo !== undefined && !repos.has(parsed.repo)) return false
-  if (!filePaths.has(parsed.path)) return false
-  if (parsed.startLine !== undefined && context.fileLineCounts !== undefined) {
-    const lineCount = context.fileLineCounts.get(parsed.path)
-    if (lineCount === undefined) return false
-    const endLine = parsed.endLine ?? parsed.startLine
-    if (parsed.startLine > lineCount || endLine > lineCount) return false
-  }
-  return true
+  return matchEvidencePointer(raw, context) !== null
 }

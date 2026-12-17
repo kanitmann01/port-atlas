@@ -66,12 +66,13 @@ describe('evidence pointer validation', () => {
 
   it('checks derived file pointers against known files and line bounds', () => {
     const context = {
-      filePaths: new Set(['src/ask.py']),
-      fileLineCounts: new Map([['src/ask.py', 10]]),
+      repos: new Set(['agent-desk']),
+      files: [{ repository: 'agent-desk', path: 'src/ask.py', lineCount: 10 }],
     }
     expect(evidencePointerAvailable('agent-desk:src/ask.py:4', context)).toBe(true)
     expect(evidencePointerAvailable('agent-desk:src/ask.py:11', context)).toBe(false)
     expect(evidencePointerAvailable('src/ask.py:4-8', context)).toBe(true)
     expect(evidencePointerAvailable('src/missing.py:4', context)).toBe(false)
+    expect(evidencePointerAvailable('made-up-repo:src/ask.py:4', context)).toBe(false)
   })
 })

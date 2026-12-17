@@ -573,7 +573,7 @@ describe('tier conformance outcomes (decision D35)', () => {
     }
   })
 
-  it('requires target pointers for matched, mismatched and excepted, and rationale for genuinely-not-applicable', () => {
+  it('requires a rationale or structured support for genuinely-not-applicable and keeps historical free text readable', () => {
     for (const outcome of ['matched', 'mismatched', 'excepted']) {
       expect(
         proofRecordSchema.safeParse(tierProof({ tier: 'tier1', outcome, sourcePointer: 'a' }))
@@ -586,12 +586,7 @@ describe('tier conformance outcomes (decision D35)', () => {
         tierProof({ tier: 'tier0', outcome: 'genuinely-not-applicable', sourcePointer: 'a' }),
       ).success,
     ).toBe(false)
-    for (const rationale of [
-      '',
-      '   ',
-      'tier not present in source/target extraction',
-      'the tier was not extracted on the target side',
-    ]) {
+    for (const rationale of ['', '   ']) {
       expect(
         proofRecordSchema.safeParse(
           tierProof({
@@ -604,6 +599,23 @@ describe('tier conformance outcomes (decision D35)', () => {
         rationale,
       ).toBe(false)
     }
+    for (const rationale of [
+      'tier not present in source/target extraction',
+      'the tier was not extracted on the target side',
+      'n/a',
+    ]) {
+      expect(
+        proofRecordSchema.safeParse(
+          tierProof({
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'a',
+            rationale,
+          }),
+        ).success,
+        rationale,
+      ).toBe(true)
+    }
   })
 
   it('requires structured support on new proof writes while keeping historical vague records readable', () => {
@@ -611,14 +623,22 @@ describe('tier conformance outcomes (decision D35)', () => {
       tier: 'tier0',
       outcome: 'genuinely-not-applicable',
       sourcePointer: 'a',
-      rationale: 'the library ships no screens or user-facing capability layer',
       inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
     }
     expect(proofRecordWriteSchema.safeParse(tierProof(supported)).success).toBe(true)
+    expect(
+      proofRecordWriteSchema.safeParse(
+        tierProof({
+          ...supported,
+          rationale: 'No tier 0 capability layer applies to the source.',
+        }),
+      ).success,
+    ).toBe(true)
     for (const entry of [
       { ...supported, rationale: 'n/a' },
       { ...supported, rationale: 'N/A' },
       { ...supported, rationale: 'not applicable' },
+      { ...supported, rationale: 'the library ships no screens or user-facing capability layer' },
       { ...supported, rationale: 'tier not present in source/target extraction' },
       { ...supported, rationale: 'the tier could not be extracted' },
       { ...supported, inapplicability: undefined },
@@ -640,8 +660,8 @@ describe('tier conformance outcomes (decision D35)', () => {
     expect(historical.success).toBe(true)
   })
 
-  it('refuses extraction-failure paraphrases and rationales without a structural absence claim on new writes', () => {
-    const extractionFailureRationales = [
+  it('refuses extraction-failure paraphrases and arbitrary free text on new writes and structured reads', () => {
+    const badRationales = [
       'Ruby support is unavailable',
       'no support for Ruby',
       'the scanner is not installed',
@@ -650,8 +670,21 @@ describe('tier conformance outcomes (decision D35)', () => {
       'the extractor struggles with Ruby files',
       'the tool cannot handle Ruby files',
       'the tool has no Ruby support',
+      'the scanner was never run, so there are no data points at tier3',
+      'the scanner was never executed, so there are no data points',
+      'Ruby is not handled by the scanner, so there is no data point layer',
+      'we do not support Ruby, so the library has no data points at tier3',
+      "Ruby isn't supported, so there is no tier3 data point layer",
+      'there is no doubt this repository has full user-facing UI screens',
+      'the repository has no tests and ships user-facing screens',
+      'user-facing screens are absent from this repository',
+      'screens do not exist in this library',
+      'UI screens are not present',
+      'the repository produces no Tier 1 components',
+      'the repository is a plain library',
+      'nothing to port here',
     ]
-    for (const rationale of extractionFailureRationales) {
+    for (const rationale of badRationales) {
       const entry = {
         tier: 'tier0',
         outcome: 'genuinely-not-applicable',
@@ -662,47 +695,27 @@ describe('tier conformance outcomes (decision D35)', () => {
       expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
       expect(proofRecordSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
     }
-    for (const rationale of [
-      'the repository is a plain library',
-      'nothing to port here',
-      'the repository has no Tier 1 components',
-    ]) {
-      const entry = {
-        tier: 'tier0',
-        outcome: 'genuinely-not-applicable',
-        sourcePointer: 'a',
-        rationale,
-        inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
-      }
-      expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(false)
-    }
   })
 
-  it('accepts tier-appropriate structural absence claims on new writes', () => {
-    for (const [tier, rationale, basis] of [
-      [
-        'tier0',
-        'the repository has no UI and produces no Tier 0 capabilities',
-        'no-capability-layer',
-      ],
-      ['tier1', 'the repository produces no Tier 1 components', 'no-component-layer'],
-      ['tier1', 'the codebase builds no tier1 components', 'no-component-layer'],
-      ['tier3', 'the library produces no UI and no data points at tier3', 'no-data-point-layer'],
-      [
-        'tier3',
-        'this component generates no screens and no data points at tier3',
-        'no-data-point-layer',
-      ],
-      ['tier3', 'the module emits no tier3 data points', 'no-data-point-layer'],
+  it('accepts tier-appropriate structured basis claims with omitted or canonical rationale', () => {
+    for (const [tier, basis, canonical] of [
+      ['tier0', 'no-capability-layer', 'No tier 0 capability layer applies to the source.'],
+      ['tier1', 'no-component-layer', 'No tier 1 component layer applies to the source.'],
+      ['tier2', 'no-connection-layer', 'No tier 2 connection layer applies to the source.'],
+      ['tier3', 'no-data-point-layer', 'No tier 3 data point layer applies to the source.'],
     ] as const) {
-      const entry = {
-        tier,
-        outcome: 'genuinely-not-applicable',
-        sourcePointer: 'a',
-        rationale,
-        inapplicability: { basis, evidence: ['package.json'] },
+      for (const rationale of [undefined, canonical]) {
+        const entry = {
+          tier,
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'a',
+          ...(rationale === undefined ? {} : { rationale }),
+          inapplicability: { basis, evidence: ['package.json'] },
+        }
+        expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, `${tier} ${basis}`).toBe(
+          true,
+        )
       }
-      expect(proofRecordWriteSchema.safeParse(tierProof(entry)).success, rationale).toBe(true)
     }
   })
 
@@ -711,7 +724,6 @@ describe('tier conformance outcomes (decision D35)', () => {
       tier: 'tier0',
       outcome: 'genuinely-not-applicable',
       sourcePointer: 'a',
-      rationale: 'the library ships no screens or user-facing capability layer',
       inapplicability: { basis: 'no-capability-layer', evidence: ['package.json'] },
     }
     expect(proofRecordSchema.safeParse(tierProof(supported)).success).toBe(true)
