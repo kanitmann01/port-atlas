@@ -16,6 +16,7 @@ import { AtlasError } from '../../core/errors.ts'
 import { ticketRefSchema } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { refuseValidationWriter } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -122,6 +123,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
   app.post('/api/checklist', async (c) => {
     const parsed = addBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'add checklist entries')
+    if (refused !== null) return refused
     try {
       const entry = addChecklistEntry({
         registryDir,
@@ -150,6 +153,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
   app.post('/api/checklist/paste-confirm', async (c) => {
     const parsed = pasteConfirmBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'confirm pasted checklist entries')
+    if (refused !== null) return refused
     try {
       const created = confirmChecklistPaste({
         registryDir,
@@ -169,6 +174,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
     const entryId = c.req.param('entryId')
     const parsed = renameBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'rename checklist entries')
+    if (refused !== null) return refused
     try {
       renameChecklistEntry({
         registryDir,
@@ -187,6 +194,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
     const entryId = c.req.param('entryId')
     const parsed = moveBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'move checklist entries')
+    if (refused !== null) return refused
     try {
       moveChecklistEntry({
         registryDir,
@@ -205,6 +214,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
     const entryId = c.req.param('entryId')
     const parsed = linkBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'link checklist entries')
+    if (refused !== null) return refused
     try {
       linkChecklistEntry({
         registryDir,
@@ -224,6 +235,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
     const entryId = c.req.param('entryId')
     const parsed = removeBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'remove checklist entries')
+    if (refused !== null) return refused
     try {
       removeChecklistEntry({
         registryDir,
@@ -241,6 +254,8 @@ export function checklistResource(app: Hono, context: ResourceContext): void {
     const entryId = c.req.param('entryId')
     const parsed = tickBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
+    const refused = refuseValidationWriter(c, context, 'tick checklist entries')
+    if (refused !== null) return refused
     try {
       tickChecklistEntry({
         registryDir,

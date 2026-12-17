@@ -494,13 +494,18 @@ describe('atlas run prove (seam)', () => {
     const noCredential = await runInProcess(seam, argsBase)
     expect(noCredential.code).toBe(1)
     expect(noCredential.stderr).toContain('ATLAS_IDENTITY_CREDENTIAL_REQUIRED')
+    const registryDir = join(seam.workspace, 'registry')
+    const existing = requirePortItem(registryDir, 'F-001') as never as Record<string, unknown>
+    const withoutProof = { ...existing }
+    delete withoutProof.proof
+    savePortItem(registryDir, withoutProof as never)
     const simulated = await runInProcess(seam, [
       ...argsBase,
       '--identity-credential',
       validatorCredential,
     ])
     expect(simulated.code, simulated.stderr).toBe(0)
-    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    const item = requirePortItem(registryDir, 'F-001')
     expect(item.proof?.validationOnly).toBe(true)
   })
 

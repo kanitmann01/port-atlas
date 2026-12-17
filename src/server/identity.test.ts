@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -9,7 +9,8 @@ import {
   setWorkspaceClassification,
 } from '../core/identity/store.ts'
 import { proofDigest } from '../core/proof/digest.ts'
-import { savePortItem } from '../core/registry/items.ts'
+import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
+import { findPortItem, savePortItem } from '../core/registry/items.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -234,6 +235,18 @@ function post(cookie: string, body: unknown, identity?: string, credential?: str
 
 function get(cookie: string, identity?: string, credential?: string): RequestInit {
   return {
+    headers: {
+      origin: ORIGIN,
+      cookie,
+      ...(identity === undefined ? {} : { 'x-atlas-identity': identity }),
+      ...(credential === undefined ? {} : { 'x-atlas-identity-credential': credential }),
+    },
+  }
+}
+
+function del(cookie: string, identity?: string, credential?: string): RequestInit {
+  return {
+    method: 'DELETE',
     headers: {
       origin: ORIGIN,
       cookie,
@@ -659,6 +672,200 @@ describe('the server identity binding (real builder, real handler)', () => {
     for (const event of eventsBody.events.filter((entry) => entry.kind.startsWith('board.'))) {
       expect(event).toMatchObject({ identityId: 'validator', validationOnly: true })
     }
+  })
+
+  it('keeps validation queue simulation marked and out of production after reclassification', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
+    for (const [id, node] of [
+      ['F-001', 'agent-desk:File/ask.py'],
+      ['F-002', 'agent-desk:File/other.py'],
+    ] as const) {
+      savePortItem(workspace.registryDir, {
+        schemaVersion: 1,
+        id,
+        title: `Item ${id}`,
+        area: 'Ask',
+        parity: 'none',
+        sourceNodeIds: [node],
+        links: [],
+        tickets: [],
+        criteria: approvedCriteria(),
+      })
+    }
+    const enqueueProduction = await server.app.request(
+      `${ORIGIN}/api/queue/F-001/enqueue`,
+      post(cookie, {}),
+    )
+    expect(enqueueProduction.status).toBe(200)
+    const queueFile = join(workspace.registryDir, 'queue.json')
+    const productionBefore = readFileSync(queueFile, 'utf8')
+    setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner)
+
+    const validationEnqueue = await server.app.request(
+      `${ORIGIN}/api/queue/F-002/enqueue`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(validationEnqueue.status).toBe(200)
+    expect(await validationEnqueue.json()).toMatchObject({ itemId: 'F-002', validationOnly: true })
+    const validationQueue = await server.app.request(
+      `${ORIGIN}/api/queue`,
+      get(cookie, 'validator', credentials.validator),
+    )
+    const validationBody = (await validationQueue.json()) as {
+      entries: Array<{ itemId: string; validationOnly?: boolean; state: string }>
+    }
+    expect(validationBody.entries.find((entry) => entry.itemId === 'F-002')).toMatchObject({
+      state: 'waiting',
+      validationOnly: true,
+    })
+    expect(
+      validationBody.entries.find((entry) => entry.itemId === 'F-001')?.validationOnly,
+    ).toBeUndefined()
+
+    const assigned = await server.app.request(
+      `${ORIGIN}/api/queue/F-002/assign`,
+      post(cookie, { agentId: 'agent-c' }, 'validator', credentials.validator),
+    )
+    expect(assigned.status).toBe(200)
+    expect(await assigned.json()).toMatchObject({
+      entry: {
+        itemId: 'F-002',
+        state: 'assigned',
+        validationOnly: true,
+        assignment: { agentId: 'agent-c', validationOnly: true },
+      },
+      handOff: { itemId: 'F-002', validationOnly: true },
+    })
+    const released = await server.app.request(
+      `${ORIGIN}/api/queue/F-002/release`,
+      post(cookie, { by: 'validator' }, 'validator', credentials.validator),
+    )
+    expect(released.status).toBe(200)
+    expect(await released.json()).toMatchObject({
+      entry: { itemId: 'F-002', state: 'waiting', validationOnly: true },
+    })
+    const removedValidation = await server.app.request(
+      `${ORIGIN}/api/queue/F-002`,
+      del(cookie, 'validator', credentials.validator),
+    )
+    expect(removedValidation.status).toBe(200)
+    const removedProduction = await server.app.request(
+      `${ORIGIN}/api/queue/F-001`,
+      del(cookie, 'validator', credentials.validator),
+    )
+    expect(removedProduction.status).toBe(200)
+    const validationEmpty = await server.app.request(
+      `${ORIGIN}/api/queue`,
+      get(cookie, 'validator', credentials.validator),
+    )
+    expect(((await validationEmpty.json()) as { entries: unknown[] }).entries).toEqual([])
+    expect(readFileSync(queueFile, 'utf8')).toBe(productionBefore)
+
+    setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner)
+    const productionView = await server.app.request(`${ORIGIN}/api/queue`, get(cookie))
+    const productionBody = (await productionView.json()) as {
+      entries: Array<{ itemId: string; state: string; validationOnly?: boolean }>
+    }
+    expect(productionBody.entries).toEqual([
+      expect.objectContaining({ itemId: 'F-001', state: 'waiting' }),
+    ])
+    expect(productionBody.entries[0]?.validationOnly).toBeUndefined()
+    const validationInProduction = await server.app.request(
+      `${ORIGIN}/api/queue/F-002/enqueue`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(validationInProduction.status).toBe(403)
+    expect(((await validationInProduction.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+    )
+    expect(readFileSync(queueFile, 'utf8')).toBe(productionBefore)
+    const ownerAssign = await server.app.request(
+      `${ORIGIN}/api/queue/F-001/assign`,
+      post(cookie, { agentId: 'agent-a' }),
+    )
+    expect(ownerAssign.status).toBe(200)
+    expect(await ownerAssign.json()).toMatchObject({
+      entry: { itemId: 'F-001', state: 'assigned', assignment: { agentId: 'agent-a' } },
+    })
+  })
+
+  it('refuses validation identities on write routes without a validation overlay', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
+    seedItem(workspace)
+    setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner)
+    const checklist = await server.app.request(
+      `${ORIGIN}/api/checklist`,
+      post(cookie, { title: 'Validation checklist item' }, 'validator', credentials.validator),
+    )
+    expect(checklist.status).toBe(403)
+    expect(((await checklist.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
+    )
+    expect(existsSync(join(workspace.registryDir, 'checklist.json'))).toBe(false)
+    const seed = await server.app.request(
+      `${ORIGIN}/api/items/seed-tier0`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(seed.status).toBe(403)
+    const select = await server.app.request(
+      `${ORIGIN}/api/items/select`,
+      post(cookie, { nodeIds: ['agent-desk:File/ask.py'] }, 'validator', credentials.validator),
+    )
+    expect(select.status).toBe(403)
+    const build = await server.app.request(
+      `${ORIGIN}/api/jobs/build`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(build.status).toBe(403)
+  })
+
+  it('does not let a validation return overwrite a tiers-only production proof', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
+    const tiersOnly = {
+      behaviourChecks: [],
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: 'matched' as const,
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [],
+    }
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-002',
+      title: 'Item F-002',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/other.py'],
+      links: [],
+      tickets: [],
+      criteria: approvedCriteria(),
+      proof: tiersOnly,
+    })
+    enqueueItem({ registryDir: workspace.registryDir, itemId: 'F-002', now: () => new Date(ISO) })
+    assignQueuedItem({
+      registryDir: workspace.registryDir,
+      itemId: 'F-002',
+      agentId: 'validator',
+      sourcePath: join(workspace.root, 'source'),
+      targetPath: join(workspace.root, 'target'),
+      now: () => new Date(ISO),
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner)
+    const returned = await server.app.request(
+      `${ORIGIN}/api/board/F-002/return`,
+      post(
+        cookie,
+        { by: 'validator', proof: proof(), expectedCriteriaRevision: 1 },
+        'validator',
+        credentials.validator,
+      ),
+    )
+    expect(returned.status).toBe(200)
+    expect(findPortItem(workspace.registryDir, 'F-002')?.proof).toEqual(tiersOnly)
+    setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner)
+    expect(findPortItem(workspace.registryDir, 'F-002')?.proof).toEqual(tiersOnly)
   })
 
   it('annotates historical proxy events and approvals without rewriting the event log', async () => {

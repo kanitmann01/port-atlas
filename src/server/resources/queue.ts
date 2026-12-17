@@ -13,6 +13,7 @@ import { findPortItem } from '../../core/registry/items.ts'
 import { repositoryByRole, repositoryPath } from '../../core/workspace/config.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -109,7 +110,8 @@ export function queueResource(app: Hono, context: ResourceContext): void {
   app.post('/api/queue/:itemId/enqueue', async (c) => {
     const itemId = c.req.param('itemId')
     try {
-      enqueueItem({ registryDir, itemId, ...names(context) })
+      const identity = requestIdentity(c, context)
+      enqueueItem({ registryDir, itemId, identity: identity.id, ...names(context) })
       return c.json(entryView(context, itemId))
     } catch (error) {
       return failFromError(c, error)
@@ -119,7 +121,8 @@ export function queueResource(app: Hono, context: ResourceContext): void {
   app.delete('/api/queue/:itemId', (c) => {
     const itemId = c.req.param('itemId')
     try {
-      removeQueuedItem({ registryDir, itemId })
+      const identity = requestIdentity(c, context)
+      removeQueuedItem({ registryDir, itemId, identity: identity.id })
       return c.json({ removed: true, itemId })
     } catch (error) {
       return failFromError(c, error)
@@ -152,9 +155,11 @@ export function queueResource(app: Hono, context: ResourceContext): void {
     const parsed = assignBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const handOff = previewHandOff({
         registryDir,
         itemId,
+        identity: identity.id,
         agentId: parsed.data.agentId,
         ...paths(context, parsed.data.targetPath),
         ...(parsed.data.concurrencyLimit === undefined
@@ -172,9 +177,11 @@ export function queueResource(app: Hono, context: ResourceContext): void {
     const parsed = assignBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const result = assignQueuedItem({
         registryDir,
         itemId,
+        identity: identity.id,
         agentId: parsed.data.agentId,
         ...paths(context, parsed.data.targetPath),
         ...(parsed.data.concurrencyLimit === undefined
@@ -193,9 +200,11 @@ export function queueResource(app: Hono, context: ResourceContext): void {
     const parsed = releaseBodySchema.safeParse(await parseJson(c))
     if (!parsed.success) return badBody(c, parsed.error)
     try {
+      const identity = requestIdentity(c, context)
       const released = releaseQueuedItem({
         registryDir,
         itemId,
+        identity: identity.id,
         ...(parsed.data.by === undefined ? {} : { by: parsed.data.by }),
       })
       const entry = entryView(context, itemId)

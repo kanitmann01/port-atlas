@@ -167,5 +167,6 @@ export const ATLAS_CODES = {
   identityDelegationRequired: 'ATLAS_IDENTITY_DELEGATION_REQUIRED',
   identityDenied: 'ATLAS_IDENTITY_DENIED',
   validationWorkspaceRequired: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+  validationWriteUnsupported: 'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
   identityAnnotationInvalid: 'ATLAS_IDENTITY_ANNOTATION_INVALID',
 } as const

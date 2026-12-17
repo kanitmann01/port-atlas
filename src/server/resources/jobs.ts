@@ -2,6 +2,7 @@ import type { Hono } from 'hono'
 import { JOB_STATES } from '../../core/jobs/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
+import { refuseValidationWriter } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 // The page caps follow the map list route: default 100, maximum 500, offset
@@ -57,8 +58,16 @@ function parseIndex(
  * one exists; error carries the code, message, why, fix and preserved.
  */
 export function jobsResource(app: Hono, context: ResourceContext): void {
-  app.post('/api/jobs/build', (c) => c.json({ job: context.jobs.startBuild('console') }))
-  app.post('/api/jobs/sync', (c) => c.json({ job: context.jobs.startSync('console') }))
+  app.post('/api/jobs/build', (c) => {
+    const refused = refuseValidationWriter(c, context, 'start build jobs')
+    if (refused !== null) return refused
+    return c.json({ job: context.jobs.startBuild('console') })
+  })
+  app.post('/api/jobs/sync', (c) => {
+    const refused = refuseValidationWriter(c, context, 'start sync jobs')
+    if (refused !== null) return refused
+    return c.json({ job: context.jobs.startSync('console') })
+  })
   app.get('/api/jobs/active', (c) => c.json({ job: context.jobs.active() }))
   app.get('/api/jobs', (c) => {
     const limit = parseIndex(c.req.query('limit'), DEFAULT_LIMIT, MAX_LIMIT)
@@ -92,6 +101,8 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
     })
   })
   app.post('/api/jobs/:id/cancel', (c) => {
+    const refused = refuseValidationWriter(c, context, 'cancel jobs')
+    if (refused !== null) return refused
     const job = context.jobs.cancel(c.req.param('id'))
     if (job === null) {
       return failWithCode(c, {

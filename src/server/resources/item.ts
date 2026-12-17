@@ -22,7 +22,7 @@ import type { Edge, Node, NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
-import { requestIdentity } from '../identity.ts'
+import { authorizeRequest, refuseValidationIdentity, requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -200,6 +200,9 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       })
     }
     try {
+      const { identity } = authorizeRequest(c, context, 'item.edit')
+      const refused = refuseValidationIdentity(c, context, identity, 'select migration units')
+      if (refused !== null) return refused
       const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
       const store = openGraphStore(context.workspace)
       let nodes: Node[]
@@ -247,6 +250,9 @@ export function itemResource(app: Hono, context: ResourceContext): void {
   // coded and writes nothing; already-covered capabilities are skipped.
   app.post('/api/items/seed-tier0', (c) => {
     try {
+      const { identity } = authorizeRequest(c, context, 'item.edit')
+      const refused = refuseValidationIdentity(c, context, identity, 'seed port items')
+      if (refused !== null) return refused
       const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
       const store = openGraphStore(context.workspace)
       let result: ReturnType<typeof seedTier0Items>

@@ -77,6 +77,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.identityDelegationRequired]: 403,
   [ATLAS_CODES.identityDenied]: 403,
   [ATLAS_CODES.validationWorkspaceRequired]: 403,
+  [ATLAS_CODES.validationWriteUnsupported]: 403,
   [ATLAS_CODES.identityAnnotationInvalid]: 500,
   [SERVER_CODES.nodeNotFound]: 404,
   [SERVER_CODES.ticketNotFound]: 404,

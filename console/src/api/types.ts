@@ -540,6 +540,8 @@ export interface BoardCard {
   gateBlockers: string[]
   queueBlockers: Array<{ kind: string; message: string; dependencyId?: string }>
   queueState: 'waiting' | 'assigned' | 'not-queued'
+  /** True when this queue state came from a validation-only simulation. */
+  validationOnly?: boolean
   position: number
   assignee: string | null
   assignedAt: string | null
@@ -916,6 +918,7 @@ export interface QueueAssignment {
   assignedAt: string
   targetPath: string
   sourcePath: string
+  validationOnly?: boolean
 }
 
 /** One reason a queued item is not ready, named by kind so gate and dependency stay distinct. */
@@ -933,6 +936,7 @@ export interface QueueEntryView {
   state: 'waiting' | 'assigned'
   jobSheet: JobSheet
   assignment?: QueueAssignment
+  validationOnly?: boolean
   ready: boolean
   blockers: QueueBlocker[]
   /** Zero-based position in queue order. */
@@ -954,6 +958,7 @@ export interface QueueHandOff {
   targetPath: string
   sourcePath: string
   sourceAccess: 'pinned-read-only'
+  validationOnly?: boolean
 }
 
 /**

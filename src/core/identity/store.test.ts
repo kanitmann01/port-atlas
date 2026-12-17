@@ -1035,36 +1035,50 @@ describe('validation-only state never escapes into production', () => {
 })
 
 describe('owner re-ratification after validation simulation', () => {
-  it('replaces validation exception, leanness and Done approvals with production owner records', () => {
+  it('leaves production proof untouched for validation gates and lets the owner ratify it', () => {
     const registry = configured()
     const credential = ownerCredentialFor(registry)
     item(registry, true)
+    const beforeProof = findPortItem(registry, 'F-001')?.proof
+    const itemPath = join(registry, 'items', 'F-001.json')
+    const beforeBytes = readFileSync(itemPath, 'utf8')
     setWorkspaceClassification(registry, 'validation', credential)
-    approveProofException({
-      registryDir: registry,
-      itemId: 'F-001',
-      by: 'validator',
-      identity: 'validator',
-      targetDifference: 'new wording',
-      now: () => new Date(ISO),
-    })
-    approveLeannessBreach({
-      registryDir: registry,
-      itemId: 'F-001',
-      by: 'validator',
-      identity: 'validator',
-      now: () => new Date(ISO),
-    })
-    confirmItemDone({
-      registryDir: registry,
-      itemId: 'F-001',
-      by: 'validator',
-      identity: 'validator',
-      now: () => new Date(ISO),
-    })
+    expect(
+      approveProofException({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'validator',
+        identity: 'validator',
+        targetDifference: 'new wording',
+        now: () => new Date(ISO),
+      }).proof,
+    ).toEqual(beforeProof)
+    expect(
+      approveLeannessBreach({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'validator',
+        identity: 'validator',
+        now: () => new Date(ISO),
+      }).proof,
+    ).toEqual(beforeProof)
+    expect(
+      confirmItemDone({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'validator',
+        identity: 'validator',
+        now: () => new Date(ISO),
+      }).proof,
+    ).toEqual(beforeProof)
+    expect(readFileSync(itemPath, 'utf8')).toBe(beforeBytes)
     setWorkspaceClassification(registry, 'production', credential)
     const simulated = findPortItem(registry, 'F-001') as never as { proof: ProofRecord }
-    expect(proofBlockers(simulated.proof).join(' ')).toContain('validation-only')
+    const blockers = proofBlockers(simulated.proof).join(' ')
+    expect(blockers).toContain('exception "new wording" is not approved by the owner')
+    expect(blockers).toContain('unapproved leanness breach')
+    expect(blockers).toContain('owner confirmation is missing')
+    expect(blockers).not.toContain('validation-only')
     const ownerException = approveProofException({
       registryDir: registry,
       itemId: 'F-001',
@@ -1089,9 +1103,8 @@ describe('owner re-ratification after validation simulation', () => {
       identityKind: 'owner',
     })
     const afterLeanness = proofBlockers(ownerLeanness.proof as ProofRecord).join(' ')
-    expect(afterLeanness).not.toContain('exception "new wording" approval is validation-only')
-    expect(afterLeanness).not.toContain('leanness breach approval is validation-only')
-    expect(afterLeanness).toContain('owner confirmation is validation-only')
+    expect(afterLeanness).not.toContain('validation-only')
+    expect(afterLeanness).toContain('owner confirmation is missing')
     const done = confirmItemDone({
       registryDir: registry,
       itemId: 'F-001',
@@ -1103,7 +1116,6 @@ describe('owner re-ratification after validation simulation', () => {
       identityId: 'owner',
       identityKind: 'owner',
     })
-    expect(done.proof?.ownerConfirmation?.gateRecord?.validationOnly).toBeUndefined()
     expect(proofBlockers(done.proof as ProofRecord)).toEqual([])
   })
 
@@ -1705,6 +1717,100 @@ describe('validation writes leave production state intact', () => {
     expect(
       proofBlockers(findPortItem(registry, 'F-001')?.proof as ProofRecord).join(' '),
     ).toContain('exception "new wording" is not approved by the owner')
+  })
+})
+
+describe('validation proof writes leave every production proof shape immutable', () => {
+  it('returns tiers-only, empty and authoritativeValidation-shaped production proofs unchanged', () => {
+    const registry = configured()
+    item(registry)
+    const base = findPortItem(registry, 'F-001') as never as Record<string, unknown>
+    const tiersOnly = {
+      behaviourChecks: [],
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: 'matched' as const,
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [],
+    }
+    savePortItem(registry, { ...base, proof: tiersOnly } as never)
+    const itemPath = join(registry, 'items', 'F-001.json')
+    enqueueItem({ registryDir: registry, itemId: 'F-001', now: () => new Date(ISO) })
+    assignQueuedItem({
+      registryDir: registry,
+      itemId: 'F-001',
+      agentId: 'validator',
+      sourcePath: join(registry, 'source'),
+      targetPath: join(registry, 'target'),
+      now: () => new Date(ISO),
+    })
+    const beforeBytes = readFileSync(itemPath, 'utf8')
+    setWorkspaceClassification(registry, 'validation', ownerCredentialFor(registry))
+    recordAgentReturn({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'replacement', result: 'passed', evidence: 'pr-9' },
+        ],
+        tiers: tiersOnly.tiers,
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+      },
+      expectedCriteriaRevision: 1,
+      now: () => new Date(ISO),
+    })
+    approveProofException({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      targetDifference: 'missing',
+      now: () => new Date(ISO),
+    })
+    approveLeannessBreach({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    confirmItemDone({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    expect(readFileSync(itemPath, 'utf8')).toBe(beforeBytes)
+    expect(findPortItem(registry, 'F-001')?.proof).toEqual(tiersOnly)
+
+    const emptyProof = { behaviourChecks: [], tiers: [], exceptions: [] }
+    savePortItem(registry, { ...base, proof: emptyProof } as never)
+    const emptyBytes = readFileSync(itemPath, 'utf8')
+    recordAgentReturn({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'replacement', result: 'passed', evidence: 'pr-9' },
+        ],
+        tiers: [],
+        exceptions: [],
+      },
+      expectedCriteriaRevision: 1,
+      now: () => new Date(ISO),
+    })
+    expect(readFileSync(itemPath, 'utf8')).toBe(emptyBytes)
+    expect(findPortItem(registry, 'F-001')?.proof).toEqual(emptyProof)
+    setWorkspaceClassification(registry, 'production', ownerCredentialFor(registry))
+    expect(findPortItem(registry, 'F-001')?.proof).toEqual(emptyProof)
   })
 })
 

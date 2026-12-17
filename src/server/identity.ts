@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import { AtlasError } from '../core/errors.ts'
+import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
 import {
   type AuthorityScope,
   type Authorization,
@@ -113,6 +113,47 @@ export function sessionView(
       })),
     },
   }
+}
+
+/** Refuse a validation identity where the route has no validation-only overlay. */
+export function refuseValidationIdentity(
+  c: Context,
+  context: ResourceContext,
+  identity: ResolvedIdentity,
+  subject: string,
+): Response | null {
+  if (identity.kind !== 'validation') return null
+  try {
+    authorizeAction({
+      registryDir: context.workspace.registryDir,
+      identity: identity.id,
+      action: 'item.edit',
+    })
+  } catch (error) {
+    return failIdentity(c, error)
+  }
+  return failWithCode(c, {
+    code: ATLAS_CODES.validationWriteUnsupported,
+    message: `Validation identity ${identity.id} cannot ${subject}`,
+    why: 'this route writes tracked production state without a validation-only overlay, so the simulation is refused instead of leaking after reclassification',
+    fix: 'Act with the owner identity for this route, or simulate through a route that stores validation-only provenance',
+    preserved: 'nothing was changed',
+  })
+}
+
+/** Resolve the caller and refuse validation identities on routes without an overlay. */
+export function refuseValidationWriter(
+  c: Context,
+  context: ResourceContext,
+  subject: string,
+): Response | null {
+  let identity: ResolvedIdentity
+  try {
+    identity = requestIdentity(c, context)
+  } catch (error) {
+    return failIdentity(c, error)
+  }
+  return refuseValidationIdentity(c, context, identity, subject)
 }
 
 /** Convert an AtlasError into the server's coded refusal anatomy. */

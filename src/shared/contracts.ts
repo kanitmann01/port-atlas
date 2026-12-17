@@ -807,6 +807,9 @@ export const queueAssignmentSchema = z.object({
   assignedAt: z.iso.datetime({ offset: true }),
   targetPath: z.string().min(1),
   sourcePath: z.string().min(1),
+  /** True when a validation identity simulated this assignment. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type QueueAssignment = z.infer<typeof queueAssignmentSchema>
 
@@ -825,6 +828,9 @@ export const queueEntrySchema = z
     state: queueEntryStateSchema,
     jobSheet: jobSheetSchema,
     assignment: queueAssignmentSchema.optional(),
+    /** True when a validation identity simulated this queue entry or state. */
+    validationOnly: z.boolean().optional(),
+    gateRecord: gateRecordSchema.optional(),
   })
   .superRefine((entry, ctx) => {
     if (entry.state === 'assigned' && entry.assignment === undefined) {

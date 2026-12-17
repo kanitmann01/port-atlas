@@ -13,7 +13,7 @@ import { getProposal, loadProposals, recordedDecisions } from '../../core/review
 import { ontologyRelationSchema, ontologyTermSchema, proposalKey } from '../../shared/proposal.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
-import { requestIdentity } from '../identity.ts'
+import { refuseValidationIdentity, requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -172,6 +172,8 @@ export function reviewResource(app: Hono, context: ResourceContext): void {
     if (!parsed.success) return badBody(c, parsed.error)
     try {
       const identity = requestIdentity(c, context)
+      const refused = refuseValidationIdentity(c, context, identity, 'edit proposal content')
+      if (refused !== null) return refused
       const key = proposalKey(c.req.param('runId'), c.req.param('proposalId'))
       const opts = { ...options(), identity: identity.id }
       editProposal(

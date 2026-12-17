@@ -1144,7 +1144,8 @@ function rowCells(
       <span className="truncate text-caption text-muted">{tierSummary(row)}</span>
     </span>,
     <span key="queue" className="truncate" title={row.assignee ?? undefined}>
-      Queue state: {QUEUE_STATE_LABELS[row.queueState]}
+      Queue state: {row.validationOnly === true ? 'Validation-only simulation, ' : ''}
+      {QUEUE_STATE_LABELS[row.queueState]}
       {row.assignee === null ? '' : ` (holder ${row.assignee})`}
     </span>,
     <span key="who" className="truncate">
@@ -1616,7 +1617,8 @@ function ItemSidePanel({
       >
         <h2 className="text-body font-semibold text-text">Queue forms</h2>
         <p className="text-body-sm text-muted">
-          Queue state: {QUEUE_STATE_LABELS[row.queueState]}
+          Queue state: {row.validationOnly === true ? 'Validation-only simulation, ' : ''}
+          {QUEUE_STATE_LABELS[row.queueState]}
           {row.assignee === null ? '' : `, assigned to ${row.assignee}`}. Preview writes nothing and
           shows exactly what a helper would receive.
         </p>

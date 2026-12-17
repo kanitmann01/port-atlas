@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { z } from 'zod'
 import type {
   JobSheet,
   PortItem,
@@ -13,6 +14,14 @@ import { isProofVerifiedDone } from '../board/derive.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
+import {
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  gateRecordFor,
+  loadIdentityStore,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { loadPortItems, requirePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
@@ -36,6 +45,8 @@ import { isQueueReady, orderQueuedItems, type QueueBlocker, queueBlockers } from
 
 /** The tracked queue file inside the registry folder. */
 export const QUEUE_FILE = 'queue.json'
+/** The separate validation-simulation overlay; production queue.json is untouched. */
+export const QUEUE_VALIDATION_FILE = 'queue.validation.json'
 
 /** Default cap on simultaneously assigned agents; callers may raise it. */
 export const DEFAULT_CONCURRENCY_LIMIT = 1
@@ -44,6 +55,165 @@ export interface QueueWriteOptions {
   registryDir: string
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /** Bound identity for identity-aware writes; omitted keeps legacy production writes. */
+  identity?: string | ResolvedIdentity | undefined
+  /** Precomputed authorization from the server layer. */
+  authorization?: Authorization | undefined
+}
+
+const validationQueueOverlaySchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    entries: z.array(queueRecordSchema.shape.entries.element).default([]),
+    removed: z.array(z.string().min(1)).default([]),
+  })
+  .superRefine((overlay, ctx) => {
+    const seen = new Set<string>()
+    overlay.entries.forEach((entry, index) => {
+      if (seen.has(entry.itemId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate validation queue entry for ${entry.itemId}`,
+          path: ['entries', index, 'itemId'],
+        })
+      }
+      seen.add(entry.itemId)
+    })
+  })
+interface ValidationQueueOverlay {
+  schemaVersion: 1
+  entries: QueueEntry[]
+  removed: string[]
+}
+
+function overlayPath(registryDir: string): string {
+  return join(registryDir, QUEUE_VALIDATION_FILE)
+}
+
+function loadValidationOverlay(registryDir: string): ValidationQueueOverlay {
+  const path = overlayPath(registryDir)
+  if (!existsSync(path)) return { schemaVersion: 1, entries: [], removed: [] }
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw new AtlasError({
+      code: ATLAS_CODES.queueInvalid,
+      message: `Queue validation file ${QUEUE_VALIDATION_FILE} is not valid JSON`,
+      why: `${path} could not be parsed`,
+      fix: 'Fix the JSON in the validation queue file, or remove it to clear the validation simulation',
+      preserved: 'nothing was changed',
+    })
+  }
+  const parsed = validationQueueOverlaySchema.safeParse(raw)
+  if (!parsed.success) {
+    throw new AtlasError({
+      code: ATLAS_CODES.queueInvalid,
+      message: `Queue validation file ${QUEUE_VALIDATION_FILE} does not match the queue schema`,
+      why: parsed.error.issues
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; '),
+      fix: 'Fix the validation queue file so it matches the queue schema, or remove it',
+      preserved: 'nothing was changed',
+    })
+  }
+  return parsed.data
+}
+
+function saveValidationOverlay(
+  registryDir: string,
+  overlay: ValidationQueueOverlay,
+): ValidationQueueOverlay {
+  const validated = validationQueueOverlaySchema.parse(overlay)
+  writeJsonAtomic(overlayPath(registryDir), asJson(validated))
+  return validated
+}
+
+function upsertValidationEntry(registryDir: string, entry: QueueEntry): void {
+  const overlay = loadValidationOverlay(registryDir)
+  saveValidationOverlay(registryDir, {
+    schemaVersion: 1,
+    entries: [...overlay.entries.filter((candidate) => candidate.itemId !== entry.itemId), entry],
+    removed: overlay.removed.filter((itemId) => itemId !== entry.itemId),
+  })
+}
+
+function removeValidationEntry(registryDir: string, itemId: string, baseHasEntry: boolean): void {
+  const overlay = loadValidationOverlay(registryDir)
+  saveValidationOverlay(registryDir, {
+    schemaVersion: 1,
+    entries: overlay.entries.filter((candidate) => candidate.itemId !== itemId),
+    removed:
+      baseHasEntry && !overlay.removed.includes(itemId)
+        ? [...overlay.removed, itemId]
+        : overlay.removed,
+  })
+}
+
+function effectiveEntries(
+  registryDir: string,
+  base: QueueRecord,
+  includeValidation: boolean,
+): QueueEntry[] {
+  if (!includeValidation) return base.entries
+  const overlay = loadValidationOverlay(registryDir)
+  const removed = new Set(overlay.removed)
+  const overrides = new Map(overlay.entries.map((entry) => [entry.itemId, entry]))
+  const merged: QueueEntry[] = []
+  for (const entry of base.entries) {
+    if (removed.has(entry.itemId)) continue
+    merged.push(overrides.get(entry.itemId) ?? entry)
+    overrides.delete(entry.itemId)
+  }
+  for (const entry of overrides.values()) {
+    if (!removed.has(entry.itemId)) merged.push(entry)
+  }
+  return merged
+}
+
+function isValidationWorkspace(registryDir: string): boolean {
+  return loadIdentityStore(registryDir).workspaceClassification === 'validation'
+}
+
+function authorizeQueueWrite(
+  options: QueueWriteOptions,
+  by?: string | undefined,
+): Authorization | null {
+  if (options.authorization !== undefined) return options.authorization
+  if (options.identity === undefined) return null
+  const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+  return authorizeAction({
+    registryDir: options.registryDir,
+    identity: identityId,
+    action: 'item.edit',
+    ...(by === undefined ? {} : { by }),
+    ...(options.now === undefined ? {} : { now: options.now() }),
+  })
+}
+
+function queueEntriesForWrite(
+  options: QueueWriteOptions,
+  authorization: Authorization | null,
+): { base: QueueRecord; recordValue: QueueRecord; validationOnly: boolean } {
+  const base = loadQueueRecord(options.registryDir)
+  const validationOnly = authorization?.validationOnly === true
+  const entries = validationOnly ? effectiveEntries(options.registryDir, base, true) : base.entries
+  return {
+    base,
+    recordValue: { schemaVersion: 1, entries },
+    validationOnly,
+  }
+}
+
+function validationMark(
+  authorization: Authorization,
+  at: string,
+  decision: string,
+): Pick<QueueEntry, 'validationOnly' | 'gateRecord'> {
+  return {
+    validationOnly: true,
+    gateRecord: gateRecordFor(authorization, { at, decision }),
+  }
 }
 
 function clock(options: QueueWriteOptions): string {
@@ -60,11 +230,16 @@ function record(
   itemId: string,
   actor: string,
   after: Record<string, unknown>,
+  authorization?: Authorization | null,
 ): void {
+  const identityFields =
+    authorization === null || authorization === undefined
+      ? { actor }
+      : eventIdentityFields(authorization, { actor, decision: kind })
   eventLogFor(options).append({
     kind,
     subjectId: itemId,
-    actor,
+    ...identityFields,
     time: clock(options),
     after: asJson(after),
   })
@@ -215,6 +390,7 @@ export interface EnqueueItemInput extends QueueWriteOptions {
  * snapshot untouched.
  */
 export function enqueueItem(input: EnqueueItemInput): QueueEntry {
+  const authorization = authorizeQueueWrite(input)
   const item = requirePortItem(input.registryDir, input.itemId)
   const gate = criteriaGate(item.criteria)
   if (!gate.passes) {
@@ -226,7 +402,7 @@ export function enqueueItem(input: EnqueueItemInput): QueueEntry {
       preserved: 'the queue is unchanged',
     })
   }
-  const recordValue = loadQueueRecord(input.registryDir)
+  const { recordValue, validationOnly } = queueEntriesForWrite(input, authorization)
   const existing = entryFor(recordValue, input.itemId)
   if (existing !== undefined && existing.state === 'assigned') {
     throw new AtlasError({
@@ -248,21 +424,33 @@ export function enqueueItem(input: EnqueueItemInput): QueueEntry {
     targetName: input.targetName,
     sourceName: input.sourceName,
   })
+  const at = clock(input)
   const entry: QueueEntry = {
     itemId: item.id,
-    queuedAt: existing?.queuedAt ?? clock(input),
+    queuedAt: existing?.queuedAt ?? at,
     state: 'waiting',
     jobSheet,
+    ...(validationOnly && authorization !== null
+      ? validationMark(authorization, at, 'queue enqueued')
+      : {}),
   }
   const entries =
     existing === undefined
       ? [...recordValue.entries, entry]
       : recordValue.entries.map((candidate) => (candidate.itemId === item.id ? entry : candidate))
-  saveQueueRecord(input.registryDir, { schemaVersion: 1, entries })
-  record(input, 'queue.enqueued', item.id, 'owner', {
-    jobSheetRevision: jobSheet.revision,
-    criteriaRevision,
-  })
+  if (validationOnly) {
+    upsertValidationEntry(input.registryDir, entry)
+  } else {
+    saveQueueRecord(input.registryDir, { schemaVersion: 1, entries })
+  }
+  record(
+    input,
+    'queue.enqueued',
+    item.id,
+    authorization?.identityId ?? 'owner',
+    { jobSheetRevision: jobSheet.revision, criteriaRevision },
+    authorization,
+  )
   return entry
 }
 
@@ -272,7 +460,8 @@ export interface RemoveQueuedItemInput extends QueueWriteOptions {
 
 /** Remove a waiting item from the queue. An assigned item must be released first. */
 export function removeQueuedItem(input: RemoveQueuedItemInput): void {
-  const recordValue = loadQueueRecord(input.registryDir)
+  const authorization = authorizeQueueWrite(input)
+  const { base, recordValue, validationOnly } = queueEntriesForWrite(input, authorization)
   const entry = requireEntry(recordValue, input.itemId)
   if (entry.state === 'assigned') {
     throw new AtlasError({
@@ -283,13 +472,26 @@ export function removeQueuedItem(input: RemoveQueuedItemInput): void {
       preserved: 'the queue is unchanged',
     })
   }
-  saveQueueRecord(input.registryDir, {
-    schemaVersion: 1,
-    entries: recordValue.entries.filter((candidate) => candidate.itemId !== input.itemId),
-  })
-  record(input, 'queue.removed', input.itemId, 'owner', {
-    jobSheetRevision: entry.jobSheet.revision,
-  })
+  if (validationOnly) {
+    removeValidationEntry(
+      input.registryDir,
+      input.itemId,
+      base.entries.some((candidate) => candidate.itemId === input.itemId),
+    )
+  } else {
+    saveQueueRecord(input.registryDir, {
+      schemaVersion: 1,
+      entries: recordValue.entries.filter((candidate) => candidate.itemId !== input.itemId),
+    })
+  }
+  record(
+    input,
+    'queue.removed',
+    input.itemId,
+    authorization?.identityId ?? 'owner',
+    { jobSheetRevision: entry.jobSheet.revision },
+    authorization,
+  )
 }
 
 /** One queue entry as the operator surface shows it: readiness included. */
@@ -299,6 +501,8 @@ export interface QueueEntryView {
   state: QueueEntry['state']
   jobSheet: JobSheet
   assignment?: QueueAssignment | undefined
+  validationOnly?: boolean | undefined
+  gateRecord?: QueueEntry['gateRecord'] | undefined
   ready: boolean
   blockers: QueueBlocker[]
   /** Zero-based position in queue order. */
@@ -321,8 +525,20 @@ function itemsById(registryDir: string): Map<string, PortItem> {
  * after enqueue shows as a gate blocker) and dependency readiness from
  * the status engine. Gate and dependency blockers stay distinct kinds.
  */
+/**
+ * The queue record for views: production queue.json, plus the marked
+ * validation overlay only while the workspace is classified validation.
+ */
+export function loadQueueRecordForView(registryDir: string): QueueRecord {
+  const base = loadQueueRecord(registryDir)
+  return {
+    schemaVersion: 1,
+    entries: effectiveEntries(registryDir, base, isValidationWorkspace(registryDir)),
+  }
+}
+
 export function queueView(registryDir: string): QueueView {
-  const recordValue = loadQueueRecord(registryDir)
+  const recordValue = loadQueueRecordForView(registryDir)
   const byId = itemsById(registryDir)
   const queuedItems = recordValue.entries
     .map((entry) => byId.get(entry.itemId))
@@ -346,6 +562,8 @@ export function queueView(registryDir: string): QueueView {
       state: entry.state,
       jobSheet: entry.jobSheet,
       ...(entry.assignment === undefined ? {} : { assignment: entry.assignment }),
+      ...(entry.validationOnly === true ? { validationOnly: true } : {}),
+      ...(entry.gateRecord === undefined ? {} : { gateRecord: entry.gateRecord }),
       ready: blockers.length === 0,
       blockers,
       position: positions.get(entry.itemId) ?? Number.MAX_SAFE_INTEGER,
@@ -381,6 +599,7 @@ export interface QueueHandOff {
   targetPath: string
   sourcePath: string
   sourceAccess: 'pinned-read-only'
+  validationOnly?: boolean
 }
 
 function assertLimit(limit: number | undefined): number {
@@ -403,7 +622,10 @@ function assertLimit(limit: number | undefined): number {
  * Order: target outside the source, not already assigned, ready (gate
  * and dependencies named distinctly), then the concurrency limit.
  */
-function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: QueueHandOff } {
+function assertAssignable(
+  input: AssignInput,
+  authorization: Authorization | null,
+): { entry: QueueEntry; handOff: QueueHandOff; validationOnly: boolean } {
   const agentId = input.agentId.trim()
   if (agentId === '') {
     throw new AtlasError({
@@ -416,7 +638,7 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
   }
   const limit = assertLimit(input.concurrencyLimit)
   assertExecutionTargetAllowed(input.targetPath, input.sourcePath)
-  const recordValue = loadQueueRecord(input.registryDir)
+  const { recordValue, validationOnly } = queueEntriesForWrite(input, authorization)
   const entry = requireEntry(recordValue, input.itemId)
   if (entry.state === 'assigned') {
     throw new AtlasError({
@@ -456,6 +678,7 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
   }
   return {
     entry,
+    validationOnly,
     handOff: {
       itemId: entry.itemId,
       jobSheet: entry.jobSheet,
@@ -463,6 +686,7 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
       targetPath: resolve(input.targetPath),
       sourcePath: resolve(input.sourcePath),
       sourceAccess: 'pinned-read-only',
+      ...(validationOnly || entry.validationOnly === true ? { validationOnly: true } : {}),
     },
   }
 }
@@ -472,7 +696,8 @@ function assertAssignable(input: AssignInput): { entry: QueueEntry; handOff: Que
  * agent, target), creating nothing: no queue write and no event.
  */
 export function previewHandOff(input: AssignInput): QueueHandOff {
-  return assertAssignable(input).handOff
+  const authorization = authorizeQueueWrite(input)
+  return assertAssignable(input, authorization).handOff
 }
 
 export interface AssignResult {
@@ -487,26 +712,44 @@ export interface AssignResult {
  * checkout. This records the claim; it launches no agent.
  */
 export function assignQueuedItem(input: AssignInput): AssignResult {
-  const { entry, handOff } = assertAssignable(input)
+  const authorization = authorizeQueueWrite(input)
+  const { entry, handOff, validationOnly } = assertAssignable(input, authorization)
+  const at = clock(input)
+  const mark =
+    validationOnly && authorization !== null
+      ? validationMark(authorization, at, 'queue assigned')
+      : {}
   const assignment: QueueAssignment = {
     agentId: handOff.agentId,
-    assignedAt: clock(input),
+    assignedAt: at,
     targetPath: handOff.targetPath,
     sourcePath: handOff.sourcePath,
+    ...mark,
   }
-  const assigned: QueueEntry = { ...entry, state: 'assigned', assignment }
-  const recordValue = loadQueueRecord(input.registryDir)
-  saveQueueRecord(input.registryDir, {
-    schemaVersion: 1,
-    entries: recordValue.entries.map((candidate) =>
-      candidate.itemId === entry.itemId ? assigned : candidate,
-    ),
-  })
-  record(input, 'queue.assigned', entry.itemId, handOff.agentId, {
-    jobSheetRevision: entry.jobSheet.revision,
-    targetPath: handOff.targetPath,
-    sourcePath: handOff.sourcePath,
-  })
+  const assigned: QueueEntry = { ...entry, state: 'assigned', assignment, ...mark }
+  if (validationOnly) {
+    upsertValidationEntry(input.registryDir, assigned)
+  } else {
+    const base = loadQueueRecord(input.registryDir)
+    saveQueueRecord(input.registryDir, {
+      schemaVersion: 1,
+      entries: base.entries.map((candidate) =>
+        candidate.itemId === entry.itemId ? assigned : candidate,
+      ),
+    })
+  }
+  record(
+    input,
+    'queue.assigned',
+    entry.itemId,
+    handOff.agentId,
+    {
+      jobSheetRevision: entry.jobSheet.revision,
+      targetPath: handOff.targetPath,
+      sourcePath: handOff.sourcePath,
+    },
+    authorization,
+  )
   return { entry: assigned, handOff }
 }
 
@@ -518,7 +761,8 @@ export interface ReleaseInput extends QueueWriteOptions {
 
 /** Release an assignment: the entry returns to waiting with its job sheet kept. */
 export function releaseQueuedItem(input: ReleaseInput): QueueEntry {
-  const recordValue = loadQueueRecord(input.registryDir)
+  const authorization = authorizeQueueWrite(input, input.by)
+  const { recordValue, validationOnly } = queueEntriesForWrite(input, authorization)
   const entry = requireEntry(recordValue, input.itemId)
   if (entry.state !== 'assigned' || entry.assignment === undefined) {
     throw new AtlasError({
@@ -529,16 +773,36 @@ export function releaseQueuedItem(input: ReleaseInput): QueueEntry {
       preserved: 'the queue is unchanged',
     })
   }
-  const released: QueueEntry = { ...entry, state: 'waiting', assignment: undefined }
-  saveQueueRecord(input.registryDir, {
-    schemaVersion: 1,
-    entries: recordValue.entries.map((candidate) =>
-      candidate.itemId === entry.itemId ? released : candidate,
-    ),
-  })
-  record(input, 'queue.released', entry.itemId, input.by ?? 'operator', {
-    jobSheetRevision: entry.jobSheet.revision,
-    agent: entry.assignment.agentId,
-  })
+  const at = clock(input)
+  const released: QueueEntry = {
+    ...entry,
+    state: 'waiting',
+    assignment: undefined,
+    ...(validationOnly && authorization !== null
+      ? validationMark(authorization, at, 'queue released')
+      : {}),
+  }
+  if (validationOnly) {
+    upsertValidationEntry(input.registryDir, released)
+  } else {
+    const base = loadQueueRecord(input.registryDir)
+    saveQueueRecord(input.registryDir, {
+      schemaVersion: 1,
+      entries: base.entries.map((candidate) =>
+        candidate.itemId === entry.itemId ? released : candidate,
+      ),
+    })
+  }
+  record(
+    input,
+    'queue.released',
+    entry.itemId,
+    authorization?.validationOnly === true ? authorization.identityId : (input.by ?? 'operator'),
+    {
+      jobSheetRevision: entry.jobSheet.revision,
+      agent: entry.assignment.agentId,
+    },
+    authorization,
+  )
   return released
 }

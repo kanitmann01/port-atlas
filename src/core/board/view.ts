@@ -12,7 +12,7 @@ import type {
 } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
-import { loadQueueRecord } from '../queue/store.ts'
+import { loadQueueRecordForView } from '../queue/store.ts'
 import { loadPortItems } from '../registry/items.ts'
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
 
@@ -40,6 +40,8 @@ export interface WorkRow {
   gateBlockers: string[]
   queueBlockers: QueueBlocker[]
   queueState: 'waiting' | 'assigned' | 'not-queued'
+  /** True when this row's queue state came from a validation simulation. */
+  validationOnly?: boolean
   /** Zero-based position in the shared queue order. */
   position: number
   assignee: string | null
@@ -127,6 +129,7 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
         gateBlockers: derived.gateBlockers,
         queueBlockers: ready,
         queueState: entry?.state ?? 'not-queued',
+        ...(entry?.validationOnly === true ? { validationOnly: true } : {}),
         position: positions.get(item.id) ?? Number.MAX_SAFE_INTEGER,
         assignee: entry?.assignment?.agentId ?? null,
         assignedAt: entry?.assignment?.assignedAt ?? null,
@@ -178,5 +181,5 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
 
 /** Load the shared view from a registry folder (items plus queue record). */
 export function loadWorkView(registryDir: string): WorkView {
-  return buildWorkView(loadPortItems(registryDir), loadQueueRecord(registryDir))
+  return buildWorkView(loadPortItems(registryDir), loadQueueRecordForView(registryDir))
 }

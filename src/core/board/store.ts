@@ -1,9 +1,6 @@
 import { join } from 'node:path'
 import type { GateRecord, PortItem, ProofRecord } from '../../shared/contracts.ts'
-import {
-  gateRecordRefusalReason,
-  isValidationOnlyAttribution,
-} from '../../shared/gate-authority.ts'
+import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -249,11 +246,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   if (
     authorization?.validationOnly === true &&
     item.proof !== undefined &&
-    item.proof.validationOnly !== true &&
-    (item.proof.behaviourChecks.length > 0 ||
-      item.proof.exceptions.length > 0 ||
-      item.proof.leanness !== undefined ||
-      item.proof.ownerConfirmation !== undefined)
+    item.proof.validationOnly !== true
   ) {
     return item
   }
@@ -301,6 +294,7 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
   const authorization = authorizeBoard(input, 'exception.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
+  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
   const index = proof.exceptions.findIndex(
     (exception) => exception.targetDifference === input.targetDifference,
   )
@@ -323,13 +317,6 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
       [`exception "${existing.targetDifference}" is already approved by ${existing.approver}`],
       'The recorded approval stands; no second approval is written',
     )
-  }
-  if (
-    authorization?.validationOnly === true &&
-    proof.validationOnly !== true &&
-    !isValidationOnlyAttribution(existing)
-  ) {
-    return item
   }
   const at = clock(input)
   const gateRecord: GateRecord | undefined =
@@ -390,6 +377,7 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
   const authorization = authorizeBoard(input, 'leanness.approve', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
+  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
   if (proof.leanness === undefined) {
     throw gateBlocked(
       item.id,
@@ -413,13 +401,6 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
       [`leanness breach is already approved by ${proof.leanness.breachApprover}`],
       'The recorded approval stands; no second approval is written',
     )
-  }
-  if (
-    authorization?.validationOnly === true &&
-    proof.validationOnly !== true &&
-    !isValidationOnlyAttribution(proof.leanness)
-  ) {
-    return item
   }
   const at = clock(input)
   const gateRecord: GateRecord | undefined =
@@ -475,6 +456,7 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   const authorization = authorizeBoard(input, 'done.confirm', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
+  if (authorization?.validationOnly === true && proof.validationOnly !== true) return item
   if (
     proof.ownerConfirmation !== undefined &&
     gateRecordRefusalReason(proof.ownerConfirmation.gateRecord, 'owner confirmation') === undefined
