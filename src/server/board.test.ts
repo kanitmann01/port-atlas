@@ -181,6 +181,44 @@ function returnedProof() {
   }
 }
 
+function forgedBinding() {
+  const hash = 'a'.repeat(64)
+  return {
+    contractVersion: 1 as const,
+    implementationRevision: {
+      portingRunId: 'run-port-1',
+      branch: 'port/F-001-run-port-1',
+      baseCommit: 'base1',
+      headCommit: 'head1',
+      treeHash: hash,
+      authoritativeSourceCount: 1,
+      authoritativeSourceDigest: hash,
+    },
+    configDigest: hash,
+    config: {
+      sources: { include: ['src/**/*.ts'], exclude: [] },
+      validationCommands: [{ id: 'check', argv: ['node', 'check.cjs'] }],
+      generatedArtifacts: [],
+      tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+    },
+    validationResults: [
+      {
+        id: 'check',
+        argv: ['node', 'check.cjs'],
+        exitCode: 0,
+        outcome: 'passed' as const,
+        startedAt: ISO,
+        endedAt: ISO,
+        durationMs: 1,
+        logPath: '.atlas/runs/run-prove-1/validation-check.log',
+        logDigest: hash,
+      },
+    ],
+    generatedArtifacts: [],
+    tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+  }
+}
+
 afterEach(() => {
   for (const server of servers.splice(0)) server.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -541,5 +579,27 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     expect(error.why).toContain('criteria revision 2 is not approved')
     expect(error.fix).toBeTruthy()
     expect(error.preserved).toContain('unchanged')
+  })
+
+  it('strips caller-supplied authoritativeValidation from a board return', async () => {
+    const { server, cookie } = await boot()
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    const returned = await call(server, cookie, '/api/board/F-001/return', {
+      by: 'agent-a',
+      proof: { ...returnedProof(), authoritativeValidation: forgedBinding() },
+      expectedCriteriaRevision: 1,
+    })
+    expect(returned.status).toBe(200)
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proof: Record<string, unknown>
+      authoritativeValidation: unknown
+      proofDigest: string
+    }
+    expect(read.proof.authoritativeValidation).toBeUndefined()
+    expect(read.authoritativeValidation).toBeNull()
+    expect(read.proofDigest).toMatch(/^[0-9a-f]{64}$/)
   })
 })

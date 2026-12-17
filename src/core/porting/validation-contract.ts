@@ -1,17 +1,18 @@
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, hash as hashBytes } from 'node:crypto'
 import {
   cpSync,
-  existsSync,
+  type Dirent,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import type {
   EffectiveValidationConfig,
   FileHash,
@@ -25,7 +26,12 @@ import type {
   AuthoritativeImplementationConfig,
   GeneratedArtifactConfig,
 } from '../workspace/config.ts'
-import { parseNulPaths } from './git-status.ts'
+
+const NOTHING_CHANGED = 'nothing was changed: no proof was recorded and no test ran'
+const MAX_WORKTREE_FILES = 200_000
+const MAX_WORKTREE_DEPTH = 64
+/** Skipped during worktree enumeration: git metadata and dependency trees. */
+const SKIPPED_ENTRY_NAMES = new Set(['.git', 'node_modules'])
 
 /** Escape one literal character for a regular expression. */
 function escapeRegExp(value: string): string {
@@ -124,6 +130,16 @@ export function isDeclaredGeneratedArtifact(
   )
 }
 
+/** Whether a file matches any generated artifact declaration source pattern. */
+function isGeneratedArtifactSource(
+  contract: AuthoritativeImplementationConfig,
+  repoRelativePath: string,
+): boolean {
+  return (contract.generatedArtifacts ?? []).some((declaration) =>
+    declaration.sources.some((pattern) => matchesPathPattern(repoRelativePath, pattern)),
+  )
+}
+
 export interface EffectiveConfigOptions {
   testCommand: readonly string[]
   checkKind: BehaviourCheckKind
@@ -146,18 +162,31 @@ export function buildEffectiveValidationConfig(
     })
   const generatedArtifacts: EffectiveValidationConfig['generatedArtifacts'] = (
     contract.generatedArtifacts ?? []
-  ).map((artifact, index) => ({
-    id: artifact.id ?? `artifact-${index + 1}`,
-    sources: [...artifact.sources],
-    artifacts: [...artifact.artifacts],
-    reproduce: [...artifact.reproduce],
-  }))
+  ).map((artifact, index) => {
+    const timeoutMs = artifact.timeoutMs
+    return {
+      id: artifact.id ?? `artifact-${index + 1}`,
+      sources: [...artifact.sources],
+      artifacts: [...artifact.artifacts],
+      reproduce: [...artifact.reproduce],
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    }
+  })
   const timeoutMs = options.timeoutMs
   const tests: EffectiveValidationConfig['tests'] = {
     command: [...options.testCommand],
     checkKind: options.checkKind,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   }
+  const runtimeTwins =
+    contract.runtimeTwins === undefined
+      ? {}
+      : {
+          runtimeTwins: {
+            patterns: [...contract.runtimeTwins.patterns],
+            allow: [...(contract.runtimeTwins.allow ?? [])],
+          },
+        }
   return {
     sources: {
       include: [...contract.sources.include],
@@ -165,6 +194,7 @@ export function buildEffectiveValidationConfig(
     },
     validationCommands,
     generatedArtifacts,
+    ...runtimeTwins,
     tests,
   }
 }
@@ -224,33 +254,215 @@ function stemOf(repoRelativePath: string): string {
   return dot > 0 ? base.slice(0, dot) : base
 }
 
-/** List tracked and untracked non-ignored files in a worktree through git. */
+function worktreeRootReal(worktreePath: string): string {
+  try {
+    return realpathSync.native(worktreePath)
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationUnavailable,
+      message: 'The porting worktree could not be resolved',
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Check the porting worktree exists, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+}
+
+function pathInside(rootReal: string, candidateReal: string): boolean {
+  const left = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal
+  const right = process.platform === 'win32' ? candidateReal.toLowerCase() : candidateReal
+  const rel = relative(left, right)
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
+}
+
+/**
+ * Resolve one repository-relative path and require its real path to stay
+ * inside the worktree. A symlink or junction escaping the worktree refuses
+ * coded, and so does a dangling or unreadable matched path.
+ */
+export function assertWorktreeContained(worktreePath: string, repoRelativePath: string): string {
+  const rootReal = worktreeRootReal(worktreePath)
+  const candidate = join(worktreePath, repoRelativePath)
+  let candidateReal: string
+  try {
+    candidateReal = realpathSync.native(candidate)
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: `Path ${repoRelativePath} could not be resolved inside the porting worktree`,
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Check the selected authoritative sources and generated artifact declarations, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+  if (!pathInside(rootReal, candidateReal)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingSymlinkEscape,
+      message: `Path ${repoRelativePath} resolves outside the porting worktree`,
+      why: `${candidateReal} is not inside ${rootReal}, so a symbolic link or junction would escape the tested revision`,
+      fix: 'Replace the escaping link with a real file inside the worktree or exclude it from the contract, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+  return candidateReal
+}
+
+/** SHA-256 of one file's bytes. */
+export function fileSha256(path: string): string {
+  return hashBytes('sha256', readFileSync(path), 'hex')
+}
+
+function safeFileSha256(worktreePath: string, repoRelativePath: string): string {
+  const real = assertWorktreeContained(worktreePath, repoRelativePath)
+  let info: ReturnType<typeof statSync>
+  try {
+    info = statSync(real)
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: `Matched file ${repoRelativePath} could not be read`,
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Check the selected authoritative sources and generated artifact declarations, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+  if (!info.isFile()) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: `Matched path ${repoRelativePath} is not a regular file`,
+      why: 'authoritative sources and generated artifacts must be files, not directories',
+      fix: 'Tighten the contract patterns to files, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+  return fileSha256(real)
+}
+
+/**
+ * Enumerate every file in the worktree, including ignored and test
+ * directories, so undeclared runtime duplicates and ignored generated
+ * artifacts are visible to the contract. `.git` and `node_modules` are
+ * skipped by explicit policy: they are git metadata and installed
+ * dependency trees rather than target implementation content. Directory
+ * symlinks are checked for containment and not traversed; escaping links
+ * refuse coded. Enumeration is bounded by file count and depth.
+ */
 export function listWorktreeFiles(worktreePath: string): string[] {
-  const result = spawnSync(
-    'git',
-    ['-c', 'core.quotePath=false', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-    { cwd: worktreePath, encoding: 'utf8' },
-  )
-  if (result.error !== undefined) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingValidationUnavailable,
-      message: 'The authoritative implementation files could not be listed',
-      why: result.error.message,
-      fix: 'Check the porting worktree git state, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
+  const rootReal = worktreeRootReal(worktreePath)
+  const files: string[] = []
+  let visited = 0
+  const walk = (dir: string, relativeDir: string, depth: number): void => {
+    if (depth > MAX_WORKTREE_DEPTH) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationUnavailable,
+        message: 'The porting worktree is nested too deeply to enumerate safely',
+        why: `directory depth exceeded ${MAX_WORKTREE_DEPTH}`,
+        fix: 'Move the target implementation closer to the repository root, then retry',
+        preserved: NOTHING_CHANGED,
+      })
+    }
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.provingValidationUnavailable,
+        message: 'The porting worktree files could not be listed',
+        why: error instanceof Error ? error.message : String(error),
+        fix: 'Check the porting worktree permissions, then retry',
+        preserved: NOTHING_CHANGED,
+      })
+    }
+    for (const entry of entries) {
+      if (SKIPPED_ENTRY_NAMES.has(entry.name)) continue
+      const rel = relativeDir === '' ? entry.name : `${relativeDir}/${entry.name}`
+      const full = join(dir, entry.name)
+      let isLink = entry.isSymbolicLink()
+      if (!isLink && entry.isDirectory()) {
+        try {
+          isLink = lstatSync(full).isSymbolicLink()
+        } catch (error) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingValidationUnavailable,
+            message: `Worktree entry ${rel} could not be inspected`,
+            why: error instanceof Error ? error.message : String(error),
+            fix: 'Check the porting worktree permissions, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
+      }
+      if (isLink) {
+        let targetReal: string
+        try {
+          targetReal = realpathSync.native(full)
+        } catch (error) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingSymlinkEscape,
+            message: `Symbolic link ${rel} in the porting worktree cannot be resolved`,
+            why: error instanceof Error ? error.message : String(error),
+            fix: 'Replace or remove the dangling symbolic link, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
+        if (!pathInside(rootReal, targetReal)) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingSymlinkEscape,
+            message: `Symbolic link ${rel} resolves outside the porting worktree`,
+            why: `${targetReal} is not inside ${rootReal}`,
+            fix: 'Replace the escaping link with a real file inside the worktree, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
+        let targetInfo: ReturnType<typeof statSync>
+        try {
+          targetInfo = statSync(full)
+        } catch {
+          continue
+        }
+        if (targetInfo.isFile()) {
+          files.push(rel)
+          visited += 1
+        }
+        continue
+      }
+      if (entry.isDirectory()) {
+        walk(full, rel, depth + 1)
+        continue
+      }
+      if (entry.isFile()) {
+        files.push(rel)
+        visited += 1
+        if (visited > MAX_WORKTREE_FILES) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingValidationUnavailable,
+            message: 'The porting worktree has too many files to enumerate safely',
+            why: `file count exceeded ${MAX_WORKTREE_FILES}`,
+            fix: 'Reduce the worktree content or narrow the target repository, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
+      } else {
+        let info: ReturnType<typeof lstatSync>
+        try {
+          info = lstatSync(full)
+        } catch (error) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingValidationUnavailable,
+            message: `Worktree entry ${rel} could not be inspected`,
+            why: error instanceof Error ? error.message : String(error),
+            fix: 'Check the porting worktree permissions, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
+        if (info.isFile()) {
+          files.push(rel)
+          visited += 1
+        }
+      }
+    }
   }
-  if (result.status !== 0) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingValidationUnavailable,
-      message: 'The authoritative implementation files could not be listed',
-      why: `git ls-files exited ${result.status}: ${(result.stderr ?? '').trim()}`,
-      fix: 'Check the porting worktree git state, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
-  }
-  const listing = new Set(parseNulPaths(result.stdout ?? ''))
-  return [...listing].filter((file) => existsSync(join(worktreePath, file))).sort()
+  walk(worktreePath, '', 0)
+  return files.sort()
 }
 
 export interface RuntimeDuplicate {
@@ -258,11 +470,34 @@ export interface RuntimeDuplicate {
   duplicate: string
 }
 
+function extensionOf(repoRelativePath: string): string {
+  const base = repoRelativePath.split('/').pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot) : ''
+}
+
+function artifactPatternExtensions(contract: AuthoritativeImplementationConfig): Set<string> {
+  const extensions = new Set<string>()
+  for (const declaration of contract.generatedArtifacts ?? []) {
+    for (const pattern of declaration.artifacts) {
+      const lastSegment = pattern.split('/').pop() ?? pattern
+      for (const match of lastSegment.matchAll(/\.[A-Za-z0-9_-]+/g)) {
+        extensions.add((match[0] as string).toLowerCase())
+      }
+    }
+  }
+  return extensions
+}
+
 /**
  * Same-stem files that are neither declared authoritative sources nor
- * declared generated artifacts. A hand-maintained runtime twin of an
- * authoritative source is refused coded; the detection is driven only by
- * the configured patterns and file names, never a language extension list.
+ * declared generated artifacts. Candidate runtime files come from explicit
+ * `runtimeTwins.patterns` (with optional `allow` exemptions), or when that
+ * field is absent from extensions named by generated artifact declarations,
+ * so unrelated same-stem documentation is never refused by default. Ignored
+ * and test directories are included in the scan. The detection is driven
+ * only by configured patterns and file names, never a language extension
+ * list.
  */
 export function findUndeclaredRuntimeDuplicates(
   files: readonly string[],
@@ -278,19 +513,28 @@ export function findUndeclaredRuntimeDuplicates(
     list.push(source)
     sourcesByStem.set(stem, list)
   }
+  const compatibleExtensions = artifactPatternExtensions(contract)
+  const isCandidate = (file: string): boolean => {
+    if (contract.runtimeTwins !== undefined) {
+      const matched = contract.runtimeTwins.patterns.some((pattern) =>
+        matchesPathPattern(file, pattern),
+      )
+      if (!matched) return false
+      return !(contract.runtimeTwins.allow ?? []).some((pattern) =>
+        matchesPathPattern(file, pattern),
+      )
+    }
+    const extension = extensionOf(file).toLowerCase()
+    return extension !== '' && compatibleExtensions.has(extension)
+  }
   const duplicates: RuntimeDuplicate[] = []
   for (const file of files) {
-    if (exempt.has(file) || isTestPath(file)) continue
+    if (exempt.has(file) || !isCandidate(file)) continue
     const sources = sourcesByStem.get(stemOf(file))
     if (sources === undefined || sources.length === 0) continue
     duplicates.push({ source: sources[0] as string, duplicate: file })
   }
   return duplicates.sort((a, b) => a.duplicate.localeCompare(b.duplicate))
-}
-
-/** SHA-256 of one file's bytes. */
-export function fileSha256(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
 export interface AuthoritativeSourceManifest {
@@ -316,36 +560,13 @@ export function authoritativeSourceManifest(
       message: 'The authoritative implementation source selection matched no files',
       why: `include patterns ${contract.sources.include.join(', ')} matched none of the files in the porting worktree`,
       fix: 'Correct porting.authoritativeImplementation.sources in atlas.config.json so it selects the target implementation files, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
+      preserved: NOTHING_CHANGED,
     })
   }
-  const hashes: FileHash[] = []
-  for (const file of selected) {
-    const absolute = join(worktreePath, file)
-    let info: ReturnType<typeof statSync>
-    try {
-      info = statSync(absolute)
-    } catch (error) {
-      throw new AtlasError({
-        code: ATLAS_CODES.provingValidationConfigMismatch,
-        message: `The selected authoritative source ${file} could not be read`,
-        why: error instanceof Error ? error.message : String(error),
-        fix: 'Check the porting worktree and the source selection patterns, then retry',
-        preserved: 'nothing was changed: no proof was recorded and no test ran',
-      })
-    }
-    if (!info.isFile()) continue
-    hashes.push({ path: file, sha256: fileSha256(absolute) })
-  }
-  if (hashes.length === 0) {
-    throw new AtlasError({
-      code: ATLAS_CODES.provingValidationConfigMismatch,
-      message: 'The authoritative implementation source selection matched no files',
-      why: `include patterns ${contract.sources.include.join(', ')} matched only non-file paths`,
-      fix: 'Correct porting.authoritativeImplementation.sources in atlas.config.json, then retry',
-      preserved: 'nothing was changed: no proof was recorded and no test ran',
-    })
-  }
+  const hashes: FileHash[] = selected.map((file) => ({
+    path: file,
+    sha256: safeFileSha256(worktreePath, file),
+  }))
   hashes.sort((a, b) => a.path.localeCompare(b.path))
   return {
     files: hashes,
@@ -354,11 +575,104 @@ export function authoritativeSourceManifest(
   }
 }
 
-function walkRelativeFiles(root: string, relative = ''): string[] {
+/** Build the authoritative source manifest from already-computed content hashes. */
+export function authoritativeSourceManifestFromHashes(
+  hashes: readonly FileHash[],
+  contract: AuthoritativeImplementationConfig,
+): AuthoritativeSourceManifest {
+  const selected = hashes
+    .filter((entry) => isAuthoritativeSource(contract, entry.path))
+    .map((entry) => ({ path: entry.path, sha256: entry.sha256 }))
+    .sort((a, b) => a.path.localeCompare(b.path))
+  if (selected.length === 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.provingValidationConfigMismatch,
+      message: 'The authoritative implementation source selection matched no files',
+      why: `include patterns ${contract.sources.include.join(', ')} matched none of the files in the porting worktree`,
+      fix: 'Correct porting.authoritativeImplementation.sources in atlas.config.json so it selects the target implementation files, then retry',
+      preserved: NOTHING_CHANGED,
+    })
+  }
+  return {
+    files: selected,
+    digest: createHash('sha256').update(canonicalJson(selected), 'utf8').digest('hex'),
+    count: selected.length,
+  }
+}
+
+/**
+ * Content hashes for every file in the worktree listing. Used before and
+ * after validation and tests so content-only rewrites (tracked, untracked,
+ * ignored or generated) are refused even when git status is unchanged.
+ */
+export interface CachedFileHash {
+  path: string
+  sha256: string
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+  birthtimeMs: number
+}
+
+export function worktreeFileHashes(
+  worktreePath: string,
+  files: readonly string[],
+  cache?: Map<string, CachedFileHash>,
+  knownHashes?: ReadonlyMap<string, string>,
+): FileHash[] {
+  const hashes = files.map((file) => {
+    const full = join(worktreePath, file)
+    const info = statSync(full)
+    const previous = cache?.get(file)
+    if (
+      previous !== undefined &&
+      previous.size === info.size &&
+      previous.mtimeMs === info.mtimeMs &&
+      previous.ctimeMs === info.ctimeMs &&
+      previous.birthtimeMs === info.birthtimeMs
+    ) {
+      return { path: file, sha256: previous.sha256 }
+    }
+    const known = knownHashes?.get(file)
+    const sha256 = known ?? fileSha256(full)
+    cache?.set(file, {
+      path: file,
+      sha256,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+      birthtimeMs: info.birthtimeMs,
+    })
+    return { path: file, sha256 }
+  })
+  return hashes.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+/**
+ * Content hashes for every file relevant to the contract's authenticity
+ * checks: authoritative sources, declared generated artifact files and
+ * generated artifact source patterns.
+ */
+export function contractRelevantFileHashes(
+  worktreePath: string,
+  files: readonly string[],
+  contract: AuthoritativeImplementationConfig,
+): FileHash[] {
+  const relevant = files.filter(
+    (file) =>
+      isAuthoritativeSource(contract, file) ||
+      isDeclaredGeneratedArtifact(contract, file) ||
+      isGeneratedArtifactSource(contract, file),
+  )
+  return worktreeFileHashes(worktreePath, relevant)
+}
+
+function walkRelativeFiles(root: string, relativeDir = ''): string[] {
   const out: string[] = []
-  const dir = relative === '' ? root : join(root, relative)
+  const dir = relativeDir === '' ? root : join(root, relativeDir)
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const child = relative === '' ? entry.name : `${relative}/${entry.name}`
+    if (SKIPPED_ENTRY_NAMES.has(entry.name)) continue
+    const child = relativeDir === '' ? entry.name : `${relativeDir}/${entry.name}`
     if (entry.isDirectory()) {
       out.push(...walkRelativeFiles(root, child))
     } else if (entry.isFile()) {
@@ -374,7 +688,7 @@ function artifactFilesWithHashes(
   declaration: GeneratedArtifactConfig,
 ): FileHash[] {
   const matched = resolvePatternFiles(files, declaration.artifacts)
-  return matched.map((file) => ({ path: file, sha256: fileSha256(join(root, file)) }))
+  return matched.map((file) => ({ path: file, sha256: safeFileSha256(root, file) }))
 }
 
 function sameFileHashes(left: readonly FileHash[], right: readonly FileHash[]): boolean {
@@ -399,7 +713,8 @@ export interface VerifyGeneratedArtifactsInput {
  * artifacts there, run the declaration's reproduce argv, and require the
  * regenerated artifact set and hashes to equal the worktree's. Stale or
  * unreproducible artifacts refuse coded; the porting worktree is never
- * mutated.
+ * mutated. Reproduce uses the declaration timeout, then the configured
+ * test timeout / CLI timeout fallback.
  */
 export async function verifyGeneratedArtifacts(
   input: VerifyGeneratedArtifactsInput,
@@ -414,7 +729,7 @@ export async function verifyGeneratedArtifacts(
         message: `Generated artifact declaration ${declaration.id} matches no source files`,
         why: `source patterns ${declaration.sources.join(', ')} matched none of the files in the porting worktree`,
         fix: 'Correct porting.authoritativeImplementation.generatedArtifacts in atlas.config.json, then retry',
-        preserved: 'nothing was changed: no proof was recorded and no test ran',
+        preserved: NOTHING_CHANGED,
       })
     }
     const artifactFiles = resolvePatternFiles(input.files, declaration.artifacts)
@@ -424,14 +739,15 @@ export async function verifyGeneratedArtifacts(
         message: `Generated artifact declaration ${declaration.id} matches no artifact files`,
         why: `artifact patterns ${declaration.artifacts.join(', ')} matched none of the files in the porting worktree`,
         fix: 'Correct porting.authoritativeImplementation.generatedArtifacts in atlas.config.json, then retry',
-        preserved: 'nothing was changed: no proof was recorded and no test ran',
+        preserved: NOTHING_CHANGED,
       })
     }
     const worktreeArtifacts = artifactFilesWithHashes(input.worktreePath, input.files, declaration)
     const sourceHashes: FileHash[] = sourceFiles.map((file) => ({
       path: file,
-      sha256: fileSha256(join(input.worktreePath, file)),
+      sha256: safeFileSha256(input.worktreePath, file),
     }))
+    const timeoutMs = declaration.timeoutMs ?? input.timeoutMs
 
     const tempRoot = mkdtempSync(join(tmpdir(), 'atlas-reproduce-'))
     const copyRoot = join(tempRoot, 'worktree')
@@ -454,7 +770,7 @@ export async function verifyGeneratedArtifacts(
           {
             cwd: copyRoot,
             env: input.env,
-            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+            ...(timeoutMs === undefined ? {} : { timeoutMs }),
             ...(input.signal === undefined ? {} : { signal: input.signal }),
           },
         )
@@ -468,16 +784,25 @@ export async function verifyGeneratedArtifacts(
             message: `The reproduce command for generated artifact declaration ${declaration.id} could not find ${declaration.reproduce[0]}`,
             why: error.message,
             fix: 'Install the named tool, or correct the generatedArtifacts reproduce argv, then retry',
-            preserved: 'nothing was changed: no proof was recorded and no test ran',
+            preserved: NOTHING_CHANGED,
           })
         }
         if (error instanceof AtlasError && error.code === ATLAS_CODES.runCancelled) throw error
+        if (error instanceof AtlasError && error.code === ATLAS_CODES.toolTimeout) {
+          throw new AtlasError({
+            code: ATLAS_CODES.provingGeneratedArtifactTimeout,
+            message: `The reproduce command for generated artifact declaration ${declaration.id} timed out`,
+            why: error.message,
+            fix: 'Regenerate the declared artifacts within the configured timeout, or raise generatedArtifacts.timeoutMs, then retry',
+            preserved: NOTHING_CHANGED,
+          })
+        }
         throw new AtlasError({
           code: ATLAS_CODES.provingGeneratedArtifactInvalid,
           message: `The reproduce command for generated artifact declaration ${declaration.id} could not run`,
           why: error instanceof Error ? error.message : String(error),
           fix: 'Correct the generatedArtifacts reproduce argv, then retry',
-          preserved: 'nothing was changed: no proof was recorded and no test ran',
+          preserved: NOTHING_CHANGED,
         })
       }
       if (code !== 0) {
@@ -487,7 +812,7 @@ export async function verifyGeneratedArtifacts(
           message: `The reproduce command for generated artifact declaration ${declaration.id} exited ${code}`,
           why: detail === '' ? 'the reproduce command exited non-zero with no output' : detail,
           fix: 'Fix the reproduce command or the authoritative sources, then retry',
-          preserved: 'nothing was changed: no proof was recorded and no test ran',
+          preserved: NOTHING_CHANGED,
         })
       }
       const tempFiles = walkRelativeFiles(copyRoot)
@@ -503,19 +828,58 @@ export async function verifyGeneratedArtifacts(
           message: `Generated artifacts declared by ${declaration.id} are stale relative to their authoritative sources`,
           why: `reproducing from ${sourceFiles.join(', ')} changed ${changed.join(', ')}`,
           fix: 'Regenerate the declared artifacts from the authoritative sources with the declaration reproduce command, then retry',
-          preserved: 'nothing was changed: no proof was recorded and no test ran',
+          preserved: NOTHING_CHANGED,
         })
       }
-      records.push({
+      const record: GeneratedArtifactRecord = {
         id: declaration.id,
         sources: sourceHashes,
         artifacts: worktreeArtifacts,
         reproduce: [...declaration.reproduce],
         state: 'reproduced',
-      })
+      }
+      if (timeoutMs !== undefined) record.timeoutMs = timeoutMs
+      records.push(record)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
   return records
+}
+
+/**
+ * Rebuild generated artifact records from the current worktree content after
+ * validation and tests. Hashes therefore describe the exact tested revision.
+ */
+export function generatedArtifactRecordsAtState(
+  worktreePath: string,
+  files: readonly string[],
+  contract: AuthoritativeImplementationConfig,
+  timeoutMs?: number | undefined,
+  hashes?: readonly FileHash[],
+): GeneratedArtifactRecord[] {
+  const declarations = effectiveGeneratedArtifacts(contract)
+  const byPath = new Map((hashes ?? []).map((entry) => [entry.path, entry.sha256]))
+  const hashFor = (file: string): string => byPath.get(file) ?? safeFileSha256(worktreePath, file)
+  return declarations.map((declaration) => {
+    const sourceFiles = resolvePatternFiles(files, declaration.sources)
+    const artifactFiles = resolvePatternFiles(files, declaration.artifacts)
+    const effectiveTimeout =
+      declaration.timeoutMs ?? (timeoutMs === undefined ? undefined : timeoutMs)
+    const record: GeneratedArtifactRecord = {
+      id: declaration.id,
+      sources: sourceFiles.map((file) => ({
+        path: file,
+        sha256: hashFor(file),
+      })),
+      artifacts: artifactFiles.map((file) => ({
+        path: file,
+        sha256: hashFor(file),
+      })),
+      reproduce: [...declaration.reproduce],
+      state: 'reproduced',
+    }
+    if (effectiveTimeout !== undefined) record.timeoutMs = effectiveTimeout
+    return record
+  })
 }

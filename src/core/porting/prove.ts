@@ -1,16 +1,18 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, hash as hashBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import type {
   AuthoritativeValidation,
   EffectiveValidationConfig,
+  FileHash,
   GeneratedArtifactRecord,
   PortItem,
   ProofRecord,
   ValidationCommandResult,
 } from '../../shared/contracts.ts'
+import { asJson } from '../../shared/json.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { recordAgentReturn } from '../board/store.ts'
@@ -28,16 +30,19 @@ import {
   samePath,
   type Workspace,
 } from '../workspace/config.ts'
-import { parseNulPaths, statusLinesFromPorcelainZ } from './git-status.ts'
+import { parseNulPaths } from './git-status.ts'
 import { newPortingRunId } from './run-port.ts'
 import {
-  authoritativeSourceManifest,
+  authoritativeSourceManifestFromHashes,
   buildEffectiveValidationConfig,
+  type CachedFileHash,
   findUndeclaredRuntimeDuplicates,
+  generatedArtifactRecordsAtState,
   isTestPath,
   listWorktreeFiles,
   validationConfigDigest,
   verifyGeneratedArtifacts,
+  worktreeFileHashes,
 } from './validation-contract.ts'
 
 export { isTestPath }
@@ -293,7 +298,11 @@ function gitBuffer(cwd: string, args: readonly string[]): Buffer {
  * across the port-time capture in run-port and the proving recomputation;
  * any content, mode, or untracked-file change changes the hash.
  */
-export function computeTreeHash(worktreePath: string, baseCommit: string): string {
+export function computeTreeHash(
+  worktreePath: string,
+  baseCommit: string,
+  untrackedHashes?: Map<string, string>,
+): string {
   const hash = createHash('sha256')
   hash.update(
     gitBuffer(worktreePath, ['diff', '--no-ext-diff', '--no-textconv', '--binary', baseCommit]),
@@ -325,6 +334,7 @@ export function computeTreeHash(worktreePath: string, baseCommit: string): strin
     hash.update(Buffer.from([0]))
     hash.update(content)
     hash.update(Buffer.from([0]))
+    untrackedHashes?.set(path, hashBytes('sha256', content, 'hex'))
   }
   return hash.digest('hex')
 }
@@ -1178,20 +1188,6 @@ function shortExpected(text: string): string {
   return collapsed.length > 60 ? `${collapsed.slice(0, 57)}...` : collapsed
 }
 
-function treeSnapshot(worktreePath: string): { head: string; status: string[] } {
-  const head = git(worktreePath, ['rev-parse', 'HEAD'])
-  const status = git(worktreePath, ['status', '--porcelain', '-z', '--untracked-files=all'], false)
-  if (!head.ok || head.stdout === '' || !status.ok) {
-    throw leannessUnavailable(
-      `the worktree tree snapshot failed${status.stderr === '' ? '' : `: ${status.stderr}`}`,
-    )
-  }
-  return {
-    head: head.stdout,
-    status: status.stdout === '' ? [] : statusLinesFromPorcelainZ(status.stdout),
-  }
-}
-
 interface LandedRun {
   eventLog: EventLog
   cacheDir: string
@@ -1268,6 +1264,26 @@ function landStoppedRun(
 function workspaceRelativePath(workspaceRoot: string, absolutePath: string): string {
   const relativePath = relative(workspaceRoot, absolutePath)
   return relativePath.startsWith('..') ? absolutePath : relativePath.split(sep).join('/')
+}
+
+function sameFileHashLists(left: readonly FileHash[], right: readonly FileHash[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every(
+    (entry, index) => entry.path === right[index]?.path && entry.sha256 === right[index]?.sha256,
+  )
+}
+
+function changedFilePaths(left: readonly FileHash[], right: readonly FileHash[]): string[] {
+  const before = new Map(left.map((entry) => [entry.path, entry.sha256]))
+  const after = new Map(right.map((entry) => [entry.path, entry.sha256]))
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .sort()
+    .filter((path) => before.get(path) !== after.get(path))
+}
+
+function validationLogFileName(index: number, id: string): string {
+  const digest = createHash('sha256').update(id).digest('hex').slice(0, 8)
+  return `validation-${index + 1}-${sanitize(id)}-${digest}.log`
 }
 
 /**
@@ -1361,7 +1377,8 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   // folder, test run, or proof write. A recorded treeHash that no longer
   // matches refuses coded writing nothing. A legacy outcome without one
   // proceeds and the computed hash is recorded in the evidence instead.
-  const treeHash = computeTreeHash(plan.worktreePath, plan.baseCommit)
+  const untrackedHashes = new Map<string, string>()
+  const treeHash = computeTreeHash(plan.worktreePath, plan.baseCommit, untrackedHashes)
   if (portingOutcome.treeHash !== undefined && portingOutcome.treeHash !== treeHash) {
     throw new AtlasError({
       code: ATLAS_CODES.provingTreeChanged,
@@ -1438,21 +1455,28 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       preserved: MISSING_CONTRACT_PRESERVED,
     })
   }
-  const sourceManifest = authoritativeSourceManifest(plan.worktreePath, worktreeFiles, contract)
-  const generatedArtifacts = await verifyGeneratedArtifacts({
+  const fileHashCache = new Map<string, CachedFileHash>()
+  const relevantBefore = worktreeFileHashes(
+    plan.worktreePath,
+    worktreeFiles,
+    fileHashCache,
+    untrackedHashes,
+  )
+  authoritativeSourceManifestFromHashes(relevantBefore, contract)
+  const reproduceFallbackTimeout = input.timeoutMs ?? plan.validationConfig.tests.timeoutMs
+  await verifyGeneratedArtifacts({
     worktreePath: plan.worktreePath,
     files: worktreeFiles,
     contract,
     env,
-    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    ...(reproduceFallbackTimeout === undefined ? {} : { timeoutMs: reproduceFallbackTimeout }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   })
 
-  // Leanness and the tree snapshot come before any validation or test
-  // execution: the proven tree is the tree as porting left it, and a
-  // leanness refusal writes nothing (no run folder, no run).
+  // Leanness comes before any validation or test execution: the proven
+  // tree is the tree as porting left it, and a leanness refusal writes
+  // nothing (no run folder, no run).
   const leanness = await computeLeanness(plan.worktreePath, plan.baseCommit, env)
-  const before = treeSnapshot(plan.worktreePath)
 
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
   const startedAt = now().toISOString()
@@ -1473,8 +1497,8 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   // and result is bound into the proof; any failure refuses coded with no
   // proof recorded.
   const validationResults: ValidationCommandResult[] = []
-  for (const command of validationConfig.validationCommands) {
-    const commandLogAbsolute = join(runFolder, `validation-${sanitize(command.id)}.log`)
+  for (const [commandIndex, command] of validationConfig.validationCommands.entries()) {
+    const commandLogAbsolute = join(runFolder, validationLogFileName(commandIndex, command.id))
     const commandLogRelative = workspaceRelativePath(workspaceRoot, commandLogAbsolute)
     const commandStartedAt = now().toISOString()
     const commandStartMs = Date.now()
@@ -1601,27 +1625,42 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     })
   }
 
-  const afterValidation = treeSnapshot(plan.worktreePath)
-  if (
-    afterValidation.head !== before.head ||
-    afterValidation.status.join('\n') !== before.status.join('\n')
-  ) {
+  const afterValidationHead = git(plan.worktreePath, ['rev-parse', 'HEAD'])
+  const validationHead = afterValidationHead.ok ? afterValidationHead.stdout : '(unreadable)'
+  const postValidationFiles = listWorktreeFiles(plan.worktreePath)
+  const relevantAfterValidation = worktreeFileHashes(
+    plan.worktreePath,
+    postValidationFiles,
+    fileHashCache,
+  )
+  const validationContentChanged = !sameFileHashLists(relevantBefore, relevantAfterValidation)
+  if (validationContentChanged || validationHead !== plan.headCommit) {
+    const changedFiles = changedFilePaths(relevantBefore, relevantAfterValidation)
     const note = [
-      'validation-changed  a validation command mutated the proven worktree (HEAD or status differs from the pre-validation snapshot)',
+      'validation-changed  a validation command mutated the proven worktree content (HEAD or file hashes differ from the pre-validation snapshot)',
       `worktree  ${plan.worktreePath}`,
-      `head      ${before.head} -> ${afterValidation.head}`,
+      `head      ${plan.headCommit} -> ${validationHead}`,
+      ...(changedFiles.length === 0 ? [] : [`files     ${changedFiles.join(', ')}`]),
     ].join('\n')
     throw landStoppedRun(
       landed,
       now,
       {
         code: ATLAS_CODES.provingTreeChanged,
-        message: 'An authoritative validation command changed the proven worktree tree',
+        message: 'An authoritative validation command changed the proven worktree content',
       },
       'validation mutated the tree',
       Buffer.from(`${note}\n`, 'utf8'),
     )
   }
+  const sourceManifest = authoritativeSourceManifestFromHashes(relevantAfterValidation, contract)
+  const generatedArtifacts = generatedArtifactRecordsAtState(
+    plan.worktreePath,
+    postValidationFiles,
+    contract,
+    reproduceFallbackTimeout,
+    relevantAfterValidation,
+  )
 
   let exitCode: number
   let stdout = ''
@@ -1686,14 +1725,20 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     throw landStoppedRun(landed, now, stopped, 'stopped before completing', Buffer.from(note))
   }
 
-  const after = treeSnapshot(plan.worktreePath)
-  if (after.head !== before.head || after.status.join('\n') !== before.status.join('\n')) {
+  const afterHead = git(plan.worktreePath, ['rev-parse', 'HEAD'])
+  const testHead = afterHead.ok ? afterHead.stdout : '(unreadable)'
+  const postTestFiles = listWorktreeFiles(plan.worktreePath)
+  const relevantAfterTest = worktreeFileHashes(plan.worktreePath, postTestFiles, fileHashCache)
+  const testContentChanged = !sameFileHashLists(relevantAfterValidation, relevantAfterTest)
+  if (testContentChanged || testHead !== plan.headCommit) {
+    const changedFiles = changedFilePaths(relevantAfterValidation, relevantAfterTest)
     const note = [
       `$ ${plan.testCommand.join(' ')}`,
       `exit      ${exitCode}`,
-      'tree-changed  the test run mutated the proven worktree (HEAD or status differs from the pre-test snapshot)',
+      'tree-changed  the test run mutated the proven worktree content (HEAD or file hashes differ from the pre-test snapshot)',
       `worktree  ${plan.worktreePath}`,
-      `head      ${before.head} -> ${after.head}`,
+      `head      ${validationHead} -> ${testHead}`,
+      ...(changedFiles.length === 0 ? [] : [`files     ${changedFiles.join(', ')}`]),
       '--- stdout ---',
       stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
       '--- stderr ---',
@@ -1704,7 +1749,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       now,
       {
         code: ATLAS_CODES.provingTreeChanged,
-        message: 'The test run changed the proven worktree tree',
+        message: 'The test run changed the proven worktree content',
       },
       'test run mutated the tree',
       Buffer.from(note),
@@ -1812,6 +1857,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     by: plan.holderAgentId,
     proof,
     expectedCriteriaRevision: plan.criteriaRevision,
+    preserveAuthoritativeValidation: true,
     eventLog,
     ...(input.now === undefined ? {} : { now: input.now }),
   })
@@ -1823,7 +1869,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       subjectId: plan.itemId,
       actor: plan.holderAgentId,
       time: endedAt,
-      after: {
+      after: asJson({
         proveRunId: plan.proveRunId,
         portingRunId: plan.portingRunId,
         testCommand: plan.testCommand,
@@ -1848,7 +1894,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
         validationResults,
         generatedArtifacts,
         authoritativeRevision: authoritativeValidation.implementationRevision,
-      },
+      }),
     })
   } catch {
     // The returned proof and its board.returned event stand without this one.

@@ -95,8 +95,14 @@ function gateBlocked(itemId: string, blockers: readonly string[], fix: string): 
   })
 }
 
-/** The proof an agent may return: its own checks and tiers, no owner approvals. */
-function agentProof(proof: ProofRecord): ProofRecord {
+/**
+ * The proof an agent may return: its own checks and tiers, no owner
+ * approvals, and no caller-supplied authoritative validation binding. Only
+ * the machine-generated prove path (which sets preserveAuthoritativeValidation)
+ * may attach that binding, so an orchestrator cannot forge validation
+ * evidence through this return.
+ */
+function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean): ProofRecord {
   return {
     behaviourChecks: proof.behaviourChecks,
     tiers: proof.tiers,
@@ -115,9 +121,9 @@ function agentProof(proof: ProofRecord): ProofRecord {
             testLoc: proof.leanness.testLoc,
           },
         }),
-    ...(proof.authoritativeValidation === undefined
-      ? {}
-      : { authoritativeValidation: proof.authoritativeValidation }),
+    ...(preserveAuthoritativeValidation && proof.authoritativeValidation !== undefined
+      ? { authoritativeValidation: proof.authoritativeValidation }
+      : {}),
   }
 }
 
@@ -128,6 +134,12 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
   proof: ProofRecord
   /** The criteria revision this proof was written against. */
   expectedCriteriaRevision: number
+  /**
+   * Internal machine-prove marker: keep the authoritative validation
+   * binding. Board/orchestrator returns never set this and have any
+   * caller-supplied binding stripped.
+   */
+  preserveAuthoritativeValidation?: boolean | undefined
 }
 
 /**
@@ -169,7 +181,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       preserved: 'the item is unchanged, with no proof recorded',
     })
   }
-  const proof = agentProof(input.proof)
+  const proof = agentProof(input.proof, input.preserveAuthoritativeValidation === true)
   const at = clock(input)
   return write(input, item, proof, 'board.returned', input.by, {
     by: input.by,

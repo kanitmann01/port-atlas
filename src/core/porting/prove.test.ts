@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -140,6 +149,7 @@ function setup(
             sources: { include: ['src/**/*.ts'], exclude: ['src/**/*.test.ts'] },
             validationCommands: [{ id: 'validate', argv: [process.execPath, validationScript] }],
             generatedArtifacts: [],
+            runtimeTwins: { patterns: ['**/*.js'] },
             tests: { command: [process.execPath, validationScript] },
           },
         },
@@ -328,7 +338,7 @@ function writePorting(s: Setup, porting: unknown): void {
   writeFileSync(s.configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
 }
 
-function currentPorting(s: Setup): {
+interface PortingConfigFixture {
   authoritativeImplementation: {
     sources: { include: string[]; exclude?: string[] }
     validationCommands: Array<{ id?: string; argv: string[]; timeoutMs?: number }>
@@ -337,28 +347,18 @@ function currentPorting(s: Setup): {
       sources: string[]
       artifacts: string[]
       reproduce: string[]
+      timeoutMs?: number
     }>
+    runtimeTwins?: { patterns: string[]; allow?: string[] }
     tests?: { command?: string[]; timeoutMs?: number }
   }
   testCommand?: string[]
   checkKind?: string
-} {
+}
+
+function currentPorting(s: Setup): PortingConfigFixture {
   const config = JSON.parse(readFileSync(s.configPath, 'utf8')) as {
-    porting: {
-      authoritativeImplementation: {
-        sources: { include: string[]; exclude?: string[] }
-        validationCommands: Array<{ id?: string; argv: string[]; timeoutMs?: number }>
-        generatedArtifacts?: Array<{
-          id?: string
-          sources: string[]
-          artifacts: string[]
-          reproduce: string[]
-        }>
-        tests?: { command?: string[]; timeoutMs?: number }
-      }
-      testCommand?: string[]
-      checkKind?: string
-    }
+    porting: PortingConfigFixture
   }
   return config.porting
 }
@@ -1396,10 +1396,10 @@ describe('authoritative implementation validation contract (issue #196)', () => 
     expect(validation?.startedAt).toBeTypeOf('string')
     expect(validation?.endedAt).toBeTypeOf('string')
     expect(validation?.durationMs).toBeGreaterThanOrEqual(0)
-    expect(validation?.logPath).toBe('.atlas/runs/run-prove-bind/validation-check.log')
-    const logBytes = readFileSync(
-      join(s.cacheDir, 'runs', 'run-prove-bind', 'validation-check.log'),
+    expect(validation?.logPath).toMatch(
+      /^\.atlas\/runs\/run-prove-bind\/validation-1-check-[0-9a-f]{8}\.log$/,
     )
+    const logBytes = readFileSync(join(s.root, validation?.logPath as string))
     expect(validation?.logDigest).toBe(createHash('sha256').update(logBytes).digest('hex'))
     expect(logBytes.toString('utf8')).toContain('exit      0')
     expect(binding?.tests).toEqual({
@@ -1407,6 +1407,22 @@ describe('authoritative implementation validation contract (issue #196)', () => 
       checkKind: 'unit',
     })
     expect(binding?.generatedArtifacts).toEqual([])
+    // The binding hashes describe the exact post-validation content.
+    expect(computeTreeHash(s.worktreePath, s.baseCommit)).toBe(
+      binding?.implementationRevision.treeHash,
+    )
+    const sourceHashes = ['src/app.ts', 'src/ported.ts']
+      .map((path) => ({
+        path,
+        sha256: createHash('sha256')
+          .update(readFileSync(join(s.worktreePath, path)))
+          .digest('hex'),
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path))
+    const sourceDigest = createHash('sha256')
+      .update(JSON.stringify(sourceHashes), 'utf8')
+      .digest('hex')
+    expect(binding?.implementationRevision.authoritativeSourceDigest).toBe(sourceDigest)
   })
 
   it('refuses coded when a validation command exits non-zero, writing no proof', async () => {
@@ -1436,10 +1452,11 @@ describe('authoritative implementation validation contract (issue #196)', () => 
     ).rejects.toMatchObject({ code: 'ATLAS_PROVING_VALIDATION_FAILED' })
     expect(sha256Hex(itemBytes(s))).toBe(before)
     expect(requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation).toBeUndefined()
-    const log = readFileSync(
-      join(s.cacheDir, 'runs', 'run-prove-validation-fail', 'validation-check.log'),
-      'utf8',
+    const validationLogDir = join(s.cacheDir, 'runs', 'run-prove-validation-fail')
+    const failureLogName = readdirSync(validationLogDir).find(
+      (name) => name.startsWith('validation-1-check-') && name.endsWith('.log'),
     )
+    const log = readFileSync(join(validationLogDir, failureLogName as string), 'utf8')
     expect(log).toContain('exit      4')
     expect(log).toContain('authoritative check failed')
     expect(proveJobs(s)[0]?.state).toBe('failed')
@@ -1686,5 +1703,274 @@ describe('authoritative implementation validation contract (issue #196)', () => 
       }),
     ).rejects.toMatchObject({ code: 'ATLAS_PROVING_TREE_CHANGED' })
     expect(sha256Hex(itemBytes(s))).toBe(before)
+  })
+
+  it('refuses a validation command that rewrites an untracked file in place with identical status', async () => {
+    const s = setup()
+    const validator = stubScript(
+      s,
+      'validator-in-place.cjs',
+      "const fs = require('node:fs')\nconst file = 'src/ported.ts'\nfs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('usedHelper', 'changedHelper'))\nconsole.log('validated')\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [{ id: 'rewrite', argv: [process.execPath, validator] }],
+      },
+    })
+    const before = sha256Hex(itemBytes(s))
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-in-place-mutation',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_TREE_CHANGED' })
+    expect(sha256Hex(itemBytes(s))).toBe(before)
+    expect(requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation).toBeUndefined()
+  })
+
+  it('refuses ignored dist and test-path runtime duplicates', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'dist/\ntests/\n')
+    mkdirSync(join(s.worktreePath, 'dist'), { recursive: true })
+    writeFileSync(join(s.worktreePath, 'dist', 'app.js'), 'module.exports = 1\n')
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    let caught: unknown
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-ignored-duplicate',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+    expect((caught as Error & { why?: string }).why).toContain('dist/app.js')
+
+    rmSync(join(s.worktreePath, 'dist', 'app.js'))
+    mkdirSync(join(s.worktreePath, 'tests'), { recursive: true })
+    writeFileSync(join(s.worktreePath, 'tests', 'app.js'), 'module.exports = 1\n')
+    caught = undefined
+    try {
+      await provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-test-duplicate',
+      })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: 'ATLAS_PROVING_UNDECLARED_RUNTIME_DUPLICATE' })
+    expect((caught as Error & { why?: string }).why).toContain('tests/app.js')
+  })
+
+  it('does not refuse unrelated same-stem documentation and honours runtimeTwins allow', async () => {
+    const s = setup()
+    mkdirSync(join(s.worktreePath, 'docs'), { recursive: true })
+    writeFileSync(join(s.worktreePath, 'docs', 'app.md'), '# app docs\n')
+    writeFileSync(join(s.worktreePath, 'src', 'app.html'), '<html></html>\n')
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const first = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-unrelated-stem',
+    })
+    expect(first.outcome).toBe('passed')
+
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        runtimeTwins: { patterns: ['**/*'], allow: ['docs/**', 'src/app.html'] },
+      },
+    })
+    const second = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-allow-stem',
+    })
+    expect(second.outcome).toBe('passed')
+  })
+
+  it('passes and hashes generated artifacts declared in an ignored directory', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'dist/\n')
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    const sourceContent = readFileSync(join(s.worktreePath, 'src', 'ported.ts'), 'utf8')
+    const expected = `GENERATED\n${sourceContent}`
+    writeFileSync(artifactAbsolute, expected)
+    const builder = stubScript(
+      s,
+      'build.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        generatedArtifacts: [
+          {
+            id: 'runtime-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.out'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-ignored-artifact',
+    })
+    expect(result.outcome).toBe('passed')
+    const record = requirePortItem(s.registryDir, s.itemId).proof?.authoritativeValidation
+      ?.generatedArtifacts[0]
+    expect(record?.artifacts).toEqual([{ path: artifactRel, sha256: sha256Hex(expected) }])
+  })
+
+  it('refuses a stale generated artifact declared in an ignored directory', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'dist/\n')
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    writeFileSync(artifactAbsolute, 'GENERATED\nstale content\n')
+    const builder = stubScript(
+      s,
+      'build.cjs',
+      "const fs = require('node:fs')\nconst path = require('node:path')\nconst source = fs.readFileSync(process.argv[2], 'utf8')\nfs.mkdirSync(path.dirname(process.argv[3]), { recursive: true })\nfs.writeFileSync(process.argv[3], 'GENERATED\\n' + source)\n",
+    )
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        generatedArtifacts: [
+          {
+            id: 'runtime-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.out'],
+            reproduce: [process.execPath, builder, 'src/ported.ts', artifactRel],
+          },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-ignored-stale',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_GENERATED_ARTIFACT_STALE' })
+  })
+
+  it('refuses a symlink or junction escaping the worktree for authoritative content', async () => {
+    const s = setup()
+    const outside = join(s.root, 'outside-target')
+    mkdirSync(outside, { recursive: true })
+    writeFileSync(join(outside, 'escape.ts'), 'export const escaped = 1\n')
+    const link = join(s.worktreePath, 'src', 'linked')
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir')
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-symlink-escape',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_SYMLINK_ESCAPE' })
+  })
+
+  it('uses the configured timeout for a hanging reproduce command', async () => {
+    const s = setup()
+    writeFileSync(join(s.worktreePath, '.gitignore'), 'dist/\n')
+    const artifactRel = 'dist/ported.out'
+    const artifactAbsolute = join(s.worktreePath, artifactRel)
+    mkdirSync(dirname(artifactAbsolute), { recursive: true })
+    writeFileSync(artifactAbsolute, 'artifact\n')
+    const hang = stubScript(s, 'build-hang.cjs', 'setTimeout(() => {}, 60000)\n')
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        generatedArtifacts: [
+          {
+            id: 'slow-build',
+            sources: ['src/ported.ts'],
+            artifacts: ['dist/**/*.out'],
+            reproduce: [process.execPath, hang],
+          },
+        ],
+        tests: { command: [process.execPath, s.validationScript], timeoutMs: 300 },
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    await expect(
+      provePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        testCommand: [process.execPath, pass],
+        runId: 'run-prove-reproduce-timeout',
+      }),
+    ).rejects.toMatchObject({ code: 'ATLAS_PROVING_GENERATED_ARTIFACT_TIMEOUT' })
+  })
+
+  it('keeps validation log paths unique for colliding sanitized ids', async () => {
+    const s = setup()
+    const validator = stubScript(s, 'validator-collide.cjs', "console.log('ok')\n")
+    const contract = currentPorting(s).authoritativeImplementation
+    writePorting(s, {
+      authoritativeImplementation: {
+        ...contract,
+        validationCommands: [
+          { id: 'a/b', argv: [process.execPath, validator] },
+          { id: 'a-b', argv: [process.execPath, validator] },
+        ],
+      },
+    })
+    const pass = stubScript(s, 'pass.cjs', NODE_PASS_2)
+    const result = await provePortedItem({
+      registryDir: s.registryDir,
+      cacheDir: s.cacheDir,
+      itemId: s.itemId,
+      testCommand: [process.execPath, pass],
+      runId: 'run-prove-log-collision',
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.validationResults).toHaveLength(2)
+    const paths = result.validationResults.map((entry) => entry.logPath)
+    expect(new Set(paths).size).toBe(2)
+    for (const entry of result.validationResults) {
+      const bytes = readFileSync(join(s.root, entry.logPath))
+      expect(entry.logDigest).toBe(createHash('sha256').update(bytes).digest('hex'))
+      expect(entry.logPath).toMatch(
+        /^\.atlas\/runs\/run-prove-log-collision\/validation-[12]-(a-b)-[0-9a-f]{8}\.log$/,
+      )
+    }
   })
 })
