@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 import type { MiddlewareHandler } from 'hono'
 import { Hono } from 'hono'
-import type { JobBuildHandler, JobSyncHandler } from '../core/jobs/runner.ts'
+import type { JobBuildHandler, JobSyncHandler, SwarmRetryHandler } from '../core/jobs/runner.ts'
 import { JobRunner } from '../core/jobs/runner.ts'
 import type { Workspace } from '../core/workspace/config.ts'
+import { planSwarmRetry, startSwarmRetryRun } from '../swarm/retry.ts'
 import { syncTickets } from '../tracker/sync.ts'
 import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
@@ -45,6 +46,11 @@ export interface ServerAppOptions {
    * environment (gh on the PATH), so a stub gh in tests drives the real path.
    */
   runSync?: JobSyncHandler | undefined
+  /**
+   * The swarm retry starter; defaults to the real plan-and-run retry over the
+   * server workspace and environment, so a stub runner on PATH drives it.
+   */
+  runSwarmRetry?: SwarmRetryHandler | undefined
   /** The built console folder; defaults to console/dist under the package root. */
   consoleDir?: string | undefined
   /** The bound port, when it is already known; set later with setPort. */
@@ -73,7 +79,8 @@ export interface ServerApp {
  * - session: POST /api/session (the handshake, see resources/session.ts)
  * - health:  GET /api/health (liveness, version, current build)
  * - status:  GET /api/status (the atlas status report plus the active job)
- * - jobs:    POST /api/jobs/build, POST /api/jobs/sync, GET /api/jobs/active, GET /api/jobs (paged), GET /api/jobs/:id
+ * - jobs:    POST /api/jobs/build, POST /api/jobs/sync, POST /api/jobs/:id/retry, POST /api/jobs/:id/cancel,
+ *            GET /api/jobs/active, GET /api/jobs (paged), GET /api/jobs/:id, GET /api/jobs/:id/result
  * - map:     GET /api/map (paged list), GET /api/map/:id (one node with edges)
  * - counts:  GET /api/counts (the rail's count slots)
  * - criteria: GET/PUT /api/items/:id/criteria, waive/convert/approve posts
@@ -128,6 +135,21 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
       (async () => {
         const summary = await syncTickets({ workspace: options.workspace, env: options.env })
         return { fetched: summary.fetched, total: summary.tickets.total }
+      }),
+    runSwarmRetry:
+      options.runSwarmRetry ??
+      (({ parentJobId, startedBy, signal }) => {
+        const planned = planSwarmRetry({
+          workspace: options.workspace,
+          env: options.env,
+          parentJobId,
+        })
+        const run = startSwarmRetryRun(planned, {
+          startedBy,
+          env: options.env,
+          signal,
+        })
+        return { job: run.job, done: run.done }
       }),
   })
   const sessionGuard: MiddlewareHandler = async (c, next) => {

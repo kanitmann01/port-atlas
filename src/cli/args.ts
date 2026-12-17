@@ -1,24 +1,6 @@
-/** The rest of the error anatomy a usage error may carry. */
-export interface UsageErrorDetails {
-  why?: string
-  fix?: string
-  preserved?: string
-}
+export { UsageError, type UsageErrorDetails } from '../shared/usage-error.ts'
 
-/** A bad command line: reported with the usage text and exit code 2. */
-export class UsageError extends Error {
-  readonly why: string | undefined
-  readonly fix: string | undefined
-  readonly preserved: string | undefined
-
-  constructor(message: string, details: UsageErrorDetails = {}) {
-    super(message)
-    this.name = 'UsageError'
-    this.why = details.why
-    this.fix = details.fix
-    this.preserved = details.preserved
-  }
-}
+import { UsageError } from '../shared/usage-error.ts'
 
 export interface ParsedArgs {
   command: string | null

@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { AtlasError } from '../../core/errors.ts'
@@ -11,13 +10,17 @@ import { createRunner } from '../../swarm/adapters.ts'
 import { SliceCache } from '../../swarm/cache.ts'
 import { selectRunner } from '../../swarm/detect.ts'
 import { startLiveSwarmJob } from '../../swarm/live-job.ts'
+import { planSwarmRetry, startSwarmRetryRun } from '../../swarm/retry.ts'
 import {
+  DEFAULT_CONCURRENCY,
+  MAX_CONCURRENCY,
   type RunHandle,
   type RunProgress,
   type RunResult,
   type SliceResult,
   startRun,
 } from '../../swarm/run.ts'
+import { newRunId } from '../../swarm/run-id.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
@@ -40,6 +43,8 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
   // Governed promotion (ticket #159) is its own surface over the same
   // command: it commits the proven worktree and fast-forwards the target.
   if (parsed.positionals[0] === 'promote') return runPromoteCommand(parsed, io)
+  // Retry/resume of a failed, partial or cancelled swarm job (ticket #205).
+  if (parsed.positionals[0] === 'retry') return runRetryCommand(parsed, io)
   const allowed = new Set([
     'runner',
     'model',
@@ -94,6 +99,110 @@ async function confirmRun(parsed: ParsedArgs, io: CliIo, prepared: PreparedRun):
   return false
 }
 
+/** Parse --concurrency for a retry, defaulting to the standard worker cap. */
+function retryConcurrency(parsed: ParsedArgs): number {
+  const raw = stringFlag(parsed, 'concurrency')
+  if (raw === undefined) return DEFAULT_CONCURRENCY
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1 || value > MAX_CONCURRENCY) {
+    throw new UsageError(`--concurrency must be a whole number from 1 to ${MAX_CONCURRENCY}`)
+  }
+  return value
+}
+
+/**
+ * `atlas run retry --job <id>`: resume a failed, partial, interrupted or
+ * cancelled swarm job. The original job record stays untouched; a new job is
+ * recorded with parentJobId pointing at it, retrying its failed and unstarted
+ * slices while cached succeeded slices are served from the slice cache.
+ */
+async function runRetryCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const allowed = new Set([
+    'job',
+    'runner',
+    'model',
+    'concurrency',
+    'yes',
+    'dry-run',
+    'json',
+    'help',
+  ])
+  for (const name of parsed.flags.keys()) {
+    if (!allowed.has(name)) throw new UsageError(`Unknown flag for run retry: --${name}`)
+  }
+  if (parsed.positionals.length > 1) {
+    throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
+  }
+  const jobId = stringFlag(parsed, 'job')
+  if (jobId === undefined || jobId === '') {
+    throw new UsageError(
+      'atlas run retry needs --job <id>: pass the id of the failed, partial, interrupted or cancelled swarm job to resume',
+    )
+  }
+  const dryRun = parsed.flags.get('dry-run') === true
+  const runnerOverride = stringFlag(parsed, 'runner')
+  const modelOverride = stringFlag(parsed, 'model')
+  const workspace = loadWorkspace(io.cwd)
+  const planned = planSwarmRetry({
+    workspace,
+    env: io.env,
+    parentJobId: jobId,
+    dryRun,
+    ...(runnerOverride === undefined ? {} : { runner: runnerOverride }),
+    ...(modelOverride === undefined ? {} : { model: modelOverride }),
+    concurrency: retryConcurrency(parsed),
+  })
+  io.stdout(parsed.json ? preflightJson(planned.prepared, dryRun) : preflightText(planned.prepared))
+  if (dryRun) return EXIT_OK
+  if (!(await confirmRetry(parsed, io, planned))) {
+    if (io.interactive !== true || io.confirm === undefined) {
+      throw new UsageError(
+        'A retry needs confirmation: pass --yes to start, or --dry-run to print the preflight and stop',
+      )
+    }
+    io.stdout('retry       not started')
+    return EXIT_OK
+  }
+  const controller = new AbortController()
+  const onSigint = (): void => {
+    controller.abort()
+  }
+  process.once('SIGINT', onSigint)
+  const printed = new Set<string>()
+  try {
+    const handle = startSwarmRetryRun(planned, {
+      startedBy: 'cli',
+      env: io.env,
+      signal: controller.signal,
+      onProgress: (progress) => {
+        printProgress(parsed, io, progress, printed)
+      },
+    })
+    const result = await handle.result
+    return reportRun(parsed, io, planned.prepared, result, planned.model ?? undefined, {
+      parentJobId: planned.original.id,
+      jobId: handle.job.id,
+    })
+  } finally {
+    process.removeListener('SIGINT', onSigint)
+  }
+}
+
+/** --yes, or the owner's answer to the question; false when not confirmed. */
+async function confirmRetry(
+  parsed: ParsedArgs,
+  io: CliIo,
+  planned: ReturnType<typeof planSwarmRetry>,
+): Promise<boolean> {
+  if (parsed.flags.get('yes') === true) return true
+  if (io.interactive === true && io.confirm !== undefined) {
+    return await io.confirm(
+      `Retry ${planned.retrySliceKeys.length} failed or unstarted slice(s) of job ${planned.original.id} now? [y/N] `,
+    )
+  }
+  return false
+}
+
 /** How often a live swarm process checks its job record for a cancel signal. */
 const CANCEL_POLL_MS = 100
 
@@ -120,6 +229,7 @@ async function executeSwarm(
     mkdirSync(runFolder, { recursive: true })
     const live = startLiveSwarmJob({
       store: jobs,
+      runId,
       task: prepared.task,
       slices: prepared.slices,
       runnerName,
@@ -207,6 +317,12 @@ function printProgress(
   }
 }
 
+/** The retry provenance a run result carries beside its run id, when it was a retry. */
+interface RunRetryProvenance {
+  parentJobId: string
+  jobId: string
+}
+
 /** Print the result and, for a non-succeeded run, the error anatomy; exit code. */
 function reportRun(
   parsed: ParsedArgs,
@@ -214,23 +330,15 @@ function reportRun(
   prepared: PreparedRun,
   result: RunResult,
   model: string | undefined,
+  retry?: RunRetryProvenance,
 ): number {
-  if (parsed.json) io.stdout(runJson(prepared, result, result.runId, model))
-  else io.stdout(runText(prepared, result, result.runId, model))
+  if (parsed.json) io.stdout(runJson(prepared, result, result.runId, model, retry))
+  else io.stdout(runText(prepared, result, result.runId, model, retry))
   if (result.outcome !== 'succeeded' && result.error !== undefined) {
     const error = new AtlasError(result.error)
     io.stderr(parsed.json ? JSON.stringify(errorPayload(error), null, 2) : errorText(error))
   }
   return result.outcome === 'succeeded' ? EXIT_OK : EXIT_FAILURE
-}
-
-/** A run id that sorts by time: run-<UTC stamp>-<random>. */
-function newRunId(): string {
-  const stamp = new Date()
-    .toISOString()
-    .replace(/[-:]/g, '')
-    .replace(/\.\d+Z$/, 'Z')
-  return `run-${stamp}-${randomBytes(3).toString('hex')}`
 }
 
 /**
@@ -251,6 +359,7 @@ function runText(
   result: RunResult,
   runId: string,
   model: string | undefined,
+  retry?: RunRetryProvenance,
 ): string {
   const cached = result.slices.filter((slice) => slice.state === 'cached').length
   const proposals = result.slices.flatMap((slice) => {
@@ -259,6 +368,9 @@ function runText(
   })
   const lines = [
     `run         ${runId}  ${prepared.task}`,
+    ...(retry === undefined
+      ? []
+      : [`retry       of job ${retry.parentJobId} (new job ${retry.jobId})`]),
     `runner      ${prepared.runnerLabel}`,
     ...(model === undefined ? [] : [`model       ${model}`]),
     `slices      ${result.slices.length} (${cached} cached)`,
@@ -319,11 +431,13 @@ function runJson(
   result: RunResult,
   runId: string,
   model: string | undefined,
+  retry?: RunRetryProvenance,
 ): string {
   return JSON.stringify(
     {
       runId,
       task: prepared.task,
+      ...(retry === undefined ? {} : { retryOf: retry.parentJobId, jobId: retry.jobId }),
       runner: prepared.runner.name,
       model: model ?? null,
       outcome: result.outcome,

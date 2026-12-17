@@ -27,11 +27,17 @@ import {
  */
 export interface StartLiveSwarmJobInput {
   store: JobStore
+  /** The run id the proposals and result are written under. */
+  runId: string
   task: TaskName
   slices: readonly PlannedSlice[]
   runnerName: string
   model?: string | undefined
   advisor?: AdvisorScope | undefined
+  /** The original job a retry resumes; absent on a first run. */
+  parentJobId?: string | null | undefined
+  /** Who started the job: cli (a run command) or console (a server retry). */
+  startedBy?: string | undefined
   now?: (() => Date) | undefined
 }
 
@@ -191,9 +197,12 @@ export function startLiveSwarmJob(input: StartLiveSwarmJobInput): LiveSwarmJob {
     {
       name,
       type: 'swarm',
-      startedBy: 'cli',
+      startedBy: input.startedBy ?? 'cli',
       runner: input.runnerName,
       model: input.model ?? null,
+      task: input.task,
+      parentJobId: input.parentJobId ?? null,
+      runId: input.runId,
     },
     {
       phase: total === 1 ? 'Starting 1 slice' : `Starting ${total} slices`,

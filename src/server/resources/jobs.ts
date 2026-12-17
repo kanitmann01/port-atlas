@@ -1,8 +1,10 @@
 import type { Hono } from 'hono'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { JOB_STATES } from '../../core/jobs/store.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { refuseValidationReader, refuseValidationWriter } from '../identity.ts'
+import { buildJobResult, jobHasResult } from '../job-result.ts'
 import { failWithCode } from '../security.ts'
 
 // The page caps follow the map list route: default 100, maximum 500, offset
@@ -58,16 +60,72 @@ function parseIndex(
  *                         signal. A terminal job comes back unchanged. An
  *                         unknown id is 404 CONSOLE_JOB_NOT_FOUND. Validation
  *                         identities are refused. Answers { "job": JobRecord }
+ * - POST /api/jobs/:id/retry
+ *                         Retry a failed, partial, interrupted or cancelled
+ *                         swarm job: retries its failed and unstarted slices,
+ *                         serves cached succeeded slices from the slice cache,
+ *                         keeps the original job record untouched, and records
+ *                         a new running job whose parentJobId names the original.
+ *                         Refusals are coded: 404 CONSOLE_JOB_NOT_FOUND for an
+ *                         unknown job, 409 ATLAS_JOB_RETRY_ACTIVE for an active
+ *                         original, 409 ATLAS_JOB_RETRY_IN_PROGRESS when a retry
+ *                         of it is already running, 409 ATLAS_JOB_NOT_RETRYABLE
+ *                         for a non-swarm or succeeded job, and precondition
+ *                         errors (missing build, source/target repository or
+ *                         runner) before anything is recorded. Validation
+ *                         identities are refused. Answers { "job": JobRecord }
+ * - GET  /api/jobs/:id/result
+ *                         The safe structured result document of a settled swarm
+ *                         job: its stored slices, failed list, error and
+ *                         proposal pointers with each proposal read through a
+ *                         confined, validated path under the workspace cache.
+ *                         No request supplies a path and no filesystem path is
+ *                         returned. 404 CONSOLE_JOB_RESULT_NOT_FOUND when the
+ *                         job is not a finished swarm job with slices.
+ *                         Validation identities are refused like the reads.
  *
  * JobRecord is { id, name, type, state, startedBy, done, total, phase,
- * runner, model, createdAt, startedAt, endedAt, error, preserved, slices,
- * failedSlices }: runner and model name the coding agent a swarm job ran
- * under, null when the job has none; state is one of queued, running,
+ * runner, model, task, parentJobId, runId, createdAt, startedAt, endedAt,
+ * error, preserved, slices, failedSlices }: runner and model name the coding
+ * agent a swarm job ran under, null when the job has none; task names a swarm
+ * task; parentJobId is the original job a retry resumed and runId is the run
+ * the job's proposals were written under; state is one of queued, running,
  * succeeded, failed, partial, cancelled; total is null until a real one
  * exists; error carries the code, message, why, fix and preserved; slices is
  * the canonical ordered per-slice state of a swarm run (empty for other kinds
  * and historical rows) and failedSlices names its failed slice keys.
  */
+function jobNotFound(c: Parameters<typeof failWithCode>[0], id: string): Response {
+  return failWithCode(c, {
+    code: SERVER_CODES.jobNotFound,
+    message: `No job ${id}`,
+    why: 'The job id is not in this workspace database',
+    fix: 'List the jobs from the Runs screen, then retry the one you meant',
+  })
+}
+
+function failFromAtlas(c: Parameters<typeof failWithCode>[0], error: unknown): Response {
+  if (error instanceof AtlasError) {
+    if (error.code === ATLAS_CODES.jobNotFound) {
+      return failWithCode(c, {
+        code: SERVER_CODES.jobNotFound,
+        message: error.message,
+        why: error.why,
+        fix: error.fix,
+        preserved: error.preserved,
+      })
+    }
+    return failWithCode(c, {
+      code: error.code,
+      message: error.message,
+      why: error.why,
+      fix: error.fix,
+      preserved: error.preserved,
+    })
+  }
+  throw error
+}
+
 export function jobsResource(app: Hono, context: ResourceContext): void {
   app.post('/api/jobs/build', (c) => {
     const refused = refuseValidationWriter(c, context, 'start build jobs')
@@ -117,32 +175,51 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
       states,
     })
   })
+  app.post('/api/jobs/:id/retry', (c) => {
+    const refused = refuseValidationWriter(c, context, 'retry swarm jobs')
+    if (refused !== null) return refused
+    const id = c.req.param('id')
+    if (context.jobs.get(id) === null) return jobNotFound(c, id)
+    try {
+      return c.json({ job: context.jobs.startSwarmRetry(id, 'console') })
+    } catch (error) {
+      return failFromAtlas(c, error)
+    }
+  })
   app.post('/api/jobs/:id/cancel', (c) => {
     const refused = refuseValidationWriter(c, context, 'cancel jobs')
     if (refused !== null) return refused
     const job = context.jobs.cancel(c.req.param('id'))
-    if (job === null) {
+    if (job === null) return jobNotFound(c, c.req.param('id'))
+    return c.json({ job })
+  })
+  app.get('/api/jobs/:id/result', (c) => {
+    const refused = refuseValidationReader(c, context)
+    if (refused !== null) return refused
+    const id = c.req.param('id')
+    const job = context.jobs.get(id)
+    if (job === null) return jobNotFound(c, id)
+    if (!jobHasResult(job)) {
       return failWithCode(c, {
-        code: SERVER_CODES.jobNotFound,
-        message: `No job ${c.req.param('id')}`,
-        why: 'The job id is not in this workspace database',
-        fix: 'List the jobs from the Runs screen, then retry the one you meant',
+        code: SERVER_CODES.jobResultNotFound,
+        message: `Job ${id} has no result to open`,
+        why:
+          job.type !== 'swarm'
+            ? `the job type is ${job.type}, and only swarm jobs carry per-slice results`
+            : job.slices.length === 0
+              ? 'the job has no per-slice record'
+              : 'the job has not finished yet',
+        fix: 'Open the result once a swarm job with slices has finished',
+        preserved: 'nothing was changed: the job record is untouched',
       })
     }
-    return c.json({ job })
+    return c.json(buildJobResult(job, context.workspace))
   })
   app.get('/api/jobs/:id', (c) => {
     const refused = refuseValidationReader(c, context)
     if (refused !== null) return refused
     const job = context.jobs.get(c.req.param('id'))
-    if (job === null) {
-      return failWithCode(c, {
-        code: SERVER_CODES.jobNotFound,
-        message: `No job ${c.req.param('id')}`,
-        why: 'The job id is not in this workspace database',
-        fix: 'List the jobs from the Runs screen, then retry the one you meant',
-      })
-    }
+    if (job === null) return jobNotFound(c, c.req.param('id'))
     return c.json({ job })
   })
 }

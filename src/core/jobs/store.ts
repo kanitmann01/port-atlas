@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { SqliteDb } from '../graph/db.ts'
-import { openDatabase } from '../graph/db.ts'
+import { openDatabase, openReadOnlyDatabase } from '../graph/db.ts'
 import { migrate } from '../graph/migrations.ts'
 
 /** The six states of the spec's Job contract; never renamed. */
@@ -88,6 +89,12 @@ export interface JobRecord {
   phase: string | null
   runner: string | null
   model: string | null
+  /** The swarm task name (ontology, mining, mapping, advisor, criteria-draft), null for other jobs. */
+  task: string | null
+  /** The job this retry resumed, or null for a job that was not a retry. */
+  parentJobId: string | null
+  /** The run id a swarm job wrote its proposals under, when it has one. */
+  runId: string | null
   createdAt: string
   startedAt: string | null
   endedAt: string | null
@@ -105,6 +112,12 @@ export interface NewJob {
   runner?: string | null
   /** The model the run was configured with, when one was named. */
   model?: string | null
+  /** The swarm task name, when the job is a swarm run. */
+  task?: string | null
+  /** The original job a retry resumes, when this job is one. */
+  parentJobId?: string | null
+  /** The run id a swarm run writes under, when it has one. */
+  runId?: string | null
 }
 
 export interface JobPatch {
@@ -171,6 +184,9 @@ interface JobRow {
   phase: string | null
   runner: string | null
   model: string | null
+  task: string | null
+  parent_job_id: string | null
+  run_id: string | null
   created_at: string
   started_at: string | null
   ended_at: string | null
@@ -228,6 +244,9 @@ function rowToJob(row: JobRow): JobRecord {
     phase: row.phase,
     runner: row.runner,
     model: row.model,
+    task: row.task ?? null,
+    parentJobId: row.parent_job_id ?? null,
+    runId: row.run_id ?? null,
     createdAt: row.created_at,
     startedAt: row.started_at,
     endedAt: row.ended_at,
@@ -254,6 +273,19 @@ export function failedSliceKeys(slices: readonly JobSlice[]): string[] {
 /** How many slices count as done: those that succeeded or came from the cache. */
 export function completedSliceCount(slices: readonly JobSlice[]): number {
   return slices.filter((slice) => slice.state === 'succeeded' || slice.state === 'cached').length
+}
+
+/** Whether one slice is still to run on a retry: failed or never started. */
+export function sliceNeedsRetry(slice: Pick<JobSlice, 'state'>): boolean {
+  return slice.state !== 'succeeded' && slice.state !== 'cached'
+}
+
+/** Whether a job is a retryable swarm job: terminal, with failed or unstarted slices. */
+export function isRetryableSwarmJob(job: JobRecord): boolean {
+  if (job.type !== 'swarm') return false
+  if (job.state !== 'failed' && job.state !== 'partial' && job.state !== 'cancelled') return false
+  if (job.slices.length === 0) return false
+  return job.slices.some(sliceNeedsRetry)
 }
 
 function elapsedMs(startedAt: string | null, finishedAt: string | null): number | null {
@@ -284,11 +316,23 @@ export interface InterruptUnfinishedOptions {
   beforeUpdate?: (job: JobRecord) => void
 }
 
+export interface JobStoreOptions {
+  /**
+   * Open an existing database without migrating: a dry run reads jobs and
+   * writes nothing, even when the database predates a newer jobs column.
+   */
+  readonly?: boolean
+}
+
 /** Job records in the workspace database, beside the graph. */
 export class JobStore {
   private readonly db: SqliteDb
 
-  constructor(path: string) {
+  constructor(path: string, options: JobStoreOptions = {}) {
+    if (options.readonly === true) {
+      this.db = openReadOnlyDatabase(path)
+      return
+    }
     this.db = openDatabase(path)
     migrate(this.db)
   }
@@ -302,46 +346,122 @@ export class JobStore {
     const createdAt = new Date().toISOString()
     this.db
       .prepare(
-        `INSERT INTO jobs (id, name, type, state, started_by, done, total, phase, runner, model, created_at)
-         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?)`,
-      )
-      .run(id, job.name, job.type, job.startedBy, job.runner ?? null, job.model ?? null, createdAt)
-    const created = this.get(id)
-    if (created === null) throw new Error(`The job ${id} was not stored`)
-    return created
-  }
-
-  /**
-   * Create a running swarm job in one statement with its initial canonical
-   * slice list, total and phase, so watchers never see a half-started record.
-   */
-  createSwarmJob(job: NewJob, start: SwarmStart): JobRecord {
-    const id = randomUUID()
-    const createdAt = new Date().toISOString()
-    const slices = canonicalSlices(start.slices)
-    this.db
-      .prepare(
         `INSERT INTO jobs
-           (id, name, type, state, started_by, done, total, phase, runner, model, created_at, started_at, slices, failed_slices)
-         VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, type, state, started_by, done, total, phase, runner, model, task, parent_job_id, run_id, created_at)
+         VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         job.name,
         job.type,
         job.startedBy,
-        start.total,
-        start.phase,
         job.runner ?? null,
         job.model ?? null,
+        job.task ?? null,
+        job.parentJobId ?? null,
+        job.runId ?? null,
         createdAt,
-        start.startedAt,
-        JSON.stringify(slices),
-        JSON.stringify(failedSliceKeys(slices)),
       )
     const created = this.get(id)
     if (created === null) throw new Error(`The job ${id} was not stored`)
     return created
+  }
+
+  /**
+   * Create a running swarm job in one transaction with its initial canonical
+   * slice list, total and phase, so watchers never see a half-started record.
+   * A retry job (one carrying parentJobId) re-checks in the same immediate
+   * transaction that its original job is still retryable and that no retry of
+   * it is already active, so two concurrent retries never both start.
+   */
+  createSwarmJob(job: NewJob, start: SwarmStart): JobRecord {
+    const insert = (): JobRecord => {
+      const id = randomUUID()
+      const createdAt = new Date().toISOString()
+      const slices = canonicalSlices(start.slices)
+      this.db
+        .prepare(
+          `INSERT INTO jobs
+             (id, name, type, state, started_by, done, total, phase, runner, model, task, parent_job_id, run_id,
+              created_at, started_at, slices, failed_slices)
+           VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          job.name,
+          job.type,
+          job.startedBy,
+          start.total,
+          start.phase,
+          job.runner ?? null,
+          job.model ?? null,
+          job.task ?? null,
+          job.parentJobId ?? null,
+          job.runId ?? null,
+          createdAt,
+          start.startedAt,
+          JSON.stringify(slices),
+          JSON.stringify(failedSliceKeys(slices)),
+        )
+      const created = this.get(id)
+      if (created === null) throw new Error(`The job ${id} was not stored`)
+      return created
+    }
+    if (job.parentJobId === undefined || job.parentJobId === null) return insert()
+    const parentJobId = job.parentJobId
+    const run = this.db.transaction((): JobRecord => {
+      const parent = this.get(parentJobId)
+      if (parent === null) {
+        throw new AtlasError({
+          code: ATLAS_CODES.jobNotFound,
+          message: `No job ${parentJobId}`,
+          why: 'The job id is not in this workspace database',
+          fix: 'List the jobs from the Runs screen, then retry the one you meant',
+          preserved: 'nothing was changed: no retry job was recorded',
+        })
+      }
+      if (parent.state === 'queued' || parent.state === 'running') {
+        throw new AtlasError({
+          code: ATLAS_CODES.jobRetryActive,
+          message: `Job ${parentJobId} is still ${parent.state}`,
+          why: 'An active job cannot be retried; wait for it to finish or cancel it first',
+          fix: 'Wait for the job to end or stop it, then retry it if it failed',
+          preserved: 'nothing was changed: the active job and its history are untouched',
+        })
+      }
+      if (!isRetryableSwarmJob(parent)) {
+        throw new AtlasError({
+          code: ATLAS_CODES.jobNotRetryable,
+          message: `Job ${parentJobId} is not a retryable swarm job`,
+          why:
+            parent.type !== 'swarm'
+              ? `the job type is ${parent.type}, and only swarm jobs record retryable slices`
+              : parent.state === 'succeeded'
+                ? 'the job succeeded, and a terminal succeeded job has nothing to retry'
+                : parent.slices.length === 0
+                  ? 'the job has no per-slice record, so there is nothing to resume'
+                  : 'no failed or unstarted slice remains to retry',
+          fix: 'Start a fresh run when you need one; only failed, interrupted or cancelled swarm jobs with failed or unstarted slices can be retried',
+          preserved: 'nothing was changed: the original job record is untouched',
+        })
+      }
+      const activeChild = this.db
+        .prepare(
+          `SELECT id FROM jobs WHERE parent_job_id = ? AND state IN ('queued', 'running') LIMIT 1`,
+        )
+        .get(parentJobId) as { id: string } | undefined
+      if (activeChild !== undefined) {
+        throw new AtlasError({
+          code: ATLAS_CODES.jobRetryInProgress,
+          message: `A retry of job ${parentJobId} is already running`,
+          why: `job ${activeChild.id} is still active for this original job`,
+          fix: 'Wait for the running retry to finish, or stop it before starting another',
+          preserved: 'nothing was changed: the original job record is untouched',
+        })
+      }
+      return insert()
+    })
+    return run.immediate()
   }
 
   get(id: string): JobRecord | null {

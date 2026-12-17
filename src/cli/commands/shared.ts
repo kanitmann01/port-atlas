@@ -21,6 +21,7 @@ export const VALUE_FLAGS = [
   'concurrency',
   ...importCli.IMPORT_VALUE_FLAGS,
   'only',
+  'job',
   'checklist-path',
   'item',
   'by',

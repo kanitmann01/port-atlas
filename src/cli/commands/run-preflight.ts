@@ -68,6 +68,7 @@ function sliceLines(prepared: PreparedRun): string[] {
 
 export function preflightText(prepared: PreparedRun): string {
   const lines = [
+    ...(prepared.retryOfJobId === undefined ? [] : [`retry       of job ${prepared.retryOfJobId}`]),
     `run         ${prepared.task}`,
     `build       ${prepared.buildId.slice(0, 8)}  ${prepared.sourceLine}`,
     `runner      ${prepared.runnerLabel}`,
@@ -122,6 +123,7 @@ export function preflightText(prepared: PreparedRun): string {
 
 export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
   return JSON.stringify({
+    ...(prepared.retryOfJobId === undefined ? {} : { retryOf: prepared.retryOfJobId }),
     task: prepared.task,
     build: prepared.buildId,
     source: prepared.sourceLine,

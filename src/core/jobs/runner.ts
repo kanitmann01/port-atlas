@@ -72,6 +72,26 @@ export const SWARM_CANCELLED_ERROR: JobError = {
   preserved: 'completed slices stay in the slice cache and their proposals are written',
 }
 
+/** What a server-wired swarm retry starter receives from the job runner. */
+export interface SwarmRetryStartInput {
+  parentJobId: string
+  startedBy: string
+  signal: AbortSignal
+}
+
+/** The retry job a handler created, and the promise settling its final record. */
+export interface SwarmRetryStartResult {
+  job: JobRecord
+  done: Promise<JobRecord>
+}
+
+/**
+ * Starts a swarm retry job and runs it in the background. The server wires
+ * the real swarm retry here; tests may inject a stub. Planning refusals throw
+ * coded errors before any job is recorded.
+ */
+export type SwarmRetryHandler = (input: SwarmRetryStartInput) => SwarmRetryStartResult
+
 export interface JobRunnerOptions {
   workspace: Workspace
   env?: NodeJS.ProcessEnv | undefined
@@ -79,6 +99,8 @@ export interface JobRunnerOptions {
   runBuild?: JobBuildHandler | undefined
   /** The sync to run; without one a started sync fails with a clear code. */
   runSync?: JobSyncHandler | undefined
+  /** The swarm retry starter; without one a retry is refused with a clear code. */
+  runSwarmRetry?: SwarmRetryHandler | undefined
 }
 
 function jobError(error: unknown): JobError {
@@ -108,6 +130,7 @@ export class JobRunner {
   private readonly store: JobStore
   private readonly runBuildHandler: JobBuildHandler | undefined
   private readonly runSyncHandler: JobSyncHandler | undefined
+  private readonly swarmRetryHandler: SwarmRetryHandler | undefined
   private readonly running = new Map<string, Promise<JobRecord>>()
   private readonly controllers = new Map<string, AbortController>()
   private closed = false
@@ -115,6 +138,7 @@ export class JobRunner {
   constructor(options: JobRunnerOptions) {
     this.runBuildHandler = options.runBuild
     this.runSyncHandler = options.runSync
+    this.swarmRetryHandler = options.runSwarmRetry
     this.store = new JobStore(join(options.workspace.cacheDir, DB_FILE))
     this.store.interruptUnfinished()
   }
@@ -192,6 +216,55 @@ export class JobRunner {
     )
   }
 
+  /**
+   * Record and start a retry of one failed, partial, interrupted or cancelled
+   * swarm job. The handler plans and inserts the retry job (its own immediate
+   * transaction re-checks the original and active retries), so a coded refusal
+   * throws before anything is recorded. The returned job is running at once;
+   * cancel and waitFor work on it like any other server-started job.
+   */
+  startSwarmRetry(parentJobId: string, startedBy = 'console'): JobRecord {
+    if (this.swarmRetryHandler === undefined) {
+      throw new AtlasError({
+        code: 'ATLAS_INTERNAL',
+        message: 'No swarm retry handler is wired into this server',
+        why: 'The job runner was made without the swarm retry it should run',
+        fix: 'Report this: atlas serve should always wire swarm retries',
+        preserved: 'nothing was changed: the original job record is untouched',
+      })
+    }
+    if (this.closed) {
+      throw new AtlasError({
+        code: 'ATLAS_INTERNAL',
+        message: 'The server is shutting down',
+        why: 'The job runner was closed before the retry was requested',
+        fix: 'Restart atlas serve, then retry the job again',
+        preserved: 'nothing was changed: the original job record is untouched',
+      })
+    }
+    const controller = new AbortController()
+    let started: SwarmRetryStartResult
+    try {
+      started = this.swarmRetryHandler({
+        parentJobId,
+        startedBy,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      controller.abort()
+      throw error
+    }
+    const { job, done } = started
+    this.controllers.set(job.id, controller)
+    this.running.set(job.id, done)
+    const cleanup = (): void => {
+      if (this.running.get(job.id) === done) this.running.delete(job.id)
+      if (this.controllers.get(job.id) === controller) this.controllers.delete(job.id)
+    }
+    void done.then(cleanup, cleanup)
+    return job
+  }
+
   /** Create one job and run it, or return the active job instead of a second. */
   private startJob(
     name: string,
@@ -261,6 +334,7 @@ export class JobRunner {
 
   close(): void {
     this.closed = true
+    for (const controller of this.controllers.values()) controller.abort()
     const pending = [...this.running.values()]
     if (pending.length === 0) {
       this.store.close()

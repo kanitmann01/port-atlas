@@ -9,6 +9,7 @@ export const SERVER_CODES = {
   consoleMissing: 'CONSOLE_ASSETS_MISSING',
   consoleStale: 'CONSOLE_ASSETS_STALE',
   jobNotFound: 'CONSOLE_JOB_NOT_FOUND',
+  jobResultNotFound: 'CONSOLE_JOB_RESULT_NOT_FOUND',
   itemNotFound: 'CONSOLE_ITEM_NOT_FOUND',
   nodeNotFound: 'CONSOLE_NODE_NOT_FOUND',
   ticketNotFound: 'CONSOLE_TICKET_NOT_FOUND',

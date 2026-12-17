@@ -179,6 +179,16 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE jobs ADD COLUMN failed_slices TEXT;
     `,
   },
+  {
+    version: 11,
+    name: 'job retry provenance and run id',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN parent_job_id TEXT;
+      ALTER TABLE jobs ADD COLUMN run_id TEXT;
+      ALTER TABLE jobs ADD COLUMN task TEXT;
+      CREATE INDEX jobs_by_parent ON jobs (parent_job_id, state);
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */

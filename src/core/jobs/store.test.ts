@@ -549,6 +549,209 @@ describe('the job store', () => {
   })
 })
 
+describe('job retry provenance', () => {
+  it('records parent, run id and task, and refuses non-retryable, active and duplicate jobs atomically', () => {
+    const store = open()
+    try {
+      const original = store.createSwarmJob(
+        {
+          name: 'Ontology run',
+          type: 'swarm',
+          startedBy: 'cli',
+          runner: 'opencode',
+          task: 'ontology',
+          runId: 'run-original',
+        },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'a', 'succeeded'), slice(1, 'b', 'failed')],
+        },
+      )
+      store.finishSwarmJob(original.id, {
+        state: 'partial',
+        done: 1,
+        total: 2,
+        phase: 'Run partial',
+        endedAt: '2026-12-16T00:00:05.000Z',
+        error: { code: 'ATLAS_RUN_PARTIAL', message: '1 failed' },
+        preserved: 'kept',
+        slices: original.slices,
+      })
+      const originalBefore = store.get(original.id)
+      expect(originalBefore).toMatchObject({
+        task: 'ontology',
+        runId: 'run-original',
+        parentJobId: null,
+        state: 'partial',
+      })
+
+      const retry = store.createSwarmJob(
+        {
+          name: 'Ontology run',
+          type: 'swarm',
+          startedBy: 'cli',
+          runner: 'opencode',
+          task: 'ontology',
+          parentJobId: original.id,
+          runId: 'run-retry',
+        },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:06.000Z',
+          slices: [slice(0, 'a'), slice(1, 'b')],
+        },
+      )
+      expect(retry).toMatchObject({
+        task: 'ontology',
+        runId: 'run-retry',
+        parentJobId: original.id,
+        state: 'running',
+      })
+      expect(store.get(original.id)).toEqual(originalBefore)
+
+      const retryInput = (parentJobId: string, slices: JobSlice[]) => ({
+        job: {
+          name: 'Ontology run',
+          type: 'swarm',
+          startedBy: 'cli',
+          runner: 'opencode',
+          task: 'ontology',
+          parentJobId,
+        },
+        start: {
+          phase: 'Starting slices',
+          total: slices.length,
+          startedAt: '2026-12-16T00:00:07.000Z',
+          slices,
+        },
+      })
+      const duplicate = retryInput(original.id, [slice(0, 'a'), slice(1, 'b')])
+      expect(() => store.createSwarmJob(duplicate.job, duplicate.start)).toThrow(
+        expect.objectContaining({ code: 'ATLAS_JOB_RETRY_IN_PROGRESS' }),
+      )
+      expect(store.get(original.id)).toEqual(originalBefore)
+      expect(store.list()).toHaveLength(2)
+
+      const active = store.createSwarmJob(
+        {
+          name: 'Ontology run',
+          type: 'swarm',
+          startedBy: 'cli',
+          runner: 'opencode',
+          task: 'ontology',
+        },
+        {
+          phase: 'Starting 1 slice',
+          total: 1,
+          startedAt: '2026-12-16T00:00:08.000Z',
+          slices: [slice(0, 'c')],
+        },
+      )
+      const activeRetry = retryInput(active.id, [slice(0, 'c')])
+      expect(() => store.createSwarmJob(activeRetry.job, activeRetry.start)).toThrow(
+        expect.objectContaining({ code: 'ATLAS_JOB_RETRY_ACTIVE' }),
+      )
+
+      const succeededSlices = [slice(0, 'd', 'succeeded'), slice(1, 'e', 'cached')]
+      const succeeded = store.createSwarmJob(
+        {
+          name: 'Ontology run',
+          type: 'swarm',
+          startedBy: 'cli',
+          runner: 'opencode',
+          task: 'ontology',
+        },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:10.000Z',
+          slices: succeededSlices,
+        },
+      )
+      store.finishSwarmJob(succeeded.id, {
+        state: 'succeeded',
+        done: 2,
+        total: 2,
+        phase: 'Run succeeded',
+        endedAt: '2026-12-16T00:00:11.000Z',
+        error: null,
+        preserved: null,
+        slices: succeededSlices,
+      })
+      const succeededRetry = retryInput(succeeded.id, succeededSlices)
+      expect(() => store.createSwarmJob(succeededRetry.job, succeededRetry.start)).toThrow(
+        expect.objectContaining({ code: 'ATLAS_JOB_NOT_RETRYABLE' }),
+      )
+
+      const build = store.create({ name: 'Build graph', type: 'build', startedBy: 'console' })
+      store.update(build.id, { state: 'failed' })
+      const buildRetry = retryInput(build.id, [slice(0, 'f')])
+      expect(() => store.createSwarmJob(buildRetry.job, buildRetry.start)).toThrow(
+        expect.objectContaining({ code: 'ATLAS_JOB_NOT_RETRYABLE' }),
+      )
+      const count = store.list().length
+      const missingRetry = retryInput('no-such-job', [slice(0, 'g')])
+      expect(() => store.createSwarmJob(missingRetry.job, missingRetry.start)).toThrow(
+        expect.objectContaining({ code: 'ATLAS_JOB_NOT_FOUND' }),
+      )
+      expect(store.list()).toHaveLength(count)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('opens read-only without migrating or writing, reading old rows with null provenance', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-job-readonly-'))
+    const path = join(dir, 'graph.db')
+    try {
+      const raw = new Database(path)
+      try {
+        raw.exec(`
+          CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL
+          );
+          INSERT INTO schema_migrations (version, name, applied_at)
+          VALUES (10, 'job slice state', '2026-12-16T00:00:00.000Z');
+          CREATE TABLE jobs (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, state TEXT NOT NULL,
+            started_by TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, total INTEGER,
+            phase TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+            error TEXT, preserved TEXT, runner TEXT, model TEXT, slices TEXT, failed_slices TEXT
+          );
+          INSERT INTO jobs (id, name, type, state, started_by, done, created_at)
+          VALUES ('old-job', 'Old build', 'build', 'succeeded', 'command', 1, '2026-12-01T00:00:00.000Z');
+        `)
+      } finally {
+        raw.close()
+      }
+      const readonly = new JobStore(path, { readonly: true })
+      try {
+        expect(readonly.get('old-job')).toMatchObject({
+          id: 'old-job',
+          task: null,
+          parentJobId: null,
+          runId: null,
+        })
+      } finally {
+        readonly.close()
+      }
+      const after = new Database(path)
+      try {
+        expect(
+          after.prepare('SELECT version FROM schema_migrations WHERE version = 11').get(),
+        ).toBeUndefined()
+      } finally {
+        after.close()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+})
+
 function slice(index: number, key: string, state: JobSlice['state'] = 'pending'): JobSlice {
   return {
     key,
