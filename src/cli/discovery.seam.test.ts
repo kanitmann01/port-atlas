@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -73,6 +73,26 @@ const UNPARSEABLE_SOURCE: Record<string, string> = {
   'src/routes.scala': 'object Routes { val expenses = "/expenses" }\n',
 }
 
+const SUPPORT_UNRESOLVED_SOURCE: Record<string, string> = {
+  'src/expenses/routes.ts':
+    "import { saveExpense } from './service'\nrouter.get('/expenses', listExpenses)\nexport function listExpenses() { return saveExpense() }\n",
+  'src/expenses/service.ts':
+    "import { addMoney } from '../shared/money'\nexport function saveExpense() { return addMoney(1, 2) }\n",
+  'src/shared/money.ts':
+    "import { missingMoney } from 'missing-package'\nexport function addMoney(a: number, b: number) { return missingMoney(a, b) }\n",
+}
+
+const MIXED_SOURCE: Record<string, string> = {
+  'src/expenses/routes.ts':
+    "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
+  'src/billing/invoice.scala': 'object Invoice { val total = 10 }\n',
+}
+
+const ROUTE_ONLY_SOURCE: Record<string, string> = {
+  'src/expenses/routes.ts':
+    "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
+}
+
 function textEventBehaviour(answer: unknown): string {
   return `const answer = ${JSON.stringify(answer)}
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify(answer) } }))
@@ -106,6 +126,9 @@ async function initAndBuild(s: Seam): Promise<void> {
     '--json',
   ])
   expect(init.code, init.stderr).toBe(0)
+  const ownerCredential = parseJson<{ ownerCredential?: string }>(init).ownerCredential
+  if (ownerCredential === undefined) throw new Error('init did not print an owner credential')
+  s.env.ATLAS_IDENTITY_CREDENTIAL = ownerCredential
   const build = await runInProcess(s, ['build', '--json'])
   expect(build.code, build.stderr).toBe(0)
 }
@@ -242,6 +265,12 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
     expect(selected.code, selected.stderr).toBe(0)
     const selection = parseJson<CapabilitySelection>(selected)
     expect(selection.capabilityId).toBe(expense?.id)
+    expect(selection.runId).toBe(record.runId)
+    expect(selection.sourceRepo).toBe('agent-desk')
+    expect(selection.sourceCommit).toBe(record.sourceCommit)
+    expect(selection.sourceEvidence.some((entry) => entry.file === 'src/expenses/routes.ts')).toBe(
+      true,
+    )
     expect(selection.requiredFiles).toContain('src/expenses/routes.ts')
     expect(selection.requiredFiles).toContain('src/expenses/service.ts')
     expect(selection.sharedDependencies).toContain('unit:agent-desk:file:src/shared/money.ts')
@@ -448,5 +477,288 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
     const blockers = discoveryConformanceBlockers(record)
     expect(blockers).toHaveLength(2)
     expect(blockers.join(' ')).toContain('block complete capability conformance and Done')
+  })
+  it('surfaces dangling AI group contradictions and same-name overlapping groups', async () => {
+    const s = seam({ sourceFiles: WEB_SOURCE })
+    await initAndBuild(s)
+    const grouping = {
+      capabilities: [
+        { name: 'Expenses', description: 'First expenses group.', anchors: ['expenses'] },
+        { name: 'Expenses', description: 'Second expenses group.', anchors: ['expenses'] },
+        { name: 'Ghost', description: 'Dangling group.', anchors: ['does-not-exist'] },
+      ],
+      contradictions: [
+        {
+          summary: 'Ghost evidence conflicts',
+          anchors: ['also-unknown'],
+          evidence: ['x.ts'],
+        },
+      ],
+    }
+    const { env } = runnerEnv(s, grouping)
+    const record = parseDiscovery(
+      await runInProcess(s, ['discover', '--runner', 'opencode', '--json'], env),
+    )
+    const recordContradictions = (record.contradictions ?? [])
+      .map((entry) => entry.summary)
+      .join(' ')
+    expect(recordContradictions).toContain('Ghost evidence conflicts')
+    expect(recordContradictions).toContain('does-not-exist')
+    expect(
+      record.capabilities.some((capability) =>
+        capability.structuralKeys.includes('does-not-exist'),
+      ),
+    ).toBe(false)
+    const expenses = record.capabilities.find(
+      (capability) => capability.id === 'cap:agent-desk:expenses',
+    )
+    expect(expenses).toBeDefined()
+    const contradictionIds = expenses?.contradictions.map((entry) => entry.id).join(' ') ?? ''
+    expect(contradictionIds).toContain('ai-overlap:expenses')
+    expect(contradictionIds).toContain('contradiction:ai-duplicate:cap:agent-desk:expenses')
+    const overlap = expenses?.contradictions.find(
+      (entry) => entry.id === 'contradiction:ai-overlap:expenses',
+    )
+    expect(overlap?.summary).toContain('group #1 "Expenses"')
+    expect(overlap?.summary).toContain('group #2 "Expenses"')
+    expect(expenses?.uncertainty.join(' ')).toContain('more than once')
+  })
+
+  it('includes unresolved dependencies owned by transitive support units in selection blockers', async () => {
+    const s = seam({ sourceFiles: SUPPORT_UNRESOLVED_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    const expenses = record.capabilities.find((entry) => entry.structuralKeys.includes('expenses'))
+    expect(expenses).toBeDefined()
+    const selection = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expenses?.id ?? '', '--json']),
+    )
+    expect(selection.transitiveDependencies).toContain('unit:agent-desk:file:src/shared/money.ts')
+    expect(selection.dependencyUnits).toContainEqual(
+      expect.objectContaining({
+        file: 'src/shared/money.ts',
+        unresolvedDependencies: expect.arrayContaining([
+          expect.objectContaining({
+            ref: 'missing-package',
+            kind: 'package',
+          }),
+        ]),
+      }),
+    )
+    expect(selection.unresolvedDependencies).toContainEqual(
+      expect.objectContaining({ ref: 'missing-package', kind: 'package' }),
+    )
+    expect(selection.blockers.join(' ')).toContain('unresolved package dependency missing-package')
+    expect(selection.blocksCompleteScope).toBe(true)
+  })
+
+  it('reports mixed supported and unparseable stacks as visible extraction gaps', async () => {
+    const s = seam({ sourceFiles: MIXED_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record.extractionGaps).toContainEqual(
+      expect.objectContaining({
+        ref: 'src/billing/invoice.scala',
+        reason: expect.stringContaining('unsupported source format .scala'),
+      }),
+    )
+    expect(record.unassignedFiles.some((entry) => entry.ref === 'src/billing/invoice.scala')).toBe(
+      true,
+    )
+    const expenses = record.capabilities.find((entry) => entry.structuralKeys.includes('expenses'))
+    expect(expenses?.uncertainty.join(' ')).toContain('extraction gap')
+    expect(expenses?.uncertainty.join(' ')).toContain('src/billing/invoice.scala')
+    expect(record.tierOutcomes.find((tier) => tier.tier === 'tier0')?.rationale).toContain(
+      'partial extraction',
+    )
+    const blockers = discoveryConformanceBlockers(record)
+    expect(blockers.join(' ')).toContain('src/billing/invoice.scala')
+    expect(blockers.join(' ')).toContain('block complete capability conformance and Done')
+    const selection = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expenses?.id ?? '', '--json']),
+    )
+    expect(selection.extractionGaps).toContainEqual(
+      expect.objectContaining({ ref: 'src/billing/invoice.scala' }),
+    )
+    expect(selection.blocksCompleteConformance).toBe(true)
+    expect(selection.blockers.join(' ')).toContain('extraction gap')
+  })
+
+  it('gives a route-only source an honest genuinely-not-applicable tier1 outcome', async () => {
+    const s = seam({ sourceFiles: ROUTE_ONLY_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record.tierOutcomes.find((tier) => tier.tier === 'tier0')?.outcome).toBe('discovered')
+    const tier1 = record.tierOutcomes.find((tier) => tier.tier === 'tier1')
+    expect(tier1?.outcome).toBe('genuinely-not-applicable')
+    expect(tier1?.rationale).toContain('Tier 1 component architecture structurally does not apply')
+    expect(discoveryConformanceBlockers(record)).toEqual([])
+  })
+
+  it('refuses stale and cross-repo selection and reports current record provenance after rebuilds', async () => {
+    const s = seam({ sourceFiles: WEB_SOURCE })
+    await initAndBuild(s)
+    const record1 = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    const expensesId = 'cap:agent-desk:expenses'
+    const fresh = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expensesId, '--json']),
+    )
+    expect(fresh.runId).toBe(record1.runId)
+    expect(fresh.sourceCommit).toBe(record1.sourceCommit)
+    expect(fresh.sourceRepo).toBe('agent-desk')
+
+    git(s.source, 'commit', '--allow-empty', '-q', '-m', 'move the source')
+    const headB = git(s.source, 'rev-parse', 'HEAD')
+    expect((await runInProcess(s, ['build', '--json'])).code).toBe(0)
+    const stalePinned = await runInProcess(s, ['discover', '--select', expensesId, '--json'])
+    expect(stalePinned.code).toBe(1)
+    expect(stalePinned.stderr).toContain('ATLAS_DISCOVERY_STALE')
+
+    const record2 = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record2.sourceCommit).toBe(headB)
+    const current = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expensesId, '--json']),
+    )
+    expect(current.runId).toBe(record2.runId)
+    expect(current.sourceCommit).toBe(headB)
+
+    rmSync(join(s.source, 'src'), { recursive: true, force: true })
+    mkdirSync(join(s.source, 'src', 'billing'), { recursive: true })
+    writeFileSync(
+      join(s.source, 'src', 'billing', 'routes.ts'),
+      "router.get('/billing', listBilling)\nexport function listBilling() { return [] }\n",
+    )
+    git(s.source, 'add', '-A')
+    git(s.source, 'commit', '-q', '-m', 'replace expenses with billing')
+    expect((await runInProcess(s, ['build', '--json'])).code).toBe(0)
+    const record3 = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record3.capabilities.some((entry) => entry.id === expensesId)).toBe(false)
+    const staleHistorical = await runInProcess(s, ['discover', '--select', expensesId, '--json'])
+    expect(staleHistorical.code).toBe(1)
+    expect(staleHistorical.stderr).toContain('ATLAS_DISCOVERY_STALE')
+    const billing = record3.capabilities.find((entry) => entry.structuralKeys.includes('billing'))
+    const currentBilling = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', billing?.id ?? '', '--json']),
+    )
+    expect(currentBilling.runId).toBe(record3.runId)
+
+    // A capability id belonging to another source repository is refused cross-repo.
+    const storePath = join(s.workspace, 'registry', 'discovery.json')
+    const stored = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      schemaVersion: number
+      records: DiscoveryRecord[]
+    }
+    const base = stored.records[0] as DiscoveryRecord
+    const other: DiscoveryRecord = {
+      ...base,
+      runId: 'discovery-other-repo',
+      sourceRepo: 'other-repo',
+      capabilities: base.capabilities.map((capability) => ({
+        ...capability,
+        id: capability.id.replace('cap:agent-desk:', 'cap:other-repo:'),
+        sourceRepo: 'other-repo',
+      })),
+    }
+    writeFileSync(
+      storePath,
+      JSON.stringify({ schemaVersion: 1, records: [...stored.records, other] }),
+    )
+    const crossRepo = await runInProcess(s, [
+      'discover',
+      '--select',
+      'cap:other-repo:expenses',
+      '--json',
+    ])
+    expect(crossRepo.code).toBe(1)
+    expect(crossRepo.stderr).toContain('ATLAS_DISCOVERY_SOURCE_MISMATCH')
+  }, 240_000)
+
+  it('binds discovery writes to an authenticated non-validation identity', async () => {
+    const s = seam({ sourceFiles: PYTHON_SOURCE })
+    const init = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(init.code, init.stderr).toBe(0)
+    const ownerCredential = parseJson<{ ownerCredential?: string }>(init).ownerCredential
+    if (ownerCredential === undefined) throw new Error('init did not print an owner credential')
+    expect((await runInProcess(s, ['build', '--json'])).code).toBe(0)
+    const cleanEnv = { ...s.env }
+    delete cleanEnv.ATLAS_IDENTITY_CREDENTIAL
+    const missing = await runInProcess(s, ['discover', '--no-ai', '--json'], cleanEnv)
+    expect(missing.code).toBe(1)
+    expect(missing.stderr).toContain('ATLAS_IDENTITY_CREDENTIAL_REQUIRED')
+
+    const added = await runInProcess(s, [
+      'identity',
+      'add',
+      '--id',
+      'validator',
+      '--kind',
+      'validation',
+      '--identity-credential',
+      ownerCredential,
+      '--json',
+    ])
+    expect(added.code, added.stderr).toBe(0)
+    const validator = parseJson<{ credential?: string }>(added).credential
+    if (validator === undefined) throw new Error('identity add did not print a credential')
+    const production = await runInProcess(
+      s,
+      [
+        'discover',
+        '--no-ai',
+        '--identity',
+        'validator',
+        '--identity-credential',
+        validator,
+        '--json',
+      ],
+      cleanEnv,
+    )
+    expect(production.code).toBe(1)
+    expect(production.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED')
+    const classified = await runInProcess(
+      s,
+      [
+        'identity',
+        'classify',
+        '--workspace',
+        'validation',
+        '--identity-credential',
+        ownerCredential,
+        '--json',
+      ],
+      cleanEnv,
+    )
+    expect(classified.code, classified.stderr).toBe(0)
+    const validation = await runInProcess(
+      s,
+      [
+        'discover',
+        '--no-ai',
+        '--identity',
+        'validator',
+        '--identity-credential',
+        validator,
+        '--json',
+      ],
+      cleanEnv,
+    )
+    expect(validation.code).toBe(1)
+    expect(validation.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED')
+    expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(false)
+    const ownerRun = await runInProcess(s, ['discover', '--no-ai', '--json'], {
+      ...cleanEnv,
+      ATLAS_IDENTITY_CREDENTIAL: ownerCredential,
+    })
+    expect(ownerRun.code, ownerRun.stderr).toBe(0)
+    expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(true)
   })
 })
