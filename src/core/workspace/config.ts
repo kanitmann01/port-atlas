@@ -176,6 +176,39 @@ export const runtimeTwinsConfigSchema = z
   .strict()
 export type RuntimeTwinsConfig = z.infer<typeof runtimeTwinsConfigSchema>
 
+/**
+ * One declared required public API compatibility surface (decision D41).
+ * Either a file path pattern or an exact symbol name (or both) names a
+ * compatibility surface that is required API compatibility rather than
+ * unnecessary overhead; `reason` documents why. This declaration only
+ * classifies measurements: it never approves a breach or waives a gate.
+ */
+export const compatibilityDeclarationSchema = z
+  .object({
+    path: pathPatternSchema.optional(),
+    name: z.string().min(1).optional(),
+    reason: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((entry, ctx) => {
+    if (entry.path === undefined && entry.name === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A requiredPublicApi entry needs a path pattern or a name',
+        path: [],
+      })
+    }
+  })
+export type CompatibilityDeclarationConfig = z.infer<typeof compatibilityDeclarationSchema>
+
+/** Optional compatibility-surface declaration attached to the authoritative contract. */
+export const compatibilityConfigSchema = z
+  .object({
+    requiredPublicApi: z.array(compatibilityDeclarationSchema).optional(),
+  })
+  .strict()
+export type CompatibilityConfig = z.infer<typeof compatibilityConfigSchema>
+
 function duplicatePatterns(patterns: readonly string[] | undefined): string[] {
   if (patterns === undefined) return []
   const seen = new Set<string>()
@@ -205,6 +238,7 @@ export const authoritativeImplementationConfigSchema = z
     validationCommands: z.array(validationCommandConfigSchema).min(1),
     generatedArtifacts: z.array(generatedArtifactConfigSchema).optional(),
     runtimeTwins: runtimeTwinsConfigSchema.optional(),
+    compatibility: compatibilityConfigSchema.optional(),
     tests: z
       .object({
         command: z.array(z.string().min(1)).min(1).optional(),
@@ -241,6 +275,20 @@ export const authoritativeImplementationConfigSchema = z
         code: 'custom',
         message: `Generated artifact ids must be unique, found ${artifactIds.join(', ')}`,
         path: ['generatedArtifacts'],
+      })
+    }
+    const compatibilityEntries = contract.compatibility?.requiredPublicApi ?? []
+    const compatibilityKeys = compatibilityEntries.map((entry) =>
+      entry.path === undefined ? `name:${entry.name}` : `path:${entry.path}`,
+    )
+    if (new Set(compatibilityKeys).size !== compatibilityKeys.length) {
+      const duplicates = compatibilityKeys.filter(
+        (key, index) => compatibilityKeys.indexOf(key) !== index,
+      )
+      ctx.addIssue({
+        code: 'custom',
+        message: `compatibility.requiredPublicApi contains duplicate declaration(s): ${[...new Set(duplicates)].join(', ')}`,
+        path: ['compatibility', 'requiredPublicApi'],
       })
     }
     const patternGroups: Array<[readonly string[] | undefined, Array<string | number>, string]> = [

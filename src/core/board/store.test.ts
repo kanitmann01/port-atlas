@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
 import { deriveBoardState } from './derive.ts'
@@ -153,6 +154,34 @@ describe('agent return', () => {
     expect(derived.column).toBe('blocked')
     expect(derived.blockers.join(' ')).toMatch(/exception "new wording" is not approved/)
     expect(derived.blockers.join(' ')).toMatch(/leanness breach.*zoom-helper/)
+  })
+
+  it('preserves normalized leanness measures on return while still stripping breach approval', () => {
+    const registry = assignedRegistry()
+    const normalized = normalizedLeannessFixture()
+    const proof = returnedProof()
+    proof.leanness = {
+      ...(proof.leanness as NonNullable<ProofRecord['leanness']>),
+      normalized,
+    }
+    const saved = recordAgentReturn({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'agent-a',
+      proof,
+      expectedCriteriaRevision: 1,
+      now: () => new Date(LATER),
+    })
+    expect(saved.proof?.leanness?.normalized).toEqual(normalized)
+    expect(saved.proof?.leanness?.breachApprover).toBeUndefined()
+    const approved = approveLeannessBreach({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'Dana',
+      now: () => new Date(LATER),
+    })
+    expect(approved.proof?.leanness?.breachApprover).toBe('Dana')
+    expect(approved.proof?.leanness?.normalized).toEqual(normalized)
   })
 
   it('refuses a return from a non-holder, writing nothing', () => {

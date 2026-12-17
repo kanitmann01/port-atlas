@@ -224,14 +224,141 @@ export const proofExceptionSchema = z.object({
 })
 export type ProofException = z.infer<typeof proofExceptionSchema>
 
+const leannessCountSchema = z.number().int().nonnegative()
+
+/** One normalized category's final-tree snapshot measure (files and text lines). */
+export const leannessFileMeasureSchema = z.object({
+  files: leannessCountSchema,
+  lines: leannessCountSchema,
+})
+export type LeannessFileMeasure = z.infer<typeof leannessFileMeasureSchema>
+
+/** One normalized category's cumulative diff churn against the base commit. */
+export const leannessDiffMeasureSchema = z.object({
+  added: leannessCountSchema,
+  deleted: leannessCountSchema,
+})
+export type LeannessDiffMeasure = z.infer<typeof leannessDiffMeasureSchema>
+
+/**
+ * A hand-maintained duplicate implementation counted as production overhead
+ * rather than authored implementation (decision D41). `runtime-twin` is a
+ * same-stem candidate outside the authored/generated declarations or a
+ * declared runtime-twin pattern sharing a stem with an authored source;
+ * `identical-content` is a byte-identical copy among authored sources.
+ */
+export const leannessDuplicateImplementationSchema = z.object({
+  path: z.string().min(1),
+  duplicateOf: z.string().min(1),
+  reason: z.enum(['runtime-twin', 'identical-content']),
+  lines: leannessCountSchema,
+})
+export type LeannessDuplicateImplementation = z.infer<typeof leannessDuplicateImplementationSchema>
+
+/** A declaration or export name repeated in two or more authored places. */
+export const leannessDuplicateNameSchema = z.object({
+  name: z.string().min(1),
+  paths: z.array(z.string().min(1)).min(2),
+})
+export type LeannessDuplicateName = z.infer<typeof leannessDuplicateNameSchema>
+
+export const leannessCompatibilityKindSchema = z.enum([
+  'alias',
+  'wrapper',
+  'duplicated-constructor',
+  'unused-placeholder',
+])
+export type LeannessCompatibilityKind = z.infer<typeof leannessCompatibilityKindSchema>
+
+/**
+ * One measured compatibility surface. `required` is true only when the
+ * workspace authoritative contract declares the name or path under
+ * compatibility.requiredPublicApi; otherwise it is unnecessary surface
+ * (measured overhead, never an automatic breach or waiver).
+ */
+export const leannessCompatibilityEntrySchema = z.object({
+  kind: leannessCompatibilityKindSchema,
+  name: z.string().min(1),
+  file: z.string().min(1),
+  target: z.string().min(1).optional(),
+  required: z.boolean(),
+  declaration: z.string().min(1).optional(),
+})
+export type LeannessCompatibilityEntry = z.infer<typeof leannessCompatibilityEntrySchema>
+
+export const leannessCompatibilitySurfaceSchema = z.object({
+  requiredPublicApi: z.array(leannessCompatibilityEntrySchema),
+  unnecessary: z.array(leannessCompatibilityEntrySchema),
+  aliases: z.array(leannessCompatibilityEntrySchema),
+  wrappers: z.array(leannessCompatibilityEntrySchema),
+  duplicatedConstructors: z.array(leannessCompatibilityEntrySchema),
+  unusedPlaceholders: z.array(leannessCompatibilityEntrySchema),
+})
+export type LeannessCompatibilitySurface = z.infer<typeof leannessCompatibilitySurfaceSchema>
+
+/**
+ * Normalized leanness measurement (decision D41, issue #200). Measures are
+ * recorded against one explicit snapshot (base commit, head commit and tree
+ * hash) so a later commit cannot silently stale them. Final-tree categories
+ * count files and lines in the snapshot; diff churn separates added and
+ * deleted lines against the base. Declared generated artifacts are excluded
+ * from authored implementation and reported separately; hand-maintained
+ * duplicate implementations are production overhead; tests, documentation
+ * and configuration each have their own category. Size figures are
+ * informational only: no universal threshold exists and the owner gate
+ * policy is unchanged.
+ */
+export const normalizedLeannessSchema = z.object({
+  version: z.literal(1),
+  snapshot: z.object({
+    baseCommit: z.string().min(1),
+    headCommit: z.string().min(1),
+    treeHash: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
+  finalTree: z.object({
+    authoredImplementation: leannessFileMeasureSchema,
+    generatedArtifacts: leannessFileMeasureSchema,
+    tests: leannessFileMeasureSchema,
+    documentation: leannessFileMeasureSchema,
+    configuration: leannessFileMeasureSchema,
+    duplicateImplementations: leannessFileMeasureSchema,
+    other: leannessFileMeasureSchema,
+  }),
+  diffChurn: z.object({
+    authoredImplementation: leannessDiffMeasureSchema,
+    generatedArtifacts: leannessDiffMeasureSchema,
+    tests: leannessDiffMeasureSchema,
+    documentation: leannessDiffMeasureSchema,
+    configuration: leannessDiffMeasureSchema,
+    duplicateImplementations: leannessDiffMeasureSchema,
+    other: leannessDiffMeasureSchema,
+    total: leannessDiffMeasureSchema,
+  }),
+  productionOverhead: z.object({
+    duplicateImplementations: z.array(leannessDuplicateImplementationSchema),
+    duplicateImplementationLines: leannessCountSchema,
+  }),
+  helpers: z.object({
+    singleUse: z.array(z.string().min(1)),
+    unused: z.array(z.string().min(1)),
+    duplicateDeclarations: z.array(leannessDuplicateNameSchema),
+    duplicateExports: z.array(leannessDuplicateNameSchema),
+  }),
+  compatibilitySurface: leannessCompatibilitySurfaceSchema,
+})
+export type NormalizedLeanness = z.infer<typeof normalizedLeannessSchema>
+
 /**
  * Leanness figures for a finished item. Each single-use helper is a breach
- * unless `breachApprover` records the owner approving it.
+ * unless `breachApprover` records the owner approving it. `normalized` is
+ * the D41 normalized measurement; it is optional so historical proof records
+ * parse, render and digest unchanged and new machine proofs carry it.
  */
 export const leannessSchema = z.object({
   singleUseHelpers: z.array(z.string().min(1)),
   productionLoc: z.number().int().nonnegative(),
   testLoc: z.number().int().nonnegative(),
+  normalized: normalizedLeannessSchema.optional(),
   breachApprover: z.string().min(1).optional(),
 })
 export type Leanness = z.infer<typeof leannessSchema>
@@ -307,6 +434,19 @@ export const effectiveValidationConfigSchema = z.object({
     .object({
       patterns: z.array(z.string().min(1)).min(1),
       allow: z.array(z.string().min(1)),
+    })
+    .optional(),
+  compatibility: z
+    .object({
+      requiredPublicApi: z
+        .array(
+          z.object({
+            path: z.string().min(1).optional(),
+            name: z.string().min(1).optional(),
+            reason: z.string().min(1).optional(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   tests: z.object({

@@ -404,11 +404,21 @@ describe('machine-generated proof (provePortedItem)', () => {
     expect(result.baseCommit).toBe(s.baseCommit)
     expect(result.headCommit).toBe(s.baseCommit)
     // Hand count: ported.ts 7 added + app.ts 1 added = 8 production; test file 2.
-    expect(result.leanness).toEqual({
+    expect(result.leanness).toMatchObject({
       singleUseHelpers: ['lonelyHelper'],
       productionLoc: 8,
       testLoc: 2,
     })
+    expect(result.leanness.normalized?.finalTree.authoredImplementation.files).toBe(2)
+    expect(result.leanness.normalized?.finalTree.authoredImplementation.lines).toBe(9)
+    expect(result.leanness.normalized?.finalTree.tests.files).toBe(1)
+    expect(result.leanness.normalized?.finalTree.tests.lines).toBe(2)
+    expect(result.leanness.normalized?.diffChurn.authoredImplementation).toEqual({
+      added: 8,
+      deleted: 0,
+    })
+    expect(result.leanness.normalized?.snapshot.headCommit).toBe(s.baseCommit)
+    expect(result.leanness.normalized?.snapshot.treeHash).toBe(result.treeHash)
 
     const item = requirePortItem(s.registryDir, s.itemId)
     expect(item.proof?.behaviourChecks).toHaveLength(2)
@@ -1073,7 +1083,13 @@ describe('machine-generated proof (provePortedItem)', () => {
       runId: 'run-prove-zero-diff',
     })
     expect(result.outcome).toBe('failed')
-    expect(result.leanness).toEqual({ singleUseHelpers: [], productionLoc: 0, testLoc: 0 })
+    expect(result.leanness).toMatchObject({
+      singleUseHelpers: [],
+      productionLoc: 0,
+      testLoc: 0,
+    })
+    expect(result.leanness.normalized?.diffChurn.total).toEqual({ added: 0, deleted: 0 })
+    expect(result.leanness.normalized?.finalTree.authoredImplementation.lines).toBe(0)
     expect(result.failReasons.join(' ')).toContain('no changes ported (zero diff)')
     expect(result.passedChecks).toBe(0)
     const item = requirePortItem(s.registryDir, s.itemId)

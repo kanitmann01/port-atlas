@@ -119,6 +119,9 @@ function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean
             singleUseHelpers: [...proof.leanness.singleUseHelpers],
             productionLoc: proof.leanness.productionLoc,
             testLoc: proof.leanness.testLoc,
+            ...(proof.leanness.normalized === undefined
+              ? {}
+              : { normalized: proof.leanness.normalized }),
           },
         }),
     ...(preserveAuthoritativeValidation && proof.authoritativeValidation !== undefined

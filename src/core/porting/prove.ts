@@ -8,6 +8,8 @@ import type {
   EffectiveValidationConfig,
   FileHash,
   GeneratedArtifactRecord,
+  Leanness,
+  NormalizedLeanness,
   PortItem,
   ProofRecord,
   ValidationCommandResult,
@@ -31,6 +33,15 @@ import {
   type Workspace,
 } from '../workspace/config.ts'
 import { parseNulPaths } from './git-status.ts'
+import {
+  analyzeAuthoredLeanness,
+  classifyLeannessPath,
+  countLeannessLines,
+  detectDuplicateImplementations,
+  emptyDiffMeasure,
+  emptyFileMeasure,
+  type LeannessCategory,
+} from './leanness.ts'
 import { newPortingRunId } from './run-port.ts'
 import {
   assertTimeoutBound,
@@ -174,6 +185,9 @@ export interface ProvingPlan {
   validationConfig: EffectiveValidationConfig
 }
 
+/** Legacy leanness fields plus the D41 normalized measurement when computed. */
+export type ComputedLeanness = Omit<Leanness, 'breachApprover'>
+
 export interface ProvingResult {
   proveRunId: string
   itemId: string
@@ -209,7 +223,7 @@ export interface ProvingResult {
   generatedArtifacts: GeneratedArtifactRecord[]
   /** The authoritative implementation validation binding stored on the proof record. */
   authoritativeValidation: AuthoritativeValidation
-  leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
+  leanness: ComputedLeanness
   /** The item as saved by the board return, for the derived column lookup. */
   item: PortItem
   card: ReturnType<typeof deriveBoardState>
@@ -799,6 +813,19 @@ function leannessUnavailable(why: string): AtlasError {
   })
 }
 
+export interface ComputeLeannessOptions {
+  /** The E1 authoritative implementation contract; required for normalized measures. */
+  contract?: AuthoritativeImplementationConfig | undefined
+  /** Full worktree file listing when the caller already enumerated it. */
+  worktreeFiles?: readonly string[] | undefined
+  /** HEAD commit at the snapshot when the caller already read it. */
+  headCommit?: string | undefined
+  /** Worktree tree hash at the snapshot when the caller already computed it. */
+  treeHash?: string | undefined
+  /** Content hashes already computed by the caller for the same worktree. */
+  fileHashes?: ReadonlyMap<string, string> | undefined
+}
+
 /**
  * Leanness from the target diff: `git diff <base>` against the working
  * tree covers committed and uncommitted tracked changes in one pass;
@@ -815,19 +842,32 @@ function leannessUnavailable(why: string): AtlasError {
  * untracked content read and of grep output per helper name; over a
  * bound, or on any grep failure, the whole proving refuses coded rather
  * than reporting a partial count as clean.
+ *
+ * When the E1 contract is supplied, the result also carries the D41
+ * normalized measurement: config-driven categories (authored, generated
+ * artifacts, tests, documentation, configuration, duplicate overhead,
+ * other), final-tree file/line measures and cumulative diff churn kept
+ * apart, duplicate implementations counted as production overhead,
+ * final-tree helper/declaration/export analysis, and compatibility-surface
+ * measures classified against the declared required public API. Every
+ * measure binds one snapshot (base commit, head commit, tree hash) so a
+ * later commit cannot silently stale it; no universal size threshold exists
+ * and no breach or approval is manufactured here.
  */
 export async function computeLeanness(
   worktreePath: string,
   baseCommit: string,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<{ singleUseHelpers: string[]; productionLoc: number; testLoc: number }> {
+  options: ComputeLeannessOptions = {},
+): Promise<ComputedLeanness> {
   let productionLoc = 0
   let testLoc = 0
   const addedNames = new Set<string>()
-  const classify = (path: string, added: number, deleted: number): void => {
+  const classifyLegacy = (path: string, added: number, deleted: number): void => {
     if (isTestPath(path)) testLoc += added + deleted
     else productionLoc += added + deleted
   }
+  const diffStats = new Map<string, { added: number; deleted: number }>()
 
   const numstat = git(
     worktreePath,
@@ -845,7 +885,9 @@ export async function computeLeanness(
     if (match === null) continue
     const added = match[1] === '-' ? 0 : Number(match[1])
     const deleted = match[2] === '-' ? 0 : Number(match[2])
-    classify(match[3] as string, added, deleted)
+    const path = match[3] as string
+    classifyLegacy(path, added, deleted)
+    diffStats.set(path, { added, deleted })
   }
 
   const patch = git(worktreePath, ['-c', 'core.quotePath=false', 'diff', baseCommit], false)
@@ -880,6 +922,7 @@ export async function computeLeanness(
       `git ls-files --others failed${untrackedResult.stderr === '' ? '' : `: ${untrackedResult.stderr}`}`,
     )
   }
+  const untrackedPaths: string[] = []
   const untrackedProd: Array<{ path: string; content: string }> = []
   let untrackedBytes = 0
   if (untrackedResult.stdout !== '') {
@@ -894,8 +937,9 @@ export async function computeLeanness(
           `untracked file ${path} listed by git could not be read: ${error instanceof Error ? error.message : String(error)}`,
         )
       }
+      untrackedPaths.push(path)
       if (content.includes('\0')) continue
-      classify(path, countLines(content), 0)
+      classifyLegacy(path, countLines(content), 0)
       if (isTestPath(path)) continue
       untrackedBytes += Buffer.byteLength(content, 'utf8')
       if (untrackedBytes > HELPER_MAX_BYTES) {
@@ -964,7 +1008,178 @@ export async function computeLeanness(
     }
     singleUseHelpers = singles.sort()
   }
-  return { singleUseHelpers, productionLoc, testLoc }
+
+  const contract = options.contract
+  if (contract === undefined) {
+    return { singleUseHelpers, productionLoc, testLoc }
+  }
+
+  const files =
+    options.worktreeFiles === undefined
+      ? listWorktreeFiles(worktreePath)
+      : [...options.worktreeFiles].sort()
+  const fileSet = new Set(files)
+  const textCache = new Map<string, string | null>()
+  const readText = (path: string): string | null => {
+    if (textCache.has(path)) return textCache.get(path) ?? null
+    let bytes: Buffer
+    try {
+      bytes = readFileSync(join(worktreePath, path))
+    } catch (error) {
+      throw leannessUnavailable(
+        `file ${path} could not be read for normalized leanness: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    const text = bytes.includes(0) ? null : bytes.toString('utf8')
+    textCache.set(path, text)
+    return text
+  }
+  const digestOf = (path: string): string | undefined => {
+    const known = options.fileHashes?.get(path)
+    if (known !== undefined) return known
+    try {
+      return createHash('sha256')
+        .update(readFileSync(join(worktreePath, path)))
+        .digest('hex')
+    } catch (error) {
+      throw leannessUnavailable(
+        `file ${path} could not be hashed for normalized leanness: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
+  const duplicateImplementations = detectDuplicateImplementations({
+    files,
+    contract,
+    contentFor: readText,
+    digestFor: digestOf,
+  })
+  const duplicatePaths = new Set(duplicateImplementations.map((entry) => entry.path))
+  const classify = (path: string): LeannessCategory =>
+    classifyLeannessPath(path, contract, duplicatePaths)
+
+  const finalTree = Object.fromEntries(
+    (
+      [
+        'authoredImplementation',
+        'generatedArtifacts',
+        'tests',
+        'documentation',
+        'configuration',
+        'duplicateImplementations',
+        'other',
+      ] as const
+    ).map((category) => [category, emptyFileMeasure()]),
+  ) as Record<LeannessCategory, { files: number; lines: number }>
+  const snapshotPaths = new Set<string>()
+  for (const path of diffStats.keys()) {
+    if (fileSet.has(path)) snapshotPaths.add(path)
+  }
+  for (const path of untrackedPaths) {
+    if (fileSet.has(path)) snapshotPaths.add(path)
+  }
+  for (const path of files) {
+    if (classify(path) === 'generatedArtifacts') snapshotPaths.add(path)
+  }
+  for (const path of duplicatePaths) {
+    if (fileSet.has(path)) snapshotPaths.add(path)
+  }
+  for (const path of [...snapshotPaths].sort()) {
+    const category = classify(path)
+    const text = readText(path)
+    finalTree[category].files += 1
+    finalTree[category].lines += text === null ? 0 : countLeannessLines(text)
+  }
+
+  const diffChurn = Object.fromEntries(
+    (
+      [
+        'authoredImplementation',
+        'generatedArtifacts',
+        'tests',
+        'documentation',
+        'configuration',
+        'duplicateImplementations',
+        'other',
+      ] as const
+    ).map((category) => [category, emptyDiffMeasure()]),
+  ) as Record<LeannessCategory, { added: number; deleted: number }>
+  const totalDiff = emptyDiffMeasure()
+  const addDiff = (category: LeannessCategory, added: number, deleted: number): void => {
+    diffChurn[category].added += added
+    diffChurn[category].deleted += deleted
+    totalDiff.added += added
+    totalDiff.deleted += deleted
+  }
+  for (const [path, stats] of diffStats) {
+    addDiff(classify(path), stats.added, stats.deleted)
+  }
+  const untrackedSet = new Set(untrackedPaths)
+  for (const path of untrackedPaths) {
+    if (!fileSet.has(path)) continue
+    const text = readText(path)
+    addDiff(classify(path), text === null ? 0 : countLeannessLines(text), 0)
+  }
+  for (const path of files) {
+    if (classify(path) !== 'generatedArtifacts') continue
+    if (diffStats.has(path) || untrackedSet.has(path)) continue
+    const text = readText(path)
+    if (text === null) continue
+    const inBase = git(worktreePath, ['cat-file', '-e', `${baseCommit}:${path}`]).ok
+    if (!inBase) addDiff('generatedArtifacts', countLeannessLines(text), 0)
+  }
+
+  const authoredFiles = files.filter((path) => classify(path) === 'authoredImplementation')
+  const analysis = analyzeAuthoredLeanness({
+    authoredFiles,
+    contentFor: readText,
+    contract,
+    singleUseHelpers,
+  })
+  let headCommit = options.headCommit
+  if (headCommit === undefined) {
+    const head = git(worktreePath, ['rev-parse', 'HEAD'])
+    if (!head.ok || head.stdout === '') {
+      throw leannessUnavailable(
+        `worktree HEAD could not be read for the normalized leanness snapshot${head.stderr === '' ? '' : `: ${head.stderr}`}`,
+      )
+    }
+    headCommit = head.stdout
+  }
+  const treeHash = options.treeHash ?? computeTreeHash(worktreePath, baseCommit)
+  const normalized: NormalizedLeanness = {
+    version: 1,
+    snapshot: { baseCommit, headCommit, treeHash },
+    finalTree: {
+      authoredImplementation: finalTree.authoredImplementation,
+      generatedArtifacts: finalTree.generatedArtifacts,
+      tests: finalTree.tests,
+      documentation: finalTree.documentation,
+      configuration: finalTree.configuration,
+      duplicateImplementations: finalTree.duplicateImplementations,
+      other: finalTree.other,
+    },
+    diffChurn: {
+      authoredImplementation: diffChurn.authoredImplementation,
+      generatedArtifacts: diffChurn.generatedArtifacts,
+      tests: diffChurn.tests,
+      documentation: diffChurn.documentation,
+      configuration: diffChurn.configuration,
+      duplicateImplementations: diffChurn.duplicateImplementations,
+      other: diffChurn.other,
+      total: totalDiff,
+    },
+    productionOverhead: {
+      duplicateImplementations,
+      duplicateImplementationLines: duplicateImplementations.reduce(
+        (sum, entry) => sum + entry.lines,
+        0,
+      ),
+    },
+    helpers: analysis.helpers,
+    compatibilitySurface: analysis.compatibilitySurface,
+  }
+  return { singleUseHelpers, productionLoc, testLoc, normalized }
 }
 
 function escapeRegExp(value: string): string {
@@ -1494,7 +1709,13 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   // Leanness comes before any validation or test execution: the proven
   // tree is the tree as porting left it, and a leanness refusal writes
   // nothing (no run folder, no run).
-  const leanness = await computeLeanness(plan.worktreePath, plan.baseCommit, env)
+  const leanness = await computeLeanness(plan.worktreePath, plan.baseCommit, env, {
+    contract,
+    worktreeFiles,
+    headCommit: plan.headCommit,
+    treeHash,
+    fileHashes: new Map(relevantBefore.map((entry) => [entry.path, entry.sha256])),
+  })
 
   const eventLog: EventLog = input.eventLog ?? new EventLogCtor(join(registryDir, 'events.jsonl'))
   const startedAt = now().toISOString()
@@ -1864,6 +2085,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
       singleUseHelpers: leanness.singleUseHelpers,
       productionLoc: leanness.productionLoc,
       testLoc: leanness.testLoc,
+      ...(leanness.normalized === undefined ? {} : { normalized: leanness.normalized }),
     },
     authoritativeValidation,
   }

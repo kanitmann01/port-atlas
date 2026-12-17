@@ -257,6 +257,22 @@ export function buildEffectiveValidationConfig(
             allow: [...(contract.runtimeTwins.allow ?? [])],
           },
         }
+  const compatibility =
+    contract.compatibility === undefined
+      ? {}
+      : {
+          compatibility: {
+            ...(contract.compatibility.requiredPublicApi === undefined
+              ? {}
+              : {
+                  requiredPublicApi: contract.compatibility.requiredPublicApi.map((entry) => ({
+                    ...(entry.path === undefined ? {} : { path: entry.path }),
+                    ...(entry.name === undefined ? {} : { name: entry.name }),
+                    ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+                  })),
+                }),
+          },
+        }
   return {
     sources: {
       include: [...contract.sources.include],
@@ -265,6 +281,7 @@ export function buildEffectiveValidationConfig(
     validationCommands,
     generatedArtifacts,
     ...runtimeTwins,
+    ...compatibility,
     tests,
   }
 }
@@ -672,6 +689,34 @@ function artifactExtensionInfo(contract: AuthoritativeImplementationConfig): Art
 }
 
 /**
+ * Whether one file is a configured candidate runtime file: selected by
+ * explicit runtimeTwins.patterns (minus allow exemptions), or when that
+ * field is absent, carrying an extension compatible with declared generated
+ * artifact patterns (never the documented non-runtime assets). Shared by
+ * duplicate authenticity checks and normalized leanness classification.
+ */
+export function isRuntimeTwinCandidate(
+  repoRelativePath: string,
+  contract: AuthoritativeImplementationConfig,
+): boolean {
+  if (contract.runtimeTwins !== undefined) {
+    const matched = contract.runtimeTwins.patterns.some((pattern) =>
+      matchesPathPattern(repoRelativePath, pattern),
+    )
+    if (!matched) return false
+    return !(contract.runtimeTwins.allow ?? []).some((pattern) =>
+      matchesPathPattern(repoRelativePath, pattern),
+    )
+  }
+  const compatible = artifactExtensionInfo(contract)
+  const extension = extensionOf(repoRelativePath).toLowerCase()
+  if (extension === '') return false
+  if (compatible.extensions.has(extension)) return true
+  if (!compatible.anyExtension) return false
+  return !DEFAULT_NON_RUNTIME_EXTENSIONS.has(extension)
+}
+
+/**
  * Same-stem files that are neither declared authoritative sources nor
  * declared generated artifacts. Candidate runtime files come from explicit
  * `runtimeTwins.patterns` (with optional `allow` exemptions), or when that
@@ -704,26 +749,9 @@ export function findUndeclaredRuntimeDuplicates(
     list.push(source)
     sourcesByStem.set(stem, list)
   }
-  const compatible = artifactExtensionInfo(contract)
-  const isCandidate = (file: string): boolean => {
-    if (contract.runtimeTwins !== undefined) {
-      const matched = contract.runtimeTwins.patterns.some((pattern) =>
-        matchesPathPattern(file, pattern),
-      )
-      if (!matched) return false
-      return !(contract.runtimeTwins.allow ?? []).some((pattern) =>
-        matchesPathPattern(file, pattern),
-      )
-    }
-    const extension = extensionOf(file).toLowerCase()
-    if (extension === '') return false
-    if (compatible.extensions.has(extension)) return true
-    if (!compatible.anyExtension) return false
-    return !DEFAULT_NON_RUNTIME_EXTENSIONS.has(extension)
-  }
   const duplicates: RuntimeDuplicate[] = []
   for (const file of files) {
-    if (exempt.has(file) || !isCandidate(file)) continue
+    if (exempt.has(file) || !isRuntimeTwinCandidate(file, contract)) continue
     const sources = sourcesByStem.get(stemOf(file))
     if (sources === undefined || sources.length === 0) continue
     duplicates.push({ source: sources[0] as string, duplicate: file })

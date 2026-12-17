@@ -8,6 +8,7 @@ import type {
   ProofRecord,
   TierConformance,
 } from '../../shared/contracts.ts'
+import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { canonicalProofJson, proofDigest } from './digest.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -188,6 +189,38 @@ describe('the proof digest (canonical JSON, sorted keys, owner approvals exclude
       ownerConfirmation: { by: 'Dana', at: ISO },
     }
     expect(proofDigest(approved)).toBe(proofDigest(bound))
+  })
+
+  it('binds normalized leanness through the proof record and keeps breach approval excluded', () => {
+    const base = proofDigest(baseProof())
+    const normalized: ProofRecord = {
+      ...baseProof(),
+      leanness: { ...LEANNESS, normalized: normalizedLeannessFixture() },
+    }
+    expect(proofDigest(normalized)).not.toBe(base)
+    const approved: ProofRecord = {
+      ...normalized,
+      leanness: {
+        ...LEANNESS,
+        normalized: normalizedLeannessFixture(),
+        breachApprover: 'Dana',
+      },
+    }
+    expect(proofDigest(approved)).toBe(proofDigest(normalized))
+    const changed: ProofRecord = {
+      ...normalized,
+      leanness: {
+        ...LEANNESS,
+        normalized: {
+          ...normalizedLeannessFixture(),
+          finalTree: {
+            ...normalizedLeannessFixture().finalTree,
+            authoredImplementation: { files: 3, lines: 11 },
+          },
+        },
+      },
+    }
+    expect(proofDigest(changed)).not.toBe(proofDigest(normalized))
   })
 
   it('keeps a historical proof record without the validation binding at its original digest', () => {
