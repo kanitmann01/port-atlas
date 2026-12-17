@@ -358,7 +358,7 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(missingCapability.stderr).toContain('ATLAS_SCOPE_PLAN_UNKNOWN')
   })
 
-  it('records owner approval, keeps non-material validity, and invalidates approval on material change', async () => {
+  it('records owner approval, classifies non-material changes, requires exact revision approval and invalidates on material change', async () => {
     const s = seam({ sourceFiles: ADJUST_SOURCE })
     await initAndBuild(s)
     await discover(s)
@@ -392,7 +392,9 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     ])
     expect(approve1.code, approve1.stderr).toBe(0)
 
-    // Non-material metadata and estimate changes keep the owner approval valid.
+    // Non-material metadata and estimate changes are explicitly classified but
+    // approval is bound to the exact revision and digest, so revision 2 needs
+    // its own owner approval before creation.
     const amend2 = await runInProcess(s, [
       'scope',
       'amend',
@@ -416,6 +418,29 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(rev2.metadata.title).toBe('Expenses scope, owner reviewed')
     expect(rev2.effort.points).toBe(6)
 
+    const unapprovedNonMaterial = await runInProcess(s, [
+      'scope',
+      'create',
+      '--plan',
+      planId,
+      '--revision',
+      '2',
+      '--json',
+    ])
+    expect(unapprovedNonMaterial.code).toBe(1)
+    expect(unapprovedNonMaterial.stderr).toContain('ATLAS_SCOPE_PLAN_APPROVAL_REQUIRED')
+    expect(loadPortItems(registryDir(s))).toHaveLength(0)
+
+    const approve2 = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      planId,
+      '--revision',
+      '2',
+      '--json',
+    ])
+    expect(approve2.code, approve2.stderr).toBe(0)
     const createNonMaterial = await runInProcess(s, [
       'scope',
       'create',
@@ -427,7 +452,7 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     ])
     expect(createNonMaterial.code, createNonMaterial.stderr).toBe(0)
     const creation = parseJson<{ creation: ScopePlanCreation }>(createNonMaterial).creation
-    expect(creation.approvedRevision).toBe(1)
+    expect(creation.approvedRevision).toBe(2)
     expect(creation.revision).toBe(2)
     expect(creation.createdItemIds).toHaveLength(4)
 
@@ -1039,5 +1064,116 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(create.stderr).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
     expect(loadPortItems(registryDir(s))).toHaveLength(0)
     expect(readFileSync(storePath, 'utf8')).toBe(tampered)
+  })
+
+  it('quarantines a tampered plan without poisoning other valid plans across list, show, create and preview', async () => {
+    const s = seam({ sourceFiles: ADJUST_SOURCE })
+    await initAndBuild(s)
+    await discover(s)
+    const capabilityId = capabilityIdFor(s, 'expenses')
+    const reportsUnit = 'unit:agent-desk:file:src/expenses/reports.ts'
+    const serviceUnit = 'unit:agent-desk:file:src/expenses/service.ts'
+
+    const amendA = await runInProcess(s, ['scope', 'amend', '--capability', capabilityId, '--json'])
+    expect(amendA.code, amendA.stderr).toBe(0)
+    const revA = amendRevision(amendA)
+    const approveA = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revA.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approveA.code, approveA.stderr).toBe(0)
+
+    const amendB = await runInProcess(s, ['scope', 'amend', '--unit', reportsUnit, '--json'])
+    expect(amendB.code, amendB.stderr).toBe(0)
+    const revB = amendRevision(amendB)
+    expect(revB.planId).not.toBe(revA.planId)
+    const approveB = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revB.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approveB.code, approveB.stderr).toBe(0)
+
+    const storePath = join(registryDir(s), 'scope-plans.json')
+    const raw = JSON.parse(readFileSync(storePath, 'utf8')) as ScopePlanStore
+    const tamperedA = raw.revisions.find((revision) => revision.planId === revA.planId)
+    if (tamperedA === undefined) throw new Error('plan A revision missing')
+    tamperedA.executionOrder.reverse()
+    writeFileSync(
+      storePath,
+      `${JSON.stringify(raw, null, 2)}
+`,
+    )
+
+    const showB = await runInProcess(s, ['scope', 'show', '--plan', revB.planId, '--json'])
+    expect(showB.code, showB.stderr).toBe(0)
+    expect(showB.stdout).toContain('"approvalState": "valid"')
+
+    const list = await runInProcess(s, ['scope', 'list', '--json'])
+    expect(list.code, list.stderr).toBe(0)
+    const listed = parseJson<{
+      plans: Array<{
+        planId: string
+        tampered: boolean
+        error?: { code: string }
+        approvalState: string
+      }>
+    }>(list).plans
+    const listedA = listed.find((entry) => entry.planId === revA.planId)
+    const listedB = listed.find((entry) => entry.planId === revB.planId)
+    expect(listedA).toMatchObject({
+      tampered: true,
+      error: { code: 'ATLAS_SCOPE_PLAN_TAMPERED' },
+    })
+    expect(listedB).toMatchObject({ tampered: false, approvalState: 'valid' })
+
+    const createB = await runInProcess(s, [
+      'scope',
+      'create',
+      '--plan',
+      revB.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(createB.code, createB.stderr).toBe(0)
+    expect(
+      loadPortItems(registryDir(s)).some(
+        (item) => item.unitKey === 'file:agent-desk:src/expenses/reports.ts',
+      ),
+    ).toBe(true)
+
+    const previewExplicit = await runInProcess(s, [
+      'scope',
+      'preview',
+      '--unit',
+      serviceUnit,
+      '--json',
+    ])
+    expect(previewExplicit.code, previewExplicit.stderr).toBe(0)
+
+    const showA = await runInProcess(s, ['scope', 'show', '--plan', revA.planId, '--json'])
+    expect(showA.code).toBe(1)
+    expect(showA.stderr).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
+    const createA = await runInProcess(s, [
+      'scope',
+      'create',
+      '--plan',
+      revA.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(createA.code).toBe(1)
+    expect(createA.stderr).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
   })
 })

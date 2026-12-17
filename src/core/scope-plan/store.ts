@@ -20,7 +20,6 @@ import {
 } from '../../shared/scope-plan.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
-import { verifyScopePlanStore } from './integrity.ts'
 
 /**
  * The tracked scope plan store (`registry/scope-plans.json`): immutable plan
@@ -68,7 +67,6 @@ export function loadScopePlanStore(registryDir: string): ScopePlanStore {
         .join('; '),
     )
   }
-  verifyScopePlanStore(parsed.data)
   return parsed.data
 }
 

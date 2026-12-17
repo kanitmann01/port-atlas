@@ -9,9 +9,9 @@ import { saveDiscoveryRecords } from '../discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { loadPortItems } from '../registry/items.ts'
 import {
-  scopePlanContentDigest,
   scopePlanContentOf,
   scopePlanMaterialFingerprint,
+  scopePlanRevisionDigest,
 } from './integrity.ts'
 import { amendScopePlan, approveScopePlan, createScopePlan, scopePlanDetail } from './service.ts'
 import { loadScopePlanStore, scopePlansPath } from './store.ts'
@@ -138,10 +138,34 @@ function prepareApproved(): { registryDir: string; storePath: string } {
   return { registryDir, storePath: scopePlansPath(registryDir) }
 }
 
-function tamperErrors(): Array<{
-  name: string
-  mutate: (store: ScopePlanStore) => void
-}> {
+function revisionDigest(store: ScopePlanStore, index = 0): string {
+  const revision = store.revisions[index]
+  if (revision === undefined) throw new Error('missing revision')
+  return scopePlanRevisionDigest({
+    ...scopePlanContentOf(revision),
+    revision: revision.revision,
+    createdAt: revision.createdAt,
+    request: revision.request,
+    amendment: revision.amendment,
+    provenance: revision.provenance,
+  })
+}
+
+function writeStore(storePath: string, store: ScopePlanStore): void {
+  writeFileSync(storePath, `${JSON.stringify(store, null, 2)}\n`)
+}
+
+function expectTampered(registryDir: string): void {
+  expect(() => scopePlanDetail(registryDir, PLAN_ID)).toThrowError(AtlasError)
+  try {
+    scopePlanDetail(registryDir, PLAN_ID)
+  } catch (error) {
+    expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanTampered)
+  }
+  expect(loadPortItems(registryDir)).toHaveLength(0)
+}
+
+function tamperErrors(): Array<{ name: string; mutate: (store: ScopePlanStore) => void }> {
   return [
     {
       name: 'reversed execution order',
@@ -163,8 +187,7 @@ function tamperErrors(): Array<{
     {
       name: 'tampered units',
       mutate: (store) => {
-        const revision = store.revisions[0]
-        const first = revision?.units[0]
+        const first = store.revisions[0]?.units[0]
         if (first !== undefined) first.file = 'tampered/file.ts'
       },
     },
@@ -181,7 +204,35 @@ function tamperErrors(): Array<{
         const revision = store.revisions[0]
         if (revision === undefined) return
         revision.executionOrder.reverse()
-        revision.contentDigest = scopePlanContentDigest(scopePlanContentOf(revision))
+        revision.contentDigest = revisionDigest(store, 0)
+      },
+    },
+    {
+      name: 'tampered provenance author',
+      mutate: (store) => {
+        const author = store.revisions[0]?.provenance.author
+        if (author !== undefined) author.identityId = 'forged-author'
+      },
+    },
+    {
+      name: 'tampered request',
+      mutate: (store) => {
+        const request = store.revisions[0]?.request
+        if (request !== undefined) request.title = 'forged title'
+      },
+    },
+    {
+      name: 'tampered amendment classification',
+      mutate: (store) => {
+        const amendment = store.revisions[0]?.amendment
+        if (amendment !== undefined) amendment.classification = 'material'
+      },
+    },
+    {
+      name: 'tampered createdAt',
+      mutate: (store) => {
+        const revision = store.revisions[0]
+        if (revision !== undefined) revision.createdAt = '2030-01-01T00:00:00.000Z'
       },
     },
     {
@@ -191,34 +242,36 @@ function tamperErrors(): Array<{
         if (approval !== undefined) approval.materialFingerprint = 'f'.repeat(64)
       },
     },
+    {
+      name: 'approval linked to a wrong content digest',
+      mutate: (store) => {
+        const approval = store.approvals[0]
+        if (approval !== undefined) approval.contentDigest = 'f'.repeat(64)
+      },
+    },
   ]
 }
 
-describe('scope plan stored revision integrity (ticket 213 finding 3)', () => {
+describe('scope plan stored revision integrity (ticket 213)', () => {
   it('loads valid historical revisions and details after integrity verification', () => {
     const { registryDir } = prepareApproved()
     const store = loadScopePlanStore(registryDir)
     expect(store.revisions).toHaveLength(1)
     expect(store.approvals).toHaveLength(1)
     expect(store.revisions[0]?.executionOrder).toEqual([MONEY_UNIT, SERVICE_UNIT])
+    expect(store.revisions[0]?.contentDigest).toBe(revisionDigest(store, 0))
     expect(scopePlanDetail(registryDir, PLAN_ID).status.approvalState).toBe('valid')
   })
 
-  it.each(tamperErrors())('refuses a tampered store: $name, writing nothing', ({ mutate }) => {
+  it.each(tamperErrors())('refuses a tampered plan: $name, writing nothing', ({ mutate }) => {
     const { registryDir, storePath } = prepareApproved()
     const baseline = loadScopePlanStore(registryDir)
     const tampered = structuredClone(baseline)
     mutate(tampered)
-    writeFileSync(storePath, `${JSON.stringify(tampered, null, 2)}\n`)
+    writeStore(storePath, tampered)
     const tamperedBytes = readFileSync(storePath, 'utf8')
 
-    expect(() => loadScopePlanStore(registryDir)).toThrowError(AtlasError)
-    try {
-      loadScopePlanStore(registryDir)
-    } catch (error) {
-      expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanTampered)
-    }
-    expect(() => scopePlanDetail(registryDir, PLAN_ID)).toThrowError(AtlasError)
+    expectTampered(registryDir)
     expect(() =>
       createScopePlan({
         ...context(registryDir),
@@ -239,6 +292,149 @@ describe('scope plan stored revision integrity (ticket 213 finding 3)', () => {
     }
     expect(loadPortItems(registryDir)).toHaveLength(0)
     expect(readFileSync(storePath, 'utf8')).toBe(tamperedBytes)
+  })
+
+  it('binds approvals and creations to exact revision identity and content digest', () => {
+    const registryDir = tempRegistry()
+    seedRecord(registryDir)
+    const rev1 = amendScopePlan({
+      ...context(registryDir),
+      identity: 'owner',
+      capabilityId: 'cap:agent-desk:integrity',
+    })
+    const rev2 = amendScopePlan({
+      ...context(registryDir),
+      identity: 'owner',
+      planId: rev1.planId,
+      title: 'Renamed non-material title',
+      nonMaterial: true,
+    })
+    expect(rev2.revision).toBe(2)
+    expect(rev2.materialFingerprint).toBe(rev1.materialFingerprint)
+    expect(rev2.contentDigest).not.toBe(rev1.contentDigest)
+    expect(rev2.contentDigest).toBe(revisionDigest(loadScopePlanStore(registryDir), 1))
+    approveScopePlan({
+      registryDir,
+      planId: rev1.planId,
+      revision: 2,
+      identity: 'owner',
+    })
+    const created = createScopePlan({
+      ...context(registryDir),
+      planId: rev1.planId,
+      revision: 2,
+      identity: 'owner',
+    })
+    expect(created.creation.revision).toBe(2)
+    expect(created.creation.approvedRevision).toBe(2)
+    expect(created.creation.contentDigest).toBe(rev2.contentDigest)
+    const storePath = scopePlansPath(registryDir)
+    const baseline = loadScopePlanStore(registryDir)
+    expect(baseline.approvals[0]?.contentDigest).toBe(rev2.contentDigest)
+
+    const cases: Array<{ name: string; mutate: (store: ScopePlanStore) => void }> = [
+      {
+        name: 'creation revision swapped to 1',
+        mutate: (store) => {
+          const creation = store.creations[0]
+          if (creation !== undefined) creation.revision = 1
+        },
+      },
+      {
+        name: 'creation approvedRevision swapped to 1',
+        mutate: (store) => {
+          const creation = store.creations[0]
+          if (creation !== undefined) creation.approvedRevision = 1
+        },
+      },
+      {
+        name: 'creation revision and approvedRevision swapped to 1',
+        mutate: (store) => {
+          const creation = store.creations[0]
+          if (creation !== undefined) {
+            creation.revision = 1
+            creation.approvedRevision = 2
+          }
+        },
+      },
+      {
+        name: 'approval revision swapped to 1',
+        mutate: (store) => {
+          const approval = store.approvals[0]
+          if (approval !== undefined) approval.revision = 1
+        },
+      },
+      {
+        name: 'approval contentDigest swapped to revision 1 digest',
+        mutate: (store) => {
+          const approval = store.approvals[0]
+          const first = store.revisions[0]
+          if (approval !== undefined && first !== undefined) {
+            approval.contentDigest = first.contentDigest
+          }
+        },
+      },
+      {
+        name: 'approval revision and digest both swapped to revision 1',
+        mutate: (store) => {
+          const approval = store.approvals[0]
+          const first = store.revisions[0]
+          if (approval !== undefined && first !== undefined) {
+            approval.revision = 1
+            approval.contentDigest = first.contentDigest
+          }
+        },
+      },
+    ]
+    for (const testCase of cases) {
+      const tampered = structuredClone(baseline)
+      testCase.mutate(tampered)
+      writeStore(storePath, tampered)
+      expect(() => scopePlanDetail(registryDir, rev1.planId), testCase.name).toThrowError(
+        AtlasError,
+      )
+      try {
+        scopePlanDetail(registryDir, rev1.planId)
+      } catch (error) {
+        expect((error as AtlasError).code, testCase.name).toBe(ATLAS_CODES.scopePlanTampered)
+      }
+    }
+  })
+
+  it('refuses validation-only markers as tampered or not valid production approval', () => {
+    const { registryDir, storePath } = prepareApproved()
+    const baseline = loadScopePlanStore(registryDir)
+
+    const mismatched = structuredClone(baseline)
+    const mismatchedApproval = mismatched.approvals[0]
+    if (mismatchedApproval !== undefined) mismatchedApproval.validationOnly = true
+    writeStore(storePath, mismatched)
+    expectTampered(registryDir)
+
+    const validationOnly = structuredClone(baseline)
+    const approval = validationOnly.approvals[0]
+    if (approval !== undefined) {
+      approval.validationOnly = true
+      approval.gateRecord.validationOnly = true
+      approval.gateRecord.workspaceClassification = 'validation'
+    }
+    writeStore(storePath, validationOnly)
+    const detail = scopePlanDetail(registryDir, PLAN_ID)
+    expect(detail.status.approvalState).not.toBe('valid')
+    expect(detail.status.approvalState).toBe('stale')
+    expect(
+      detail.status.blockers.some((blocker) =>
+        blocker.includes('not a valid production owner approval'),
+      ),
+    ).toBe(true)
+    expect(() =>
+      createScopePlan({
+        ...context(registryDir),
+        planId: PLAN_ID,
+        revision: 1,
+        identity: 'owner',
+      }),
+    ).toThrowError(AtlasError)
   })
 
   it('refuses a tampered creation record and accepts a valid re-derived revision', () => {
@@ -262,7 +458,44 @@ describe('scope plan stored revision integrity (ticket 213 finding 3)', () => {
     const tampered = structuredClone(baseline)
     const creation = tampered.creations[0]
     if (creation !== undefined) creation.materialFingerprint = 'e'.repeat(64)
-    writeFileSync(storePath, `${JSON.stringify(tampered, null, 2)}\n`)
-    expect(() => loadScopePlanStore(registryDir)).toThrowError(AtlasError)
+    writeStore(storePath, tampered)
+    expect(() => scopePlanDetail(registryDir, PLAN_ID)).toThrowError(AtlasError)
+    try {
+      scopePlanDetail(registryDir, PLAN_ID)
+    } catch (error) {
+      expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanTampered)
+    }
+  })
+
+  it('refuses duplicate approval revision links as tampered, not a schema-wide failure', () => {
+    const registryDir = tempRegistry()
+    seedRecord(registryDir)
+    const rev1 = amendScopePlan({
+      ...context(registryDir),
+      identity: 'owner',
+      capabilityId: 'cap:agent-desk:integrity',
+    })
+    approveScopePlan({ registryDir, planId: rev1.planId, revision: 1, identity: 'owner' })
+    amendScopePlan({
+      ...context(registryDir),
+      identity: 'owner',
+      planId: rev1.planId,
+      title: 'Renamed',
+      nonMaterial: true,
+    })
+    approveScopePlan({ registryDir, planId: rev1.planId, revision: 2, identity: 'owner' })
+    const storePath = scopePlansPath(registryDir)
+    const tampered = structuredClone(loadScopePlanStore(registryDir))
+    const secondApproval = tampered.approvals.find((approval) => approval.revision === 2)
+    if (secondApproval === undefined) throw new Error('second approval missing')
+    secondApproval.revision = 1
+    writeStore(storePath, tampered)
+    try {
+      scopePlanDetail(registryDir, rev1.planId)
+    } catch (error) {
+      expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanTampered)
+      return
+    }
+    throw new Error('expected tampered refusal')
   })
 })

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
-import { AtlasError } from '../../core/errors.ts'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import {
@@ -195,18 +195,49 @@ export function scopePlansResource(app: Hono, context: ResourceContext): void {
     try {
       const scopeContext = loadScopeContext(context)
       const plans = listScopePlans(registryDir).map((planId) => {
-        const { plan, drift } = detailWithDrift(scopeContext, planId)
-        return {
-          planId,
-          latestRevision: plan.latest?.revision ?? null,
-          title: plan.latest?.metadata.title ?? null,
-          approvalState: plan.status.approvalState,
-          approvedRevision: plan.status.approvedRevision,
-          created: plan.status.created,
-          createdItemIds: plan.status.createdItemIds,
-          blockers: plan.status.blockers,
-          latest: plan.latest,
-          drift,
+        try {
+          const { plan, drift } = detailWithDrift(scopeContext, planId)
+          return {
+            planId,
+            latestRevision: plan.latest?.revision ?? null,
+            title: plan.latest?.metadata.title ?? null,
+            approvalState: plan.status.approvalState,
+            approvedRevision: plan.status.approvedRevision,
+            created: plan.status.created,
+            createdItemIds: plan.status.createdItemIds,
+            blockers: plan.status.blockers,
+            latest: plan.latest,
+            drift,
+            tampered: false,
+          }
+        } catch (error) {
+          if (error instanceof AtlasError && error.code === ATLAS_CODES.scopePlanTampered) {
+            return {
+              planId,
+              latestRevision: null,
+              title: null,
+              approvalState: 'none' as const,
+              approvedRevision: null,
+              created: false,
+              createdItemIds: [],
+              blockers: [`${error.code}: ${error.message}`],
+              latest: null,
+              drift: {
+                blocker: error.message,
+                code: error.code,
+                materialFingerprint: null,
+              },
+              tampered: true,
+              error: {
+                code: error.code,
+                message: error.message,
+                ...(error.why === undefined ? {} : { why: error.why }),
+                ...(error.fix === undefined ? {} : { fix: error.fix }),
+                ...(error.preserved === undefined ? {} : { preserved: error.preserved }),
+              },
+            }
+          }
+          throw error
         }
       })
       return c.json({ plans })

@@ -9,7 +9,7 @@ import { saveDiscoveryRecords } from '../discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { loadPortItems, savePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
-import { amendScopePlan, approveScopePlan, createScopePlan } from './service.ts'
+import { amendScopePlan, approveScopePlan, createScopePlan, scopePlanDetail } from './service.ts'
 import { loadScopePlanStore, scopePlansPath } from './store.ts'
 
 const dirs: string[] = []
@@ -227,5 +227,56 @@ describe('scope plan creation failure injection and busy lock (ticket 213 follow
       identity: 'owner',
     })
     expect(created.creation.createdItemIds).toEqual(['F-011', 'F-012'])
+  })
+
+  it('requires owner approval of the exact revision and content digest after a non-material amendment', () => {
+    const registryDir = prepareApproved()
+    const rev2 = amendScopePlan({
+      ...context(registryDir),
+      identity: 'owner',
+      planId: PLAN_ID,
+      title: 'Renamed title',
+      nonMaterial: true,
+    })
+    expect(rev2.revision).toBe(2)
+    expect(rev2.amendment.classification).toBe('non-material')
+    const first = loadScopePlanStore(registryDir).revisions[0]
+    expect(first?.materialFingerprint).toBe(rev2.materialFingerprint)
+    expect(first?.contentDigest).not.toBe(rev2.contentDigest)
+    try {
+      createScopePlan({
+        ...context(registryDir),
+        planId: PLAN_ID,
+        revision: 2,
+        identity: 'owner',
+      })
+    } catch (error) {
+      expect(error).toBeInstanceOf(AtlasError)
+      expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanApprovalRequired)
+    }
+    const detail = scopePlanDetail(registryDir, PLAN_ID)
+    expect(detail.status.approvalState).toBe('stale')
+    expect(
+      detail.status.blockers.some((blocker) =>
+        blocker.includes('Approval covers a different revision'),
+      ),
+    ).toBe(true)
+    expect(loadPortItems(registryDir).map((item) => item.id)).toEqual(['F-010'])
+
+    approveScopePlan({
+      registryDir,
+      planId: PLAN_ID,
+      revision: 2,
+      identity: 'owner',
+    })
+    const created = createScopePlan({
+      ...context(registryDir),
+      planId: PLAN_ID,
+      revision: 2,
+      identity: 'owner',
+    })
+    expect(created.creation.revision).toBe(2)
+    expect(created.creation.approvedRevision).toBe(2)
+    expect(created.creation.contentDigest).toBe(rev2.contentDigest)
   })
 })

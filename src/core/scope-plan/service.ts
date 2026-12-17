@@ -35,7 +35,12 @@ import { nextItemNumber } from '../registry/seed.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { type AtomicCommitInput, commitAtomicWrites } from './atomic.ts'
 import { type DerivedScopePlan, defaultAreaForPlan, deriveScopePlan } from './derive.ts'
-import { materiallyEqual, scopePlanContentOf } from './integrity.ts'
+import {
+  materiallyEqual,
+  scopePlanContentOf,
+  scopePlanRevisionDigest,
+  verifyScopePlan,
+} from './integrity.ts'
 import {
   acquireScopePlanLock,
   approvalsForPlan,
@@ -400,6 +405,7 @@ export function previewScopePlan(input: PreviewScopePlanInput): ScopePlanPreview
     targetFiles: input.targetFiles,
     request,
   })
+  verifyScopePlan(store, derived.planId)
   const existing = latestRevisionForPlan(store, derived.planId)
   const nextRevision = (existing?.revision ?? 0) + 1
   return previewOf(derived, nextRevision)
@@ -437,12 +443,14 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
       )
     }
     planId = input.planId
+    verifyScopePlan(store, planId)
     latest = latestRevisionForPlan(store, planId)
     request = latest === null ? buildRequest(input) : patchRequest(latest.request, input)
   } else {
     const capabilityId = trimOrNull(input.capabilityId)
     if (capabilityId !== null) {
       planId = scopePlanIdForCapability(input.sourceRepo, capabilityId)
+      verifyScopePlan(store, planId)
       latest = latestRevisionForPlan(store, planId)
       request = latest === null ? buildRequest(input) : patchRequest(latest.request, input)
     } else {
@@ -452,6 +460,7 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
         initialRequest.unitIds,
         initialRequest.files,
       )
+      verifyScopePlan(store, planId)
       latest = latestRevisionForPlan(store, planId)
       request = latest === null ? initialRequest : patchRequest(latest.request, input)
     }
@@ -495,7 +504,7 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
     at,
     decision: 'scope plan revision authored',
   })
-  const revision = scopePlanRevisionSchema.parse({
+  const revisionBase = {
     ...derived.content,
     planId,
     revision: revisionNumber,
@@ -503,7 +512,7 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
     request,
     amendment: {
       classification,
-      requestedClassification: input.nonMaterial === true ? 'non-material' : null,
+      requestedClassification: input.nonMaterial === true ? ('non-material' as const) : null,
       summary,
       baseRevision,
     },
@@ -521,7 +530,10 @@ function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
       criteriaRevisions: derived.content.derivedFrom.criteriaRevisions,
     },
     materialFingerprint: derived.materialFingerprint,
-    contentDigest: derived.contentDigest,
+  }
+  const revision = scopePlanRevisionSchema.parse({
+    ...revisionBase,
+    contentDigest: scopePlanRevisionDigest(revisionBase),
   })
   saveScopePlanStore(input.registryDir, {
     ...store,
@@ -543,9 +555,15 @@ interface ValidApprovalResult {
   state: 'none' | 'stale' | 'valid'
   approval: ScopePlanApproval | null
   approvedRevision: number | null
+  reason: 'none' | 'material-change' | 'revision-mismatch' | 'invalid-approval' | null
 }
 
-/** Find an owner approval that still covers the target revision's material content. */
+/**
+ * Resolve the production owner approval for the exact requested revision.
+ * An approval is valid only for the exact revision and content digest it
+ * names, with a production owner gate record and no validation-only marker;
+ * earlier approvals never carry over to a different revision.
+ */
 export function resolveValidApproval(
   store: ScopePlanStore,
   planId: string,
@@ -553,37 +571,60 @@ export function resolveValidApproval(
 ): ValidApprovalResult {
   const revisions = revisionsForPlan(store, planId)
   const approvals = approvalsForPlan(store, planId)
-  const targetContent = scopePlanContentOf(target)
-  let sawApproval = false
-  for (let index = approvals.length - 1; index >= 0; index -= 1) {
-    const approval = approvals[index] as ScopePlanApproval
-    if (approval.revision > target.revision) continue
-    sawApproval = true
-    if (gateRecordRefusalReason(approval.gateRecord, 'scope plan approval') !== undefined) continue
-    if (approval.gateRecord.identityKind !== 'owner') continue
-    const approvedRevision = revisions.find((entry) => entry.revision === approval.revision)
-    if (approvedRevision === undefined) continue
-    if (approval.materialFingerprint !== approvedRevision.materialFingerprint) continue
-    if (!materiallyEqual(scopePlanContentOf(approvedRevision), targetContent)) continue
-    if (approvedRevision.materialFingerprint !== target.materialFingerprint) continue
-    const intervening = revisions.filter(
-      (entry) => entry.revision > approvedRevision.revision && entry.revision <= target.revision,
-    )
-    const chainOk = intervening.every(
-      (entry) =>
-        entry.materialFingerprint === target.materialFingerprint &&
-        entry.amendment.classification !== 'material' &&
-        materiallyEqual(scopePlanContentOf(entry), targetContent),
-    )
-    if (chainOk) {
+  if (approvals.length === 0) {
+    return { state: 'none', approval: null, approvedRevision: null, reason: 'none' }
+  }
+  const exact = approvals.find((approval) => approval.revision === target.revision)
+  if (exact !== undefined) {
+    const valid =
+      gateRecordRefusalReason(exact.gateRecord, 'scope plan approval') === undefined &&
+      exact.gateRecord.identityKind === 'owner' &&
+      exact.gateRecord.validationOnly !== true &&
+      exact.validationOnly !== true &&
+      exact.identityKind === 'owner' &&
+      exact.gateRecord.workspaceClassification === 'production' &&
+      exact.contentDigest === target.contentDigest &&
+      exact.materialFingerprint === target.materialFingerprint
+    if (valid) {
       return {
         state: 'valid',
-        approval,
-        approvedRevision: approval.revision,
+        approval: exact,
+        approvedRevision: exact.revision,
+        reason: null,
       }
     }
+    return {
+      state: 'stale',
+      approval: null,
+      approvedRevision: null,
+      reason: 'invalid-approval',
+    }
   }
-  return { state: sawApproval ? 'stale' : 'none', approval: null, approvedRevision: null }
+  const earlier = approvals.filter((approval) => approval.revision < target.revision)
+  if (earlier.length === 0) {
+    return { state: 'none', approval: null, approvedRevision: null, reason: 'none' }
+  }
+  const latestEarlier = earlier[earlier.length - 1] as ScopePlanApproval
+  const approvedRevision = revisions.find((entry) => entry.revision === latestEarlier.revision)
+  const targetContent = scopePlanContentOf(target)
+  const materialChanged =
+    approvedRevision === undefined ||
+    approvedRevision.materialFingerprint !== target.materialFingerprint ||
+    !materiallyEqual(scopePlanContentOf(approvedRevision), targetContent) ||
+    revisions.some(
+      (entry) =>
+        entry.revision > latestEarlier.revision &&
+        entry.revision <= target.revision &&
+        (entry.materialFingerprint !== target.materialFingerprint ||
+          entry.amendment.classification === 'material' ||
+          !materiallyEqual(scopePlanContentOf(entry), targetContent)),
+    )
+  return {
+    state: 'stale',
+    approval: null,
+    approvedRevision: null,
+    reason: materialChanged ? 'material-change' : 'revision-mismatch',
+  }
 }
 
 /** Record owner approval of one immutable plan revision. */
@@ -605,6 +646,7 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
 } {
   const preserved = 'nothing was changed: the plan revision is still unapproved'
   const store = loadScopePlanStore(input.registryDir)
+  verifyScopePlan(store, input.planId)
   const revisions = revisionsForPlan(store, input.planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -681,6 +723,7 @@ function approveScopePlanLocked(input: ApproveScopePlanInput): {
     planId: input.planId,
     revision: target.revision,
     materialFingerprint: target.materialFingerprint,
+    contentDigest: target.contentDigest,
     decision: 'approved',
     identityId: authorization.identityId,
     identityKind: authorization.identityKind,
@@ -787,6 +830,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
 } {
   const preserved = 'nothing was changed: no items were created'
   const store = loadScopePlanStore(input.registryDir)
+  verifyScopePlan(store, input.planId)
   const revisions = revisionsForPlan(store, input.planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -839,11 +883,15 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
     )
   }
   const valid = resolveValidApproval(store, input.planId, target)
-  if (valid.state === 'none') {
+  if (valid.state === 'none' || (valid.state === 'stale' && valid.reason !== 'material-change')) {
     throw scopeRefusal(
       ATLAS_CODES.scopePlanApprovalRequired,
       `Scope plan ${input.planId} revision ${target.revision} is not approved`,
-      'owner approval of the plan revision is required before atomic scope creation',
+      valid.reason === 'revision-mismatch'
+        ? `approval covers a different revision, not revision ${target.revision}; approval must name the exact revision and content digest`
+        : valid.reason === 'invalid-approval'
+          ? 'the stored approval for this revision is not a valid production owner approval'
+          : 'owner approval of the plan revision is required before atomic scope creation',
       `Approve revision ${target.revision} with the owner identity, then create`,
       preserved,
     )
@@ -1012,6 +1060,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
     revision: target.revision,
     approvedRevision: valid.approvedRevision as number,
     materialFingerprint: target.materialFingerprint,
+    contentDigest: target.contentDigest,
     createdAt: at,
     createdBy: gateRecord,
     createdItemIds,
@@ -1079,6 +1128,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
 /** Stored revision history and approval/creation blockers for one scope plan. */
 export function scopePlanDetail(registryDir: string, planId: string): ScopePlanDetail {
   const store = loadScopePlanStore(registryDir)
+  verifyScopePlan(store, planId)
   const revisions = revisionsForPlan(store, planId)
   if (revisions.length === 0) {
     throw scopeRefusal(
@@ -1100,9 +1150,19 @@ export function scopePlanDetail(registryDir: string, planId: string): ScopePlanD
       `Approval is required before scope creation: no owner approval covers revision ${latest.revision}.`,
     )
   } else if (valid.state === 'stale') {
-    blockers.push(
-      `Material change after approval invalidated the previous approval for revision ${latest.revision}; owner renewal is required.`,
-    )
+    if (valid.reason === 'material-change') {
+      blockers.push(
+        `Material change after approval invalidated the previous approval for revision ${latest.revision}; owner renewal is required.`,
+      )
+    } else if (valid.reason === 'revision-mismatch') {
+      blockers.push(
+        `Approval covers a different revision than ${latest.revision}; owner approval of revision ${latest.revision} is required.`,
+      )
+    } else {
+      blockers.push(
+        `The stored approval for revision ${latest.revision} is not a valid production owner approval; owner renewal is required.`,
+      )
+    }
   }
   return {
     planId,
@@ -1134,7 +1194,9 @@ export function currentScopePlanDrift(
   input: ScopePlanContext & { planId: string },
 ): CurrentScopePlanDrift {
   const store = loadScopePlanStore(input.registryDir)
-  const latest = latestRevisionForPlan(store, input.planId)
+  const latestRaw = latestRevisionForPlan(store, input.planId)
+  if (latestRaw !== null) verifyScopePlan(store, input.planId)
+  const latest = latestRaw
   if (latest === null) {
     return {
       blocker: `No scope plan ${input.planId} is stored.`,

@@ -1450,4 +1450,7 @@ export interface ScopePlanSummaryView {
   blockers: string[]
   latest: ScopePlanRevision | null
   drift: ScopePlanDriftView
+  /** True when this plan's stored records failed integrity verification. */
+  tampered?: boolean
+  error?: { code: string; message: string; why?: string; fix?: string; preserved?: string }
 }

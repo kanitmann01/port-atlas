@@ -216,6 +216,7 @@ export const scopePlanApprovalSchema = z.strictObject({
   planId: scopePlanIdSchema,
   revision: z.number().int().positive(),
   materialFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  contentDigest: z.string().regex(/^[0-9a-f]{64}$/),
   decision: z.literal('approved'),
   identityId: z.string().min(1),
   identityKind: z.enum(['owner', 'delegated-operator', 'agent', 'validation']),
@@ -239,6 +240,7 @@ export const scopePlanCreationSchema = z.strictObject({
   revision: z.number().int().positive(),
   approvedRevision: z.number().int().positive(),
   materialFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  contentDigest: z.string().regex(/^[0-9a-f]{64}$/),
   createdAt: z.iso.datetime({ offset: true }),
   createdBy: gateRecordSchema,
   createdItemIds: z.array(z.string().min(1)),
@@ -251,49 +253,10 @@ export const scopePlanCreationSchema = z.strictObject({
 })
 export type ScopePlanCreation = z.infer<typeof scopePlanCreationSchema>
 
-export const scopePlanStoreSchema = z
-  .object({
-    schemaVersion: z.literal(1),
-    revisions: z.array(scopePlanRevisionSchema),
-    approvals: z.array(scopePlanApprovalSchema),
-    creations: z.array(scopePlanCreationSchema),
-  })
-  .superRefine((store, ctx) => {
-    const revisions = new Set<string>()
-    store.revisions.forEach((revision, index) => {
-      const key = `${revision.planId}@${revision.revision}`
-      if (revisions.has(key)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Duplicate scope plan revision ${key}`,
-          path: ['revisions', index],
-        })
-      }
-      revisions.add(key)
-    })
-    const approvals = new Set<string>()
-    store.approvals.forEach((approval, index) => {
-      const key = `${approval.planId}@${approval.revision}`
-      if (approvals.has(key)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Duplicate scope plan approval for ${key}`,
-          path: ['approvals', index],
-        })
-      }
-      approvals.add(key)
-    })
-    const creations = new Set<string>()
-    store.creations.forEach((creation, index) => {
-      const key = `${creation.planId}@${creation.revision}`
-      if (creations.has(key)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `Duplicate scope plan creation for ${key}`,
-          path: ['creations', index],
-        })
-      }
-      creations.add(key)
-    })
-  })
+export const scopePlanStoreSchema = z.object({
+  schemaVersion: z.literal(1),
+  revisions: z.array(scopePlanRevisionSchema),
+  approvals: z.array(scopePlanApprovalSchema),
+  creations: z.array(scopePlanCreationSchema),
+})
 export type ScopePlanStore = z.infer<typeof scopePlanStoreSchema>

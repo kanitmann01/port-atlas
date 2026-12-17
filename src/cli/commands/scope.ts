@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import {
@@ -386,24 +387,54 @@ export async function scopeCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
     }
     allowOnly(parsed, [])
     const summaries = listScopePlans(workspace.registryDir).map((planId) => {
-      const detail = scopePlanDetail(workspace.registryDir, planId)
-      return {
-        planId,
-        latestRevision: detail.latest?.revision ?? null,
-        title: detail.latest?.metadata.title ?? null,
-        approvalState: detail.status.approvalState,
-        approvedRevision: detail.status.approvedRevision,
-        created: detail.status.created,
-        blockers: detail.status.blockers,
+      try {
+        const detail = scopePlanDetail(workspace.registryDir, planId)
+        return {
+          planId,
+          latestRevision: detail.latest?.revision ?? null,
+          title: detail.latest?.metadata.title ?? null,
+          approvalState: detail.status.approvalState,
+          approvedRevision: detail.status.approvedRevision,
+          created: detail.status.created,
+          blockers: detail.status.blockers,
+          tampered: false,
+        }
+      } catch (error) {
+        if (error instanceof AtlasError && error.code === ATLAS_CODES.scopePlanTampered) {
+          return {
+            planId,
+            latestRevision: null,
+            title: null,
+            approvalState: 'none' as const,
+            approvedRevision: null,
+            created: false,
+            blockers: [`${error.code}: ${error.message}`],
+            tampered: true,
+            error: {
+              code: error.code,
+              message: error.message,
+              ...(error.why === undefined ? {} : { why: error.why }),
+              ...(error.fix === undefined ? {} : { fix: error.fix }),
+              ...(error.preserved === undefined ? {} : { preserved: error.preserved }),
+            },
+          }
+        }
+        throw error
       }
     })
     if (parsed.json) io.stdout(JSON.stringify({ action: 'list', plans: summaries }, null, 2))
     else if (summaries.length === 0) io.stdout('no scope plans recorded')
     else {
       for (const summary of summaries) {
-        io.stdout(
-          `scope plan ${summary.planId} revision ${summary.latestRevision ?? '-'} "${summary.title ?? ''}" approval ${summary.approvalState} created ${summary.created ? 'yes' : 'no'}`,
-        )
+        if (summary.tampered) {
+          io.stdout(
+            `scope plan ${summary.planId} tampered ${summary.error?.code ?? ''}: ${summary.error?.message ?? ''}`,
+          )
+        } else {
+          io.stdout(
+            `scope plan ${summary.planId} revision ${summary.latestRevision ?? '-'} "${summary.title ?? ''}" approval ${summary.approvalState} created ${summary.created ? 'yes' : 'no'}`,
+          )
+        }
       }
     }
     return EXIT_OK

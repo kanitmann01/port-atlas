@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createSeam, type Seam } from '../cli/seam.test-utils.ts'
@@ -8,7 +8,7 @@ import { initWorkspace, loadWorkspace, type Workspace } from '../core/workspace/
 import { buildGraph } from '../extract/build.ts'
 import { statusReport } from '../extract/status.ts'
 import type { DiscoveryRecord } from '../shared/discovery.ts'
-import type { ScopePlanPreview, ScopePlanRevision } from '../shared/scope-plan.ts'
+import type { ScopePlanPreview, ScopePlanRevision, ScopePlanStore } from '../shared/scope-plan.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const ORIGIN = 'http://127.0.0.1:4327'
@@ -372,5 +372,80 @@ describe('scope plan routes (ticket #213)', { timeout: 60_000 }, () => {
       'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
     )
     expect(existsSync(join(validation.workspace.registryDir, 'scope-plans.json'))).toBe(false)
+  })
+
+  it('quarantines a tampered plan without poisoning other plans over HTTP', async () => {
+    const booted = await boot()
+    const cap = capabilityId(booted)
+    const amendA = await call(booted, '/api/scope-plans/amend', 'POST', { capabilityId: cap })
+    expect(amendA.status, JSON.stringify(amendA.json)).toBe(200)
+    const revA = (amendA.json as unknown as { revision: ScopePlanRevision }).revision
+    const approveA = await call(
+      booted,
+      `/api/scope-plans/${encodeURIComponent(revA.planId)}/approve`,
+      'POST',
+      { revision: 1 },
+    )
+    expect(approveA.status, JSON.stringify(approveA.json)).toBe(200)
+
+    const reportsUnit = 'unit:agent-desk:file:src/expenses/reports.ts'
+    const amendB = await call(booted, '/api/scope-plans/amend', 'POST', {
+      unitIds: [reportsUnit],
+    })
+    expect(amendB.status, JSON.stringify(amendB.json)).toBe(200)
+    const revB = (amendB.json as unknown as { revision: ScopePlanRevision }).revision
+    expect(revB.planId).not.toBe(revA.planId)
+    const approveB = await call(
+      booted,
+      `/api/scope-plans/${encodeURIComponent(revB.planId)}/approve`,
+      'POST',
+      { revision: 1 },
+    )
+    expect(approveB.status, JSON.stringify(approveB.json)).toBe(200)
+
+    const storePath = join(booted.workspace.registryDir, 'scope-plans.json')
+    const raw = JSON.parse(readFileSync(storePath, 'utf8')) as ScopePlanStore
+    const tamperedA = raw.revisions.find((revision) => revision.planId === revA.planId)
+    if (tamperedA === undefined) throw new Error('plan A missing')
+    tamperedA.executionOrder.reverse()
+    writeFileSync(
+      storePath,
+      `${JSON.stringify(raw, null, 2)}
+`,
+    )
+
+    const list = await call(booted, '/api/scope-plans')
+    expect(list.status, JSON.stringify(list.json)).toBe(200)
+    const plans = (
+      list.json as unknown as {
+        plans: Array<{ planId: string; tampered: boolean; error?: { code: string } }>
+      }
+    ).plans
+    const listedA = plans.find((entry) => entry.planId === revA.planId)
+    const listedB = plans.find((entry) => entry.planId === revB.planId)
+    expect(listedA).toMatchObject({
+      tampered: true,
+      error: { code: 'ATLAS_SCOPE_PLAN_TAMPERED' },
+    })
+    expect(listedB).toMatchObject({ tampered: false })
+
+    const showB = await call(booted, `/api/scope-plans/${encodeURIComponent(revB.planId)}`)
+    expect(showB.status, JSON.stringify(showB.json)).toBe(200)
+    const createB = await call(
+      booted,
+      `/api/scope-plans/${encodeURIComponent(revB.planId)}/create`,
+      'POST',
+      { revision: 1 },
+    )
+    expect(createB.status, JSON.stringify(createB.json)).toBe(200)
+    const previewExplicit = await call(booted, '/api/scope-plans/preview', 'POST', {
+      unitIds: ['unit:agent-desk:file:src/expenses/service.ts'],
+    })
+    expect(previewExplicit.status, JSON.stringify(previewExplicit.json)).toBe(200)
+    const showA = await call(booted, `/api/scope-plans/${encodeURIComponent(revA.planId)}`)
+    expect(showA.status).toBe(409)
+    expect((showA.json as unknown as { error: { code: string } }).error.code).toBe(
+      'ATLAS_SCOPE_PLAN_TAMPERED',
+    )
   })
 })
