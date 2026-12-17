@@ -1,6 +1,8 @@
 import type { PortItem, QueueEntry } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
+import { type AbsorptionState, absorptionStateFor } from '../absorption/rules.ts'
 import { criteriaGate } from '../criteria/gate.ts'
+import { loadPortItems } from '../registry/items.ts'
 import {
   deriveStatus,
   isExceptedProof,
@@ -8,7 +10,7 @@ import {
   proofBlockers,
   type StatusCountInput,
 } from '../status/engine.ts'
-import { registryProofAssessment } from './registry-blockers.ts'
+import { registryProofAssessment, registryProofContextForItems } from './registry-blockers.ts'
 
 /**
  * Board columns (ticket #72), derived, never set by hand. The column is a pure
@@ -42,9 +44,22 @@ import { registryProofAssessment } from './registry-blockers.ts'
 export function isProofVerifiedDone(item: PortItem, registryDir?: string): boolean {
   if (registryDir === undefined) return false
   const assessment = registryProofAssessment(registryDir, item)
+  const absorptionContext =
+    item.absorbedBy === undefined
+      ? {}
+      : (() => {
+          const items = loadPortItems(registryDir)
+          const context = registryProofContextForItems(registryDir, items)
+          return {
+            absorptionItems: items,
+            registryProofBlockersById: context.registryProofBlockersById,
+            trustedLegacyQualificationById: context.trustedLegacyQualificationById,
+          }
+        })()
   return (
     deriveBoardState(item, undefined, [], assessment.blockers, {
       trustedLegacyQualification: assessment.trustedLegacyQualification,
+      ...absorptionContext,
     }).column === 'done'
   )
 }
@@ -86,6 +101,7 @@ export interface BoardDerivation {
   blockers: string[]
   proofBlockers: string[]
   gateBlockers: string[]
+  absorptionBlockers: string[]
   status: Status
   statusReason: string
 }
@@ -106,6 +122,8 @@ export function deriveBoardState(
 ): BoardDerivation {
   const derived = deriveStatus(item, [], extraProofBlockers, options)
   const gate = criteriaGate(item.criteria)
+  const absorption: AbsorptionState | null = absorptionStateFor(item, options)
+  const absorptionBlockers = absorption?.blockers ?? []
   const allProofBlockers = [
     ...new Set([
       ...(item.proof === undefined ? [] : proofBlockers(item.proof, item, options)),
@@ -113,15 +131,18 @@ export function deriveBoardState(
     ]),
   ]
   const substantive = allProofBlockers.filter((blocker) => blocker !== OWNER_CONFIRMATION_BLOCKER)
-  const proofComplete = item.proof !== undefined && allProofBlockers.length === 0
+  const proofComplete =
+    item.proof !== undefined && allProofBlockers.length === 0 && absorptionBlockers.length === 0
   const awaitingOwner =
     item.proof !== undefined &&
     substantive.length === 0 &&
-    allProofBlockers.includes(OWNER_CONFIRMATION_BLOCKER)
+    allProofBlockers.includes(OWNER_CONFIRMATION_BLOCKER) &&
+    absorptionBlockers.length === 0
   const assigned = queueEntry?.state === 'assigned'
   const base = {
     proofBlockers: allProofBlockers,
     gateBlockers: gate.blockers,
+    absorptionBlockers,
     status: derived.status,
     statusReason: derived.reason,
   }
@@ -134,7 +155,23 @@ export function deriveBoardState(
   // A stored legacy status override moves nothing (ticket #16): the
   // derivation below falls through to the proof and queue facts alone.
 
-  // 2. Blocked: returned proof with failing or missing parts.
+  // 2. Blocked: absorption coverage is incomplete, stale or awaiting owner disposal.
+  if (absorptionBlockers.length > 0) {
+    return {
+      ...base,
+      column: 'blocked',
+      reason: 'Blocked: absorption provenance is incomplete or invalid.',
+      blockers: [
+        ...new Set([
+          ...absorptionBlockers,
+          ...(item.proof === undefined ? [] : allProofBlockers),
+          ...(gate.passes ? [] : gate.blockers),
+        ]),
+      ],
+    }
+  }
+
+  // 3. Blocked: returned proof with failing or missing parts.
   if (item.proof !== undefined && substantive.length > 0) {
     return {
       ...base,
@@ -144,7 +181,7 @@ export function deriveBoardState(
     }
   }
 
-  // 3. Blocked: the criteria gate fails under a holder or a returned proof.
+  // 4. Blocked: the criteria gate fails under a holder or a returned proof.
   if (!gate.passes && (assigned || awaitingOwner)) {
     return {
       ...base,
@@ -154,7 +191,7 @@ export function deriveBoardState(
     }
   }
 
-  // 4. Being checked: only the owner's confirmation is outstanding.
+  // 5. Being checked: only the owner's confirmation is outstanding.
   if (awaitingOwner) {
     return {
       ...base,
@@ -164,7 +201,7 @@ export function deriveBoardState(
     }
   }
 
-  // 5. In progress: assigned, no proof returned yet.
+  // 6. In progress: assigned, no proof returned yet.
   if (assigned) {
     return {
       ...base,
@@ -174,7 +211,7 @@ export function deriveBoardState(
     }
   }
 
-  // 6. Waiting.
+  // 7. Waiting.
   return {
     ...base,
     column: 'waiting',

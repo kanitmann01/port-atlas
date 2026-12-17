@@ -101,6 +101,8 @@ export const KNOWN_EVENT_KINDS = [
   'item.skipped',
   'item.whoSet',
   'item.edited',
+  'absorption.recorded',
+  'absorption.disposed',
   'checklist.added',
   'checklist.renamed',
   'checklist.moved',

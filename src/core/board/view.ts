@@ -12,12 +12,13 @@ import type {
   TierPointer,
 } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
+import { type AbsorptionState, absorptionStateFor } from '../absorption/rules.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
 import { loadQueueRecordForView } from '../queue/store.ts'
 import { loadPortItems } from '../registry/items.ts'
 import type { ProofTrustOptions } from '../status/engine.ts'
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
-import { registryProofAssessment } from './registry-blockers.ts'
+import { registryProofAssessment, registryProofContextForItems } from './registry-blockers.ts'
 
 /**
  * The one work view behind the board and the items list (ticket #72). Both
@@ -41,6 +42,9 @@ export interface WorkRow {
   blockers: string[]
   proofBlockers: string[]
   gateBlockers: string[]
+  absorptionBlockers: string[]
+  /** Revalidated absorption provenance for this item, or null when none is recorded. */
+  absorption: AbsorptionState | null
   queueBlockers: QueueBlocker[]
   queueState: 'waiting' | 'assigned' | 'not-queued'
   /** True when this row's queue state came from a validation simulation. */
@@ -112,6 +116,8 @@ export function buildWorkView(
   const positions = new Map(order.map((itemId, index) => [itemId, index]))
   const byId = new Map(items.map((item) => [item.id, item]))
   const entriesById = new Map(queue.entries.map((entry) => [entry.itemId, entry]))
+  const absorptionContext =
+    registryDir === undefined ? undefined : registryProofContextForItems(registryDir, items)
 
   const rows: WorkRow[] = [...items]
     .sort((a, b) => (positions.get(a.id) ?? 0) - (positions.get(b.id) ?? 0))
@@ -130,13 +136,30 @@ export function buildWorkView(
               trustedLegacyQualification: trustOptions?.trustedLegacyQualification === true,
             }
           : registryProofAssessment(registryDir, item)
+      const derivedOptions: ProofTrustOptions = {
+        trustedLegacyQualification: assessment.trustedLegacyQualification,
+        absorptionItems: items,
+        ...(absorptionContext === undefined
+          ? {}
+          : {
+              registryProofBlockersById: absorptionContext.registryProofBlockersById,
+              trustedLegacyQualificationById: absorptionContext.trustedLegacyQualificationById,
+            }),
+        ...(registryDir === undefined && trustOptions?.trustedLegacyQualificationById !== undefined
+          ? { trustedLegacyQualificationById: trustOptions.trustedLegacyQualificationById }
+          : {}),
+        ...(registryDir === undefined && trustOptions?.registryProofBlockersById !== undefined
+          ? { registryProofBlockersById: trustOptions.registryProofBlockersById }
+          : {}),
+      }
       const derived = deriveBoardState(
         item,
         entry,
         ready.map((blocker) => blocker.message),
         assessment.blockers,
-        { trustedLegacyQualification: assessment.trustedLegacyQualification },
+        derivedOptions,
       )
+      const absorption = absorptionStateFor(item, derivedOptions)
       const exceptions = item.proof?.exceptions ?? []
       const skipped = derived.status === 'skipped'
       return {
@@ -151,6 +174,8 @@ export function buildWorkView(
         blockers: derived.blockers,
         proofBlockers: derived.proofBlockers,
         gateBlockers: derived.gateBlockers,
+        absorptionBlockers: derived.absorptionBlockers,
+        absorption: absorbedView(absorption),
         queueBlockers: ready,
         queueState: entry?.state ?? 'not-queued',
         ...(entry?.validationOnly === true ? { validationOnly: true } : {}),
@@ -208,4 +233,8 @@ export function buildWorkView(
 /** Load the shared view from a registry folder (items plus queue record). */
 export function loadWorkView(registryDir: string): WorkView {
   return buildWorkView(loadPortItems(registryDir), loadQueueRecordForView(registryDir), registryDir)
+}
+
+function absorbedView(state: AbsorptionState | null): AbsorptionState | null {
+  return state?.present === true ? state : null
 }

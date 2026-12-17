@@ -21,6 +21,7 @@ import {
   PROOF_TIERS,
   STATUSES,
 } from '../../shared/vocab.ts'
+import { absorptionStateFor } from '../absorption/rules.ts'
 
 /*
  * Status rules, first match wins. Later agents should cite these numbers.
@@ -101,6 +102,12 @@ function sameCanonical(left: unknown, right: unknown): boolean {
 export interface ProofTrustOptions {
   /** Set only after registryProofAssessment authenticated a signed legacy migration. */
   trustedLegacyQualification?: boolean | undefined
+  /** All registry items, so absorption provenance can be revalidated. */
+  absorptionItems?: readonly PortItem[] | undefined
+  /** Registry proof blockers keyed by item id for absorbing-item proof validation. */
+  registryProofBlockersById?: ReadonlyMap<string, readonly string[]> | undefined
+  /** Item ids whose signed legacy migration qualification was authenticated. */
+  trustedLegacyQualificationById?: ReadonlySet<string> | undefined
 }
 
 function independentAcceptanceBlockers(
@@ -592,8 +599,10 @@ export function isExceptedProof(proof: ProofRecord | undefined): boolean {
 export function isSkippedByEngineRules(
   item: PortItem,
   tickets: readonly TicketFacts[] = [],
+  options?: ProofTrustOptions | undefined,
 ): boolean {
   if (item.parity === 'replaced') return true
+  if (item.absorbedBy !== undefined) return absorptionStateFor(item, options)?.disposed === true
   if (productionLinks(item).some((link) => link.parity === 'full')) return false
   if (productionDecisionRefs(item).length > 0) return true
   const facts = new Map(tickets.map((ticket) => [ticket.number, ticket]))
@@ -645,12 +654,23 @@ export function deriveStatus(
   if (item.parity === 'replaced') {
     return { status: 'skipped', reason: 'Parity is replaced.' }
   }
+  const absorption = absorptionStateFor(item, options)
+  if (absorption?.disposed === true) {
+    return {
+      status: 'skipped',
+      reason: `Absorbed by ${absorption.absorbingItemId}: all criteria are explicitly covered and validated, disposed by owner decision ${absorption.disposition?.decisionRef ?? '(recorded)'}.`,
+    }
+  }
+  const absorptionBlockers = absorption?.blockers ?? []
+  if (absorption !== null && item.proof === undefined && absorptionBlockers.length > 0) {
+    return { status: 'inreview', reason: `Not done: ${absorptionBlockers.join('; ')}.` }
+  }
   const decisions = productionDecisionRefs(item)
   const notPlanned = linked.find(
     (ticket) =>
       ticket.kind === 'issue' && ticket.state === 'closed' && ticket.stateReason === 'not_planned',
   )
-  if (!hasFullLink) {
+  if (!hasFullLink && absorption === null) {
     if (decisions.length > 0) {
       return { status: 'skipped', reason: `Skipped by decision ${decisions[0]}.` }
     }
@@ -661,7 +681,13 @@ export function deriveStatus(
 
   // 2. The typed proof record: done only when nothing blocks it.
   if (item.proof !== undefined) {
-    const blockers = [...proofBlockers(item.proof, item, options), ...extraProofBlockers]
+    const blockers = [
+      ...new Set([
+        ...proofBlockers(item.proof, item, options),
+        ...extraProofBlockers,
+        ...absorptionBlockers,
+      ]),
+    ]
     if (blockers.length > 0) {
       return { status: 'inreview', reason: `Not done: ${blockers.join('; ')}.` }
     }

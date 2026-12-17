@@ -11,6 +11,7 @@ import type {
 import { queueRecordSchema } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { isProofVerifiedDone } from '../board/derive.ts'
+import { registryProofContextForItems } from '../board/registry-blockers.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -346,7 +347,14 @@ function assertNoSourceOverlap(
   recordValue: QueueRecord,
   registryDir: string,
 ): void {
-  if (isSkippedByEngineRules(candidate, [])) return
+  const allItems = [...byId.values()]
+  const proofContext = registryProofContextForItems(registryDir, allItems)
+  const skipOptions = {
+    absorptionItems: allItems,
+    registryProofBlockersById: proofContext.registryProofBlockersById,
+    trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
+  }
+  if (isSkippedByEngineRules(candidate, [], skipOptions)) return
   const queuedIds = new Set(recordValue.entries.map((entry) => entry.itemId))
   const candidateNodes = new Set(candidate.sourceNodeIds)
   const candidateAncestors = ancestorIdsOf(candidate, byId)
@@ -354,7 +362,7 @@ function assertNoSourceOverlap(
   const sorted = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   for (const other of sorted) {
     if (other.id === candidate.id) continue
-    if (isSkippedByEngineRules(other, [])) continue
+    if (isSkippedByEngineRules(other, [], skipOptions)) continue
     if (!queuedIds.has(other.id) && !isProofVerifiedDone(other, registryDir)) continue
     const overlap = other.sourceNodeIds.filter((nodeId) => candidateNodes.has(nodeId)).sort()
     const related = candidateAncestors.has(other.id) || ancestorIdsOf(other, byId).has(candidate.id)

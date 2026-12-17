@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
 import type { ProofRecord } from '../../shared/contracts.ts'
+import { sha256Hex } from '../../shared/sha256.ts'
 
 /**
  * The proof digest (decision D30, ticket #95): a SHA-256 hex digest over the
@@ -60,5 +60,5 @@ export function canonicalProofJson(proof: ProofRecord): string {
 
 /** SHA-256 hex over {@link canonicalProofJson}. */
 export function proofDigest(proof: ProofRecord): string {
-  return createHash('sha256').update(canonicalProofJson(proof), 'utf8').digest('hex')
+  return sha256Hex(canonicalProofJson(proof))
 }

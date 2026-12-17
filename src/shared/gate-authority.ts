@@ -62,3 +62,37 @@ export function isValidationOnlyAttribution(
   if (record === undefined) return false
   return record.validationOnly === true || gateRecordIsValidationOnly(record.gateRecord)
 }
+
+/** D38 gate-record action scopes for absorption provenance and disposal (ticket #201). */
+export const ABSORPTION_RECORD_ACTION = 'absorption.record'
+export const ABSORPTION_DISPOSE_ACTION = 'absorption.dispose'
+
+export function absorptionDelegatedAuthority(
+  record: import('./contracts.ts').GateRecord | undefined,
+): string | undefined {
+  if (record === undefined) return undefined
+  if (record.delegatedAuthority !== undefined && record.delegatedAuthority !== null) {
+    return record.delegatedAuthority
+  }
+  return undefined
+}
+
+export function absorptionGateRefusalReason(
+  record: import('./contracts.ts').GateRecord | undefined,
+  action: string,
+  subject: string,
+): string | undefined {
+  if (record === undefined) return `${subject} has no D38 gate record`
+  const refusal = gateRecordRefusalReason(record, subject)
+  if (refusal !== undefined) return refusal
+  if (record.workspaceClassification === 'validation') {
+    return `${subject} was recorded in a validation-classified workspace, not production owner authority`
+  }
+  if (absorptionDelegatedAuthority(record) !== undefined) {
+    return `${subject} was recorded under delegated authority, not direct owner authority`
+  }
+  if (record.action !== action) {
+    return `${subject} gate record action is ${record.action ?? '(missing)'}, not ${action}`
+  }
+  return undefined
+}

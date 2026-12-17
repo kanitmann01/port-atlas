@@ -50,6 +50,8 @@ export const AUTHORITY_SCOPES = [
   'scope.prepare',
   'scope.approve',
   'qualification.migrate',
+  'absorption.record',
+  'absorption.dispose',
 ] as const
 export const authorityScopeSchema = z.enum(AUTHORITY_SCOPES)
 export type AuthorityScope = z.infer<typeof authorityScopeSchema>
@@ -65,6 +67,8 @@ export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityS
   'done.confirm',
   'scope.approve',
   'qualification.migrate',
+  'absorption.record',
+  'absorption.dispose',
 ])
 
 /** Scopes reserved for the verifier identity kind; an implementation agent never holds them. */

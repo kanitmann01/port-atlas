@@ -526,7 +526,11 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   // fresh item is derived with the same key and later lookups prefer the
   // non-skipped one (first by id here today).
   const byUnitKey = existing
-    .filter((item) => item.unitKey === group.unitKey && !isSkippedByEngineRules(item, []))
+    .filter(
+      (item) =>
+        item.unitKey === group.unitKey &&
+        !isSkippedByEngineRules(item, [], { absorptionItems: existing }),
+    )
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0]
   if (byUnitKey !== undefined) {
     return {
@@ -541,7 +545,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   const queuedIds = new Set(loadQueueRecord(input.registryDir).entries.map((entry) => entry.itemId))
   const lockedOverlaps = existing.filter(
     (item) =>
-      !isSkippedByEngineRules(item, []) &&
+      !isSkippedByEngineRules(item, [], { absorptionItems: existing }) &&
       isLocked(item, queuedIds) &&
       item.sourceNodeIds.some((nodeId) => ownedSet.has(nodeId)),
   )
@@ -558,7 +562,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   }
   const partialOverlaps = existing.filter(
     (item) =>
-      !isSkippedByEngineRules(item, []) &&
+      !isSkippedByEngineRules(item, [], { absorptionItems: existing }) &&
       item.sourceNodeIds.some((nodeId) => ownedSet.has(nodeId)),
   )
   if (partialOverlaps.length > 0) {
@@ -603,7 +607,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
           item.sourceNodeIds.length === 1 &&
           item.sourceNodeIds[0] === ancestor.id &&
           item.unitKey === undefined &&
-          !isSkippedByEngineRules(item, []),
+          !isSkippedByEngineRules(item, [], { absorptionItems: existing }),
       )
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     parentId = parents[0]?.id

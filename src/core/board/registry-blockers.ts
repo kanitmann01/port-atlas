@@ -1,4 +1,4 @@
-import type { ProofRecord } from '../../shared/contracts.ts'
+import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { suiteOnDiskBlockers } from '../acceptance/suites.ts'
 import { proofQualificationBlockers } from './qualification.ts'
 
@@ -35,4 +35,25 @@ export function registryProofBlockers(
   item: { id: string; proof?: ProofRecord | undefined },
 ): string[] {
   return registryProofAssessment(registryDir, item).blockers
+}
+
+/** Per-item registry proof blockers and authenticated legacy trust flags for absorption revalidation. */
+export function registryProofContextForItems(
+  registryDir: string,
+  items: readonly PortItem[],
+): {
+  registryProofBlockersById: Map<string, string[]>
+  trustedLegacyQualificationById: Set<string>
+} {
+  const registryProofBlockersById = new Map<string, string[]>()
+  const trustedLegacyQualificationById = new Set<string>()
+  for (const item of items) {
+    if (item.proof === undefined) continue
+    const assessment = registryProofAssessment(registryDir, item)
+    if (assessment.blockers.length > 0) {
+      registryProofBlockersById.set(item.id, assessment.blockers)
+    }
+    if (assessment.trustedLegacyQualification) trustedLegacyQualificationById.add(item.id)
+  }
+  return { registryProofBlockersById, trustedLegacyQualificationById }
 }

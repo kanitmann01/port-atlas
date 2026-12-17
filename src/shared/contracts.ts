@@ -1568,6 +1568,117 @@ export const decisionRefRecordSchema = z.object({
 })
 export type DecisionRefRecord = z.infer<typeof decisionRefRecordSchema>
 
+/**
+ * Supporting target implementation revision an absorption is bound to
+ * (ticket #201): the same identity an authoritative validation or independent
+ * acceptance record carries, so a later implementation or proof change makes
+ * the absorbed coverage stale instead of silently reusing old evidence.
+ */
+export const absorptionTargetRevisionSchema = z.strictObject({
+  portingRunId: z.string().min(1),
+  branch: z.string().min(1),
+  baseCommit: z.string().min(1),
+  headCommit: z.string().min(1),
+  treeHash: sha256HexSchema,
+})
+export type AbsorptionTargetRevision = z.infer<typeof absorptionTargetRevisionSchema>
+
+/** One absorbing criterion/check/evidence trace for an absorbed criterion. */
+export const absorptionCoveredBySchema = z.strictObject({
+  criterionId: z.string().min(1),
+  checkNames: z.array(z.string().min(1)).min(1),
+  evidence: z.array(z.string().min(1)).min(1),
+})
+export type AbsorptionCoveredBy = z.infer<typeof absorptionCoveredBySchema>
+
+/** One absorbed criterion and every absorbing trace that explicitly covers it. */
+export const absorptionCriterionMappingSchema = z.strictObject({
+  criterionId: z.string().min(1),
+  coveredBy: z.array(absorptionCoveredBySchema).min(1),
+})
+export type AbsorptionCriterionMapping = z.infer<typeof absorptionCriterionMappingSchema>
+
+/** Owner-only disposal of an absorbed item, with its decision reference (D4/D38). */
+export const absorptionDispositionSchema = z.strictObject({
+  decisionRef: z.string().min(1),
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+  gateRecord: gateRecordSchema,
+})
+export type AbsorptionDisposition = z.infer<typeof absorptionDispositionSchema>
+
+/**
+ * Explicit absorption provenance on the absorbed item (ticket #201, D40).
+ * The record points from this item to its absorbing item (`itemId` is the
+ * absorbing item) and binds the criterion-level mapping to the absorbing
+ * item's criteria revision, proof digest and supporting target revision/tree
+ * hash. Identity, authority, time and the owner decision reference ride on
+ * the record; disposal is a separate owner action on the same record.
+ */
+export const absorptionRecordSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    itemId: itemIdSchema,
+    absorbedCriteriaRevision: z.number().int().nonnegative(),
+    absorbingCriteriaRevision: z.number().int().nonnegative(),
+    targetRevision: absorptionTargetRevisionSchema,
+    proofDigest: sha256HexSchema,
+    criteria: z.array(absorptionCriterionMappingSchema).min(1),
+    recordedBy: z.string().min(1),
+    recordedAt: z.iso.datetime({ offset: true }),
+    gateRecord: gateRecordSchema,
+    decisionRef: z.string().min(1),
+    disposition: absorptionDispositionSchema.optional(),
+  })
+  .superRefine((record, ctx) => {
+    const seen = new Set<string>()
+    record.criteria.forEach((mapping, index) => {
+      if (seen.has(mapping.criterionId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Absorbed criterion ${mapping.criterionId} is listed twice`,
+          path: ['criteria', index, 'criterionId'],
+        })
+      }
+      seen.add(mapping.criterionId)
+      const coverCriteria = new Set<string>()
+      const checks = new Set<string>()
+      const evidence = new Set<string>()
+      mapping.coveredBy.forEach((cover, coverIndex) => {
+        const coverPath = ['criteria', index, 'coveredBy', coverIndex]
+        if (coverCriteria.has(cover.criterionId)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Absorbing criterion ${cover.criterionId} is mapped twice`,
+            path: [...coverPath, 'criterionId'],
+          })
+        }
+        coverCriteria.add(cover.criterionId)
+        cover.checkNames.forEach((check, checkIndex) => {
+          if (checks.has(check)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `Absorbing check ${check} is referenced twice`,
+              path: [...coverPath, 'checkNames', checkIndex],
+            })
+          }
+          checks.add(check)
+        })
+        cover.evidence.forEach((pointer, evidenceIndex) => {
+          if (evidence.has(pointer)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: `Absorbing evidence ${pointer} is referenced twice`,
+              path: [...coverPath, 'evidence', evidenceIndex],
+            })
+          }
+          evidence.add(pointer)
+        })
+      })
+    })
+  })
+export type AbsorptionRecord = z.infer<typeof absorptionRecordSchema>
+
 /** One source feature tracked through the port, stored as one JSON file. */
 export const portItemSchema = z.object({
   schemaVersion: z.literal(1),
@@ -1599,6 +1710,8 @@ export const portItemSchema = z.object({
   statusOverride: statusOverrideSchema.optional(),
   proof: proofRecordStoredSchema.optional(),
   criteria: acceptanceCriteriaSchema.optional(),
+  /** Explicit absorption provenance when this item is absorbed by another (ticket #201). */
+  absorbedBy: absorptionRecordSchema.optional(),
   /** Item ids this item must follow in the queue (dependencies, ticket #71). */
   dependsOn: z.array(itemIdSchema).optional(),
   checklistItemIds: z.array(z.string().min(1)).optional(),

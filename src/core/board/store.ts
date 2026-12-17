@@ -17,6 +17,7 @@ import {
   PROOF_TIER_LABELS,
   type ProofTier,
 } from '../../shared/vocab.ts'
+import { assessAbsorption } from '../absorption/rules.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -35,11 +36,11 @@ import {
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { loadQueueRecordForActor } from '../queue/store.ts'
-import { requirePortItem, savePortItem } from '../registry/items.ts'
+import { loadPortItems, requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
 import type { Workspace } from '../workspace/config.ts'
 import { proofQualificationBlockers, qualifyProductProofWrite } from './qualification.ts'
-import { registryProofAssessment } from './registry-blockers.ts'
+import { registryProofAssessment, registryProofContextForItems } from './registry-blockers.ts'
 
 /**
  * Board writes (ticket #72): the agent return and the owner gate actions.
@@ -717,6 +718,13 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
     ...item,
     proof: proofForBlockers,
   })
+  const allItems = loadPortItems(input.registryDir)
+  const absorptionContext = registryProofContextForItems(input.registryDir, allItems)
+  const absorption = assessAbsorption(item, {
+    items: allItems,
+    registryProofBlockersById: absorptionContext.registryProofBlockersById,
+    trustedLegacyQualificationById: absorptionContext.trustedLegacyQualificationById,
+  })
   const trustOptions = {
     trustedLegacyQualification: assessment.trustedLegacyQualification,
   }
@@ -726,6 +734,7 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
         (blocker) => blocker !== 'owner confirmation is missing',
       ),
       ...assessment.blockers,
+      ...(absorption.present ? absorption.blockers : []),
       ...criteriaGate(item.criteria).blockers,
     ]),
   ]

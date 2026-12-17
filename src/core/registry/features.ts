@@ -129,7 +129,7 @@ export function featureCoverage(
 ): FeatureCoverage[] {
   const covered = new Set<string>()
   for (const item of items) {
-    if (isSkippedByEngineRules(item, [])) continue
+    if (isSkippedByEngineRules(item, [], { absorptionItems: items })) continue
     for (const nodeId of item.sourceNodeIds) covered.add(nodeId)
   }
   return features

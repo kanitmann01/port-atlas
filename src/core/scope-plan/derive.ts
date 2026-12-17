@@ -681,7 +681,9 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
 
   // Existing target functionality: exact existing port items (reused on
   // creation) and exact target file paths in the pinned target build.
-  const nonSkippedItems = input.existingItems.filter((item) => !isSkippedByEngineRules(item, []))
+  const nonSkippedItems = input.existingItems.filter(
+    (item) => !isSkippedByEngineRules(item, [], { absorptionItems: input.existingItems }),
+  )
   const targetFileSet = new Set(input.targetFiles.map((file) => file.replace(/\\/g, '/')))
   const existingTargetFunctionality: ExistingTargetFunctionality[] = []
   const existingItemForUnit = new Map<string, PortItem>()

@@ -1,6 +1,9 @@
 import type { PortItem } from '../../shared/contracts.ts'
 import { isProofVerifiedDone } from '../board/derive.ts'
-import { registryProofAssessment } from '../board/registry-blockers.ts'
+import {
+  registryProofAssessment,
+  registryProofContextForItems,
+} from '../board/registry-blockers.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { deriveStatus, isSkippedByEngineRules } from '../status/engine.ts'
 
@@ -69,8 +72,32 @@ export function orderQueuedItems(items: readonly PortItem[]): string[] {
  * engine rules (replaced parity, decision references, or a not-planned
  * issue, respecting full-link precedence), which never holds a queue back.
  */
-function isDependencySatisfied(item: PortItem, registryDir?: string): boolean {
-  return isProofVerifiedDone(item, registryDir) || isSkippedByEngineRules(item, [])
+function absorptionOptions(
+  items: readonly PortItem[],
+  registryDir?: string,
+): {
+  absorptionItems: readonly PortItem[]
+  registryProofBlockersById?: Map<string, string[]>
+  trustedLegacyQualificationById?: Set<string>
+} {
+  if (registryDir === undefined) return { absorptionItems: items }
+  const context = registryProofContextForItems(registryDir, items)
+  return {
+    absorptionItems: items,
+    registryProofBlockersById: context.registryProofBlockersById,
+    trustedLegacyQualificationById: context.trustedLegacyQualificationById,
+  }
+}
+
+function isDependencySatisfied(
+  item: PortItem,
+  registryDir?: string,
+  items: readonly PortItem[] = [item],
+): boolean {
+  return (
+    isProofVerifiedDone(item, registryDir) ||
+    isSkippedByEngineRules(item, [], absorptionOptions(items, registryDir))
+  )
 }
 
 /**
@@ -85,13 +112,14 @@ export function queueBlockers(
   registryDir?: string,
 ): QueueBlocker[] {
   const blockers: QueueBlocker[] = []
+  const allItems = [...itemsById.values()]
   for (const message of criteriaGate(item.criteria).blockers) {
     blockers.push({ kind: 'criteria-gate', message })
   }
   for (const dependencyId of item.dependsOn ?? []) {
     const dependency = itemsById.get(dependencyId)
     if (dependency === undefined) continue
-    if (isDependencySatisfied(dependency, registryDir)) continue
+    if (isDependencySatisfied(dependency, registryDir, allItems)) continue
     const assessment =
       registryDir === undefined
         ? {
@@ -104,6 +132,7 @@ export function queueBlockers(
         : registryProofAssessment(registryDir, dependency)
     const { status } = deriveStatus(dependency, [], assessment.blockers, {
       trustedLegacyQualification: assessment.trustedLegacyQualification,
+      ...absorptionOptions(allItems, registryDir),
     })
     const proofBlockersText =
       dependency.proof === undefined
