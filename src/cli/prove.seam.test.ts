@@ -576,6 +576,49 @@ describe('atlas run prove (seam)', () => {
     expect(existsSync(queueFile)).toBe(false)
   })
 
+  it('proves a validation overlay assignment held by a configured agent identity', async () => {
+    const { seam, passScript, ownerCredential } = await setupProveSeam('agent-1')
+    const registryDir = join(seam.workspace, 'registry')
+    const queueFile = join(registryDir, 'queue.json')
+    rmSync(queueFile)
+    setWorkspaceClassification(registryDir, 'validation', ownerCredential)
+    const agent = addIdentity({
+      registryDir,
+      credential: ownerCredential,
+      id: 'agent-1',
+      kind: 'agent',
+    })
+    const existing = requirePortItem(registryDir, 'F-001') as never as Record<string, unknown>
+    const withoutProof = { ...existing }
+    delete withoutProof.proof
+    savePortItem(registryDir, withoutProof as never)
+    enqueueItem({ registryDir, itemId: 'F-001', identity: 'validator' })
+    assignQueuedItem({
+      registryDir,
+      itemId: 'F-001',
+      identity: 'validator',
+      agentId: 'agent-1',
+      sourcePath: seam.source,
+      targetPath: seam.target,
+    })
+    expect(existsSync(queueFile)).toBe(false)
+    const proved = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+      '--identity-credential',
+      agent.credential,
+    ])
+    expect(proved.code, proved.stderr).toBe(0)
+    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(existsSync(queueFile)).toBe(false)
+  })
+
   it('refuses an uncredentialed prove against a validation overlay held by an unconfigured identity before any test runs', async () => {
     const { seam, ownerCredential } = await setupProveSeam('validator')
     const registryDir = join(seam.workspace, 'registry')
