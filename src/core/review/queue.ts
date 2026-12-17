@@ -231,7 +231,9 @@ export function reviewItem(
       ? { types: proposal.types, relations: proposal.relations }
       : proposal.kind === 'advisor'
         ? { module: proposal.module, notes: proposal.notes }
-        : proposal.content
+        : proposal.kind === 'criteria'
+          ? { itemId: proposal.item, entries: proposal.entries, rationale: proposal.rationale }
+          : proposal.content
   return {
     key: proposalKey(proposal.runId, proposal.id),
     id: proposal.id,
@@ -242,7 +244,9 @@ export function reviewItem(
         ? (proposal.title ?? proposal.slice)
         : proposal.kind === 'advisor'
           ? (proposal.title ?? proposal.module)
-          : proposal.title,
+          : proposal.kind === 'criteria'
+            ? (proposal.title ?? `Criteria draft for ${proposal.item}`)
+            : proposal.title,
     item: proposal.item ?? null,
     sourceEvidence: [...proposal.sourceEvidence],
     targetEvidence: [...(proposal.targetEvidence ?? [])],

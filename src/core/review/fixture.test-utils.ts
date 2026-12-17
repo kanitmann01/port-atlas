@@ -47,6 +47,13 @@ export interface ProposalFixture {
   targetQuotedExcerpts?: string[]
   targetEvidence?: string[]
   content?: Json
+  entries?: Array<{
+    id: string
+    tier: 'tier0' | 'tier1' | 'tier2' | 'tier3'
+    currentBehaviour: string
+    expectedBehaviour: string
+    evidence: string[]
+  }>
 }
 
 /**
@@ -79,16 +86,33 @@ export function writeProposalFixture(cacheDir: string, fixture: ProposalFixture)
           // The swarm records what its merge dropped; this fixture merges nothing.
           merged: [],
         }
-      : {
-          ...base,
-          kind: fixture.kind,
-          title: fixture.title ?? `${fixture.kind} proposal`,
-          targetEvidence: fixture.targetEvidence ?? ['nexuus-bot:File/src/app.ts'],
-          content: fixture.content ?? { summary: 'ports to the target' },
-          ...(fixture.targetQuotedExcerpts === undefined
-            ? {}
-            : { targetQuotedExcerpts: fixture.targetQuotedExcerpts }),
-        }
+      : fixture.kind === 'criteria'
+        ? {
+            ...base,
+            kind: 'criteria',
+            item: fixture.item ?? 'F-001',
+            title: fixture.title ?? 'Criteria draft for F-001',
+            slice: 'criteria-draft:agent-desk:Item/F-001',
+            entries: fixture.entries ?? [
+              {
+                id: 'criterion-1',
+                tier: 'tier2',
+                currentBehaviour: 'hello returns hi plus the name',
+                expectedBehaviour: 'hello returns hi plus the name',
+                evidence: ['src/app.py:1'],
+              },
+            ],
+          }
+        : {
+            ...base,
+            kind: fixture.kind,
+            title: fixture.title ?? `${fixture.kind} proposal`,
+            targetEvidence: fixture.targetEvidence ?? ['nexuus-bot:File/src/app.ts'],
+            content: fixture.content ?? { summary: 'ports to the target' },
+            ...(fixture.targetQuotedExcerpts === undefined
+              ? {}
+              : { targetQuotedExcerpts: fixture.targetQuotedExcerpts }),
+          }
   const dir = join(cacheDir, 'proposals', fixture.kind, fixture.runId)
   mkdirSync(dir, { recursive: true })
   const path = join(dir, `${fixture.id}.json`)

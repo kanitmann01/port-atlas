@@ -28,7 +28,7 @@ import {
   proposalRecordSchema,
   type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
-import { attachAdvisorNotes } from '../criteria/store.ts'
+import { attachAdvisorNotes, saveCriteriaDraft } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
 import {
@@ -169,6 +169,20 @@ export interface DecisionResult {
    * attached, and for every non-advisor decision.
    */
   advisorNotesSkipped?: string | undefined
+  /**
+   * The item and revision an accepted criteria-draft proposal saved its
+   * entries as (ticket #203); null for every other decision, for an unknown
+   * item, and for a validation proposal blocked by production criteria.
+   * Accepting a criteria draft never approves criteria, converts no advisor
+   * note and starts no porting.
+   */
+  criteriaDrafted: { itemId: string; revision: number } | null
+  /**
+   * Why a criteria-draft acceptance saved no draft: 'unknown-item' when the
+   * named item is not recorded, or 'production-criteria' when a validation
+   * decision would overwrite production criteria. Absent otherwise.
+   */
+  criteriaSkipped?: string | undefined
 }
 
 function clock(options: ReviewDecisionOptions): string {
@@ -424,9 +438,14 @@ export interface CompletionResult {
   advisorNotesAttached: string[]
   /** Why advisor notes were not attached on completion; see DecisionResult. */
   advisorNotesSkipped?: string | undefined
+  /** The item and revision a criteria draft saved on completion (ticket #203). */
+  criteriaDrafted: { itemId: string; revision: number } | null
+  /** Why a criteria draft was not saved on completion; see DecisionResult. */
+  criteriaSkipped?: string | undefined
 }
 
 type AdvisorProposalRecord = Extract<ProposalRecord, { kind: 'advisor' }>
+type CriteriaProposalRecord = Extract<ProposalRecord, { kind: 'criteria' }>
 
 interface AdvisorAttachOutcome {
   attached: string[]
@@ -477,6 +496,51 @@ function attachAcceptedAdvisorNotes(
   return { attached: fresh.map((note) => note.id) }
 }
 
+interface CriteriaDraftOutcome {
+  drafted: { itemId: string; revision: number } | null
+  skipped?: string | undefined
+}
+
+/**
+ * Save an accepted criteria-draft proposal's entries as an unapproved criteria
+ * draft revision through the one criteria writer (ticket #203, D32). This
+ * never approves criteria (saveCriteriaDraft clears any approval and records
+ * none), leaves advisor notes untouched, and writes no queue, proof or porting
+ * state. A repeat acceptance whose entries already match the stored revision
+ * writes nothing, and a validation decision never overwrites production
+ * criteria.
+ */
+function applyAcceptedCriteriaDraft(
+  options: ReviewDecisionOptions,
+  proposal: CriteriaProposalRecord,
+  validationOnly = false,
+  gateRecord?: GateRecord | undefined,
+): CriteriaDraftOutcome {
+  const item = findPortItem(options.registryDir, proposal.item)
+  if (item === null) return { drafted: null, skipped: 'unknown-item' }
+  if (validationOnly && item.criteria !== undefined && item.criteria.validationOnly !== true) {
+    return { drafted: null, skipped: 'production-criteria' }
+  }
+  const currentEntries = item.criteria?.entries ?? []
+  if (canonicalJson(asJson(currentEntries)) === canonicalJson(asJson(proposal.entries))) {
+    return { drafted: { itemId: item.id, revision: item.criteria?.revision ?? 0 } }
+  }
+  const saved = saveCriteriaDraft({
+    registryDir: options.registryDir,
+    itemId: item.id,
+    expectedRevision: item.criteria?.revision ?? 0,
+    entries: proposal.entries.map((entry) => ({ ...entry, evidence: [...entry.evidence] })),
+    eventLog: options.eventLog,
+    ...(validationOnly ? { validationOnly: true } : {}),
+    ...(gateRecord === undefined ? {} : { gateRecord }),
+    ...(options.identity === undefined ? {} : { identity: options.identity }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+  })
+  return {
+    drafted: { itemId: saved.id, revision: saved.criteria?.revision ?? 0 },
+  }
+}
+
 /** Finish a recorded decision's file writes; no event is ever appended. */
 function completeRecorded(
   options: ReviewDecisionOptions,
@@ -496,6 +560,8 @@ function completeRecorded(
   let skippedMappingEntries: MappingSkip[] = []
   let advisorNotesAttached: string[] = []
   let advisorNotesSkipped: string | undefined
+  let criteriaDrafted: { itemId: string; revision: number } | null = null
+  let criteriaSkipped: string | undefined
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
     const existing = readOntology(options.registryDir)
     const replaceValidationOnly =
@@ -555,6 +621,18 @@ function completeRecorded(
     advisorNotesAttached = attached.attached
     advisorNotesSkipped = attached.skipped
   }
+  if (recorded.decision === 'accepted' && before.kind === 'criteria') {
+    // Idempotent: entries already stored at the current revision write
+    // nothing, and a validation decision never overwrites production criteria.
+    const drafted = applyAcceptedCriteriaDraft(
+      options,
+      before,
+      recordedValidationOnly,
+      recorded.gateRecord,
+    )
+    criteriaDrafted = drafted.drafted
+    criteriaSkipped = drafted.skipped
+  }
   const after = proposalRecordSchema.parse({
     ...before,
     decision: recorded.decision,
@@ -581,6 +659,8 @@ function completeRecorded(
     skippedMappingEntries,
     advisorNotesAttached,
     advisorNotesSkipped,
+    criteriaDrafted,
+    criteriaSkipped,
   }
 }
 
@@ -625,6 +705,8 @@ function resultOfCompletion(
     skippedMappingEntries: done.skippedMappingEntries,
     advisorNotesAttached: done.advisorNotesAttached,
     advisorNotesSkipped: done.advisorNotesSkipped,
+    criteriaDrafted: done.criteriaDrafted,
+    criteriaSkipped: done.criteriaSkipped,
   }
 }
 
@@ -679,6 +761,28 @@ function recordDecision(
     if (item?.criteria !== undefined) {
       const known = new Set(item.criteria.advisorNotes.map((note) => note.id))
       if (before.notes.some((note) => !known.has(note.id))) {
+        const identityId =
+          typeof options.identity === 'string' ? options.identity : options.identity.id
+        authorizeAction({
+          registryDir: options.registryDir,
+          identity: identityId,
+          action: 'criteria.prepare',
+          ...(options.now === undefined ? {} : { now: options.now() }),
+        })
+      }
+    }
+  }
+  if (request.action === 'accept' && before.kind === 'criteria' && options.identity !== undefined) {
+    const item = findPortItem(options.registryDir, before.item)
+    if (item !== null) {
+      const same =
+        canonicalJson(asJson(item.criteria?.entries ?? [])) ===
+        canonicalJson(asJson(before.entries))
+      const validationBlocked =
+        authorization?.validationOnly === true &&
+        item.criteria !== undefined &&
+        item.criteria.validationOnly !== true
+      if (!same && !validationBlocked) {
         const identityId =
           typeof options.identity === 'string' ? options.identity : options.identity.id
         authorizeAction({
@@ -766,6 +870,14 @@ function recordDecision(
     request.action === 'accept' && before.kind === 'advisor'
       ? attachAcceptedAdvisorNotes(options, before, validationOnly, gateRecord)
       : null
+  // Accepting a criteria-draft proposal saves its entries as an unapproved
+  // criteria draft revision through the criteria store (ticket #203, D32),
+  // written before the proposal file like the mined features. It approves no
+  // criteria, converts no advisor note and starts no porting.
+  const criteriaDraft =
+    request.action === 'accept' && before.kind === 'criteria'
+      ? applyAcceptedCriteriaDraft(options, before, validationOnly, gateRecord)
+      : null
   writeJsonAtomic(stored.path, asJson(after))
   return {
     key,
@@ -782,6 +894,8 @@ function recordDecision(
     skippedMappingEntries: mapped?.skipped ?? [],
     advisorNotesAttached: advisorAttach?.attached ?? [],
     advisorNotesSkipped: advisorAttach?.skipped,
+    criteriaDrafted: criteriaDraft?.drafted ?? null,
+    criteriaSkipped: criteriaDraft?.skipped,
   }
 }
 
@@ -806,6 +920,7 @@ export type EditableField = 'note' | 'title' | 'types' | 'relations'
 export const EDITABLE_FIELDS: Record<ProposalKind, readonly EditableField[]> = {
   ontology: ['note', 'types', 'relations'],
   advisor: ['note', 'title'],
+  criteria: ['note', 'title'],
   feature: ['note', 'title'],
   ports_to: ['note', 'title'],
   tracked_by: ['note', 'title'],

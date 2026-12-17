@@ -29,6 +29,7 @@ const KIND_LABELS: Record<ProposalKindView, string> = {
   tracked_by: 'Tracked by',
   flow: 'Flow',
   advisor: 'Advisor proposal',
+  criteria: 'Criteria draft',
 }
 
 const KIND_ORDER = Object.keys(KIND_LABELS) as ProposalKindView[]
@@ -146,6 +147,27 @@ function advisorAttachNotice(
   return ''
 }
 
+/**
+ * The criteria-draft acceptance clause (ticket 203): accepting saves an
+ * unapproved draft revision only. It reports the revision or why nothing was
+ * saved, and always says criteria approval remains the owner gate.
+ */
+function criteriaDraftNotice(
+  drafted: { itemId: string; revision: number } | null | undefined,
+  skipped: string | undefined,
+): string {
+  if (drafted !== undefined && drafted !== null) {
+    return ` Saved criteria entries as draft revision ${drafted.revision} on ${drafted.itemId}: no criteria was approved, no advisor note was converted, and no porting started; approve the criteria revision on the proof detail.`
+  }
+  if (skipped === 'unknown-item') {
+    return ' Criteria entries were not saved because the item this proposal names is not recorded.'
+  }
+  if (skipped === 'production-criteria') {
+    return ' Criteria entries were not saved because a validation decision never overwrites production criteria.'
+  }
+  return ''
+}
+
 function contentLines(proposal: ReviewProposalView): string[] {
   if (proposal.kind === 'ontology') {
     const { types, relations } = ontologyParts(proposal)
@@ -166,6 +188,27 @@ function contentLines(proposal: ReviewProposalView): string[] {
       ...(typeof content?.module === 'string' ? [`Module ${content.module}`] : []),
       ...(Array.isArray(content?.notes)
         ? content.notes.map((note) => `Note ${String(note.id)}: ${String(note.text)}`)
+        : []),
+    ]
+  }
+  if (proposal.kind === 'criteria') {
+    const content = proposal.content as {
+      itemId?: unknown
+      entries?: Array<{
+        id?: unknown
+        tier?: unknown
+        currentBehaviour?: unknown
+        expectedBehaviour?: unknown
+        evidence?: unknown
+      }>
+    } | null
+    return [
+      ...(typeof content?.itemId === 'string' ? [`Item ${content.itemId}`] : []),
+      ...(Array.isArray(content?.entries)
+        ? content.entries.map(
+            (entry) =>
+              `Criterion ${String(entry.id)} (${String(entry.tier)}): current ${String(entry.currentBehaviour)}; expected ${String(entry.expectedBehaviour)}; evidence ${Array.isArray(entry.evidence) ? entry.evidence.join(', ') : ''}`,
+          )
         : []),
     ]
   }
@@ -405,7 +448,8 @@ export function ReviewBrowser(props: ScreenProps) {
             result.advisorNotesAttached,
             result.advisorNotesSkipped,
             proposal.item,
-          ),
+          ) +
+          criteriaDraftNotice(result.criteriaDrafted, result.criteriaSkipped),
       )
       await load('afterWrite')
       try {
@@ -476,7 +520,8 @@ export function ReviewBrowser(props: ScreenProps) {
           (result.createdFeatureIds !== undefined && result.createdFeatureIds.length > 0
             ? ` Recorded discovered feature${result.createdFeatureIds.length === 1 ? '' : 's'} ${result.createdFeatureIds.join(', ')}. Accepting features creates no port items and no board entries; migration units are derived when you select what moves.`
             : '') +
-          advisorAttachNotice(result.advisorNotesAttached, result.advisorNotesSkipped, null),
+          advisorAttachNotice(result.advisorNotesAttached, result.advisorNotesSkipped, null) +
+          criteriaDraftNotice(result.criteriaDrafted, result.criteriaSkipped),
       )
       await load('afterWrite')
       try {

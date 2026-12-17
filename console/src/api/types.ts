@@ -1056,6 +1056,7 @@ export type ProposalKindView =
   | 'tracked_by'
   | 'flow'
   | 'advisor'
+  | 'criteria'
 
 /** One proposal as the queue and the single read carry it, content and evidence included. */
 export interface ReviewProposalView {
@@ -1132,6 +1133,14 @@ export interface ReviewDecisionResult {
   advisorNotesAttached?: string[]
   /** Why advisor notes were not attached: 'no-criteria' or 'unknown-item'. */
   advisorNotesSkipped?: string
+  /**
+   * The item and revision an accepted criteria-draft proposal saved as an
+   * unapproved draft (ticket 203); null otherwise. No criteria approval is
+   * recorded, no advisor note converted and no porting started.
+   */
+  criteriaDrafted?: { itemId: string; revision: number } | null
+  /** Why a criteria draft was not saved: 'unknown-item' or 'production-criteria'. */
+  criteriaSkipped?: string
 }
 
 /** The edit body: only the fields the proposal kind allows core to edit. */
@@ -1160,6 +1169,10 @@ export interface ReviewCompletionResult {
   advisorNotesAttached?: string[]
   /** Why advisor notes were not attached on completion; see the decision result. */
   advisorNotesSkipped?: string
+  /** The item and revision a criteria draft saved on completion (ticket 203). */
+  criteriaDrafted?: { itemId: string; revision: number } | null
+  /** Why a criteria draft was not saved on completion; see the decision result. */
+  criteriaSkipped?: string
 }
 
 /**
