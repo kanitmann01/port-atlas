@@ -64,6 +64,7 @@ export const VALUE_FLAGS = [
   'estimate-note',
   'notes',
   'plan',
+  'patch',
   'revision',
   'suite',
   'suite-version',
