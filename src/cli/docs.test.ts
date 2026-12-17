@@ -144,21 +144,33 @@ describe('documentation drift guard', () => {
     expect(usage).not.toContain('refused on the other tasks')
   })
 
-  it('shows a porting.testCommand example in README and reference that the workspace schema accepts (ticket #169)', () => {
+  it('shows an authoritativeImplementation contract example in README and reference that the workspace schema accepts', () => {
     for (const [name, text] of [
       ['README', readme],
       ['reference', reference],
     ] as const) {
       const examples = [...text.matchAll(/```json\n([\s\S]*?)```/g)]
         .map((match) => match[1] ?? '')
-        .filter((block) => block.includes('"testCommand"'))
-      expect(examples, `${name} testCommand example`).toHaveLength(1)
+        .filter((block) => block.includes('"authoritativeImplementation"'))
+      expect(examples, `${name} authoritativeImplementation example`).toHaveLength(1)
       const parsed = JSON.parse(examples[0] as string) as {
-        porting?: { testCommand?: unknown }
+        porting?: {
+          authoritativeImplementation?: {
+            validationCommands?: Array<{ argv?: unknown }>
+            tests?: { command?: unknown }
+          }
+        }
       }
       const result = workspaceConfigSchema.safeParse(parsed)
       expect(result.success, `${name} example: ${JSON.stringify(result.error?.issues)}`).toBe(true)
-      expect(parsed.porting?.testCommand).toEqual(['node', '--test', '--test-reporter=tap'])
+      expect(parsed.porting?.authoritativeImplementation?.tests?.command).toEqual([
+        'node',
+        '--test',
+        '--test-reporter=tap',
+      ])
+      expect(
+        parsed.porting?.authoritativeImplementation?.validationCommands?.[0]?.argv,
+      ).toBeInstanceOf(Array)
     }
   })
 

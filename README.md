@@ -75,7 +75,7 @@ Then read the reference below for the remaining commands (`sync`, `run`, the che
 
 From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner opencode` (or claude or codex), `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
 
-One step needs declaring before prove can run: the target project's test command. `atlas run prove` runs it inside the porting worktree and refuses coded (`ATLAS_PROVING_NO_TEST_COMMAND`) when none is declared, so add the `porting` object to the workspace `atlas.config.json` (an argv array, never a shell string; for `node --test` include the tap reporter part `--test-reporter=tap` so the executed and skipped counts parse):
+One step needs declaring before prove can run: the authoritative implementation validation contract. `atlas run prove` requires `porting.authoritativeImplementation` in the workspace `atlas.config.json` and refuses coded (`ATLAS_PROVING_VALIDATION_CONFIG_MISSING`) with a migration fix when it is absent; existing workspaces without it stay readable for status and UI, but new proof needs it. The contract declares the target's authoritative source patterns, ordered validation command argv arrays (never shell strings), generated artifact mappings with their reproduce command, and the test command argv (for `node --test` include the tap reporter part `--test-reporter=tap` so the executed and skipped counts parse). The fields are documented in the reference:
 
 ```json
 {
@@ -86,7 +86,23 @@ One step needs declaring before prove can run: the target project's test command
   ],
   "adapters": { "substrate": "graphify" },
   "runner": "hermes",
-  "porting": { "testCommand": ["node", "--test", "--test-reporter=tap"] }
+  "porting": {
+    "authoritativeImplementation": {
+      "sources": { "include": ["src/**/*.ts"], "exclude": ["src/**/*.test.ts"] },
+      "validationCommands": [
+        { "id": "typecheck", "argv": ["node", "scripts/typecheck.mjs"], "timeoutMs": 60000 }
+      ],
+      "generatedArtifacts": [
+        {
+          "id": "runtime",
+          "sources": ["src/**/*.ts"],
+          "artifacts": ["dist/**/*.js"],
+          "reproduce": ["node", "scripts/build-runtime.mjs"]
+        }
+      ],
+      "tests": { "command": ["node", "--test", "--test-reporter=tap"], "timeoutMs": 120000 }
+    }
+  }
 }
 ```
 
