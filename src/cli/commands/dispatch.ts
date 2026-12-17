@@ -51,6 +51,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await itemCommand(parsed, io)
       case 'identity':
         return await identityCommand(parsed, io)
+      case 'discover': {
+        const { discoverCommand } = await import('./discover.ts')
+        return await discoverCommand(parsed, io)
+      }
       case 'issues':
         return await issuesCommand(parsed, io)
       case 'sync':

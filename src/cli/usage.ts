@@ -11,6 +11,7 @@ Commands:
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
   item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
   identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
+  discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
@@ -86,6 +87,12 @@ identity options:
   --reason <text>         Reason for the grant (grant)
   --grant <id>            Grant id to revoke (revoke)
   --workspace <class>     Workspace classification: production or validation (classify)
+
+discover options:
+  --runner <name>       Runner to use for AI-assisted grouping (same choices as run)
+  --model <name>        Model passed to the grouping runner, when one is named
+  --no-ai               Run deterministic structural discovery only, without starting a runner
+  --select <capability id>  Return the selection (required units, dependencies, exclusions) for one discovered capability, read-only
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one

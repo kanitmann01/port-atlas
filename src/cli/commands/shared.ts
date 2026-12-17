@@ -50,6 +50,7 @@ export const VALUE_FLAGS = [
   'reason',
   'grant',
   'workspace',
+  'select',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {
