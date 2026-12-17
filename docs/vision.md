@@ -63,8 +63,11 @@ Port Atlas removes those failure modes:
    behaviour checks actually run against the new code pass (unit,
    integration, or recorded manual scenarios, each tied to a criterion,
    with an evidence pointer); per-tier conformance shows the new item in
-   the same ontology position as its old item (matched, missing, or
-   excepted); deliberate differences are exceptions approved by the owner
+   the same ontology position as its old item using six distinct outcomes
+   (matched, mismatched, genuinely-not-applicable with a rationale,
+   extraction-unavailable, missing expected functionality, or an explicitly
+   approved exception), with extraction gaps blocking complete conformance
+   and Done; deliberate differences are exceptions approved by the owner
    and kept visible on the item; leanness is recorded per finished item
    (single-use helpers, production and test sizes, breaches approved);
    and the owner personally confirms done. No ticket state, link, checkbox,
@@ -82,8 +85,8 @@ decoration on the engine:
 
 - **Port Map (list and canvas).** The four tiers rendered visually. This is
   where selection happens: the owner picks what moves, sees what each piece
-  contains and connects to, and sees conformance (matched, missing,
-  excepted) as shape plus label, never colour alone. Unselected work stays
+  contains and connects to, and sees conformance (the six outcomes of D35)
+  as shape plus label, never colour alone. Unselected work stays
   visible as remaining scope.
 - **Board.** Derived columns only (waiting, in progress, being checked,
   blocked, done), computed from queue, criteria gate and proof state.
