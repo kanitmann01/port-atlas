@@ -35,9 +35,10 @@ export const MAX_NODE_INDEX_ENTRIES = 200
  * item (ticket #177): the current build has no persisted link and no
  * derived candidate naming a target file for the item, so there is no
  * real target node id for the runner to copy. The bundle names it, the
- * instruction forbids matched or excepted claims against it, and the
- * mapping builder drops a `missing` claim recorded against it with
- * this reason instead of recording a silent empty as missing.
+ * instruction forbids matched, mismatched or excepted claims against it,
+ * and the mapping builder records such claims extraction-unavailable with
+ * this reason (decision D35) instead of recording a silent empty as
+ * missing or an approved match.
  */
 export const TARGET_EVIDENCE_UNAVAILABLE_REASON =
   'no target nodes for this item in the current build'
@@ -151,10 +152,11 @@ export interface PlannedSlice {
    * Proof tiers the extraction produced nodes of, per side (ticket #148):
    * a tier absent from a side's list was never extracted there (for
    * example Tier 0 and Tier 1 on a library repository), so a mapping
-   * proposal records it excepted rather than matched or missing. The
-   * target list comes from the configured target repository (ticket #148
-   * review), so it is known even before any target is linked; it is
-   * absent only on hand-built slices that do not carry the field.
+   * proposal records it extraction-unavailable rather than matched,
+   * missing or excepted (decision D35). The target list comes from the
+   * configured target repository (ticket #148 review), so it is known
+   * even before any target is linked; it is absent only on hand-built
+   * slices that do not carry the field.
    */
   tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
   report: SliceReport

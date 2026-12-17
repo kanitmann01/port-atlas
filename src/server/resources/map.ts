@@ -1082,10 +1082,13 @@ function proposalFilesUnder(dir: string): string[] {
 /**
  * Pending cross-mapping proposal edges for the canvas (ticket #18): one
  * dashed candidate per conformance entry whose old and new pointers are
- * graph node ids. Bounded by construction: only the `ports_to` proposal
- * folder is read, at most PROPOSED_PROPOSAL_FILE_CAP files in path order and
- * at most PROPOSED_EDGE_CAP edges. Decided proposals never appear here: an
- * accepted entry is drawn from the item proof instead, solid with the graph.
+ * graph node ids, carrying the entry's outcome (all six D35 outcomes and
+ * legacy `excepted` records are read through the tolerant mapping content
+ * schema and labelled unchanged). Bounded by construction: only the
+ * `ports_to` proposal folder is read, at most PROPOSED_PROPOSAL_FILE_CAP
+ * files in path order and at most PROPOSED_EDGE_CAP edges. Decided proposals
+ * never appear here: an accepted entry is drawn from the item proof instead,
+ * solid with the graph.
  */
 function proposedMappingEdges(workspace: Workspace): ProposedMappingEdge[] {
   const dir = join(workspace.cacheDir, 'proposals', 'ports_to')

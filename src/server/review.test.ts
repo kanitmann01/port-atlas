@@ -411,6 +411,102 @@ describe('the review resource (real builder, real handler)', () => {
     expect(eventLog(workspace).read()).toEqual([])
   })
 
+  it('reads D35 mapping outcomes and a historical legacy excepted proposal unchanged, and blocks Done on acceptance', async () => {
+    const { workspace, server, cookie } = await boot()
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      item: 'F-001',
+      content: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'excepted',
+            sourcePointer: 'agent-desk:File/parser.py',
+            targetPointer: 'nexuus-bot:File/parser.ts',
+            evidence: ['agent-desk:File/parser.py'],
+          },
+          {
+            tier: 'tier1',
+            outcome: 'mismatched',
+            sourcePointer: 'agent-desk:File/parser.py',
+            targetPointer: 'nexuus-bot:File/parser.ts',
+            evidence: ['agent-desk:File/parser.py'],
+          },
+          {
+            tier: 'tier2',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'agent-desk:File/parser.py',
+            evidence: ['agent-desk:File/parser.py'],
+            rationale: 'tier not present in source/target extraction',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'missing',
+            sourcePointer: 'agent-desk:File/parser.py',
+            evidence: ['agent-desk:File/parser.py'],
+          },
+        ],
+        exceptions: [
+          {
+            tier: 'tier0',
+            sourceBehaviour: 'source tier not extracted',
+            targetDifference: 'target tier not extracted',
+            reason: 'tier not present in source/target extraction',
+          },
+        ],
+      },
+    })
+    const read = await call(server, cookie, `/api/review/${RUN}/P-001`)
+    expect(read.status).toBe(200)
+    const proposal = (read.json as unknown as { proposal: { content: { conformance: unknown[] } } })
+      .proposal
+    expect(proposal.content.conformance).toHaveLength(4)
+    expect(proposal.content.conformance[0]).toMatchObject({ outcome: 'excepted' })
+
+    const accepted = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'accept',
+    })
+    expect(accepted.status).toBe(200)
+    const item = (await call(server, cookie, '/api/items/F-001')).json as unknown as {
+      proof: { tiers: Array<{ tier: string; outcome: string; rationale?: string }> }
+      board: { column: string | null; blockers: string[] }
+    }
+    expect(item.proof.tiers).toEqual([
+      {
+        tier: 'tier0',
+        outcome: 'excepted',
+        sourcePointer: 'agent-desk:File/parser.py',
+        targetPointer: 'nexuus-bot:File/parser.ts',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'mismatched',
+        sourcePointer: 'agent-desk:File/parser.py',
+        targetPointer: 'nexuus-bot:File/parser.ts',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'extraction-unavailable',
+        sourcePointer: 'agent-desk:File/parser.py',
+        rationale: 'tier not present in source/target extraction',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'missing',
+        sourcePointer: 'agent-desk:File/parser.py',
+      },
+    ])
+    expect(item.board.column).toBe('blocked')
+    expect(item.board.blockers.join(' ')).toContain('legacy excepted for an extraction gap')
+    expect(item.board.blockers.join(' ')).toContain('is mismatched')
+    expect(item.board.blockers.join(' ')).toContain('is extraction-unavailable')
+    expect(item.board.blockers.join(' ')).toContain('is missing expected functionality')
+  })
+
   it('records an advisor-kind acceptance and skips the attach when no criteria exist (ticket #162)', async () => {
     const { workspace, server, cookie } = await boot()
     const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', RUN)

@@ -17,7 +17,8 @@ import { findPortItem, savePortItem } from './items.ts'
 
 /**
  * Cross-mapping acceptance (ticket #18): accepting a `ports_to` mapping
- * proposal records its per-tier conformance on the named item's proof tiers,
+ * proposal records its per-tier conformance on the named item's proof tiers
+ * (all six D35 outcomes and their rationale, verbatim from validated content),
  * its tracked_by hints on the item's tickets, and its usage flows as
  * confirmed registry flow records. It never sets a parity value, never
  * approves an exception (an excepted tier's exception lands unapproved for
@@ -178,6 +179,7 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       outcome: entry.outcome,
       sourcePointer: entry.sourcePointer,
       ...(entry.targetPointer === undefined ? {} : { targetPointer: entry.targetPointer }),
+      ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
     }
     const at = tiers.findIndex((candidate) => candidate.tier === entry.tier)
     if (at >= 0) tiers[at] = tier

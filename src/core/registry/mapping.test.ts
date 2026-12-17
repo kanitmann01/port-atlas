@@ -10,6 +10,7 @@ import type { PlannedSlice } from '../../swarm/planning.ts'
 import { deriveBoardState } from '../board/derive.ts'
 import { decideProposal } from '../review/decide.ts'
 import { reviewWorkspace, writeProposalFixture } from '../review/fixture.test-utils.ts'
+import { proofBlockers } from '../status/engine.ts'
 import { loadFlows } from './flows.ts'
 import { findPortItem, savePortItem } from './items.ts'
 import { acceptMappingProposal, mappingContentOf, rejectedMappingSignatures } from './mapping.ts'
@@ -638,7 +639,80 @@ describe('mapping exception sets (ticket #170)', () => {
     ])
   })
 
-  it('still blocks the board for excepted tiers without an approved exception', () => {
+  it('accepts the six distinct outcomes verbatim with rationale and blocks mismatched, missing and extraction-unavailable', () => {
+    const { cacheDir, registryDir } = reviewWorkspace()
+    seedItem(registryDir)
+    const content: MappingContent = {
+      itemId: 'F-001',
+      conformance: [
+        {
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/ask.py',
+          evidence: ['agent-desk:File/src/ask.py'],
+          rationale: 'a library repository has no user-facing capability layer',
+        },
+        {
+          tier: 'tier1',
+          outcome: 'mismatched',
+          sourcePointer: 'agent-desk:Screen/main',
+          targetPointer: 'nexuus-bot:Screen/other',
+          evidence: ['agent-desk:Screen/main'],
+        },
+        {
+          tier: 'tier2',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'agent-desk:Symbol/parse',
+          evidence: ['agent-desk:Symbol/parse'],
+          rationale: 'tier not present in source/target extraction',
+        },
+        {
+          tier: 'tier3',
+          outcome: 'missing',
+          sourcePointer: 'agent-desk:DataPoint/zoom',
+          evidence: ['agent-desk:DataPoint/zoom'],
+        },
+      ],
+    }
+    const path = writeMappingContent(cacheDir, content)
+    const result = acceptMappingProposal({ registryDir, proposal: proposalFromFile(path) })
+    expect(result.conformanceItemIds).toEqual(['F-001'])
+    const item = findPortItem(registryDir, 'F-001')
+    expect(item?.proof?.tiers).toEqual([
+      {
+        tier: 'tier0',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'agent-desk:File/src/ask.py',
+        rationale: 'a library repository has no user-facing capability layer',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'mismatched',
+        sourcePointer: 'agent-desk:Screen/main',
+        targetPointer: 'nexuus-bot:Screen/other',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'extraction-unavailable',
+        sourcePointer: 'agent-desk:Symbol/parse',
+        rationale: 'tier not present in source/target extraction',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'missing',
+        sourcePointer: 'agent-desk:DataPoint/zoom',
+      },
+    ])
+    const blockers = item?.proof === undefined ? [] : proofBlockers(item.proof)
+    expect(blockers.join('; ')).toContain('is mismatched')
+    expect(blockers.join('; ')).toContain('is extraction-unavailable')
+    expect(blockers.join('; ')).toContain('is missing expected functionality')
+    expect(blockers.join('; ')).not.toContain('Tier 0 capability')
+    if (item === null) throw new Error('expected the seeded item')
+    expect(deriveBoardState(item, undefined).column).toBe('blocked')
+  })
+
+  it('keeps historical Migration 1/2 stored excepted outcomes readable, not reclassified, and blocks the legacy extraction gap', () => {
     const { cacheDir, registryDir } = reviewWorkspace()
     seedItem(registryDir)
     const path = writeMappingContent(cacheDir, MULTI_CONTENT)
@@ -646,13 +720,19 @@ describe('mapping exception sets (ticket #170)', () => {
 
     const item = findPortItem(registryDir, 'F-001')
     if (item === null) throw new Error('expected the seeded item')
+    // Stored evidence keeps its historical `excepted` outcomes untouched.
+    expect(item.proof?.tiers.find((tier) => tier.tier === 'tier0')?.outcome).toBe('excepted')
+    expect(item.proof?.tiers.find((tier) => tier.tier === 'tier1')?.outcome).toBe('excepted')
     const board = deriveBoardState(item, undefined)
     expect(board.column).toBe('blocked')
     expect(board.blockers.join('; ')).toContain(
       'Tier 3 data points (tier3) is excepted without an approved exception for tier3',
     )
     expect(board.blockers.join('; ')).toContain(
-      'Tier 0 capability (tier0) is excepted without an approved exception for tier0',
+      'Tier 0 capability (tier0) is legacy excepted for an extraction gap (tier not present in source/target extraction)',
+    )
+    expect(board.blockers.join('; ')).toContain(
+      'Tier 1 component (tier1) is legacy excepted for an extraction gap',
     )
     expect(board.blockers.join('; ')).toContain('is not approved by the owner')
   })

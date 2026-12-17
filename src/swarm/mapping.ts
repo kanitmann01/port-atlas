@@ -12,7 +12,12 @@ import {
   mappingFlowSignature,
   mappingTrackedBySignature,
 } from '../shared/proposal.ts'
-import { PROOF_TIERS, type ProofTier } from '../shared/vocab.ts'
+import {
+  EXTRACTION_GAP_REASON,
+  isLegacyExtractionGapException,
+  PROOF_TIERS,
+  type ProofTier,
+} from '../shared/vocab.ts'
 import { MAX_QUOTE_CHARS, type OntologyPair } from './ontology.ts'
 import { type PlannedSlice, TARGET_EVIDENCE_UNAVAILABLE_REASON } from './planning.ts'
 
@@ -26,9 +31,11 @@ export {
 } from '../shared/proposal.ts'
 
 /**
- * What one cross-mapping slice must answer (ticket #18, issue #189): per-tier
- * conformance of exactly the new item against exactly its old item, one entry
- * for each of tier0, tier1, tier2 and tier3 (all four, each once), the
+ * What one cross-mapping slice must answer (ticket #18, issue #189, decision
+ * D35): per-tier conformance of exactly the new item against exactly its old
+ * item, one entry for each of tier0, tier1, tier2 and tier3 (all four, each
+ * once), using the six distinct outcomes (matched, mismatched,
+ * genuinely-not-applicable, extraction-unavailable, missing, excepted), the
  * exceptions its excepted tiers claim, tracked_by hints to existing issues,
  * and usage flows as step trees. Usage flows document source behaviour only:
  * the schema refuses flow evidence from target future-goals documents
@@ -55,24 +62,40 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'Read only the pinned slices in this bundle: the old (source) slice and',
     'the new (target) slice for one port item. Edit nothing and run no code.',
     'For the one port item named in the bundle, propose one conformance entry',
-    'for each of tier0, tier1, tier2 and tier3 (all four, each exactly once):',
-    'matched, missing, or excepted, for exactly the new item against',
-    'exactly its old item. An answer missing any tier is refused.',
-    'Every entry names its source pointer (the old side)',
-    'and, unless it is missing, its target pointer (the new side), plus at',
-    'least one evidence pointer. An excepted entry also names an exception: the',
-    'source behaviour, the target difference, and the reason; it carries no',
-    'approver, because the owner approves exceptions later.',
+    'for each of tier0, tier1, tier2 and tier3 (all four, each exactly once).',
+    'Each entry uses exactly one of six outcomes: matched, mismatched,',
+    'genuinely-not-applicable, extraction-unavailable, missing, or excepted,',
+    'for exactly the new item against exactly its old item. An answer missing',
+    'any tier is refused.',
+    'Every entry names its source pointer (the old side), a rationale when',
+    'required, and at least one evidence pointer.',
+    'A matched, mismatched or excepted entry names its target pointer (the',
+    'new side), copied verbatim from the targetNodeIndex section; those three',
+    'outcomes are refused with no target pointer, so claim them only for a',
+    'target node the index actually names. Missing, genuinely-not-applicable',
+    'and extraction-unavailable entries claim no target position and need no',
+    'target pointer.',
+    'An excepted entry also names an exception: the source behaviour, the',
+    'target difference, and the reason; it carries no approver, because the',
+    'owner approves exceptions later.',
+    'An exception is an explicit owner decision, never a default for absence',
+    'or for a tier that could not be extracted.',
+    'genuinely-not-applicable requires a non-empty supporting rationale that',
+    'explains why the tier structurally does not apply (for example a library',
+    'with no user-facing capabilities); an extraction failure is not a',
+    'rationale and is never recorded as genuinely-not-applicable.',
+    'extraction-unavailable records honestly that the tier could not be',
+    'extracted on a side; it is a product limitation, never a match and never',
+    'an approved exception, and it blocks claims of complete capability',
+    'conformance and Done until resolved.',
+    'mismatched means conformance contradicts the source and blocks Done.',
+    'missing means expected functionality is absent and blocks Done.',
     'Pointers that name graph nodes have the exact format',
     '<repository>:<Kind>/<local>: source pointers use the source token, for',
     `example ${sourceToken}:File/<path in this bundle>, ${sourceToken}:Symbol/<symbol name> and ${sourceToken}:Module/<module name>, copied from the nodeIndex section,`,
     `and target pointers use the target token, for example ${targetToken}:File/<path in this bundle> and ${targetToken}:Symbol/<symbol name>, copied from the targetNodeIndex section.`,
     'Copy node ids verbatim from those index sections, never invent one, and',
     'never use a bare file path as a node id.',
-    'Every matched or excepted entry copies its target pointer verbatim',
-    'from the targetNodeIndex section: the schema refuses a matched or',
-    'excepted entry with no target pointer, so claim matched or excepted',
-    'only for a target node the index actually names.',
     'When the targetNodeIndex section names both a source twin and a compiled',
     'twin with the same path stem (for example a .ts file beside its compiled',
     '.js output), prefer the source twin and cite it: name the .ts, .tsx, .mts',
@@ -80,19 +103,15 @@ export function mappingInstruction(pair: OntologyPair = {}): string {
     'source twin is named in the index.',
     'A tier whose layer was not extracted on either side (no nodes of that',
     'tier on the source side or on the target side, for example Tier 0 and',
-    'Tier 1 on a library repository with no screens) is unavailable, not',
-    'matched and not missing: record it excepted with the reason',
-    '"tier not present in source/target extraction", naming its source',
-    'pointer and a real target node copied verbatim from the',
-    'targetNodeIndex section as its target pointer (the item File node',
-    'when the index names one), or claim it matched with such a pointer',
-    'and let the builder record the excepted handling. Never fabricate',
-    'a matched or missing entry for an absent tier.',
+    'Tier 1 on a library repository with no screens) is unavailable, not matched and not missing:',
+    'record it extraction-unavailable with the rationale',
+    '"tier not present in source/target extraction". Never fabricate a',
+    'matched, mismatched, missing or excepted entry for an absent tier.',
     'When the targetNodeIndex section is empty, no entry may claim',
-    'matched or excepted, because no real target pointer exists to',
-    'copy: record every tier missing with no target pointer, and say',
-    'in your rationale that the bundle carries no target nodes for',
-    `this item (${TARGET_EVIDENCE_UNAVAILABLE_REASON}).`,
+    'matched, mismatched or excepted, because no real target pointer exists',
+    'to copy: record every tier extraction-unavailable with the rationale',
+    `"${TARGET_EVIDENCE_UNAVAILABLE_REASON}", and say in your overall rationale`,
+    `that the bundle carries no target nodes for this item (${TARGET_EVIDENCE_UNAVAILABLE_REASON}).`,
     'Target nodes linked automatically from deterministic counterpart facts',
     'are navigation candidates only: they are not conformance, not parity',
     'and not proof.',
@@ -138,38 +157,27 @@ export interface BuildMappingProposalInput {
 }
 
 /**
- * The recorded reason for a tier absent from an extraction (ticket #148):
- * a tier with no nodes on a side was never extracted there, so it is
- * excepted for that reason, never claimed matched or missing. The exact
- * phrase rides on the synthesized exception so Review and proof readers
- * meet the same words everywhere.
- *
- * Not-present tiers stay `excepted` (ticket #170 decision, no semantic
- * change): the conformance vocabulary has no unavailable outcome, and
- * `excepted` is the only outcome with a human waiver path. `matched`
- * would claim a position that was never extracted, and `missing` would
- * block Done forever with no approval route, since missing entries need
- * no target pointer and carry no exception to approve. Board consequence,
- * stated plainly: an excepted not-present tier blocks Done (status engine
- * `proofBlockers`, and board derive rule 2) until the owner approves the
- * recorded exception for that tier on the proof detail, where the reason
- * above says the tier was not extracted. A dedicated unavailable outcome
- * would instead let absent tiers pass with no human decision at all.
- * Agent-authored excepted entries carrying this reason on an unavailable
- * tier are normalized to the exact phrase in the builder loop below.
+ * The recorded rationale for a tier absent from an extraction (ticket #148,
+ * decision D35): a tier with no nodes on a side was never extracted there, so
+ * it is recorded `extraction-unavailable` with this reason, never claimed
+ * matched, mismatched, missing or excepted. D35 gives extraction failure its
+ * own outcome: it is a product limitation that blocks complete capability
+ * conformance and Done until resolved, never an approved architectural match
+ * and never an owner-approved exception. It cannot pass with no human
+ * decision: the status engine blocks every `extraction-unavailable` entry
+ * (proofBlockers), and board derive rule 2 lands the item in blocked.
+ * Agent-authored claims naming an unavailable tier are normalized to
+ * `extraction-unavailable` in the builder loop below instead of being coerced
+ * to an approved match or exception.
  */
-export const UNAVAILABLE_TIER_REASON = 'tier not present in source/target extraction'
-
-/** The synthesized exception texts for an unextracted tier (ticket #148 review, minor 16). */
-export const UNAVAILABLE_SOURCE_BEHAVIOUR = 'source tier not extracted'
-export const UNAVAILABLE_TARGET_DIFFERENCE = 'target tier not extracted'
+export const UNAVAILABLE_TIER_REASON = EXTRACTION_GAP_REASON
 
 /** One entry the builder coerced or dropped for an unavailable tier. */
 export interface UnavailableTierNote {
   tier: MappingConformanceEntry['tier']
   fromOutcome: MappingConformanceEntry['outcome']
-  /** `excepted` when downgraded in place, `dropped` when no target pointer existed to except against. */
-  toOutcome: 'excepted' | 'dropped'
+  /** `extraction-unavailable` when downgraded in place, `dropped` when pointer validation dropped it. */
+  toOutcome: 'extraction-unavailable' | 'dropped'
   /**
    * Why the tier was unavailable, when it is not the extraction absence
    * above: a slice whose target side carries no nodes for the item
@@ -192,7 +200,7 @@ export interface BuiltMappingProposal {
   proposal: GenericProposal | null
   /** How many entries the rejection memory dropped from this answer. */
   excluded: number
-  /** Entries coerced or dropped because their tier was not extracted on a side. */
+  /** Entries coerced to extraction-unavailable or dropped for an unavailable tier. */
   unavailableTiers: UnavailableTierNote[]
   /**
    * Target pointers that name no node in the slice's target index:
@@ -236,11 +244,12 @@ function presentAnswerTiers(answer: unknown): Set<string> {
 /**
  * Assemble the pending `ports_to` proposal for one validated mapping answer.
  * Entries a rejected proposal already carries (by signature) are dropped, so
- * a later run does not propose them again. Entries for tiers the slice
- * reports as not extracted on a side are downgraded or dropped per the
- * unavailable-tier handling in the loop below (ticket #148). The proposal
- * carries no parity and no confidence: accepting it records conformance only
- * (ticket #18).
+ * a later run does not propose them again. Claims naming a tier the slice
+ * reports as not extracted on a side (ticket #148) or a target side with no
+ * nodes for the item (ticket #177) are normalised in place to
+ * extraction-unavailable with a rationale, never coerced to an approved
+ * match or exception (decision D35). The proposal carries no parity and no
+ * confidence: accepting it records conformance only (ticket #18).
  */
 export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMappingProposal {
   // Builder-level refusal (issue #189) in addition to the answer parser's
@@ -276,16 +285,16 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   // Pointer validation (ticket #158, extending ticket #148): a pointer
   // is fabricated when it parses as a node id but its side's (complete)
   // slice index and node cover do not contain it. This judges every tier,
-  // including direct-excepted entries on unavailable tiers. Pointers that
+  // including entries in every outcome on unavailable tiers. Pointers that
   // are not node ids, and indexes the cap truncated (omitted > 0), are not
   // judged here: absence from a partial index proves nothing.
   const targetIndex = input.slice.targetNodeIndex
   const sourceIndex = input.slice.nodeIndex
   // An empty target side (ticket #177): the slice names the absence
-  // itself, or its complete target index is empty. A `missing` claim
-  // recorded against it proves nothing about the tier (no target node
-  // was ever offered to copy), so it is dropped below with this named
-  // reason instead of being recorded as missing.
+  // itself, or its complete target index is empty. Claims recorded against
+  // it prove nothing about the tier (no target node was ever offered to
+  // copy), so they are recorded extraction-unavailable below with this
+  // named reason instead of being kept as matched, missing or excepted.
   const targetEvidenceUnavailable =
     input.slice.targetEvidenceUnavailable ??
     (targetIndex !== undefined && targetIndex.ids.length === 0 && targetIndex.omitted === 0
@@ -304,9 +313,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   const fabricatedTargetPointers: BuiltMappingProposal['fabricatedTargetPointers'] = []
   const fabricatedSourcePointers: BuiltMappingProposal['fabricatedSourcePointers'] = []
   const droppedPointers: DroppedPointerNote[] = []
-  type ExceptionRecord = NonNullable<MappingContent['exceptions']>[number]
-  const synthesizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
-  const normalizedExceptions = new Map<MappingConformanceEntry['tier'], ExceptionRecord>()
   for (const entry of input.answer.conformance) {
     if (excludedSet.has(mappingConformanceSignature(itemId, entry))) {
       excluded += 1
@@ -337,105 +343,62 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       }
       continue
     }
-    // Reason precedence (ticket #181): a pointer-less missing claim on a
-    // tier that is both unextracted and on an empty target side drops with
-    // the empty-target reason, the more specific absence (the slice
-    // offered no target node to copy at all), never the extraction reason.
-    // The outcome is dropped either way; only the recorded reason differs.
-    // Claims carrying a target pointer keep the unavailable-tier handling
-    // below, which is the branch that can except against that pointer.
+    // Extraction gaps (decision D35, extending #148 and #177): a tier not
+    // extracted on a side, or a slice whose target side carries no nodes
+    // for the item, cannot support a matched, mismatched, missing or
+    // excepted claim. A claim reusing the legacy Migration 1/2 extraction
+    // reason as an excepted exception is also an extraction gap, never an
+    // approved architectural match. Those claims are normalized in place
+    // to extraction-unavailable with a rationale naming the gap, never
+    // coerced to an approved match or exception and never silently kept.
+    // extraction-unavailable needs no target pointer, so no pointer is
+    // fabricated and the four-tier completeness (#189) is preserved. An
+    // entry already recorded extraction-unavailable, or genuinely-not-
+    // applicable with its required structural rationale, stays distinct
+    // and is kept as written.
+    const legacyExtractionGap =
+      entry.outcome === 'excepted' &&
+      (input.answer.exceptions ?? []).some(
+        (exception) => exception.tier === entry.tier && isLegacyExtractionGapException(exception),
+      )
     if (
-      entry.outcome === 'missing' &&
-      entry.targetPointer === undefined &&
-      targetEvidenceUnavailable !== undefined
+      entry.outcome !== 'extraction-unavailable' &&
+      entry.outcome !== 'genuinely-not-applicable' &&
+      (tierUnavailable(entry.tier) ||
+        targetEvidenceUnavailable !== undefined ||
+        legacyExtractionGap)
     ) {
+      const unavailableReason =
+        tierUnavailable(entry.tier) || targetEvidenceUnavailable !== undefined
+      const reason = unavailableReason
+        ? (targetEvidenceUnavailable ?? UNAVAILABLE_TIER_REASON)
+        : UNAVAILABLE_TIER_REASON
       unavailableTiers.push({
         tier: entry.tier,
         fromOutcome: entry.outcome,
-        toOutcome: 'dropped',
-        reason: targetEvidenceUnavailable,
+        toOutcome: 'extraction-unavailable',
+        ...(reason === UNAVAILABLE_TIER_REASON ? {} : { reason }),
       })
-      continue
-    }
-    // Unavailable tiers (ticket #148): a matched or missing claim for a
-    // tier extracted on neither side is never kept as written. The chosen
-    // handling is downgrade in place to excepted with a synthesized
-    // exception recording UNAVAILABLE_TIER_REASON (the proposal stays
-    // pending for the owner, and excepted still needs owner approval
-    // before it can count toward Done). A missing entry with no target
-    // pointer has nothing to except against, so it is dropped and
-    // reported in unavailableTiers instead of being fabricated. An
-    // already-excepted entry on an unavailable tier keeps its pointers
-    // and evidence, with its exception reason normalized to the exact
-    // UNAVAILABLE_TIER_REASON (ticket #148 review, minor 17).
-    if (tierUnavailable(entry.tier)) {
-      if (entry.outcome === 'excepted') {
-        const agentException = (input.answer.exceptions ?? []).find(
-          (exception) => exception.tier === entry.tier,
-        )
-        normalizedExceptions.set(
-          entry.tier,
-          agentException === undefined
-            ? {
-                tier: entry.tier,
-                sourceBehaviour: UNAVAILABLE_SOURCE_BEHAVIOUR,
-                targetDifference: UNAVAILABLE_TARGET_DIFFERENCE,
-                reason: UNAVAILABLE_TIER_REASON,
-              }
-            : { ...agentException, reason: UNAVAILABLE_TIER_REASON },
-        )
-        conformance.push({ ...entry, evidence: [...entry.evidence] })
-        continue
-      }
-      if (entry.outcome === 'matched' || entry.targetPointer !== undefined) {
-        unavailableTiers.push({
-          tier: entry.tier,
-          fromOutcome: entry.outcome,
-          toOutcome: 'excepted',
-        })
-        synthesizedExceptions.set(entry.tier, {
-          tier: entry.tier,
-          sourceBehaviour: UNAVAILABLE_SOURCE_BEHAVIOUR,
-          targetDifference: UNAVAILABLE_TARGET_DIFFERENCE,
-          reason: UNAVAILABLE_TIER_REASON,
-        })
-        conformance.push({ ...entry, outcome: 'excepted', evidence: [...entry.evidence] })
-        continue
-      }
-      unavailableTiers.push({ tier: entry.tier, fromOutcome: entry.outcome, toOutcome: 'dropped' })
-      continue
-    }
-    // Empty target side (ticket #177): a missing claim against a slice
-    // that offered no target node is dropped with the named reason, so
-    // an empty bundle never lands as recorded tier missing. Pointer-less
-    // missing claims already dropped above with this reason (ticket #181
-    // precedence); this branch keeps the same handling for a missing
-    // claim that carries a pointer on an available tier. Matched
-    // and excepted entries cannot carry a real pointer on such a slice
-    // either; pointer validation above already dropped any invented
-    // one, and the schema refuses pointer-less ones before this point.
-    if (entry.outcome === 'missing' && targetEvidenceUnavailable !== undefined) {
-      unavailableTiers.push({
-        tier: entry.tier,
-        fromOutcome: entry.outcome,
-        toOutcome: 'dropped',
-        reason: targetEvidenceUnavailable,
+      conformance.push({
+        ...entry,
+        outcome: 'extraction-unavailable',
+        rationale: entry.rationale ?? reason,
+        evidence: [...entry.evidence],
       })
       continue
     }
     conformance.push({ ...entry, evidence: [...entry.evidence] })
   }
   const keptTiers = new Set(conformance.map((entry) => entry.tier))
-  const exceptions = [
-    ...(input.answer.exceptions ?? []).filter(
-      (exception) =>
-        keptTiers.has(exception.tier) &&
-        !synthesizedExceptions.has(exception.tier) &&
-        !normalizedExceptions.has(exception.tier),
-    ),
-    ...[...synthesizedExceptions.values()].filter((exception) => keptTiers.has(exception.tier)),
-    ...[...normalizedExceptions.values()].filter((exception) => keptTiers.has(exception.tier)),
-  ]
+  const exceptedTiers = new Set(
+    conformance.filter((entry) => entry.outcome === 'excepted').map((entry) => entry.tier),
+  )
+  // An exception rides only on an excepted entry: extraction gaps,
+  // mismatches, missing functionality and genuine inapplicability never
+  // carry an exception forward.
+  const exceptions = (input.answer.exceptions ?? []).filter((exception) =>
+    exceptedTiers.has(exception.tier),
+  )
   const trackedBy: MappingTrackedBy[] = []
   for (const hint of input.answer.trackedBy ?? []) {
     if (excludedSet.has(mappingTrackedBySignature(itemId, hint))) {
@@ -491,12 +454,10 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
   }
   // The strict content schema re-validates the complete result (issue #189):
   // explicit drops that removed a tier were refused above, never padded.
-  const exceptedKept = conformance.some((entry) => entry.outcome === 'excepted')
-  const keptExceptions = exceptedKept ? exceptions : []
   const content = mappingCompleteContentSchema.parse({
     itemId,
     conformance,
-    ...(keptExceptions.length > 0 ? { exceptions: keptExceptions } : {}),
+    ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(trackedBy.length > 0 ? { trackedBy } : {}),
     ...(flows.length > 0 ? { flows } : {}),
     ...(input.answer.rationale === undefined ? {} : { rationale: input.answer.rationale }),

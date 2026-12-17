@@ -922,6 +922,58 @@ describe('the map resource', () => {
     ])
   })
 
+  it('serves D35 outcomes and a legacy excepted record on proposed edges unchanged', async () => {
+    writeProposalFixture(fixture.workspace.cacheDir, {
+      runId: 'run-map197',
+      id: 'P-001',
+      kind: 'ports_to',
+      createdAt: '2026-12-13T10:00:00.000Z',
+      item: 'F-001',
+      content: {
+        itemId: 'F-001',
+        conformance: [
+          {
+            tier: 'tier0',
+            outcome: 'mismatched',
+            sourcePointer: 'agent-desk:Capability/inbox',
+            targetPointer: 'nexuus-bot:Zodiac/orion-1',
+            evidence: ['agent-desk:Capability/inbox'],
+          },
+          {
+            tier: 'tier1',
+            outcome: 'excepted',
+            sourcePointer: 'agent-desk:Capability/inbox',
+            targetPointer: 'nexuus-bot:Zodiac/orion-1',
+            evidence: ['agent-desk:Capability/inbox'],
+          },
+          {
+            tier: 'tier2',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'agent-desk:Symbol/parse',
+            evidence: ['agent-desk:Symbol/parse'],
+            rationale: 'tier not present in source/target extraction',
+          },
+        ],
+        exceptions: [
+          {
+            tier: 'tier1',
+            sourceBehaviour: 'source tier not extracted',
+            targetDifference: 'target tier not extracted',
+            reason: 'tier not present in source/target extraction',
+          },
+        ],
+      },
+    })
+    const response = await call('/api/map?limit=5&proposed=1')
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as MapPage & {
+      proposedEdges?: Array<{ id: string; tier: string; outcome: string; target: string }>
+    }
+    const own = (body.proposedEdges ?? []).filter((edge) => edge.id.includes('run-map197'))
+    expect(own.map((edge) => edge.tier)).toEqual(['tier0', 'tier1'])
+    expect(own.map((edge) => edge.outcome)).toEqual(['mismatched', 'excepted'])
+  })
+
   it('serves an accepted registry flow in the Flow picker and its step detail (ticket #18)', async () => {
     saveFlow(fixture.workspace.registryDir, {
       schemaVersion: 1,
