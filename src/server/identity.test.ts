@@ -692,8 +692,8 @@ describe('the server identity binding (real builder, real handler)', () => {
       workspaceClassification: 'validation',
       classificationEvidence: 'owner validation replay',
     })
-    expect(approvedBody.gate.passes).toBe(false)
-    expect(approvedBody.gate.blockers.join(' ')).toContain('validation-only')
+    expect(approvedBody.gate.passes).toBe(true)
+    expect(approvedBody.gate.blockers).toEqual([])
 
     const returned = await server.app.request(
       `${ORIGIN}/api/board/F-001/return`,
@@ -717,7 +717,6 @@ describe('the server identity binding (real builder, real handler)', () => {
         { by: 'validator', targetDifference: 'new wording', expectedProofDigest: digest },
       ],
       ['approve-leanness', { by: 'validator', expectedProofDigest: digest }],
-      ['confirm-done', { by: 'validator', expectedProofDigest: digest }],
     ] as const) {
       const response = await server.app.request(
         `${ORIGIN}/api/board/F-001/${route}`,
@@ -725,6 +724,23 @@ describe('the server identity binding (real builder, real handler)', () => {
       )
       expect(response.status, route).toBe(200)
     }
+    const confirmed = await server.app.request(
+      `${ORIGIN}/api/board/F-001/confirm-done`,
+      post(
+        cookie,
+        { by: 'validator', expectedProofDigest: digest },
+        'validator',
+        credentials.validator,
+      ),
+    )
+    expect(confirmed.status).toBe(409)
+    const confirmationBlockers = (
+      (await confirmed.json()) as {
+        error: { why: string }
+      }
+    ).error.why
+    expect(confirmationBlockers).toContain('implementation validation binding is missing')
+    expect(confirmationBlockers).toContain('independent acceptance evidence is missing')
     const validationView = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
     const validationBody = (await validationView.json()) as {
       proof: {
@@ -732,7 +748,7 @@ describe('the server identity binding (real builder, real handler)', () => {
         qualification?: unknown
         exceptions: Array<{ gateRecord: { validationOnly?: boolean } }>
         leanness: { gateRecord: { validationOnly?: boolean } }
-        ownerConfirmation: { gateRecord: { validationOnly?: boolean } }
+        ownerConfirmation?: unknown
       }
       board: { column: string; blockers: string[] }
       gate: { passes: boolean; blockers: string[] }
@@ -741,11 +757,12 @@ describe('the server identity binding (real builder, real handler)', () => {
     expect(validationBody.proof.qualification).toBeUndefined()
     expect(validationBody.proof.exceptions[0]?.gateRecord.validationOnly).toBe(true)
     expect(validationBody.proof.leanness.gateRecord.validationOnly).toBe(true)
-    expect(validationBody.proof.ownerConfirmation.gateRecord.validationOnly).toBe(true)
+    expect(validationBody.proof.ownerConfirmation).toBeUndefined()
     expect(validationBody.board.column).not.toBe('done')
-    expect(validationBody.board.blockers.join(' ')).toContain('validation-only')
-    expect(validationBody.gate.passes).toBe(false)
-    expect(validationBody.gate.blockers.join(' ')).toContain('validation-only')
+    expect(validationBody.board.blockers.join(' ')).toContain(
+      'independent acceptance evidence is missing',
+    )
+    expect(validationBody.gate.passes).toBe(true)
     expect(validationBody.lifecycle.status).not.toBe('verified')
 
     setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner, {
@@ -753,14 +770,17 @@ describe('the server identity binding (real builder, real handler)', () => {
     })
     const productionView = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
     const productionBody = (await productionView.json()) as {
+      item: { proof?: unknown; criteria?: unknown; validationOnly?: boolean }
       board: { column: string; blockers: string[]; proofBlockers: string[] }
       gate: { passes: boolean; blockers: string[] }
       lifecycle: { status: string }
     }
+    // Every validation write stayed in the overlay: the base item is still unproven.
+    expect(productionBody.item.proof).toBeUndefined()
+    expect(productionBody.item.criteria).toBeUndefined()
+    expect(productionBody.item.validationOnly).toBeUndefined()
     expect(productionBody.board.column).not.toBe('done')
-    expect(productionBody.board.proofBlockers.join(' ')).toContain('validation-only')
     expect(productionBody.gate.passes).toBe(false)
-    expect(productionBody.gate.blockers.join(' ')).toContain('validation-only')
     expect(productionBody.lifecycle.status).not.toBe('verified')
 
     const events = await server.app.request(`${ORIGIN}/api/events?limit=50`, get(cookie))
@@ -1051,7 +1071,7 @@ describe('the server identity binding (real builder, real handler)', () => {
     )
     expect(productionAttempt.status).toBe(409)
     expect(((await productionAttempt.json()) as { error: { code: string } }).error.code).toBe(
-      'ATLAS_QUEUE_NOT_ASSIGNED',
+      'ATLAS_BOARD_GATE_BLOCKED',
     )
     expect(findPortItem(workspace.registryDir, 'F-103')?.proof).toBeUndefined()
     expect(existsSync(queueFile)).toBe(false)
@@ -1072,7 +1092,8 @@ describe('the server identity binding (real builder, real handler)', () => {
     expect(((await afterReclassify.json()) as { error: { code: string } }).error.code).toBe(
       'ATLAS_QUEUE_NOT_ASSIGNED',
     )
-    expect(findPortItem(workspace.registryDir, 'F-102')?.proof?.validationOnly).toBe(true)
+    expect(findPortItem(workspace.registryDir, 'F-102')?.proof).toBeUndefined()
+    expect(existsSync(join(workspace.registryDir, 'items.validation', 'F-102.json'))).toBe(true)
     expect(existsSync(queueFile)).toBe(false)
   })
 

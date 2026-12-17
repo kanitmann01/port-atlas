@@ -517,10 +517,11 @@ describe('atlas run prove (seam)', () => {
     const queueFile = join(registryDir, 'queue.json')
     rmSync(queueFile)
     const existing = requirePortItem(registryDir, 'F-001') as never as Record<string, unknown>
+    const productionProofBefore = structuredClone(existing.proof)
+    setWorkspaceClassification(registryDir, 'validation', ownerCredential)
     const withoutProof = { ...existing }
     delete withoutProof.proof
     savePortItem(registryDir, withoutProof as never)
-    setWorkspaceClassification(registryDir, 'validation', ownerCredential)
     enqueueItem({ registryDir, itemId: 'F-001', identity: 'validator' })
     assignQueuedItem({
       registryDir,
@@ -568,7 +569,9 @@ describe('atlas run prove (seam)', () => {
     ])
     expect(afterReclassify.code).toBe(1)
     expect(afterReclassify.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
-    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(requirePortItem(registryDir, 'F-001').proof).toEqual(productionProofBefore)
+    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBeUndefined()
+    expect(existsSync(join(registryDir, 'items.validation', 'F-001.json'))).toBe(true)
     expect(readdirSync(runsDir).sort()).toEqual(runsAfterSimulated)
     expect(existsSync(queueFile)).toBe(false)
   })

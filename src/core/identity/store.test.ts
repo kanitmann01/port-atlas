@@ -547,10 +547,6 @@ describe('attributed core writes and stored gate metadata', () => {
   it('marks validation-workspace simulation validation-only and never qualifies production approval', () => {
     const registry = configured()
     const ownerCredential = ownerCredentialFor(registry)
-    setWorkspaceClassification(registry, 'validation', ownerCredential, {
-      evidence: 'owner validation replay',
-      now: new Date('2026-12-12T00:00:00.000Z'),
-    })
     savePortItem(registry, {
       schemaVersion: 1,
       id: 'F-001',
@@ -560,6 +556,10 @@ describe('attributed core writes and stored gate metadata', () => {
       sourceNodeIds: ['agent-desk:File/zoom.py'],
       links: [],
       tickets: [],
+    })
+    setWorkspaceClassification(registry, 'validation', ownerCredential, {
+      evidence: 'owner validation replay',
+      now: new Date('2026-12-12T00:00:00.000Z'),
     })
     saveCriteriaDraft({
       registryDir: registry,
@@ -590,8 +590,9 @@ describe('attributed core writes and stored gate metadata', () => {
     const itemAfter = JSON.parse(readFileSync(join(registry, 'items', 'F-001.json'), 'utf8')) as {
       criteria?: Parameters<typeof criteriaGate>[0]
     }
+    // Production item bytes stayed untouched; validation criteria live only in the overlay.
+    expect(itemAfter.criteria).toBeUndefined()
     expect(criteriaGate(itemAfter.criteria).passes).toBe(false)
-    expect(criteriaGate(itemAfter.criteria).blockers.join(' ')).toContain('validation-only')
     const events = new EventLog(join(registry, 'events.jsonl')).read()
     expect(events.find((event) => event.kind === 'criteria.drafted')).toMatchObject({
       actor: 'validator',
@@ -722,6 +723,7 @@ describe('validation ontology acceptance', () => {
       id: 'P-001',
       kind: 'ontology',
       createdAt: ISO,
+      validationOnly: true,
       types: [{ name: 'Screen', definition: 'A product surface' }],
       relations: [],
     })
@@ -750,6 +752,18 @@ describe('validation ontology acceptance', () => {
     expect(ontologyApprovalBlocker(readOntology(workspace.registryDir) as never)).toContain(
       'validation-only',
     )
+    expect(() =>
+      decideProposal(
+        {
+          cacheDir: workspace.cacheDir,
+          registryDir: workspace.registryDir,
+          eventLog: workspace.eventLog,
+          identity: 'owner',
+        },
+        'run-ontology/P-001',
+        { action: 'accept' },
+      ),
+    ).toThrow('Unknown proposal: run-ontology/P-001')
   })
 })
 
@@ -832,7 +846,6 @@ describe('validation-only state never escapes into production', () => {
       id: 'validator',
       kind: 'validation',
     })
-    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
     savePortItem(workspace.registryDir, {
       schemaVersion: 1,
       id: 'F-900',
@@ -849,6 +862,7 @@ describe('validation-only state never escapes into production', () => {
         approval: { revision: 1, by: 'owner', at: ISO },
       },
     })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
 
     recordItemSkip({
       registryDir: workspace.registryDir,
@@ -1007,38 +1021,21 @@ describe('validation-only state never escapes into production', () => {
     expect(queue.items).toEqual([])
     expect(queue.incomplete).toEqual([])
     expect(criteriaGate(productionItem?.criteria).pendingNotes).not.toContain('note-validation')
-    expect(proofBlockers((productionItem?.proof ?? {}) as ProofRecord).join(' ')).not.toContain(
-      'validation-only',
-    )
-    expect(proofBlockers((productionItem?.proof ?? {}) as ProofRecord).join(' ')).toContain(
-      'has no conformance entry',
-    )
+    // The production base item kept its original bytes: no proof or skip was written.
+    expect(productionItem?.proof).toBeUndefined()
+    expect(productionItem?.decisionRefs).toBeUndefined()
 
-    // Owner can perform the real decisions afterwards.
+    // Production cannot decide validation-only proposals, and the untouched base
+    // item still needs real decisions through production proposals.
     const ownerOptions = { ...options, identity: 'owner' }
-    expect(
-      decideProposal(ownerOptions, 'run-v/P-001', { action: 'accept' }).createdFeatureIds,
-    ).toEqual(['DF-001'])
-    expect(loadFeatures(workspace.registryDir)).toHaveLength(1)
-    expect(loadFeatures(workspace.registryDir)[0]?.validationOnly).toBeUndefined()
-    expect(
-      decideProposal(ownerOptions, 'run-v/P-002', { action: 'accept' }).acceptedFlowIds,
-    ).toEqual(['agent-desk:Flow/validation-flow'])
-    const ownerMapped = findPortItem(workspace.registryDir, 'F-900')
-    expect(loadFlows(workspace.registryDir)).toHaveLength(1)
-    expect(ownerMapped?.proof?.tiers.every((entry) => entry.validationOnly === undefined)).toBe(
-      true,
+    expect(() => decideProposal(ownerOptions, 'run-v/P-001', { action: 'accept' })).toThrow(
+      'Unknown proposal: run-v/P-001',
     )
-    expect(
-      ownerMapped?.proof?.exceptions.every((entry) => entry.validationOnly === undefined),
-    ).toBe(true)
-    expect(ownerMapped?.tickets.every((ticket) => ticket.validationOnly === undefined)).toBe(true)
-    expect(
-      decideProposal(ownerOptions, 'run-v/P-003', { action: 'accept' }).advisorNotesAttached,
-    ).toEqual(['note-validation'])
-    const ownerAdvisor = findPortItem(workspace.registryDir, 'F-900')
-    expect(ownerAdvisor?.criteria?.advisorNotes).toHaveLength(1)
-    expect(ownerAdvisor?.criteria?.advisorNotes[0]?.validationOnly).toBeUndefined()
+    expect(() => decideProposal(ownerOptions, 'run-v/P-002', { action: 'accept' })).toThrow(
+      'Unknown proposal: run-v/P-002',
+    )
+    expect(loadFeatures(workspace.registryDir)).toEqual([])
+    expect(loadFlows(workspace.registryDir)).toEqual([])
     recordItemSkip({
       registryDir: workspace.registryDir,
       itemId: 'F-900',
@@ -1155,6 +1152,7 @@ describe('owner re-ratification after validation simulation', () => {
       id: 'P-001',
       kind: 'ontology',
       createdAt: ISO,
+      validationOnly: true,
       types: [{ name: 'Screen', definition: 'A product surface' }],
       relations: [],
     })
@@ -1170,9 +1168,24 @@ describe('owner re-ratification after validation simulation', () => {
       'validation-only',
     )
     setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    expect(() =>
+      decideProposal({ ...options, identity: 'owner' }, 'run-ontology/P-001', { action: 'accept' }),
+    ).toThrow('Unknown proposal: run-ontology/P-001')
+    expect(ontologyApprovalBlocker(readOntology(workspace.registryDir) as never)).toContain(
+      'validation-only',
+    )
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-ontology-production',
+      id: 'P-001',
+      kind: 'ontology',
+      createdAt: ISO,
+      types: [{ name: 'Screen', definition: 'A product surface' }],
+      relations: [],
+    })
     expect(
-      decideProposal({ ...options, identity: 'owner' }, 'run-ontology/P-001', { action: 'accept' })
-        .decision,
+      decideProposal({ ...options, identity: 'owner' }, 'run-ontology-production/P-001', {
+        action: 'accept',
+      }).decision,
     ).toBe('accepted')
     const ontology = readOntology(workspace.registryDir)
     expect(ontology?.approval.gateRecord).toMatchObject({
@@ -1292,6 +1305,7 @@ describe('validation writes leave production state intact', () => {
       kind: 'ports_to',
       createdAt: ISO,
       item: 'F-950',
+      validationOnly: true,
       content: {
         itemId: 'F-950',
         conformance: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
@@ -1318,13 +1332,15 @@ describe('validation writes leave production state intact', () => {
     expect(findPortItem(workspace.registryDir, 'F-950')?.proof?.exceptions).toEqual([
       productionException,
     ])
-    confirmItemDone({
-      registryDir: workspace.registryDir,
-      itemId: 'F-950',
-      by: 'validator',
-      identity: 'validator',
-      now: () => new Date(ISO),
-    })
+    expect(() =>
+      confirmItemDone({
+        registryDir: workspace.registryDir,
+        itemId: 'F-950',
+        by: 'validator',
+        identity: 'validator',
+        now: () => new Date(ISO),
+      }),
+    ).toThrow(/localise/)
     setWorkspaceClassification(workspace.registryDir, 'production', credential)
     const production = findPortItem(workspace.registryDir, 'F-950') as never as {
       proof: ProofRecord
@@ -1424,6 +1440,7 @@ describe('validation writes leave production state intact', () => {
       kind: 'ports_to',
       createdAt: ISO,
       item: 'F-951',
+      validationOnly: true,
       content: {
         itemId: 'F-951',
         conformance: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
@@ -1519,15 +1536,8 @@ describe('validation writes leave production state intact', () => {
     setWorkspaceClassification(workspace.registryDir, 'production', credential)
     const productionItem = findPortItem(workspace.registryDir, 'F-951')
     expect(productionItem?.proof?.tiers).toEqual(productionTiers)
-    expect(productionItem?.proof?.exceptions[0]).toEqual(productionException)
-    expect(productionItem?.proof?.exceptions[1]).toMatchObject({
-      targetDifference: 'validation-diff',
-      validationOnly: true,
-    })
-    expect(productionItem?.tickets).toMatchObject([
-      { number: 7, kind: 'pr' },
-      { number: 8, kind: 'issue', validationOnly: true },
-    ])
+    expect(productionItem?.proof?.exceptions).toEqual([productionException])
+    expect(productionItem?.tickets).toEqual([{ number: 7, kind: 'pr' }])
     expect(loadFlows(workspace.registryDir)).toEqual([savedProductionFlow])
   })
 
@@ -1808,10 +1818,12 @@ describe('validation proof writes leave every production proof shape immutable',
     })
     expect(readFileSync(itemPath, 'utf8')).toBe(beforeBytes)
     expect(findPortItem(registry, 'F-001')?.proof).toEqual(tiersOnly)
+    expect((JSON.parse(readFileSync(itemPath, 'utf8')) as { proof: unknown }).proof).toEqual(
+      tiersOnly,
+    )
 
     const emptyProof = { behaviourChecks: [], tiers: [], exceptions: [] }
     savePortItem(registry, { ...base, proof: emptyProof } as never)
-    const emptyBytes = readFileSync(itemPath, 'utf8')
     recordAgentReturn({
       registryDir: registry,
       itemId: 'F-001',
@@ -1827,10 +1839,15 @@ describe('validation proof writes leave every production proof shape immutable',
       expectedCriteriaRevision: 1,
       now: () => new Date(ISO),
     })
-    expect(readFileSync(itemPath, 'utf8')).toBe(emptyBytes)
-    expect(findPortItem(registry, 'F-001')?.proof).toEqual(emptyProof)
+    expect(readFileSync(itemPath, 'utf8')).toBe(beforeBytes)
+    expect(findPortItem(registry, 'F-001')?.proof).toMatchObject({
+      behaviourChecks: [{ name: 'replacement', result: 'passed', evidence: 'pr-9' }],
+      tiers: [],
+      exceptions: [],
+      validationOnly: true,
+    })
     setWorkspaceClassification(registry, 'production', ownerCredentialFor(registry))
-    expect(findPortItem(registry, 'F-001')?.proof).toEqual(emptyProof)
+    expect(findPortItem(registry, 'F-001')?.proof).toEqual(tiersOnly)
   })
 })
 
