@@ -816,6 +816,49 @@ describe('validation promotion simulation cumulative chain', () => {
     )
   })
 
+  it('merges an out-of-order validation promotion without configured git identity', () => {
+    const s = setup({ validation: true })
+    const emptyConfig = join(s.root, 'empty.gitconfig')
+    writeFileSync(emptyConfig, '')
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM
+    process.env.GIT_CONFIG_GLOBAL = emptyConfig
+    process.env.GIT_CONFIG_NOSYSTEM = '1'
+    try {
+      const first = promotePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: s.itemId,
+        identityId: 'validator',
+      })
+      const second = addValidationItem(s, 'F-002', 'src/second.ts', 'export const second = 2\n')
+      const secondResult = promotePortedItem({
+        registryDir: s.registryDir,
+        cacheDir: s.cacheDir,
+        itemId: second.itemId,
+        identityId: 'validator',
+      })
+      const parents = git(
+        second.worktreePath,
+        'rev-list',
+        '--parents',
+        '-n',
+        '1',
+        secondResult.commit,
+      )
+        .split(' ')
+        .slice(1)
+      expect(parents).toHaveLength(2)
+      expect(parents).toContain(first.commit)
+      expect(validationPointer(s)).toBe(secondResult.commit)
+    } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal
+      if (previousNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM
+      else process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem
+    }
+  })
+
   it('refuses a conflicting validation promotion and keeps the accumulated pointer and target unchanged', () => {
     const s = setup({ validation: true })
     const first = promotePortedItem({

@@ -941,22 +941,40 @@ function simulatePromotion(
           if (commitInCurrent.ok) {
             head = currentHead
           } else {
-            const merge = git(plan.worktreePath, ['merge', '--no-ff', '--no-commit', currentHead])
+            const identityArgs = promotionIdentityArgs(plan.targetPath)
+            const merge = git(plan.worktreePath, [
+              ...identityArgs,
+              'merge',
+              '--no-ff',
+              '--no-commit',
+              currentHead,
+            ])
             if (!merge.ok) {
+              const mergeOutput = `${merge.stdout}
+${merge.stderr}`
+              const conflict = /conflict|automatic merge failed|fix conflicts/i.test(mergeOutput)
               const aborted = git(plan.worktreePath, ['merge', '--abort'])
               const status = git(plan.worktreePath, ['status', '--porcelain'])
               if (!aborted.ok || !status.ok || status.stdout !== '') {
                 git(plan.worktreePath, ['reset', '--hard', commit])
+              }
+              if (!conflict) {
+                throw new AtlasError({
+                  code: ATLAS_CODES.gitFailed,
+                  message: `Could not merge the accumulated validation tree into item ${plan.itemId}`,
+                  why: `git merge --no-ff --no-commit ${currentHead} failed: ${mergeOutput.trim() || '(no output)'}`,
+                  fix: 'Check the porting worktree git state, then retry',
+                  preserved: `commit ${commit} stays on branch ${plan.branch}; the validation base and target are unchanged`,
+                })
               }
               throw new AtlasError({
                 code: ATLAS_CODES.portingPromoteDiverged,
                 message: `Validation promotion for item ${plan.itemId} conflicts with the accumulated validation tree`,
                 why: `git merge --no-commit ${currentHead} failed: ${merge.stderr === '' ? merge.stdout : merge.stderr}`,
                 fix: 'Port the item from the current accumulated validation base, or split the conflicting change, then re-prove and retry',
-                preserved: `commit ${commit} stays on branch ${plan.branch} in ${plan.worktreePath}; the validation base is unchanged`,
+                preserved: `commit ${commit} stays on branch ${plan.branch} in ${plan.worktreePath}; the validation base and target are unchanged`,
               })
             }
-            const identityArgs = promotionIdentityArgs(plan.targetPath)
             const mergeTitle = plan.itemTitle.replace(/\s+/g, ' ').trim()
             const merged = git(plan.worktreePath, [
               ...identityArgs,
