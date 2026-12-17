@@ -3,13 +3,19 @@ import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { loadQueueRecord } from '../../core/queue/store.ts'
 import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
 import { rejectedMappingItems, rejectedMappingSignatures } from '../../core/registry/mapping.ts'
 import { rejectedMiningSignatures } from '../../core/registry/mining.ts'
 import { DB_FILE, type loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
+import type { JobSheet } from '../../shared/contracts.ts'
 import { type AdvisorScope, advisorTaskDefinition, planAdvisorSlice } from '../../swarm/advisor.ts'
 import { SliceCache, type SliceRecord } from '../../swarm/cache.ts'
+import {
+  criteriaDraftScopeOfSlice,
+  criteriaDraftTaskDefinition,
+} from '../../swarm/criteria-draft.ts'
 import {
   chooseRunner,
   describeRunner,
@@ -22,6 +28,7 @@ import { miningTaskDefinition } from '../../swarm/mining.ts'
 import { ontologyTaskDefinition } from '../../swarm/ontology.ts'
 import {
   advisorScopeForItem,
+  planCriteriaDraftSlices,
   planMappingSlices,
   planOntologySlices,
   selectOnly,
@@ -38,11 +45,13 @@ import type { CliIo } from '../render.ts'
  * slices over the pinned source export; mapping (ticket #18) slices per
  * port item over both pinned exports, optionally scoped to one item
  * with `--item` (ticket #177); advisor (ticket #142) plans the one
- * slice scoped to a single item; `all` is not built yet.
+ * slice scoped to a single item; criteria-draft (ticket #203) plans one
+ * slice per port item (or one item with `--item`) scoped to its job
+ * sheet and tier maps; `all` is not built yet.
  */
-const RUN_TASKS = ['ontology', 'mining', 'mapping', 'advisor', 'all'] as const
+const RUN_TASKS = ['ontology', 'mining', 'mapping', 'advisor', 'criteria-draft', 'all'] as const
 
-export type RunTask = 'ontology' | 'mining' | 'mapping' | 'advisor'
+export type RunTask = 'ontology' | 'mining' | 'mapping' | 'advisor' | 'criteria-draft'
 
 export interface PreparedRun {
   workspace: ReturnType<typeof loadWorkspace>
@@ -102,18 +111,26 @@ function parseConcurrency(parsed: ParsedArgs): number {
 function runTask(parsed: ParsedArgs): RunTask {
   const task = parsed.positionals[0]
   if (task === undefined)
-    throw new UsageError('atlas run needs a task: ontology, mining, mapping or advisor')
+    throw new UsageError(
+      'atlas run needs a task: ontology, mining, mapping, advisor or criteria-draft',
+    )
   if (parsed.positionals.length > 1)
     throw new UsageError(`Unexpected argument: ${parsed.positionals[1]}`)
   if (!(RUN_TASKS as readonly string[]).includes(task)) {
     throw new UsageError(`Unknown run task: ${task} (expected ${RUN_TASKS.join(', ')})`)
   }
-  if (task !== 'ontology' && task !== 'mining' && task !== 'mapping' && task !== 'advisor') {
+  if (
+    task !== 'ontology' &&
+    task !== 'mining' &&
+    task !== 'mapping' &&
+    task !== 'advisor' &&
+    task !== 'criteria-draft'
+  ) {
     throw new AtlasError({
       code: ATLAS_CODES.taskUnsupported,
       message: `The ${task} task is not implemented yet`,
-      why: 'This build runs the ontology, mining, mapping and advisor tasks only',
-      fix: 'Run atlas run ontology, atlas run mining, atlas run mapping, or atlas run advisor --item <id>',
+      why: 'This build runs the ontology, mining, mapping, advisor and criteria-draft tasks only',
+      fix: 'Run atlas run ontology, mining, mapping, advisor --item <id>, or criteria-draft [--item <id>]',
       preserved: 'nothing was changed: the run did not start',
     })
   }
@@ -144,20 +161,20 @@ function scopedItemId(parsed: ParsedArgs, task: RunTask): string | undefined {
     }
     return itemId
   }
-  if (task === 'mapping') {
+  if (task === 'mapping' || task === 'criteria-draft') {
     if (itemId !== undefined && parsed.flags.has('only')) {
       throw new UsageError(
-        '--only does not apply to atlas run mapping --item: --item already selects its one slice',
+        `--only does not apply to atlas run ${task} --item: --item already selects its one slice`,
       )
     }
     if (itemId === '') {
-      throw new UsageError('atlas run mapping --item needs an item id: pass --item <id>')
+      throw new UsageError(`atlas run ${task} --item needs an item id: pass --item <id>`)
     }
     return itemId
   }
   if (itemId !== undefined) {
     throw new UsageError(
-      '--item applies only to atlas run advisor and atlas run mapping: it scopes that one slice to one item',
+      '--item applies only to atlas run advisor, mapping and criteria-draft: it scopes that run to one item',
     )
   }
   return undefined
@@ -179,6 +196,12 @@ export function prepareRun(
   const only = stringFlag(parsed, 'only')
   const advisorPlan =
     task === 'advisor' ? planAdvisorRunSlice(store, workspace, build, itemId ?? '') : null
+  const criteriaItems =
+    task === 'criteria-draft'
+      ? itemId === undefined
+        ? loadPortItems(workspace.registryDir)
+        : [criteriaDraftItem(workspace, itemId)]
+      : []
   const planned =
     task === 'mapping'
       ? planMappingSlices({
@@ -199,16 +222,38 @@ export function prepareRun(
         ? advisorPlan?.slice === undefined
           ? []
           : [advisorPlan.slice]
-        : planOntologySlices({
-            store,
-            task,
-            sourceRepository: build.sourceName,
-            sourceExportDir: build.exportDir,
-          })
+        : task === 'criteria-draft'
+          ? planCriteriaDraftSlices({
+              store,
+              sourceRepository: build.sourceName,
+              targetRepository: build.targetName,
+              sourceExportDir: build.exportDir,
+              items: criteriaItems,
+              jobSheets: jobSheetsForRun(workspace),
+            })
+          : planOntologySlices({
+              store,
+              task,
+              sourceRepository: build.sourceName,
+              sourceExportDir: build.exportDir,
+            })
   if (task === 'mapping' && planned.length === 0) {
     throw new UsageError(
       'No port items to map yet: seed or mine items first, then run atlas run mapping',
     )
+  }
+  if (task === 'criteria-draft') {
+    if (criteriaItems.length === 0) {
+      throw new UsageError(
+        'No port items to draft criteria for yet: seed or select items first, then run atlas run criteria-draft',
+      )
+    }
+    const empty = planned.find((slice) => slice.files.length === 0)
+    if (empty !== undefined) {
+      throw new UsageError(
+        `Port item ${empty.criteriaDraft?.itemId ?? empty.title} cites no readable source file: criteria-draft needs at least one source file to derive criteria from`,
+      )
+    }
   }
   const slices = only === undefined ? planned : selectOnly(planned, only)
   if (only !== undefined && slices.length === 0) {
@@ -276,7 +321,7 @@ export function prepareRun(
     sourceLine: `${build.sourceName}@${build.commit.slice(0, 7)}`,
     advisorScope: advisorPlan?.scope,
     criteriaRevision: advisorPlan?.criteriaRevision,
-    itemId: task === 'mapping' ? itemId : undefined,
+    itemId: task === 'mapping' || task === 'criteria-draft' ? itemId : undefined,
   }
 }
 
@@ -289,6 +334,24 @@ function mappingItem(workspace: ReturnType<typeof loadWorkspace>, itemId: string
     )
   }
   return item
+}
+
+/** The one registry item a per-item criteria-draft run plans, named in the refusal. */
+function criteriaDraftItem(workspace: ReturnType<typeof loadWorkspace>, itemId: string) {
+  const item = findPortItem(workspace.registryDir, itemId)
+  if (item === null) {
+    throw new UsageError(
+      `No port item ${itemId}: atlas run criteria-draft --item needs the id of an item in the registry items folder`,
+    )
+  }
+  return item
+}
+
+/** Stored job sheets by item id, so criteria-draft slices carry the real sheet when queued. */
+function jobSheetsForRun(workspace: ReturnType<typeof loadWorkspace>): Map<string, JobSheet> {
+  return new Map(
+    loadQueueRecord(workspace.registryDir).entries.map((entry) => [entry.itemId, entry.jobSheet]),
+  )
 }
 
 interface AdvisorRunPlan {
@@ -415,14 +478,6 @@ function digestSlices(
   pair: { sourceName: string; targetName: string },
   advisorScope?: AdvisorScope | undefined,
 ): Map<string, string> {
-  const definition =
-    task === 'advisor'
-      ? advisorTaskDefinition(advisorScope ?? { itemId: '', module: '' })
-      : task === 'mining'
-        ? miningTaskDefinition(pair)
-        : task === 'mapping'
-          ? mappingTaskDefinition(pair)
-          : ontologyTaskDefinition(pair)
   return new Map(
     slices.map((slice) => [
       slice.key,
@@ -430,7 +485,16 @@ function digestSlices(
         task,
         key: slice.key,
         content: sliceContent(slice),
-        definition,
+        definition:
+          task === 'advisor'
+            ? advisorTaskDefinition(advisorScope ?? { itemId: '', module: '' })
+            : task === 'mining'
+              ? miningTaskDefinition(pair)
+              : task === 'mapping'
+                ? mappingTaskDefinition(pair)
+                : task === 'criteria-draft'
+                  ? criteriaDraftTaskDefinition(criteriaDraftScopeOfSlice(slice), pair)
+                  : ontologyTaskDefinition(pair),
       }),
     ]),
   )

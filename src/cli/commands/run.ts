@@ -268,6 +268,11 @@ function runText(
       'next        review the advisor proposal in Review, then attach its notes to the item criteria for disposition: accepting it approves no criteria and starts no porting',
     )
   }
+  if (prepared.task === 'criteria-draft') {
+    lines.push(
+      'next        review the criteria proposals in Review: accepting one saves its entries as an unapproved draft revision for the owner gate; it approves no criteria, converts no advisor notes and starts no porting',
+    )
+  }
   if (result.error !== undefined)
     lines.push(`error       ${result.error.code}: ${result.error.message}`)
   if (proposals.length > 0) lines.push(`proposals   ${proposals.join(', ')}`)
@@ -351,6 +356,12 @@ function runJson(
             module: prepared.advisorScope?.module ?? null,
             criteriaRevision: prepared.criteriaRevision ?? null,
             note: 'Review the advisor proposal in Review, then attach its notes to the item criteria for disposition: accepting it approves no criteria and starts no porting',
+          }
+        : {}),
+      ...(prepared.task === 'criteria-draft'
+        ? {
+            item: prepared.itemId ?? null,
+            note: 'Accepting a criteria-draft proposal in Review saves its entries as an unapproved criteria draft revision: it approves no criteria, converts no advisor notes, and starts no porting; criteria approval remains the owner gate on the proof detail',
           }
         : {}),
     },

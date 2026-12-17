@@ -102,6 +102,21 @@ export function preflightText(prepared: PreparedRun): string {
       'next        the advisor proposal lands in Review; attach its notes to the item criteria for disposition (acceptance approves no criteria and starts no porting)',
     )
   }
+  if (prepared.task === 'criteria-draft') {
+    if (prepared.itemId !== undefined) lines.push(`item        ${prepared.itemId}`)
+    const first = prepared.slices[0]
+    const scope = first?.criteriaDraft
+    if (prepared.itemId !== undefined && first !== undefined && scope !== undefined) {
+      lines.push(
+        `module      ${scope.modules !== undefined && scope.modules.length > 0 ? scope.modules.join(', ') : '(none)'}`,
+        `job sheet   revision ${scope.jobSheet?.revision ?? 0} (criteria revision ${scope.jobSheet?.criteriaRevision ?? 0})`,
+        `tier maps   source ${first.tierAvailability?.source.join(', ') || 'none'} / target ${first.tierAvailability?.target?.join(', ') || 'none'}`,
+      )
+    }
+    lines.push(
+      'next        criteria proposals land in Review; accepting one saves its entries as an unapproved draft revision (no criteria approval, no advisor note conversion, no porting); criteria approval stays the owner gate on the proof detail',
+    )
+  }
   return [...lines, ...sliceLines(prepared)].join('\n')
 }
 
@@ -138,6 +153,26 @@ export function preflightJson(prepared: PreparedRun, dryRun: boolean): string {
           module: prepared.advisorScope?.module ?? null,
           criteriaRevision: prepared.criteriaRevision ?? 0,
           note: 'The advisor proposal lands in Review: attach its notes to the item criteria for disposition. Acceptance approves no criteria and starts no porting',
+        }
+      : {}),
+    ...(prepared.task === 'criteria-draft'
+      ? {
+          ...(prepared.itemId === undefined ? {} : { item: prepared.itemId }),
+          items: prepared.slices.flatMap((slice) =>
+            slice.criteriaDraft === undefined ? [] : [slice.criteriaDraft.itemId],
+          ),
+          ...(prepared.itemId !== undefined &&
+          prepared.slices[0]?.criteriaDraft !== undefined &&
+          prepared.slices[0].criteriaDraft !== null
+            ? {
+                module: prepared.slices[0].criteriaDraft.modules?.join(', ') ?? '',
+                jobSheetRevision: prepared.slices[0].criteriaDraft.jobSheet?.revision ?? null,
+                criteriaRevision:
+                  prepared.slices[0].criteriaDraft.jobSheet?.criteriaRevision ?? null,
+                tierAvailability: prepared.slices[0].tierAvailability ?? null,
+              }
+            : {}),
+          note: 'Criteria proposals land in Review: accepting one saves its entries as an unapproved criteria draft revision, approves no criteria, converts no advisor notes, and starts no porting; criteria approval remains the owner gate on the proof detail',
         }
       : {}),
     sliceReports: prepared.slices.map((slice) => ({
