@@ -662,4 +662,88 @@ describe('the review resource (real builder, real handler)', () => {
       itemBefore,
     )
   })
+
+  it('refuses a criteria-draft acceptance that would invalidate a converted advisor note, writing nothing (ticket #203 review)', async () => {
+    const { workspace, server, cookie } = await boot()
+    const itemPath = join(workspace.registryDir, 'items', 'F-001.json')
+    writeFileSync(
+      itemPath,
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          id: 'F-001',
+          title: 'Zoom',
+          area: 'Canvas',
+          parity: 'none',
+          sourceNodeIds: ['agent-desk:File/zoom.py'],
+          links: [],
+          tickets: [],
+          criteria: {
+            revision: 2,
+            entries: [
+              {
+                id: 'old-check',
+                tier: 'tier2',
+                currentBehaviour: 'old behaviour',
+                expectedBehaviour: 'old behaviour',
+                evidence: ['agent-desk:File/zoom.py'],
+              },
+            ],
+            advisorNotes: [
+              {
+                id: 'note-1',
+                text: 'watch the pan race',
+                disposition: {
+                  kind: 'converted',
+                  criterionId: 'old-check',
+                  by: 'owner',
+                  at: ISO,
+                },
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    )
+    const proposalPath = writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-001',
+      title: 'Criteria draft for F-001',
+      entries: [
+        {
+          id: 'criterion-1',
+          tier: 'tier2',
+          currentBehaviour: 'new behaviour',
+          expectedBehaviour: 'new behaviour',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+    })
+    const itemBefore = readFileSync(itemPath, 'utf8')
+    const proposalBefore = readFileSync(proposalPath, 'utf8')
+
+    const refused = await call(server, cookie, `/api/review/${RUN}/P-001/decide`, {
+      action: 'accept',
+    })
+    expect(refused.status).toBe(409)
+    const body = refused.json as unknown as ErrorBody
+    expect(body.error.code).toBe('ATLAS_CRITERIA_DRAFT_INCOMPATIBLE')
+    expect(body.error.why).toContain('Advisor note note-1 is converted to criterion old-check')
+    expect(body.error.fix).toContain('Keep the criterion')
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(proposalPath, 'utf8')).toBe(proposalBefore)
+    expect(existsSync(join(workspace.registryDir, 'events.jsonl'))).toBe(false)
+
+    const queue = await call(server, cookie, '/api/review')
+    expect(queue.status).toBe(200)
+    const queueBody = queue.json as unknown as QueueBody
+    expect(queueBody.items.map((entry) => entry.key)).toEqual([KEY])
+    expect(queueBody.incomplete).toEqual([])
+  })
 })

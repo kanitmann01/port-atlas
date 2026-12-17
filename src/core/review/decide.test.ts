@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { asJson } from '../../shared/json.ts'
 import type { OntologyProposal } from '../../swarm/ontology.ts'
 import { writeProposal } from '../../swarm/proposals.ts'
 import { criteriaGate } from '../criteria/gate.ts'
-import { saveCriteriaDraft } from '../criteria/store.ts'
+import { convertAdvisorNote, saveCriteriaDraft } from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { addIdentity, ensureIdentityStore, setWorkspaceClassification } from '../identity/store.ts'
 import { findPortItem, savePortItem } from '../registry/items.ts'
@@ -821,6 +822,210 @@ describe('review decisions', () => {
     expect(item?.criteria?.revision).toBe(1)
     expect(item?.criteria?.validationOnly).toBeUndefined()
     expect(item?.criteria?.entries.map((entry) => entry.id)).toEqual(['zoom-follows-pointer'])
+  })
+
+  it('refuses a criteria draft that would invalidate a converted advisor note without writing anything (ticket #203 review)', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    saveCriteriaDraft({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [
+        {
+          id: 'old-check',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom centres on the canvas centre',
+          expectedBehaviour: 'Zoom centres on the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [{ id: 'note-1', text: 'watch the pan race' }],
+    })
+    convertAdvisorNote({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      noteId: 'note-1',
+      by: 'owner',
+      criterionId: 'old-check',
+      now: () => new Date(REVIEW_TIME),
+    })
+    const itemPath = join(workspace.registryDir, 'items', 'F-012.json')
+    const proposalPath = writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+      entries: [
+        {
+          id: 'criterion-1',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom follows the pointer',
+          expectedBehaviour: 'Zoom follows the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+    })
+    const itemBefore = readFileSync(itemPath, 'utf8')
+    const proposalBefore = readFileSync(proposalPath, 'utf8')
+    const eventsBefore = workspace.eventLog.read().length
+
+    const refusal = caught(() => decideProposal(options(workspace), KEY, { action: 'accept' }))
+    expect(refusal).toBeInstanceOf(AtlasError)
+    expect(refusal).toMatchObject({ code: ATLAS_CODES.criteriaDraftIncompatible })
+    expect((refusal as AtlasError).why).toContain(
+      'Advisor note note-1 is converted to criterion old-check',
+    )
+    expect((refusal as AtlasError).fix).toContain('Keep the criterion')
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(proposalPath, 'utf8')).toBe(proposalBefore)
+    expect(workspace.eventLog.read()).toHaveLength(eventsBefore)
+    const queue = reviewQueue(options(workspace))
+    expect(queue.items.map((entry) => entry.key)).toEqual([KEY])
+    expect(queue.incomplete).toEqual([])
+
+    const repeated = caught(() => decideProposal(options(workspace), KEY, { action: 'accept' }))
+    expect(repeated).toMatchObject({ code: ATLAS_CODES.criteriaDraftIncompatible })
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(proposalPath, 'utf8')).toBe(proposalBefore)
+    expect(workspace.eventLog.read()).toHaveLength(eventsBefore)
+  })
+
+  it('preserves a valid converted advisor note when the draft keeps its criterion', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    saveCriteriaDraft({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [
+        {
+          id: 'old-check',
+          tier: 'tier2',
+          currentBehaviour: 'old behaviour',
+          expectedBehaviour: 'old behaviour',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [{ id: 'note-1', text: 'watch the pan race' }],
+    })
+    convertAdvisorNote({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      noteId: 'note-1',
+      by: 'owner',
+      criterionId: 'old-check',
+      now: () => new Date(REVIEW_TIME),
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-001',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+      entries: [
+        {
+          id: 'old-check',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom follows the pointer',
+          expectedBehaviour: 'Zoom follows the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+    })
+    const result = decideProposal(options(workspace), KEY, { action: 'accept' })
+    expect(result.criteriaDrafted).toEqual({ itemId: 'F-012', revision: 3 })
+    const item = findPortItem(workspace.registryDir, 'F-012')
+    expect(item?.criteria?.entries[0]?.currentBehaviour).toBe('Zoom follows the pointer')
+    expect(item?.criteria?.advisorNotes).toEqual([
+      {
+        id: 'note-1',
+        text: 'watch the pan race',
+        disposition: {
+          kind: 'converted',
+          criterionId: 'old-check',
+          by: 'owner',
+          at: REVIEW_TIME,
+        },
+      },
+    ])
+  })
+
+  it('refuses to complete an already recorded criteria accept when its draft is incompatible', () => {
+    const workspace = reviewWorkspace()
+    portItem(workspace)
+    saveCriteriaDraft({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 0,
+      entries: [
+        {
+          id: 'old-check',
+          tier: 'tier2',
+          currentBehaviour: 'old behaviour',
+          expectedBehaviour: 'old behaviour',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+      advisorNotes: [{ id: 'note-1', text: 'watch the pan race' }],
+    })
+    convertAdvisorNote({
+      registryDir: workspace.registryDir,
+      itemId: 'F-012',
+      expectedRevision: 1,
+      noteId: 'note-1',
+      by: 'owner',
+      criterionId: 'old-check',
+      now: () => new Date(REVIEW_TIME),
+    })
+    const proposalPath = writeProposalFixture(workspace.cacheDir, {
+      runId: RUN,
+      id: 'P-002',
+      kind: 'criteria',
+      createdAt: '2026-12-11T10:00:00.000Z',
+      item: 'F-012',
+      title: 'Criteria draft for F-012',
+      entries: [
+        {
+          id: 'criterion-1',
+          tier: 'tier2',
+          currentBehaviour: 'Zoom follows the pointer',
+          expectedBehaviour: 'Zoom follows the pointer',
+          evidence: ['agent-desk:File/zoom.py'],
+        },
+      ],
+    })
+    const proposal = JSON.parse(readFileSync(proposalPath, 'utf8')) as Record<string, unknown>
+    workspace.eventLog.append({
+      kind: 'review.accepted',
+      subjectId: OTHER,
+      actor: 'owner',
+      time: REVIEW_TIME,
+      before: asJson(proposal),
+      after: asJson({
+        ...proposal,
+        decision: 'accepted',
+        decidedAt: REVIEW_TIME,
+        decidedBy: 'owner',
+        provenance: 'confirmed',
+      }),
+    })
+    const itemPath = join(workspace.registryDir, 'items', 'F-012.json')
+    const itemBefore = readFileSync(itemPath, 'utf8')
+    const proposalBefore = readFileSync(proposalPath, 'utf8')
+    const eventsBefore = workspace.eventLog.read().length
+
+    const refusal = caught(() => completeProposal(options(workspace), OTHER))
+    expect(refusal).toBeInstanceOf(AtlasError)
+    expect(refusal).toMatchObject({ code: ATLAS_CODES.criteriaDraftIncompatible })
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(proposalPath, 'utf8')).toBe(proposalBefore)
+    expect(workspace.eventLog.read()).toHaveLength(eventsBefore)
   })
 
   it('refuses a criteria acceptance before logging when the identity lacks criteria.prepare', () => {

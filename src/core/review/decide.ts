@@ -7,7 +7,11 @@
  * say the same.
  */
 import { existsSync } from 'node:fs'
-import type { GateRecord } from '../../shared/contracts.ts'
+import {
+  type AcceptanceCriteria,
+  acceptanceCriteriaSchema,
+  type GateRecord,
+} from '../../shared/contracts.ts'
 import {
   gateRecordRefusalReason,
   isValidationOnlyAttribution,
@@ -28,7 +32,11 @@ import {
   proposalRecordSchema,
   type RecordedDecisionKind,
 } from '../../shared/proposal.ts'
-import { attachAdvisorNotes, saveCriteriaDraft } from '../criteria/store.ts'
+import {
+  attachAdvisorNotes,
+  preservedAdvisorNotesForDraft,
+  saveCriteriaDraft,
+} from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EventLog, EventRecord } from '../events/log.ts'
 import {
@@ -501,34 +509,92 @@ interface CriteriaDraftOutcome {
   skipped?: string | undefined
 }
 
+type CriteriaDraftPlan =
+  | { kind: 'skip'; skipped: 'unknown-item' | 'production-criteria' }
+  | { kind: 'noop'; drafted: { itemId: string; revision: number } }
+  | {
+      kind: 'apply'
+      expectedRevision: number
+      drafted: { itemId: string; revision: number }
+    }
+
+function criteriaDraftRefusal(itemId: string, issues: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.criteriaDraftIncompatible,
+    message: `Cannot accept criteria draft for ${itemId}: the draft would invalidate existing advisor notes`,
+    why: issues,
+    fix: 'Keep the criterion every converted advisor note points at in the draft, or waive or re-dispose those notes on the proof detail before accepting',
+    preserved: 'nothing was changed: no decision event, no criteria write and no proposal change',
+  })
+}
+
 /**
- * Save an accepted criteria-draft proposal's entries as an unapproved criteria
- * draft revision through the one criteria writer (ticket #203, D32). This
- * never approves criteria (saveCriteriaDraft clears any approval and records
- * none), leaves advisor notes untouched, and writes no queue, proof or porting
- * state. A repeat acceptance whose entries already match the stored revision
- * writes nothing, and a validation decision never overwrites production
- * criteria.
+ * Prevalidate one accepted criteria-draft proposal against the complete
+ * resulting criteria state before any event or file write (ticket #203):
+ * item existence, validation protection, idempotence, the next revision with
+ * its preserved advisor notes and dispositions, and the full criteria schema.
+ * An incompatible state is refused with a coded AtlasError, so no decision
+ * event is ever logged without an applicable draft.
+ */
+function planAcceptedCriteriaDraft(
+  options: ReviewDecisionOptions,
+  proposal: CriteriaProposalRecord,
+  validationOnly = false,
+): CriteriaDraftPlan {
+  const item = findPortItem(options.registryDir, proposal.item)
+  if (item === null) return { kind: 'skip', skipped: 'unknown-item' }
+  if (validationOnly && item.criteria !== undefined && item.criteria.validationOnly !== true) {
+    return { kind: 'skip', skipped: 'production-criteria' }
+  }
+  const currentEntries = item.criteria?.entries ?? []
+  const entries = proposal.entries.map((entry) => ({
+    ...entry,
+    evidence: [...entry.evidence],
+  }))
+  if (canonicalJson(asJson(currentEntries)) === canonicalJson(asJson(entries))) {
+    return {
+      kind: 'noop',
+      drafted: { itemId: item.id, revision: item.criteria?.revision ?? 0 },
+    }
+  }
+  const expectedRevision = item.criteria?.revision ?? 0
+  const revision = expectedRevision + 1
+  const advisorNotes = preservedAdvisorNotesForDraft(item.criteria, validationOnly)
+  const candidate: AcceptanceCriteria = validationOnly
+    ? { revision, entries, advisorNotes, validationOnly: true }
+    : { revision, entries, advisorNotes }
+  const parsed = acceptanceCriteriaSchema.safeParse(candidate)
+  if (!parsed.success) throw criteriaDraftRefusal(item.id, issuesText(parsed.error))
+  return {
+    kind: 'apply',
+    expectedRevision,
+    drafted: { itemId: item.id, revision },
+  }
+}
+
+/**
+ * Apply a prevalidated criteria-draft acceptance through the one criteria
+ * writer (ticket #203, D32), saving its entries as an unapproved draft
+ * revision. This never approves criteria (saveCriteriaDraft clears any
+ * approval and records none), leaves advisor notes untouched, and writes no
+ * queue, proof or porting state. A repeat acceptance whose entries already
+ * match the stored revision writes nothing, and a validation decision never
+ * overwrites production criteria.
  */
 function applyAcceptedCriteriaDraft(
   options: ReviewDecisionOptions,
   proposal: CriteriaProposalRecord,
   validationOnly = false,
   gateRecord?: GateRecord | undefined,
+  planned?: CriteriaDraftPlan,
 ): CriteriaDraftOutcome {
-  const item = findPortItem(options.registryDir, proposal.item)
-  if (item === null) return { drafted: null, skipped: 'unknown-item' }
-  if (validationOnly && item.criteria !== undefined && item.criteria.validationOnly !== true) {
-    return { drafted: null, skipped: 'production-criteria' }
-  }
-  const currentEntries = item.criteria?.entries ?? []
-  if (canonicalJson(asJson(currentEntries)) === canonicalJson(asJson(proposal.entries))) {
-    return { drafted: { itemId: item.id, revision: item.criteria?.revision ?? 0 } }
-  }
+  const plan = planned ?? planAcceptedCriteriaDraft(options, proposal, validationOnly)
+  if (plan.kind === 'skip') return { drafted: null, skipped: plan.skipped }
+  if (plan.kind === 'noop') return { drafted: plan.drafted }
   const saved = saveCriteriaDraft({
     registryDir: options.registryDir,
-    itemId: item.id,
-    expectedRevision: item.criteria?.revision ?? 0,
+    itemId: plan.drafted.itemId,
+    expectedRevision: plan.expectedRevision,
     entries: proposal.entries.map((entry) => ({ ...entry, evidence: [...entry.evidence] })),
     eventLog: options.eventLog,
     ...(validationOnly ? { validationOnly: true } : {}),
@@ -772,27 +838,18 @@ function recordDecision(
       }
     }
   }
-  if (request.action === 'accept' && before.kind === 'criteria' && options.identity !== undefined) {
-    const item = findPortItem(options.registryDir, before.item)
-    if (item !== null) {
-      const same =
-        canonicalJson(asJson(item.criteria?.entries ?? [])) ===
-        canonicalJson(asJson(before.entries))
-      const validationBlocked =
-        authorization?.validationOnly === true &&
-        item.criteria !== undefined &&
-        item.criteria.validationOnly !== true
-      if (!same && !validationBlocked) {
-        const identityId =
-          typeof options.identity === 'string' ? options.identity : options.identity.id
-        authorizeAction({
-          registryDir: options.registryDir,
-          identity: identityId,
-          action: 'criteria.prepare',
-          ...(options.now === undefined ? {} : { now: options.now() }),
-        })
-      }
-    }
+  const criteriaPlan =
+    request.action === 'accept' && before.kind === 'criteria'
+      ? planAcceptedCriteriaDraft(options, before, validationOnly)
+      : null
+  if (criteriaPlan?.kind === 'apply' && options.identity !== undefined) {
+    const identityId = typeof options.identity === 'string' ? options.identity : options.identity.id
+    authorizeAction({
+      registryDir: options.registryDir,
+      identity: identityId,
+      action: 'criteria.prepare',
+      ...(options.now === undefined ? {} : { now: options.now() }),
+    })
   }
   const after = proposalRecordSchema.parse({
     ...before,
@@ -875,8 +932,8 @@ function recordDecision(
   // written before the proposal file like the mined features. It approves no
   // criteria, converts no advisor note and starts no porting.
   const criteriaDraft =
-    request.action === 'accept' && before.kind === 'criteria'
-      ? applyAcceptedCriteriaDraft(options, before, validationOnly, gateRecord)
+    request.action === 'accept' && before.kind === 'criteria' && criteriaPlan !== null
+      ? applyAcceptedCriteriaDraft(options, before, validationOnly, gateRecord, criteriaPlan)
       : null
   writeJsonAtomic(stored.path, asJson(after))
   return {

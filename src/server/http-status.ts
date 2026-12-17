@@ -35,6 +35,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.criteriaStaleRevision]: 409,
   [ATLAS_CODES.criteriaGateBlocked]: 409,
   [ATLAS_CODES.criteriaCriterionUnknown]: 400,
+  [ATLAS_CODES.criteriaDraftIncompatible]: 409,
   [ATLAS_CODES.queueInvalid]: 500,
   [ATLAS_CODES.queueNotQueued]: 404,
   [ATLAS_CODES.queueNotReady]: 409,

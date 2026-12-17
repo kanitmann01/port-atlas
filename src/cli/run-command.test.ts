@@ -1605,6 +1605,71 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     expect(gate.blockers.join(' ')).toContain('not approved by the owner')
   })
 
+  it('refuses a criteria-draft acceptance that would invalidate a converted advisor note, writing nothing (ticket #203 review)', async () => {
+    const s = seam()
+    prepare(s)
+    seedCriteriaItem(s, 'F-001', {
+      criteria: {
+        revision: 2,
+        entries: [
+          {
+            id: 'old-check',
+            tier: 'tier2',
+            currentBehaviour: 'old behaviour',
+            expectedBehaviour: 'old behaviour',
+            evidence: ['src/app.py:1'],
+          },
+        ],
+        advisorNotes: [
+          {
+            id: 'note-1',
+            text: 'watch the greeting format',
+            disposition: {
+              kind: 'converted',
+              criterionId: 'old-check',
+              by: 'owner',
+              at: '2026-12-13T00:00:00.000Z',
+            },
+          },
+        ],
+      },
+    })
+    const stub = createRunnerStub({ behaviour: criteriaBehaviour(criteriaAnswer()) })
+    const run = await runInProcess(
+      s,
+      ['run', 'criteria-draft', '--item', 'F-001', '--yes'],
+      withRunner(s, stub),
+    )
+    expect(run.code, run.stderr).toBe(0)
+    const runDir = readdirSync(join(s.workspace, '.atlas', 'proposals', 'criteria'))[0] ?? ''
+    const proposalPath = join(s.workspace, '.atlas', 'proposals', 'criteria', runDir, 'P-001.json')
+    const itemPath = join(s.workspace, 'registry', 'items', 'F-001.json')
+    const eventsPath = join(s.workspace, 'registry', 'events.jsonl')
+    const itemBefore = readFileSync(itemPath, 'utf8')
+    const proposalBefore = readFileSync(proposalPath, 'utf8')
+    const eventsBefore = readFileSync(eventsPath, 'utf8')
+
+    let refusal: unknown
+    try {
+      decideProposal(
+        {
+          cacheDir: join(s.workspace, '.atlas'),
+          registryDir: join(s.workspace, 'registry'),
+          eventLog: new EventLog(eventsPath),
+        },
+        `${runDir}/P-001`,
+        { action: 'accept' },
+      )
+    } catch (error) {
+      refusal = error
+    }
+    expect(refusal).toMatchObject({ code: 'ATLAS_CRITERIA_DRAFT_INCOMPATIBLE' })
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemBefore)
+    expect(readFileSync(proposalPath, 'utf8')).toBe(proposalBefore)
+    expect(readFileSync(eventsPath, 'utf8')).toBe(eventsBefore)
+    expect(JSON.parse(readFileSync(proposalPath, 'utf8'))).toMatchObject({ decision: 'pending' })
+  })
+
   it('refuses fabricated evidence at the CLI seam, fails twice and writes no proposal', async () => {
     const s = seam()
     prepare(s)

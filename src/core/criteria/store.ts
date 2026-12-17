@@ -1,10 +1,11 @@
 import { join } from 'node:path'
-import type {
-  AcceptanceCriteria,
-  AdvisorNote,
-  CriterionEntry,
-  GateRecord,
-  PortItem,
+import {
+  type AcceptanceCriteria,
+  type AdvisorNote,
+  acceptanceCriteriaSchema,
+  type CriterionEntry,
+  type GateRecord,
+  type PortItem,
 } from '../../shared/contracts.ts'
 import {
   gateRecordIsValidationOnly,
@@ -175,6 +176,20 @@ function markedValidationNotes(
   }))
 }
 
+/**
+ * The advisor notes a new criteria draft preserves when the caller supplies no
+ * replacement: production drafts keep production notes (validation-only notes
+ * stay filtered), validation drafts keep the current notes as they are.
+ */
+export function preservedAdvisorNotesForDraft(
+  current: AcceptanceCriteria | undefined,
+  validationOnly = false,
+): AdvisorNote[] {
+  if (current === undefined) return []
+  if (validationOnly) return current.advisorNotes
+  return productionNotes(current.advisorNotes)
+}
+
 /** Write the item with new criteria and log the event after the write. */
 function write(
   options: CriteriaWriteOptions,
@@ -228,7 +243,7 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
         entries: input.entries,
         advisorNotes:
           input.advisorNotes === undefined
-            ? (current?.advisorNotes ?? [])
+            ? preservedAdvisorNotesForDraft(current, true)
             : markedValidationNotes(input.advisorNotes, draftGateRecord),
         validationOnly: true,
         ...(draftGateRecord === undefined ? {} : { gateRecord: draftGateRecord }),
@@ -238,9 +253,21 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
         entries: input.entries,
         advisorNotes:
           input.advisorNotes === undefined
-            ? productionNotes(current?.advisorNotes ?? [])
+            ? preservedAdvisorNotesForDraft(current, false)
             : productionNotes(input.advisorNotes),
       }
+  const checked = acceptanceCriteriaSchema.safeParse(criteria)
+  if (!checked.success) {
+    throw new AtlasError({
+      code: ATLAS_CODES.criteriaDraftIncompatible,
+      message: `Cannot save the criteria draft for ${item.id}`,
+      why: checked.error.issues
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; '),
+      fix: 'Keep the criterion every converted advisor note points at in the draft, or waive or re-dispose those notes on the proof detail first',
+      preserved: `the stored criteria (revision ${currentRevision(item)}) are unchanged`,
+    })
+  }
   return write(
     input,
     item,
