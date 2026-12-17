@@ -92,7 +92,7 @@ export function deriveBoardState(
 ): BoardDerivation {
   const derived = deriveStatus(item, [])
   const gate = criteriaGate(item.criteria)
-  const allProofBlockers = item.proof === undefined ? [] : proofBlockers(item.proof)
+  const allProofBlockers = item.proof === undefined ? [] : proofBlockers(item.proof, item)
   const substantive = allProofBlockers.filter((blocker) => blocker !== OWNER_CONFIRMATION_BLOCKER)
   const proofComplete = item.proof !== undefined && allProofBlockers.length === 0
   const awaitingOwner =

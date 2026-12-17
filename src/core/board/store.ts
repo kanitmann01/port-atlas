@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import {
   type GateRecord,
+  type IndependentAcceptance,
   type PortItem,
   type ProofRecord,
   proofRecordWriteSchema,
@@ -200,6 +201,8 @@ function gateBlocked(itemId: string, blockers: readonly string[], fix: string): 
  * evidence through this return.
  */
 function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean): ProofRecord {
+  // Independent acceptance evidence is never accepted from an agent return;
+  // only the verifier task attaches it through recordIndependentAcceptance.
   return {
     behaviourChecks: proof.behaviourChecks,
     tiers: proof.tiers.map((entry) => ({
@@ -681,7 +684,7 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   const proofForBlockers = { ...proof }
   if (proofForBlockers.ownerConfirmation !== undefined) delete proofForBlockers.ownerConfirmation
   const blockers = [
-    ...proofBlockers(proofForBlockers).filter(
+    ...proofBlockers(proofForBlockers, item).filter(
       (blocker) => blocker !== 'owner confirmation is missing',
     ),
     ...criteriaGate(item.criteria).blockers,
@@ -724,6 +727,75 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
       ...(item.criteria?.revision === undefined
         ? {}
         : { criteriaRevision: item.criteria.revision }),
+    },
+  )
+}
+
+export interface RecordIndependentAcceptanceInput extends BoardWriteOptions {
+  itemId: string
+  /** The verifier identity recorded as the event actor. */
+  by: string
+  evidence: IndependentAcceptance
+  /** Preauthorized verifier authorization for the verify task only. */
+  authorization?: Authorization | undefined
+}
+
+/**
+ * Record verifier-owned independent acceptance evidence on an item's existing
+ * proof. This is the only write path for `independentAcceptance`: it refuses
+ * any non-verifier identity, never touches the implementation behaviour
+ * checks or authoritative validation binding, and appends an event naming the
+ * verifier, suite version, target revision and outcome.
+ */
+export function recordIndependentAcceptance(input: RecordIndependentAcceptanceInput): PortItem {
+  const authorization = input.authorization ?? authorizeBoard(input, 'verification.run', input.by)
+  if (
+    authorization === null ||
+    authorization.identityKind !== 'verifier' ||
+    authorization.validationOnly
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.verifierRequired,
+      message: `Independent acceptance evidence for ${input.itemId} requires a verifier identity`,
+      why: 'implementation agents, delegated operators, validation simulations and the owner cannot manufacture independent verification',
+      fix: 'Run verification as a verifier identity with its credential',
+      preserved: 'the item is unchanged, with no acceptance evidence recorded',
+    })
+  }
+  const item = requirePortItem(input.registryDir, input.itemId)
+  const proof = requireProof(item)
+  const at = clock(input)
+  const nextProof: ProofRecord = { ...proof, independentAcceptance: input.evidence }
+  return write(
+    input,
+    item,
+    nextProof,
+    'acceptance.verified',
+    input.by,
+    {
+      by: input.by,
+      at,
+      evidenceId: input.evidence.evidenceId,
+      suiteId: input.evidence.suite.suiteId,
+      suiteVersion: input.evidence.suite.version,
+      suiteManifestDigest: input.evidence.suite.manifestDigest,
+      criteriaRevision: input.evidence.criteriaRevision,
+      target: input.evidence.target,
+      outcome: input.evidence.results.outcome,
+      cases: input.evidence.results.cases.length,
+      failedCases: input.evidence.results.cases
+        .filter((entry) => entry.outcome === 'failed')
+        .map((entry) => entry.caseId),
+      sourceEquivalence: input.evidence.sourceEquivalence,
+      verifier: input.evidence.verifier,
+    },
+    {
+      authorization,
+      decision:
+        input.evidence.results.outcome === 'passed'
+          ? 'independent acceptance passed'
+          : 'independent acceptance failed',
+      criteriaRevision: input.evidence.criteriaRevision,
     },
   )
 }

@@ -244,7 +244,7 @@ describe('atlas run prove (seam)', () => {
           snapshot: { baseCommit: string; headCommit: string; treeHash: string }
         }
       }
-      card: { column: string }
+      card: { column: string; blockers: string[] }
     }>(result)
     expect(parsed.outcome).toBe('passed')
     expect(parsed.exitCode).toBe(0)
@@ -274,7 +274,8 @@ describe('atlas run prove (seam)', () => {
     expect(parsed.leanness.normalized?.snapshot.headCommit).toBe(
       parsed.authoritativeValidation.implementationRevision.headCommit,
     )
-    expect(parsed.card.column).toBe('being-checked')
+    expect(parsed.card.column).toBe('blocked')
+    expect(parsed.card.blockers.join(' ')).toContain('independent acceptance evidence is missing')
     expect(existsSync(join(seam.workspace, parsed.logRelativePath))).toBe(true)
     expect(parsed.logRelativePath.startsWith('.atlas/runs/')).toBe(true)
 

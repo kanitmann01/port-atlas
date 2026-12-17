@@ -565,6 +565,122 @@ export interface BoardLeanness {
   gateRecord?: GateRecordView
 }
 
+/** One executed independent acceptance case result (D46). */
+export interface IndependentAcceptanceCaseResultView {
+  caseId: string
+  title?: string
+  kind: string
+  criterionRefs: Array<{ itemId: string; criterionId: string }>
+  command: string[]
+  expandedCommand: string[]
+  expectedExitCode: number
+  exitCode: number
+  outcome: 'passed' | 'failed'
+  failReasons: string[]
+  outputDigest: string
+  outputMatchedReference: boolean | null
+  reference?: {
+    output: string
+    provenance: 'inferred-from-specification' | 'observed-from-source'
+    deterministic?: boolean
+    equivalenceClaim?: 'inferred-from-specification' | 'independently-observed-from-source'
+    sourceEvidence?: string
+  }
+  startedAt: string
+  endedAt: string
+  durationMs: number
+  logPath: string
+  logDigest: string
+}
+
+/** One criterion coverage record bound into independent acceptance evidence. */
+export interface AcceptanceCriterionCoverageView {
+  itemId: string
+  criterionId: string
+  criteriaRevision: number
+  caseIds: string[]
+  covered: boolean
+}
+
+/** Verifier-owned independent acceptance evidence, distinct from implementation tests. */
+export interface IndependentAcceptanceView {
+  contractVersion: number
+  evidenceId: string
+  verifier: {
+    identityId: string
+    identityKind: 'verifier'
+    gateRecord?: GateRecordView
+  }
+  provenance: {
+    tool: string
+    task: string
+    verifyRunId: string
+    recordedAt: string
+  }
+  scope: { items: Array<{ itemId: string; criteriaRevision: number }> }
+  criteriaRevision: number
+  specification: {
+    revision: number
+    criteriaRevision: number
+    specDigest: string
+    sourceEvidenceDigest: string
+    referenceProvenance: { inferredFromSpecification: number; observedFromSource: number }
+    frozenAt: string
+    frozenBy?: GateRecordView
+    approvedBy: string
+    approvedAt: string
+    approvalGateRecord?: GateRecordView
+  }
+  sourceEvidence: Array<{ pointer: string; path: string; sha256: string; commit?: string }>
+  sourceEvidenceDigest: string
+  suite: {
+    suiteId: string
+    version: number
+    manifestDigest: string
+    manifest: {
+      schemaVersion: number
+      suiteId: string
+      version: number
+      title: string
+      scope: { items: Array<{ itemId: string; criteriaRevision: number }> }
+      cases: Array<{
+        id: string
+        title?: string
+        kind: string
+        criterionRefs: Array<{ itemId: string; criterionId: string }>
+        command: string[]
+        reference?: IndependentAcceptanceCaseResultView['reference']
+      }>
+      files: Array<{ path: string; sha256: string }>
+      authoredBy?: GateRecordView
+      createdAt: string
+    }
+  }
+  target: {
+    portingRunId: string
+    branch: string
+    baseCommit: string
+    headCommit: string
+    treeHash: string
+  }
+  validationConfig: { digest: string; config: unknown }
+  results: {
+    outcome: 'passed' | 'failed'
+    cases: IndependentAcceptanceCaseResultView[]
+    failureReasons: string[]
+    startedAt: string
+    endedAt: string
+  }
+  criterionCoverage: AcceptanceCriterionCoverageView[]
+  referenceProvenance: Array<{
+    origin: 'specification' | 'case'
+    id: string
+    provenance: 'inferred-from-specification' | 'observed-from-source'
+    equivalenceClaim?: 'inferred-from-specification' | 'independently-observed-from-source'
+  }>
+  sourceEquivalence: 'not-claimed' | 'inferred-from-specification' | 'observed-from-source'
+}
+
 /**
  * One board card (and items row): the shared work view row from /api/board.
  * The row carries both vocabularies under distinct names: `status` is the
@@ -603,6 +719,8 @@ export interface BoardCard {
   tiers: TierConformance[]
   /** Behaviour checks from the proof record; empty without proof. */
   behaviourChecks: BehaviourCheck[]
+  /** Verifier-owned independent acceptance, kept distinct from implementation checks. */
+  independentAcceptance?: IndependentAcceptanceView | null
   exceptions: BoardException[]
   exceptionCount: number
   unapprovedExceptionCount: number
@@ -813,6 +931,8 @@ export interface ProofRecordView {
   tiers: TierConformance[]
   exceptions: BoardException[]
   leanness?: BoardLeanness
+  authoritativeValidation?: unknown
+  independentAcceptance?: IndependentAcceptanceView
   validationOnly?: boolean
   ownerConfirmation?: { by: string; at: string; gateRecord?: GateRecordView }
 }
@@ -844,6 +964,8 @@ export interface ItemReadView {
   proof: ProofRecordView | null
   proofPresent: boolean
   proofDigest: string | null
+  authoritativeValidation?: unknown | null
+  independentAcceptance?: IndependentAcceptanceView | null
   criteria: AcceptanceCriteria | null
   criteriaRevision: number | null
   gate: CriteriaGateState
@@ -1263,7 +1385,7 @@ export interface EventView {
 /** The console's active server-bound identity (D38). */
 export interface ActingIdentityView {
   id: string
-  kind: 'owner' | 'delegated-operator' | 'agent' | 'validation'
+  kind: 'owner' | 'delegated-operator' | 'agent' | 'validation' | 'verifier'
   displayName?: string
   validationOnly: boolean
   canRatify: boolean

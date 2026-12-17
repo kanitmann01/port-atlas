@@ -5,6 +5,8 @@ import {
   inapplicabilityApprovalRefusal,
   isValidationOnlyAttribution,
 } from '../../shared/gate-authority.ts'
+import { canonicalJson, type Json } from '../../shared/json.ts'
+import { sha256Hex } from '../../shared/sha256.ts'
 import type { ProofTier, Status } from '../../shared/vocab.ts'
 import {
   inapplicabilitySupportIssue,
@@ -71,6 +73,270 @@ function isNorthStarEvidence(evidence: string): boolean {
     .includes('north-star')
 }
 
+function acceptanceSha256(value: unknown): string {
+  return sha256Hex(canonicalJson(value as Json))
+}
+
+function sameCanonical(left: unknown, right: unknown): boolean {
+  return canonicalJson(left as Json) === canonicalJson(right as Json)
+}
+
+/**
+ * Independent acceptance blockers (D46): implementation behaviour checks and
+ * verifier-owned acceptance evidence are distinct and both must pass. New
+ * proofs carrying the authoritative implementation binding block when
+ * independent acceptance evidence is missing; historical proofs without that
+ * binding stay readable and unchanged. When evidence exists it must be
+ * attributed to a verifier identity, pass every bound case, match its own
+ * suite manifest and hashes, target the proof-bound implementation revision
+ * and validation configuration, cover approved criteria explicitly, and
+ * disclose inferred reference provenance honestly.
+ */
+function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): string[] {
+  const evidence = proof.independentAcceptance
+  if (evidence === undefined) {
+    if (proof.authoritativeValidation !== undefined) {
+      return ['independent acceptance evidence is missing']
+    }
+    return []
+  }
+  const blockers: string[] = []
+  if (evidence.validationOnly === true) {
+    blockers.push(
+      'independent acceptance evidence is validation-only and is not production evidence',
+    )
+  }
+  if (
+    evidence.verifier.identityKind !== 'verifier' ||
+    evidence.verifier.gateRecord.identityKind !== 'verifier' ||
+    evidence.verifier.gateRecord.identityId !== evidence.verifier.identityId ||
+    evidence.verifier.gateRecord.validationOnly === true
+  ) {
+    blockers.push(
+      `independent acceptance evidence is not attributed to a verifier identity (recorded ${evidence.verifier.identityId})`,
+    )
+  }
+  const manifest = evidence.suite.manifest
+  if (manifest.authoredBy.identityKind !== 'verifier') {
+    blockers.push(
+      `acceptance suite ${manifest.suiteId} v${manifest.version} was not authored by a verifier identity`,
+    )
+  }
+  if (evidence.suite.suiteId !== manifest.suiteId || evidence.suite.version !== manifest.version) {
+    blockers.push(
+      `independent acceptance suite binding does not match its manifest (${evidence.suite.suiteId} v${evidence.suite.version})`,
+    )
+  }
+  if (acceptanceSha256(manifest) !== evidence.suite.manifestDigest) {
+    blockers.push(
+      `acceptance suite ${manifest.suiteId} v${manifest.version} manifest hash does not match its contents`,
+    )
+  }
+  const manifestCases = new Map(manifest.cases.map((entry) => [entry.id, entry]))
+  const resultCases = new Map(evidence.results.cases.map((entry) => [entry.caseId, entry]))
+  for (const testCase of manifest.cases) {
+    const result = resultCases.get(testCase.id)
+    if (result === undefined) {
+      blockers.push(
+        `acceptance suite ${manifest.suiteId} v${manifest.version} case ${testCase.id} was not executed`,
+      )
+      continue
+    }
+    if (
+      result.kind !== testCase.kind ||
+      !sameCanonical(result.criterionRefs, testCase.criterionRefs) ||
+      !sameCanonical(result.command, testCase.command) ||
+      result.expectedExitCode !== (testCase.expectedExitCode ?? 0) ||
+      !sameCanonical(result.reference, testCase.reference)
+    ) {
+      blockers.push(
+        `independent acceptance case ${testCase.id} result does not match suite ${manifest.suiteId} v${manifest.version}`,
+      )
+    }
+  }
+  for (const result of evidence.results.cases) {
+    if (!manifestCases.has(result.caseId)) {
+      blockers.push(
+        `independent acceptance result names case ${result.caseId}, which is not in suite ${manifest.suiteId} v${manifest.version}`,
+      )
+    }
+  }
+  if (evidence.results.outcome !== 'passed') {
+    const detail =
+      evidence.results.failureReasons.length > 0
+        ? evidence.results.failureReasons.join('; ')
+        : 'one or more cases failed'
+    blockers.push(`independent acceptance evidence failed: ${detail}`)
+  }
+  for (const result of evidence.results.cases) {
+    if (result.outcome === 'failed') {
+      blockers.push(
+        `independent acceptance case "${result.caseId}" failed${result.failReasons.length === 0 ? '' : `: ${result.failReasons.join('; ')}`}`,
+      )
+    }
+    if (result.exitCode !== result.expectedExitCode) {
+      blockers.push(
+        `independent acceptance case "${result.caseId}" exited ${result.exitCode}, expected ${result.expectedExitCode}`,
+      )
+    }
+    if (result.reference !== undefined && result.outputMatchedReference !== true) {
+      blockers.push(
+        `independent acceptance case "${result.caseId}" output did not match its reference fixture`,
+      )
+    }
+  }
+  if (
+    evidence.results.outcome === 'passed' &&
+    (evidence.results.failureReasons.length > 0 ||
+      evidence.results.cases.some((entry) => entry.outcome !== 'passed'))
+  ) {
+    blockers.push('independent acceptance evidence claims passed with failing results')
+  }
+
+  const allReferences = [
+    ...evidence.referenceProvenance,
+    ...evidence.results.cases.flatMap((entry) =>
+      entry.reference === undefined
+        ? []
+        : [
+            {
+              id: entry.caseId,
+              provenance: entry.reference.provenance,
+              equivalenceClaim: entry.reference.equivalenceClaim,
+            },
+          ],
+    ),
+  ]
+  const inferredReferences = allReferences.filter(
+    (entry) => entry.provenance === 'inferred-from-specification',
+  )
+  if (inferredReferences.length > 0 && evidence.sourceEquivalence === 'observed-from-source') {
+    blockers.push(
+      'independent acceptance evidence claims observed source equivalence while reference outputs were inferred from the specification',
+    )
+  }
+  if (
+    inferredReferences.some(
+      (entry) => entry.equivalenceClaim === 'independently-observed-from-source',
+    )
+  ) {
+    blockers.push('an inferred reference fixture claims independently observed source equivalence')
+  }
+
+  const configuredDigest = acceptanceSha256(evidence.validationConfig.config)
+  if (configuredDigest !== evidence.validationConfig.digest) {
+    blockers.push(
+      'independent acceptance validation configuration digest does not match its contents',
+    )
+  }
+  const sourceDigest = acceptanceSha256(evidence.sourceEvidence)
+  if (
+    sourceDigest !== evidence.sourceEvidenceDigest ||
+    sourceDigest !== evidence.specification.sourceEvidenceDigest
+  ) {
+    blockers.push('independent acceptance pinned source evidence digest does not match its entries')
+  }
+
+  if (proof.authoritativeValidation !== undefined) {
+    const authoritative = proof.authoritativeValidation
+    const implementation = authoritative.implementationRevision
+    if (
+      evidence.target.portingRunId !== implementation.portingRunId ||
+      evidence.target.branch !== implementation.branch ||
+      evidence.target.baseCommit !== implementation.baseCommit ||
+      evidence.target.headCommit !== implementation.headCommit ||
+      evidence.target.treeHash !== implementation.treeHash
+    ) {
+      blockers.push(
+        'independent acceptance evidence is not bound to the proof-bound target implementation revision',
+      )
+    }
+    if (
+      evidence.validationConfig.digest !== authoritative.configDigest ||
+      !sameCanonical(evidence.validationConfig.config, authoritative.config)
+    ) {
+      blockers.push(
+        'independent acceptance evidence is bound to a different validation configuration than the proof',
+      )
+    }
+  }
+
+  for (const coverage of evidence.criterionCoverage) {
+    const scopeItem = evidence.scope.items.find((entry) => entry.itemId === coverage.itemId)
+    if (scopeItem === undefined) {
+      blockers.push(
+        `independent acceptance coverage names ${coverage.itemId}, which is outside the approved scope`,
+      )
+      continue
+    }
+    if (coverage.criteriaRevision !== scopeItem.criteriaRevision) {
+      blockers.push(
+        `independent acceptance coverage for ${coverage.itemId}:${coverage.criterionId} targets criteria revision ${coverage.criteriaRevision}, not approved revision ${scopeItem.criteriaRevision}`,
+      )
+    }
+    if (!coverage.covered || coverage.caseIds.length === 0) {
+      blockers.push(
+        `independent acceptance evidence does not cover criterion "${coverage.criterionId}" on ${coverage.itemId}`,
+      )
+    }
+    for (const caseId of coverage.caseIds) {
+      if (!resultCases.has(caseId)) {
+        blockers.push(
+          `independent acceptance coverage for ${coverage.itemId}:${coverage.criterionId} names unexecuted case ${caseId}`,
+        )
+      }
+    }
+  }
+
+  if (item !== undefined) {
+    const currentRevision = item.criteria?.revision ?? 0
+    if (evidence.criteriaRevision !== currentRevision) {
+      blockers.push(
+        `independent acceptance evidence is stale: bound to criteria revision ${evidence.criteriaRevision}, current revision is ${currentRevision}`,
+      )
+    }
+    if (evidence.specification.criteriaRevision !== currentRevision) {
+      blockers.push(
+        `independent acceptance evidence is stale: frozen specification targets criteria revision ${evidence.specification.criteriaRevision}, current revision is ${currentRevision}`,
+      )
+    }
+    const scopeItem = evidence.scope.items.find((entry) => entry.itemId === item.id)
+    if (scopeItem === undefined) {
+      blockers.push(
+        `independent acceptance evidence scope does not include ${item.id} (approved scope: ${evidence.scope.items.map((entry) => entry.itemId).join(', ')})`,
+      )
+    } else if (scopeItem.criteriaRevision !== currentRevision) {
+      blockers.push(
+        `independent acceptance evidence scope targets criteria revision ${scopeItem.criteriaRevision} for ${item.id}, current revision is ${currentRevision}`,
+      )
+    }
+    const approvedCriteria = item.criteria?.entries ?? []
+    for (const criterion of approvedCriteria) {
+      const coverage = evidence.criterionCoverage.find(
+        (entry) => entry.itemId === item.id && entry.criterionId === criterion.id,
+      )
+      if (coverage === undefined || !coverage.covered || coverage.caseIds.length === 0) {
+        blockers.push(
+          `independent acceptance evidence does not cover approved criterion "${criterion.id}" on ${item.id}`,
+        )
+      } else if (coverage.criteriaRevision !== currentRevision) {
+        blockers.push(
+          `independent acceptance coverage for approved criterion "${criterion.id}" is stale (revision ${coverage.criteriaRevision}, current ${currentRevision})`,
+        )
+      }
+    }
+    const approvedIds = new Set(approvedCriteria.map((entry) => entry.id))
+    for (const coverage of evidence.criterionCoverage.filter((entry) => entry.itemId === item.id)) {
+      if (!approvedIds.has(coverage.criterionId)) {
+        blockers.push(
+          `independent acceptance evidence names criterion "${coverage.criterionId}", which is not in the current approved criteria revision ${currentRevision}`,
+        )
+      }
+    }
+  }
+  return blockers
+}
+
 /**
  * Every reason a proof record is not yet done, in the order a reader meets
  * them: behaviour checks, tier conformance, exceptions, leanness, then the
@@ -105,7 +371,7 @@ function productionLinks(item: PortItem): PortItem['links'] {
   return item.links.filter((link) => !isValidationOnlyAttribution(link))
 }
 
-export function proofBlockers(proof: ProofRecord): string[] {
+export function proofBlockers(proof: ProofRecord, item?: PortItem): string[] {
   const blockers: string[] = []
   if (proof.validationOnly === true) {
     blockers.push('proof record is validation-only and is not production evidence')
@@ -206,6 +472,9 @@ export function proofBlockers(proof: ProofRecord): string[] {
       const refusal = gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval')
       if (refusal !== undefined) blockers.push(refusal)
     }
+  }
+  for (const blocker of independentAcceptanceBlockers(proof, item)) {
+    blockers.push(blocker)
   }
   if (proof.ownerConfirmation === undefined) {
     blockers.push('owner confirmation is missing')
@@ -309,7 +578,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
 
   // 2. The typed proof record: done only when nothing blocks it.
   if (item.proof !== undefined) {
-    const blockers = proofBlockers(item.proof)
+    const blockers = proofBlockers(item.proof, item)
     if (blockers.length > 0) {
       return { status: 'inreview', reason: `Not done: ${blockers.join('; ')}.` }
     }

@@ -18,6 +18,7 @@ import { runPortCommand } from './run-port.ts'
 import { ambiguousCandidatesOf, preflightJson, preflightText } from './run-preflight.ts'
 import { runPromoteCommand } from './run-promote.ts'
 import { runProveCommand } from './run-prove.ts'
+import { runVerifyCommand } from './run-verify.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
 export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
@@ -27,6 +28,8 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
   // Machine-generated proof (ticket #150) is its own surface over the same
   // command: it tests the latest successful porting worktree.
   if (parsed.positionals[0] === 'prove') return runProveCommand(parsed, io)
+  // Independent acceptance verification (D46) is its own task over the same command.
+  if (parsed.positionals[0] === 'verify') return runVerifyCommand(parsed, io)
   // Governed promotion (ticket #159) is its own surface over the same
   // command: it commits the proven worktree and fast-forwards the target.
   if (parsed.positionals[0] === 'promote') return runPromoteCommand(parsed, io)

@@ -40,7 +40,7 @@ import { failWithCode } from '../security.ts'
  *   existing item. At least one of nodeIds or featureIds is required.
  * - GET /api/items/:id
  *     { itemId, item, proof, proofPresent, proofDigest,
- *       authoritativeValidation, criteria, criteriaRevision, gate, queue,
+ *       authoritativeValidation, independentAcceptance, criteria, criteriaRevision, gate, queue,
  *       board, lifecycle }
  *
  * One governed answer for one item: the full stored item, its proof record
@@ -326,6 +326,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
         leanness: item.proof?.leanness ?? null,
         authoritativeValidation: item.proof?.authoritativeValidation ?? null,
+        independentAcceptance: item.proof?.independentAcceptance ?? null,
         criteria: item.criteria ?? null,
         criteriaRevision: item.criteria?.revision ?? null,
         gate,

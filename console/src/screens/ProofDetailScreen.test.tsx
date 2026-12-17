@@ -516,6 +516,7 @@ describe('the proof detail screen (real in-process handler)', () => {
         .map((heading) => heading.textContent)
       expect(headings).toEqual([
         'Behaviour checks',
+        'Independent acceptance',
         'Tier conformance',
         'Exceptions',
         'Leanness',

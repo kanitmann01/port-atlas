@@ -266,6 +266,14 @@ function BoardCardView({
           ? ''
           : ` · Tickets ${card.tickets.map((ticket) => `#${ticket.number}`).join(', ')}`}
       </p>
+      {card.independentAcceptance === null || card.independentAcceptance === undefined ? null : (
+        <p className="text-caption text-muted">
+          Independent acceptance {card.independentAcceptance.results.outcome}: suite{' '}
+          {card.independentAcceptance.suite.suiteId} v{card.independentAcceptance.suite.version},
+          verifier {card.independentAcceptance.verifier.identityId}, references{' '}
+          {card.independentAcceptance.sourceEquivalence}
+        </p>
+      )}
       {card.exceptionCount === 0 ? null : (
         <p className="text-caption text-muted">
           Exceptions {card.exceptionCount} ({card.unapprovedExceptionCount} unapproved)

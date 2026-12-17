@@ -3,6 +3,7 @@ import { parseArgs, UsageError } from '../args.ts'
 import * as importCli from '../import.ts'
 import type { CliIo } from '../render.ts'
 import { usageText } from '../usage.ts'
+import { acceptanceCommand } from './acceptance.ts'
 import { buildCommand } from './build.ts'
 import { mcpCommand, publishChecklistCommand, pullChecklistCommand } from './checklist.ts'
 import { identityCommand } from './identity.ts'
@@ -69,6 +70,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const { scopeCommand } = await import('./scope.ts')
         return await scopeCommand(parsed, io)
       }
+      case 'acceptance':
+        return await acceptanceCommand(parsed, io)
       case 'issues':
         return await issuesCommand(parsed, io)
       case 'sync':

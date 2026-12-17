@@ -1,5 +1,6 @@
 import type {
   BehaviourCheck,
+  IndependentAcceptance,
   Leanness,
   OwnerConfirmation,
   Parity,
@@ -57,6 +58,8 @@ export interface WorkRow {
   tiers: TierConformance[]
   /** Behaviour checks from the proof record; empty without proof. */
   behaviourChecks: BehaviourCheck[]
+  /** Verifier-owned independent acceptance evidence, kept distinct from implementation checks. */
+  independentAcceptance: IndependentAcceptance | null
   exceptions: ProofException[]
   exceptionCount: number
   unapprovedExceptionCount: number
@@ -139,6 +142,8 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
         evidence: [...(item.evidence ?? [])],
         tiers: (item.proof?.tiers ?? []).map((tier) => ({ ...tier })),
         behaviourChecks: (item.proof?.behaviourChecks ?? []).map((check) => ({ ...check })),
+        independentAcceptance:
+          item.proof?.independentAcceptance === undefined ? null : item.proof.independentAcceptance,
         exceptions: exceptions.map((exception) => ({ ...exception })),
         exceptionCount: exceptions.length,
         unapprovedExceptionCount: exceptions.filter((exception) => exception.approver === undefined)

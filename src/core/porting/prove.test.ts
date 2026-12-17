@@ -487,9 +487,10 @@ describe('machine-generated proof (provePortedItem)', () => {
       runId: 'run-prove-2',
     })
     expect(second.leanness.singleUseHelpers).toEqual([])
-    expect(second.card.column).toBe('being-checked')
+    expect(second.card.column).toBe('blocked')
+    expect(second.card.proofBlockers).toContain('independent acceptance evidence is missing')
     expect(deriveBoardState(requirePortItem(s.registryDir, s.itemId), entryOf(s)).column).toBe(
-      'being-checked',
+      'blocked',
     )
   })
 

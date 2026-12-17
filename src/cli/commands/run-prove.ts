@@ -31,6 +31,7 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
   const allowed = new Set([
     'item',
     'agent',
+    'identity',
     'test-command',
     'check-kind',
     'timeout',

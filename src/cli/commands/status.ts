@@ -121,6 +121,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       })),
       proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
       proof: item.proof ?? null,
+      independentAcceptance: item.proof?.independentAcceptance ?? null,
       tickets: item.tickets,
       links: item.links,
     }
@@ -180,6 +181,26 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
           )
           lines.push(
             `compat     required public API ${surface.requiredPublicApi.length}, unnecessary ${surface.unnecessary.length}; aliases ${surface.aliases.length}, wrappers ${surface.wrappers.length}, duplicated constructors ${surface.duplicatedConstructors.length}, unused placeholders ${surface.unusedPlaceholders.length}`,
+          )
+        }
+      }
+      if (item.proof?.independentAcceptance === undefined) {
+        lines.push(
+          'acceptance independent acceptance: none recorded (distinct from implementation behaviour checks)',
+        )
+      } else {
+        const acceptance = item.proof.independentAcceptance
+        lines.push(
+          `acceptance independent acceptance: ${acceptance.results.outcome}, suite ${acceptance.suite.suiteId} v${acceptance.suite.version}, verifier ${acceptance.verifier.identityId}, criteria revision ${acceptance.criteriaRevision}, source equivalence ${acceptance.sourceEquivalence}, ${acceptance.results.cases.length} case(s), manifest sha256:${acceptance.suite.manifestDigest} (distinct from implementation tests)`,
+        )
+        for (const result of acceptance.results.cases) {
+          lines.push(
+            `  case     ${result.caseId} (${result.kind}): ${result.outcome}, exit ${result.exitCode}, criteria ${result.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(',')}`,
+          )
+        }
+        for (const coverage of acceptance.criterionCoverage) {
+          lines.push(
+            `  covers   ${coverage.itemId}:${coverage.criterionId} revision ${coverage.criteriaRevision} ${coverage.covered ? 'covered' : 'uncovered'} by ${coverage.caseIds.join(',') || '(none)'}`,
           )
         }
       }

@@ -130,16 +130,18 @@ export async function identityCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
     if (id === undefined || kind === undefined) {
       throw new UsageError('atlas identity add needs --id <id> and --kind <kind>', {
         why: `got --id ${id ?? '(none)'} and --kind ${kind ?? '(none)'}`,
-        fix: 'Pass --id <id> --kind owner|delegated-operator|agent|validation',
+        fix: 'Pass --id <id> --kind owner|delegated-operator|agent|validation|verifier',
       })
     }
-    const parsedKind = ['owner', 'delegated-operator', 'agent', 'validation'].includes(kind)
-      ? (kind as 'owner' | 'delegated-operator' | 'agent' | 'validation')
+    const parsedKind = ['owner', 'delegated-operator', 'agent', 'validation', 'verifier'].includes(
+      kind,
+    )
+      ? (kind as 'owner' | 'delegated-operator' | 'agent' | 'validation' | 'verifier')
       : undefined
     if (parsedKind === undefined) {
       throw new UsageError(`Unknown identity kind: ${kind}`, {
-        why: 'identity kinds are owner, delegated-operator, agent and validation',
-        fix: 'Pass one of owner, delegated-operator, agent or validation',
+        why: 'identity kinds are owner, delegated-operator, agent, validation and verifier',
+        fix: 'Pass one of owner, delegated-operator, agent, validation or verifier',
       })
     }
     const { credential } = requireOwnerCredential({ registryDir, parsed, io })

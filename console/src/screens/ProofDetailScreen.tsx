@@ -14,6 +14,7 @@ import type {
   AdvisorNote,
   CriterionEntry,
   GateRecordView,
+  IndependentAcceptanceView,
   ItemReadView,
   LeannessNormalized,
   LifecycleStatus,
@@ -736,6 +737,23 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               ))}
             </ul>
           )}
+        </section>
+
+        <section aria-labelledby="proof-independent-acceptance" className="flex flex-col gap-2">
+          <h2 id="proof-independent-acceptance" className="text-body font-semibold text-text">
+            Independent acceptance
+          </h2>
+          <IndependentAcceptanceDetails
+            proofPresent={proof !== null}
+            acceptanceRequired={
+              proof !== null &&
+              (proof.authoritativeValidation !== undefined ||
+                (view.authoritativeValidation !== undefined &&
+                  view.authoritativeValidation !== null))
+            }
+            acceptance={proof?.independentAcceptance ?? view.independentAcceptance ?? null}
+            itemId={itemId}
+          />
         </section>
 
         <section aria-labelledby="proof-tiers" className="flex flex-col gap-2">
@@ -1638,6 +1656,132 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
           sections above, not shown as an empty result.
         </p>
       </div>
+    </div>
+  )
+}
+
+function IndependentAcceptanceDetails({
+  proofPresent,
+  acceptanceRequired,
+  acceptance,
+  itemId,
+}: {
+  proofPresent: boolean
+  acceptanceRequired: boolean
+  acceptance: IndependentAcceptanceView | null
+  itemId: string
+}) {
+  if (!proofPresent) {
+    return (
+      <p className="text-body-sm text-muted">
+        No proof record is recorded, so no independent acceptance evidence exists to read.
+      </p>
+    )
+  }
+  if (acceptance === null) {
+    if (acceptanceRequired) {
+      return (
+        <Blocker
+          text="Blocker: independent acceptance evidence is missing. Implementation behaviour checks are not independent acceptance."
+          next={`Next step: have the verifier freeze the specification and author the acceptance suite, then run atlas run verify --item ${itemId} as a verifier identity.`}
+        />
+      )
+    }
+    return (
+      <p className="text-body-sm text-muted">
+        No independent acceptance evidence is recorded on this historical proof; implementation
+        behaviour checks above are not independent acceptance.
+      </p>
+    )
+  }
+  const passed = acceptance.results.outcome === 'passed'
+  const failedCases = acceptance.results.cases.filter((entry) => entry.outcome !== 'passed')
+  return (
+    <div className="flex flex-col gap-1.5 rounded-control border border-rule bg-surface px-3 py-2">
+      <p className="flex flex-wrap items-center gap-2 text-body-sm text-text">
+        <Icon name={passed ? 'pass' : 'fail'} className={passed ? 'text-text' : 'text-bad'} />
+        <span className="font-semibold">{passed ? 'Passed' : 'Failed'}</span>
+        <span>
+          verifier {acceptance.verifier.identityId} ({acceptance.verifier.identityKind})
+        </span>
+        <span className="text-caption text-muted">
+          independent acceptance, not implementation tests
+        </span>
+      </p>
+      <p className="text-body-sm text-text-2">
+        Suite {acceptance.suite.suiteId} v{acceptance.suite.version} (manifest{' '}
+        <span className="font-mono">{acceptance.suite.manifestDigest}</span>,{' '}
+        {acceptance.suite.manifest.files.length} file hash(es)); criteria revision{' '}
+        {acceptance.criteriaRevision}; specification v{acceptance.specification.revision} (digest{' '}
+        <span className="font-mono">{acceptance.specification.specDigest}</span>).
+      </p>
+      <p className="text-caption break-all text-muted">
+        Target {acceptance.target.portingRunId} {acceptance.target.branch} head{' '}
+        {acceptance.target.headCommit} tree {acceptance.target.treeHash}; validation config{' '}
+        {acceptance.validationConfig.digest}; source evidence {acceptance.sourceEvidence.length}{' '}
+        pinned file(s), digest {acceptance.sourceEvidenceDigest}.
+      </p>
+      <p className="text-body-sm text-text-2">
+        Reference provenance: {acceptance.sourceEquivalence}.{' '}
+        {acceptance.sourceEquivalence === 'inferred-from-specification'
+          ? 'Reference outputs were inferred from the approved specification; this evidence does not claim independently observed source equivalence.'
+          : acceptance.sourceEquivalence === 'observed-from-source'
+            ? 'Reference outputs were recorded from pinned source observations (the source was never executed or written).'
+            : 'No reference outputs were claimed.'}
+      </p>
+      {failedCases.length === 0 ? null : (
+        <p className="text-body-sm text-bad">
+          Blockers: {acceptance.results.failureReasons.join('; ') || 'one or more cases failed'}.
+        </p>
+      )}
+      <ul className="flex list-none flex-col gap-1 p-0">
+        {acceptance.results.cases.map((entry) => (
+          <li
+            key={entry.caseId}
+            className="flex flex-col gap-0.5 rounded-control border border-rule bg-surface-2 px-2 py-1"
+          >
+            <span className="text-body-sm text-text">
+              <Icon
+                name={entry.outcome === 'passed' ? 'pass' : 'fail'}
+                className={entry.outcome === 'passed' ? 'text-text' : 'text-bad'}
+              />{' '}
+              {entry.caseId} ({entry.kind}): {entry.outcome}, exit {entry.exitCode}, criteria{' '}
+              {entry.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(', ')}
+            </span>
+            {entry.reference === undefined ? null : (
+              <span className="text-caption text-muted">
+                Reference {entry.reference.provenance}:{' '}
+                {entry.outputMatchedReference === true ? 'matched' : 'did not match'}
+                {entry.reference.sourceEvidence === undefined
+                  ? ''
+                  : ` (source evidence ${entry.reference.sourceEvidence})`}
+              </span>
+            )}
+            {entry.failReasons.length === 0 ? null : (
+              <span className="text-caption text-bad">{entry.failReasons.join('; ')}</span>
+            )}
+            <span className="text-caption break-all text-muted">Log: {entry.logPath}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-col gap-0.5">
+        <p className="text-body-sm font-semibold text-text">Criterion coverage</p>
+        <ul className="flex list-none flex-col gap-0.5 p-0">
+          {acceptance.criterionCoverage.map((entry) => (
+            <li
+              key={`${entry.itemId}:${entry.criterionId}`}
+              className={entry.covered ? 'text-caption text-text-2' : 'text-caption text-bad'}
+            >
+              {entry.covered ? 'Covered' : 'Uncovered'}: {entry.itemId}:{entry.criterionId} at
+              criteria revision {entry.criteriaRevision} by{' '}
+              {entry.caseIds.join(', ') || '(no case)'}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="text-caption break-all text-muted">
+        Evidence id {acceptance.evidenceId}; recorded {acceptance.provenance.recordedAt}.
+      </p>
     </div>
   )
 }

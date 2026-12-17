@@ -63,6 +63,11 @@ export const VALUE_FLAGS = [
   'notes',
   'plan',
   'revision',
+  'suite',
+  'suite-version',
+  'from',
+  'escalation',
+  'resolution',
 ] as const
 
 export function jsonRequested(argv: readonly string[]): boolean {
