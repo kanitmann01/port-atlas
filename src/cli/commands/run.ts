@@ -10,7 +10,14 @@ import { proposalKey } from '../../shared/proposal.ts'
 import { createRunner } from '../../swarm/adapters.ts'
 import { SliceCache } from '../../swarm/cache.ts'
 import { selectRunner } from '../../swarm/detect.ts'
-import { type RunProgress, type RunResult, type SliceResult, startRun } from '../../swarm/run.ts'
+import { startLiveSwarmJob } from '../../swarm/live-job.ts'
+import {
+  type RunHandle,
+  type RunProgress,
+  type RunResult,
+  type SliceResult,
+  startRun,
+} from '../../swarm/run.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
 import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
@@ -87,7 +94,16 @@ async function confirmRun(parsed: ParsedArgs, io: CliIo, prepared: PreparedRun):
   return false
 }
 
-/** Start the swarm, print each settled slice, and answer with its result. */
+/** How often a live swarm process checks its job record for a cancel signal. */
+const CANCEL_POLL_MS = 100
+
+/**
+ * Start the swarm, print each settled slice, and answer with its result. The
+ * job record is created running before the first slice starts, keeps its
+ * per-slice state current through progress callbacks, lands its terminal
+ * snapshot with the result, and is watched for a console cancel (or a server
+ * restart interrupt) whose state this process turns into a cooperative stop.
+ */
 async function executeSwarm(
   parsed: ParsedArgs,
   io: CliIo,
@@ -98,81 +114,76 @@ async function executeSwarm(
   const runId = newRunId()
   const eventLog = new EventLog(join(prepared.workspace.registryDir, 'events.jsonl'))
   const cache = new SliceCache(join(prepared.workspace.cacheDir, DB_FILE))
+  const jobs = new JobStore(join(prepared.workspace.cacheDir, DB_FILE))
   try {
     const runFolder = join(prepared.workspace.cacheDir, 'runs', runId)
     mkdirSync(runFolder, { recursive: true })
-    const printed = new Set<string>()
-    const handle = startRun({
-      runId,
+    const live = startLiveSwarmJob({
+      store: jobs,
       task: prepared.task,
       slices: prepared.slices,
-      createRunner: () => createRunner(runnerName, { env: io.env }),
-      concurrency: prepared.concurrency,
-      runFolder,
-      cacheDir: prepared.workspace.cacheDir,
-      cache,
-      eventLog,
       runnerName,
       model,
-      pair: {
-        sourceName: repositoryByRole(prepared.workspace.config, 'source').name,
-        targetName: repositoryByRole(prepared.workspace.config, 'target').name,
-      },
-      excludedMinedEntries: prepared.excludedMinedEntries,
-      excludedMappingEntries: prepared.excludedMappingEntries,
-      cacheBustDigests: prepared.cacheBustDigests,
       advisor: prepared.advisorScope,
-      onProgress: (progress) => printProgress(parsed, io, progress, printed),
     })
+    const printed = new Set<string>()
+    let handle: RunHandle
+    try {
+      handle = startRun({
+        runId,
+        task: prepared.task,
+        slices: prepared.slices,
+        createRunner: () => createRunner(runnerName, { env: io.env }),
+        concurrency: prepared.concurrency,
+        runFolder,
+        cacheDir: prepared.workspace.cacheDir,
+        cache,
+        eventLog,
+        runnerName,
+        model,
+        pair: {
+          sourceName: repositoryByRole(prepared.workspace.config, 'source').name,
+          targetName: repositoryByRole(prepared.workspace.config, 'target').name,
+        },
+        excludedMinedEntries: prepared.excludedMinedEntries,
+        excludedMappingEntries: prepared.excludedMappingEntries,
+        cacheBustDigests: prepared.cacheBustDigests,
+        advisor: prepared.advisorScope,
+        onProgress: (progress) => {
+          live.progress(progress)
+          printProgress(parsed, io, progress, printed)
+        },
+      })
+    } catch (error) {
+      live.fail(error)
+      throw error
+    }
     const onSigint = (): void => handle.cancel()
     process.once('SIGINT', onSigint)
+    let externalStopHandled = false
+    const cancelWatch = setInterval(() => {
+      if (externalStopHandled) return
+      const current = jobs.get(live.jobId)
+      if (current === null) return
+      const interrupted = current.state === 'failed' && current.error?.code === 'interrupted'
+      if (current.state !== 'cancelled' && !interrupted) return
+      externalStopHandled = true
+      handle.cancel()
+    }, CANCEL_POLL_MS)
     try {
       const result = await handle.result
-      recordRunJob(prepared, result, runnerName, model)
+      live.finish(result)
       return result
+    } catch (error) {
+      live.fail(error)
+      throw error
     } finally {
+      clearInterval(cancelWatch)
       process.removeListener('SIGINT', onSigint)
     }
   } finally {
-    cache.close()
-  }
-}
-
-/**
- * Land the finished run as a job record naming its runner and model, so the
- * console's Runs list and detail can show which runner and model ran it.
- * Written once, after the run settles, in its terminal state.
- */
-function recordRunJob(
-  prepared: PreparedRun,
-  result: RunResult,
-  runnerName: string,
-  model: string | undefined,
-): void {
-  const jobs = new JobStore(join(prepared.workspace.cacheDir, DB_FILE))
-  try {
-    const job = jobs.create({
-      name: `${prepared.task[0]?.toUpperCase()}${prepared.task.slice(1)} run`,
-      type: 'swarm',
-      startedBy: 'cli',
-      runner: runnerName,
-      model: model ?? null,
-    })
-    const done = result.slices.filter(
-      (slice) => slice.state === 'succeeded' || slice.state === 'cached',
-    ).length
-    jobs.update(job.id, {
-      state: result.outcome,
-      done,
-      total: result.slices.length,
-      phase: `Run ${result.outcome}`,
-      startedAt: result.startedAt,
-      endedAt: result.endedAt,
-      error: result.error ?? null,
-      preserved: result.error?.preserved ?? null,
-    })
-  } finally {
     jobs.close()
+    cache.close()
   }
 }
 

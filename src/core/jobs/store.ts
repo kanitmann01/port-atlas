@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import type { SqliteDb } from '../graph/db.ts'
 import { openDatabase } from '../graph/db.ts'
 import { migrate } from '../graph/migrations.ts'
@@ -14,6 +15,51 @@ export const JOB_STATES = [
 ] as const
 export type JobState = (typeof JOB_STATES)[number]
 
+/** Per-slice states a live swarm job records, in plain words. */
+export const JOB_SLICE_STATES = [
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+  'cached',
+  'skipped',
+] as const
+export type JobSliceState = (typeof JOB_SLICE_STATES)[number]
+
+/**
+ * One slice of a swarm run, persisted on its job record beside the job
+ * totals. It carries enough scope metadata for a run detail and a future
+ * retry (key, canonical index, item and target scope, attempts, timestamps,
+ * error code and reason, proposal pointer) and never carries the bundle,
+ * answer text, environment, credentials or any token secret.
+ */
+export const jobSliceSchema = z.strictObject({
+  key: z.string().min(1),
+  /** Position in the planned slice list; the stored order is canonical by it. */
+  index: z.number().int().nonnegative(),
+  title: z.string().nullable(),
+  phase: z.string(),
+  state: z.enum(JOB_SLICE_STATES),
+  /** The port item this slice is scoped to, when the task has one. */
+  itemId: z.string().nullable(),
+  /** The advisor module or criteria-draft module scope, when one applies. */
+  module: z.string().nullable(),
+  /** Mapping slices' target file paths relative to the export root. */
+  targetFiles: z.array(z.string()),
+  attempts: z.number().int().nonnegative(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  durationMs: z.number().nonnegative().nullable(),
+  errorCode: z.string().nullable(),
+  reason: z.string().nullable(),
+  proposalId: z.string().nullable(),
+  originRunId: z.string().nullable(),
+})
+export type JobSlice = z.infer<typeof jobSliceSchema>
+
+const jobSlicesSchema = z.array(jobSliceSchema)
+const failedSlicesSchema = z.array(z.string())
+
 /** The error anatomy a failed job carries, same fields as an AtlasError. */
 export interface JobError {
   code: string
@@ -27,6 +73,9 @@ export interface JobError {
  * One long action, persisted: the spec's Job row. `runner` and `model` name
  * the coding-agent CLI and model a swarm run used, when the job is one;
  * other jobs (builds, syncs) leave both null and the Runs screen says so.
+ * `slices` carries the canonical per-slice state of a swarm run (empty for
+ * other job kinds and for historical rows), and `failedSlices` names its
+ * failed slice keys in slice order.
  */
 export interface JobRecord {
   id: string
@@ -44,6 +93,8 @@ export interface JobRecord {
   endedAt: string | null
   error: JobError | null
   preserved: string | null
+  slices: JobSlice[]
+  failedSlices: string[]
 }
 
 export interface NewJob {
@@ -67,6 +118,46 @@ export interface JobPatch {
   endedAt?: string | null
   error?: JobError | null
   preserved?: string | null
+  slices?: JobSlice[]
+  failedSlices?: string[]
+}
+
+/** What creating a live swarm job records at the moment its run starts. */
+export interface SwarmStart {
+  phase: string
+  total: number
+  startedAt: string
+  slices: JobSlice[]
+}
+
+/** A live progress update over a running swarm job: no terminal state fields. */
+export interface SwarmProgressPatch {
+  phase: string
+  done: number
+  total: number
+  slices: JobSlice[]
+}
+
+/** The terminal snapshot a settled swarm run writes onto its job record. */
+export interface SwarmFinish {
+  state: 'succeeded' | 'failed' | 'partial' | 'cancelled'
+  done: number
+  total: number
+  phase: string
+  endedAt: string
+  error: JobError | null
+  preserved: string | null
+  slices: JobSlice[]
+}
+
+/** What cancelling a job records; a swarm job also settles its running slice. */
+export interface JobCancelInput {
+  phase: string
+  error: JobError
+  preserved: string
+  endedAt: string
+  /** Error code on a running slice that was interrupted by the cancel. */
+  sliceErrorCode?: string
 }
 
 interface JobRow {
@@ -85,6 +176,24 @@ interface JobRow {
   ended_at: string | null
   error: string | null
   preserved: string | null
+  slices: string | null
+  failed_slices: string | null
+}
+
+/** Parse a stored JSON column defensively: absent or malformed reads as empty. */
+function parseJson<T>(raw: string | null, schema: z.ZodType<T>, fallback: T, label: string): T {
+  if (raw === null || raw === '') return fallback
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(
+      `The stored ${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  const result = schema.safeParse(parsed)
+  if (!result.success) throw new Error(`The stored ${label} does not match its schema`)
+  return result.data
 }
 
 function rowToJob(row: JobRow): JobRecord {
@@ -104,13 +213,42 @@ function rowToJob(row: JobRow): JobRecord {
     endedAt: row.ended_at,
     error: row.error === null ? null : (JSON.parse(row.error) as JobError),
     preserved: row.preserved,
+    slices: parseJson(row.slices, jobSlicesSchema, [], 'job slices'),
+    failedSlices: parseJson(row.failed_slices, failedSlicesSchema, [], 'failed slice keys'),
   }
   return job
+}
+
+/** The stored slice list in canonical plan order, sorted by its index. */
+export function canonicalSlices(slices: readonly JobSlice[]): JobSlice[] {
+  return [...slices].sort((left, right) => left.index - right.index)
+}
+
+/** The keys of the failed slices, in canonical slice order. */
+export function failedSliceKeys(slices: readonly JobSlice[]): string[] {
+  return canonicalSlices(slices)
+    .filter((slice) => slice.state === 'failed')
+    .map((slice) => slice.key)
+}
+
+/** How many slices count as done: those that succeeded or came from the cache. */
+export function completedSliceCount(slices: readonly JobSlice[]): number {
+  return slices.filter((slice) => slice.state === 'succeeded' || slice.state === 'cached').length
+}
+
+function elapsedMs(startedAt: string | null, finishedAt: string | null): number | null {
+  if (startedAt === null || finishedAt === null) return null
+  const elapsed = Date.parse(finishedAt) - Date.parse(startedAt)
+  return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null
 }
 
 /** The preserved note every interrupted job carries. */
 export const INTERRUPTED_PRESERVED =
   'the previous build is still current; the interrupted job kept its progress record'
+
+/** The preserved note an interrupted swarm job carries, naming its slices. */
+export const INTERRUPTED_SWARM_PRESERVED =
+  'the interrupted run kept its per-slice progress record; failed, succeeded and unstarted slices are kept for a retry'
 
 /** The error a job gets when its server process ended before it finished. */
 export const INTERRUPTED_ERROR: JobError = {
@@ -143,6 +281,39 @@ export class JobStore {
          VALUES (?, ?, ?, 'queued', ?, 0, NULL, NULL, ?, ?, ?)`,
       )
       .run(id, job.name, job.type, job.startedBy, job.runner ?? null, job.model ?? null, createdAt)
+    const created = this.get(id)
+    if (created === null) throw new Error(`The job ${id} was not stored`)
+    return created
+  }
+
+  /**
+   * Create a running swarm job in one statement with its initial canonical
+   * slice list, total and phase, so watchers never see a half-started record.
+   */
+  createSwarmJob(job: NewJob, start: SwarmStart): JobRecord {
+    const id = randomUUID()
+    const createdAt = new Date().toISOString()
+    const slices = canonicalSlices(start.slices)
+    this.db
+      .prepare(
+        `INSERT INTO jobs
+           (id, name, type, state, started_by, done, total, phase, runner, model, created_at, started_at, slices, failed_slices)
+         VALUES (?, ?, ?, 'running', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        job.name,
+        job.type,
+        job.startedBy,
+        start.total,
+        start.phase,
+        job.runner ?? null,
+        job.model ?? null,
+        createdAt,
+        start.startedAt,
+        JSON.stringify(slices),
+        JSON.stringify(failedSliceKeys(slices)),
+      )
     const created = this.get(id)
     if (created === null) throw new Error(`The job ${id} was not stored`)
     return created
@@ -190,6 +361,13 @@ export class JobStore {
     if (patch.error !== undefined)
       set('error', patch.error === null ? null : JSON.stringify(patch.error))
     if (patch.preserved !== undefined) set('preserved', patch.preserved)
+    if (patch.slices !== undefined) {
+      const slices = canonicalSlices(patch.slices)
+      set('slices', JSON.stringify(slices))
+      set('failed_slices', JSON.stringify(patch.failedSlices ?? failedSliceKeys(slices)))
+    } else if (patch.failedSlices !== undefined) {
+      set('failed_slices', JSON.stringify(patch.failedSlices))
+    }
     if (sets.length > 0) {
       const result = this.db
         .prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?`)
@@ -202,8 +380,144 @@ export class JobStore {
   }
 
   /**
+   * Update a live swarm job's phase, progress and canonical slices, but only
+   * while it is still queued or running: a cancel or an interrupt landing
+   * first wins atomically, and this returns the record as it now stands.
+   */
+  updateSwarmProgress(id: string, patch: SwarmProgressPatch): JobRecord | null {
+    const slices = canonicalSlices(patch.slices)
+    this.db
+      .prepare(
+        `UPDATE jobs
+         SET phase = ?, done = ?, total = ?, slices = ?, failed_slices = ?
+         WHERE id = ? AND state IN ('queued', 'running')`,
+      )
+      .run(
+        patch.phase,
+        patch.done,
+        patch.total,
+        JSON.stringify(slices),
+        JSON.stringify(failedSliceKeys(slices)),
+        id,
+      )
+    return this.get(id)
+  }
+
+  /**
+   * Land a settled swarm run's terminal state, progress and slices. A cancel
+   * that landed first keeps the job cancelled (its state, error and preserved
+   * note) while still recording the final slice snapshot; an interrupt that
+   * landed first keeps the interrupted record untouched.
+   */
+  finishSwarmJob(id: string, finish: SwarmFinish): JobRecord {
+    const slices = canonicalSlices(finish.slices)
+    const failed = failedSliceKeys(slices)
+    const normal = this.db
+      .prepare(
+        `UPDATE jobs
+         SET state = ?, done = ?, total = ?, phase = ?, ended_at = ?,
+             error = ?, preserved = ?, slices = ?, failed_slices = ?
+         WHERE id = ? AND state IN ('queued', 'running')`,
+      )
+      .run(
+        finish.state,
+        finish.done,
+        finish.total,
+        finish.phase,
+        finish.endedAt,
+        finish.error === null ? null : JSON.stringify(finish.error),
+        finish.preserved,
+        JSON.stringify(slices),
+        JSON.stringify(failed),
+        id,
+      )
+    if (normal.changes === 1) {
+      const updated = this.get(id)
+      if (updated === null) throw new Error(`Unknown job: ${id}`)
+      return updated
+    }
+    const current = this.get(id)
+    if (current === null) throw new Error(`Unknown job: ${id}`)
+    if (current.state === 'cancelled') {
+      this.db
+        .prepare(
+          `UPDATE jobs
+           SET done = ?, total = ?, phase = 'Cancelled', slices = ?, failed_slices = ?
+           WHERE id = ? AND state = 'cancelled'`,
+        )
+        .run(finish.done, finish.total, JSON.stringify(slices), JSON.stringify(failed), id)
+      return this.get(id) as JobRecord
+    }
+    return current
+  }
+
+  /**
+   * Cancel a queued or running job atomically: a job already terminal comes
+   * back unchanged. For a swarm job the running slice is settled failed with
+   * the cancel code so the record reads honestly even if its process is gone;
+   * unstarted slices stay pending for retry.
+   */
+  cancel(id: string, input: JobCancelInput): JobRecord | null {
+    // An immediate transaction takes the write lock before reading, so a
+    // concurrent progress write either commits first (and is seen in the
+    // snapshot settled here) or waits and then fails its running predicate.
+    const run = this.db.transaction((): JobRecord | null => {
+      const current = this.get(id)
+      if (current === null) return null
+      if (current.state !== 'queued' && current.state !== 'running') return current
+      const hasSlices = current.slices.length > 0
+      const slices = hasSlices
+        ? current.slices.map((slice) =>
+            slice.state === 'running'
+              ? {
+                  ...slice,
+                  state: 'failed' as const,
+                  phase: 'Cancelled',
+                  errorCode: input.sliceErrorCode ?? input.error.code,
+                  reason: 'cancelled',
+                  finishedAt: input.endedAt,
+                  durationMs: elapsedMs(slice.startedAt, input.endedAt),
+                }
+              : slice,
+          )
+        : current.slices
+      const failed = failedSliceKeys(slices)
+      const result = hasSlices
+        ? this.db
+            .prepare(
+              `UPDATE jobs
+               SET state = 'cancelled', phase = ?, error = ?, preserved = ?, ended_at = ?,
+                   slices = ?, failed_slices = ?
+               WHERE id = ? AND state IN ('queued', 'running')`,
+            )
+            .run(
+              input.phase,
+              JSON.stringify(input.error),
+              input.preserved,
+              input.endedAt,
+              JSON.stringify(canonicalSlices(slices)),
+              JSON.stringify(failed),
+              id,
+            )
+        : this.db
+            .prepare(
+              `UPDATE jobs
+               SET state = 'cancelled', phase = ?, error = ?, preserved = ?, ended_at = ?
+               WHERE id = ? AND state IN ('queued', 'running')`,
+            )
+            .run(input.phase, JSON.stringify(input.error), input.preserved, input.endedAt, id)
+      if (result.changes === 0) return this.get(id)
+      return this.get(id)
+    })
+    return run.immediate()
+  }
+
+  /**
    * Mark every job left queued or running by an earlier process as failed with
-   * the code `interrupted`. Returns the jobs it changed.
+   * the code `interrupted`. Returns the jobs it changed. A swarm job keeps its
+   * per-slice record: succeeded, failed, cached and unstarted slices keep
+   * their states, and only a slice still marked running becomes failed with
+   * code `interrupted`, so a retry can identify every slice.
    */
   interruptUnfinished(): JobRecord[] {
     const unfinished = this.db
@@ -212,12 +526,36 @@ export class JobStore {
     const endedAt = new Date().toISOString()
     const changed: JobRecord[] = []
     for (const row of unfinished) {
+      const job = this.get(row.id)
+      if (job === null) continue
+      const isSwarm = job.type === 'swarm'
+      const error = isSwarm
+        ? { ...INTERRUPTED_ERROR, preserved: INTERRUPTED_SWARM_PRESERVED }
+        : INTERRUPTED_ERROR
+      const preserved = isSwarm ? INTERRUPTED_SWARM_PRESERVED : INTERRUPTED_PRESERVED
+      const slices =
+        job.slices.length === 0
+          ? job.slices
+          : job.slices.map((slice) =>
+              slice.state === 'running'
+                ? {
+                    ...slice,
+                    state: 'failed' as const,
+                    phase: 'Interrupted',
+                    errorCode: 'interrupted',
+                    reason: INTERRUPTED_ERROR.message,
+                    finishedAt: endedAt,
+                    durationMs: elapsedMs(slice.startedAt, endedAt),
+                  }
+                : slice,
+            )
       changed.push(
         this.update(row.id, {
           state: 'failed',
-          error: INTERRUPTED_ERROR,
-          preserved: INTERRUPTED_PRESERVED,
+          error,
+          preserved,
           endedAt,
+          ...(job.slices.length === 0 ? {} : { slices }),
         }),
       )
     }

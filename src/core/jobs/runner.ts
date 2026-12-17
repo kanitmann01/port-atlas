@@ -63,6 +63,15 @@ export const CANCELLED_ERROR: JobError = {
   preserved: CANCELLED_PRESERVED,
 }
 
+/** The error a cancelled swarm run carries, whether cancelled from the console or the CLI. */
+export const SWARM_CANCELLED_ERROR: JobError = {
+  code: ATLAS_CODES.runCancelled,
+  message: 'The run was cancelled',
+  why: 'Cancel starts no new slice and signals the running CLIs',
+  fix: 'Run again, or retry the failed slices',
+  preserved: 'completed slices stay in the slice cache and their proposals are written',
+}
+
 export interface JobRunnerOptions {
   workspace: Workspace
   env?: NodeJS.ProcessEnv | undefined
@@ -224,13 +233,20 @@ export class JobRunner {
     if (job === null) return null
     if (job.state !== 'queued' && job.state !== 'running') return job
     this.controllers.get(id)?.abort()
-    const cancelledError = job.type === 'sync' ? SYNC_CANCELLED_ERROR : CANCELLED_ERROR
-    return this.store.update(id, {
-      state: 'cancelled',
+    const cancelledError =
+      job.type === 'sync'
+        ? SYNC_CANCELLED_ERROR
+        : job.type === 'swarm'
+          ? SWARM_CANCELLED_ERROR
+          : CANCELLED_ERROR
+    // A swarm run's cancel lands in its record, which is the signal its CLI
+    // process watches; the record also settles any running slice it reports.
+    return this.store.cancel(id, {
       phase: 'Cancelled',
       error: cancelledError,
       preserved: cancelledError.preserved ?? CANCELLED_PRESERVED,
       endedAt: new Date().toISOString(),
+      sliceErrorCode: ATLAS_CODES.runCancelled,
     })
   }
 

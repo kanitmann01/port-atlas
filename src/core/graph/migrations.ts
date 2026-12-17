@@ -171,6 +171,14 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX nodes_by_file ON nodes (build_id, repo, file);
     `,
   },
+  {
+    version: 10,
+    name: 'job slice state',
+    sql: `
+      ALTER TABLE jobs ADD COLUMN slices TEXT;
+      ALTER TABLE jobs ADD COLUMN failed_slices TEXT;
+    `,
+  },
 ]
 
 /** Apply pending migrations. Each migration runs in its own transaction. */
