@@ -83,6 +83,8 @@ export function DiscoveredCapabilities({
     setRunError(null)
     try {
       await api.runDiscovery()
+      setSelection(null)
+      setSelectError(null)
       await load()
     } catch (cause) {
       setRunError(cause instanceof ApiErrorClass ? cause : (cause as ApiErrorClass))
@@ -140,7 +142,7 @@ export function DiscoveredCapabilities({
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-body font-semibold text-text">Discovered capabilities</h2>
         <span className="text-caption text-muted">
-          Hybrid discovery: structural candidates plus AI-assisted grouping
+          Structural discovery here; AI-assisted grouping runs through atlas discover
         </span>
         <Button
           className="ml-auto"
@@ -189,6 +191,32 @@ export function DiscoveredCapabilities({
               </li>
             ))}
           </ul>
+          {(latest.extractionGaps ?? []).length === 0 ? null : (
+            <div>
+              <h3 className="text-body-sm font-semibold text-text">Extraction gaps</h3>
+              <ul className="flex list-none flex-col gap-0.5 p-0">
+                {(latest.extractionGaps ?? []).map((gap) => (
+                  <li key={gap.ref} className="text-body-sm break-words text-text-2">
+                    {gap.ref}: {gap.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {(latest.contradictions ?? []).length === 0 ? null : (
+            <div>
+              <h3 className="text-body-sm font-semibold text-text">
+                Record contradictions (unresolved)
+              </h3>
+              <ul className="flex list-none flex-col gap-0.5 p-0">
+                {(latest.contradictions ?? []).map((contradiction) => (
+                  <li key={contradiction.id} className="text-body-sm break-words text-text-2">
+                    {contradiction.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {capabilities.length === 0 ? (
             <p className="text-body-sm text-muted">
               No capabilities were proposed for this source. The tier outcomes above say whether the
@@ -235,6 +263,7 @@ export function DiscoveredCapabilities({
                 <CapabilityDetail
                   capability={selected}
                   sourceRepo={sourceRepo}
+                  stale={stale}
                   selecting={selectingId === selected.id}
                   onSelect={() => void selectCapability(selected.id)}
                 />
@@ -257,11 +286,13 @@ export function DiscoveredCapabilities({
 function CapabilityDetail({
   capability,
   sourceRepo,
+  stale,
   selecting,
   onSelect,
 }: {
   capability: DiscoveryCapability
   sourceRepo: string
+  stale: boolean
   selecting: boolean
   onSelect(): void
 }) {
@@ -357,9 +388,15 @@ function CapabilityDetail({
         </ul>
       </div>
       <div>
-        <Button variant="primary" pending={selecting} onClick={onSelect}>
+        <Button variant="primary" pending={selecting} disabled={stale} onClick={onSelect}>
           Select capability
         </Button>
+        {stale ? (
+          <p className="pt-1 text-caption text-muted">
+            Run discovery again before selecting this stale record; selection is refused until the
+            record matches the current pinned build.
+          </p>
+        ) : null}
       </div>
     </section>
   )
@@ -374,6 +411,11 @@ function SelectionPreview({ selection }: { selection: CapabilitySelection }) {
       <h3 className="text-body font-semibold text-text">
         Selection for {selection.capabilityName}
       </h3>
+      <p className="font-mono text-caption break-all text-muted">
+        {selection.capabilityId} from record {selection.runId} ({selection.method}) at{' '}
+        {selection.sourceRepo}@{selection.sourceCommit.slice(0, 7)}, digest{' '}
+        {selection.inputDigest.slice(0, 12)}
+      </p>
       <p className="text-body-sm text-text-2">
         Scope {selection.blocksCompleteScope ? 'blocked' : 'complete'}; complete conformance{' '}
         {selection.blocksCompleteConformance ? 'blocked by extraction-unavailable' : 'not blocked'}.{' '}

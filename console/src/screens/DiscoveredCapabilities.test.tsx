@@ -120,6 +120,13 @@ describe('discovered capabilities on the Port map (ticket 212)', () => {
       })
       await waitFor(() => expect(blocked.textContent).toContain('Scope blocked'))
       expect(blocked.textContent).toContain('unresolved contradiction')
+
+      // Running discovery again clears the old selection preview.
+      fireEvent.click(within(panel).getByRole('button', { name: 'Run discovery again' }))
+      await waitFor(() =>
+        expect(screen.queryByRole('region', { name: /Capability selection/ })).toBeNull(),
+      )
+      expect(await within(panel).findByText(/2 stored records/)).toBeVisible()
     } finally {
       fixture.cleanup()
     }
@@ -180,7 +187,30 @@ describe('discovered capabilities states (ticket 212)', () => {
       ],
       capabilities: [],
       supportUnits: [],
-      unassignedFiles: [],
+      unassignedFiles: [
+        {
+          ref: 'src/main.scala',
+          reason:
+            'unsupported source format .scala; the structural extractor cannot parse this file (extraction-unavailable)',
+        },
+      ],
+      contradictions: [
+        {
+          id: 'contradiction:ai:ghost',
+          summary: 'Ghost evidence conflicts',
+          claims: [
+            { source: 'ai-grouping' as const, statement: 'Ghost evidence conflicts', evidence: [] },
+          ],
+          unresolved: true as const,
+        },
+      ],
+      extractionGaps: [
+        {
+          ref: 'src/main.scala',
+          reason:
+            'unsupported source format .scala; the structural extractor cannot parse this file (extraction-unavailable)',
+        },
+      ],
     }
     const staleApi = {
       discovery: async () => ({
@@ -217,5 +247,10 @@ describe('discovered capabilities states (ticket 212)', () => {
     expect(screen.getByText(/No capabilities were proposed for this source/)).toBeVisible()
     expect(screen.getByText('Tier 0 capability:')).toBeVisible()
     expect(screen.getAllByText(/Extraction unavailable/).length).toBeGreaterThan(0)
+    expect(screen.getByText('Extraction gaps')).toBeVisible()
+    expect(screen.getByText(/src\/main\.scala/)).toBeVisible()
+    expect(screen.getByText('Record contradictions (unresolved)')).toBeVisible()
+    expect(screen.getByText('Ghost evidence conflicts')).toBeVisible()
+    expect(screen.getByText(/Structural discovery here; AI-assisted grouping/)).toBeVisible()
   })
 })
