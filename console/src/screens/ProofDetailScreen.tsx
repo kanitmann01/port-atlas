@@ -233,6 +233,9 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
   const [retrying, setRetrying] = useState(false)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
   const [gateRefusal, setGateRefusal] = useState<GateRefusal | null>(null)
+  const [absorptionDecision, setAbsorptionDecision] = useState('')
+  const [absorptionNotice, setAbsorptionNotice] = useState<string | null>(null)
+  const [absorptionRefusal, setAbsorptionRefusal] = useState<Refusal | null>(null)
 
   const [entriesDraft, setEntriesDraft] = useState<EntryDraft[]>([])
   const [loadedSnapshot, setLoadedSnapshot] = useState('[]')
@@ -563,6 +566,38 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
         criteriaRevision: revision ?? 0,
         criteriaRecorded: recorded,
       })
+    } finally {
+      setPendingKey(null)
+    }
+  }
+
+  const disposeAbsorbedItem = async (): Promise<void> => {
+    const decisionRef = absorptionDecision.trim()
+    if (decisionRef === '') {
+      setAbsorptionRefusal({
+        code: 'LOCAL_VALIDATION',
+        message: 'Disposing an absorbed item needs an owner decision reference.',
+        fix: 'Enter the owner decision reference, then dispose again',
+        preserved: 'the absorption record is unchanged',
+      })
+      return
+    }
+    setPendingKey('dispose-absorbed')
+    try {
+      await api.disposeAbsorbedItem(itemId, { by: actingBy, decisionRef })
+      setAbsorptionRefusal(null)
+      setAbsorptionNotice(
+        `Absorbed item ${itemId} disposed by owner decision ${decisionRef} as ${actingText}.`,
+      )
+      setAbsorptionDecision('')
+      await load('afterGate')
+    } catch (cause) {
+      setAbsorptionRefusal(refusalOf(cause))
+      try {
+        applyView(await api.item(itemId), false)
+      } catch {
+        // keep the last loaded record
+      }
     } finally {
       setPendingKey(null)
     }
@@ -1041,6 +1076,144 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               {LIFECYCLE_LABELS[view.lifecycle.status]}. {view.lifecycle.reason}
             </p>
           </div>
+        </section>
+
+        <section aria-labelledby="proof-absorption" className="flex flex-col gap-2">
+          <h2 id="proof-absorption" className="text-body font-semibold text-text">
+            Absorption provenance
+          </h2>
+          {view.absorption === null || view.absorption === undefined ? (
+            <p className="text-body-sm text-muted">
+              No absorbedBy relationship is recorded for this item. Record one with{' '}
+              <span className="font-mono">atlas item absorb</span> or the absorb route when this
+              item's criteria are covered by another item; partial coverage stays unresolved until
+              every criterion has explicit traceable evidence.
+            </p>
+          ) : (
+            <div
+              className="flex flex-col gap-2 rounded-control border border-rule bg-surface px-3 py-2"
+              data-absorption-provenance={itemId}
+            >
+              <p className="text-body-sm text-text">
+                <span className="font-semibold">Absorbed by:</span>{' '}
+                <span className="font-mono">{view.absorption.absorbingItemId}</span>. Coverage:{' '}
+                {view.absorption.coveredCount} covered, {view.absorption.unresolvedCount} unresolved
+                ({view.absorption.complete ? 'complete' : 'incomplete'}).
+              </p>
+              <p className="text-body-sm text-text-2">
+                Target revision {view.absorption.targetRevision?.branch ?? ''}@
+                {view.absorption.targetRevision?.headCommit ?? ''}, tree{' '}
+                <span className="font-mono">{view.absorption.targetRevision?.treeHash ?? ''}</span>,
+                proof digest <span className="font-mono">{view.absorption.proofDigest ?? ''}</span>.
+                Criteria revisions: absorbed {view.absorption.absorbedCriteriaRevision ?? '-'},
+                absorbing {view.absorption.absorbingCriteriaRevision ?? '-'}.
+              </p>
+              <p className="text-caption text-muted">
+                Recorded by {view.absorption.recordedBy ?? '-'} at{' '}
+                {view.absorption.recordedAt ?? '-'} for owner decision{' '}
+                {view.absorption.decisionRef ?? '-'}.
+              </p>
+              <GateRecordLine record={view.absorption.gateRecord} />
+              <div className="flex flex-col gap-1">
+                {view.absorption.criteria.map((criterion) => (
+                  <div
+                    key={criterion.criterionId}
+                    className="flex flex-col gap-0.5 rounded-control border border-rule bg-surface-2 px-2 py-1.5"
+                    data-absorption-criterion={criterion.criterionId}
+                    data-absorption-status={criterion.status}
+                  >
+                    <p className="text-body-sm text-text">
+                      <span className="font-mono">{criterion.criterionId}</span>:{' '}
+                      {criterion.status === 'covered' ? 'Explicitly covered' : 'Unresolved'}
+                    </p>
+                    {criterion.coveredBy.length === 0 ? null : (
+                      <p className="text-caption break-words text-text-2">
+                        Covered via absorbing criteria{' '}
+                        {criterion.coveredBy
+                          .map(
+                            (cover) =>
+                              `${cover.criterionId} (checks: ${cover.checkNames.join(', ')}; evidence: ${cover.evidence.join(', ')})`,
+                          )
+                          .join('; ')}
+                        .
+                      </p>
+                    )}
+                    {criterion.blockers.map((blocker) => (
+                      <p
+                        key={blocker}
+                        className="text-body-sm break-words text-bad"
+                        data-absorption-blocker={criterion.criterionId}
+                      >
+                        {blocker}
+                      </p>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              {view.absorption.blockers.length === 0 ? null : (
+                <ul className="flex list-none flex-col gap-1 p-0">
+                  {view.absorption.blockers.map((blocker) => (
+                    <li
+                      key={blocker}
+                      className="text-body-sm break-words text-bad"
+                      data-absorption-blocker="global"
+                    >
+                      Absorption blocker: {blocker}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {view.absorption.disposed ? (
+                <div className="flex flex-col gap-0.5">
+                  <p className="text-body-sm text-text">
+                    Disposed by owner decision {view.absorption.disposition?.decisionRef ?? '-'} by{' '}
+                    {view.absorption.disposition?.by ?? '-'} at{' '}
+                    {view.absorption.disposition?.at ?? '-'}. All criteria were explicitly covered
+                    and valid when disposed.
+                  </p>
+                  <GateRecordLine record={view.absorption.disposition?.gateRecord} />
+                </div>
+              ) : view.absorption.complete ? (
+                <div className="flex flex-col gap-1.5 rounded-control border border-rule bg-surface-2 px-2 py-2">
+                  <h3 className="text-body-sm font-semibold text-text">
+                    Dispose absorbed item (owner decision)
+                  </h3>
+                  <p className="text-caption text-muted">
+                    Every criterion is explicitly covered against the current absorbing proof and
+                    target revision. Disposal needs the owner decision reference and stays a human
+                    gate; it marks the item skipped under absorption and never counts it done twice.
+                  </p>
+                  <TextInput
+                    label="Owner decision reference"
+                    value={absorptionDecision}
+                    onChange={(value) => setAbsorptionDecision(value)}
+                    placeholder="shared:Decision/adr-..."
+                  />
+                  <div>
+                    <Button
+                      onClick={() => void disposeAbsorbedItem()}
+                      pending={pendingKey === 'dispose-absorbed'}
+                      aria-label={`Dispose absorbed item ${itemId}`}
+                    >
+                      <Icon name="check" />
+                      Dispose absorbed item
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {absorptionNotice === null ? null : (
+                <p role="status" className="text-body-sm text-text-2">
+                  {absorptionNotice}
+                </p>
+              )}
+              {absorptionRefusal === null ? null : (
+                <RefusalPanel
+                  refusal={absorptionRefusal}
+                  title="The absorption disposal was refused"
+                />
+              )}
+            </div>
+          )}
         </section>
 
         <section aria-labelledby="proof-criteria" className="flex flex-col gap-3">

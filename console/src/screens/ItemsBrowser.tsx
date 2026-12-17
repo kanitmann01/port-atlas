@@ -1142,6 +1142,12 @@ function rowCells(
           : 'No proof recorded'}
       </span>
       <span className="truncate text-caption text-muted">{tierSummary(row)}</span>
+      {row.absorption === null || row.absorption === undefined ? null : (
+        <span className="truncate text-caption text-muted">
+          Absorbed by {row.absorption.absorbingItemId}: {row.absorption.coveredCount} covered,{' '}
+          {row.absorption.unresolvedCount} unresolved
+        </span>
+      )}
     </span>,
     <span key="queue" className="truncate" title={row.assignee ?? undefined}>
       Queue state: {row.validationOnly === true ? 'Validation-only simulation, ' : ''}

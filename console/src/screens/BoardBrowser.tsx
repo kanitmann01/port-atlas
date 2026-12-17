@@ -279,6 +279,18 @@ function BoardCardView({
           Exceptions {card.exceptionCount} ({card.unapprovedExceptionCount} unapproved)
         </p>
       )}
+      {card.absorption === null || card.absorption === undefined ? null : (
+        <p className="text-caption break-words text-muted">
+          Absorbed by {card.absorption.absorbingItemId}: {card.absorption.coveredCount} covered,{' '}
+          {card.absorption.unresolvedCount} unresolved
+          {card.absorption.disposed
+            ? ', disposed'
+            : card.absorption.complete
+              ? ', disposal pending'
+              : ', incomplete'}
+          {card.absorption.blockers.length === 0 ? '' : ` (${card.absorption.blockers.join('; ')})`}
+        </p>
+      )}
       {card.blockers.length === 0 ? null : (
         <ul className="flex list-none flex-col gap-1 p-0">
           {card.blockers.map((blocker) => (

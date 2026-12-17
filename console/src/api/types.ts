@@ -733,6 +733,9 @@ export interface BoardCard {
   blockers: string[]
   proofBlockers: string[]
   gateBlockers: string[]
+  absorptionBlockers?: string[]
+  /** Revalidated absorbedBy provenance and criterion traceability, or null when none. */
+  absorption?: AbsorptionView | null
   queueBlockers: Array<{ kind: string; message: string; dependencyId?: string }>
   queueState: 'waiting' | 'assigned' | 'not-queued'
   /** True when this queue state came from a validation-only simulation. */
@@ -891,6 +894,76 @@ export interface GateRecordView {
   classificationEvidence?: string
 }
 
+/** One absorbing criterion/check/evidence trace on an absorbed criterion (ticket 201). */
+export interface AbsorptionCoveredByView {
+  criterionId: string
+  checkNames: string[]
+  evidence: string[]
+}
+
+/** One criterion in revalidated absorption provenance. */
+export interface AbsorptionCriterionStateView {
+  criterionId: string
+  status: 'covered' | 'unresolved'
+  coveredBy: AbsorptionCoveredByView[]
+  blockers: string[]
+}
+
+export interface AbsorptionTargetRevisionView {
+  portingRunId: string
+  branch: string
+  baseCommit: string
+  headCommit: string
+  treeHash: string
+}
+
+export interface AbsorptionDispositionView {
+  decisionRef: string
+  by: string
+  at: string
+  gateRecord?: GateRecordView
+}
+
+/** Revalidated absorbedBy provenance, traceability, disposition and blockers. */
+export interface AbsorptionView {
+  present: boolean
+  absorbingItemId: string | null
+  absorbedCriteriaRevision: number | null
+  absorbingCriteriaRevision: number | null
+  targetRevision: AbsorptionTargetRevisionView | null
+  proofDigest: string | null
+  recordedBy: string | null
+  recordedAt: string | null
+  gateRecord?: GateRecordView
+  decisionRef: string | null
+  criteria: AbsorptionCriterionStateView[]
+  coveredCount: number
+  unresolvedCount: number
+  complete: boolean
+  disposed: boolean
+  dispositionValid: boolean
+  disposition: AbsorptionDispositionView | null
+  blockers: string[]
+  recordBlockers: string[]
+}
+
+/** The absorb request body: explicit absorbedBy mapping and owner decision reference. */
+export interface AbsorbItemInput {
+  by: string
+  absorbingItemId: string
+  targetRevision: AbsorptionTargetRevisionView
+  proofDigest: string
+  criteria: Array<{ criterionId: string; coveredBy: AbsorptionCoveredByView[] }>
+  decisionRef: string
+  replace?: boolean
+}
+
+export interface AbsorptionMutationResult {
+  itemId: string
+  absorption: AbsorptionView | null
+  card: BoardCard | null
+}
+
 /** The owner approval of one criteria revision: which revision, by whom, when. */
 export interface CriteriaApproval {
   revision: number
@@ -996,6 +1069,7 @@ export interface ItemReadView {
   proof: ProofRecordView | null
   proofPresent: boolean
   proofDigest: string | null
+  absorption?: AbsorptionView | null
   authoritativeValidation?: unknown | null
   independentAcceptance?: IndependentAcceptanceView | null
   criteria: AcceptanceCriteria | null
@@ -1018,6 +1092,7 @@ export interface ItemReadView {
     blockers: string[]
     proofBlockers: string[]
     gateBlockers: string[]
+    absorptionBlockers?: string[]
     queueBlockers: Array<{ kind: string; message: string; dependencyId?: string }>
   }
   lifecycle: {

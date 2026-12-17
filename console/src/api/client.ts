@@ -1,5 +1,7 @@
 import { type MapQuery, mapQueryString } from './query.ts'
 import type {
+  AbsorbItemInput,
+  AbsorptionMutationResult,
   AddChecklistEntryInput,
   ApproveCriteriaInput,
   ApproveExceptionInput,
@@ -144,6 +146,13 @@ export interface ApiClient {
   events(limit?: number): Promise<EventsPage>
   /** Record a skip with its decision reference (ticket #16). */
   skipItem(itemId: string, input: { by: string; decisionRef: string }): Promise<BoardCard | null>
+  /** Record or refresh explicit absorbedBy provenance (ticket 201). */
+  absorbItem(itemId: string, input: AbsorbItemInput): Promise<AbsorptionMutationResult>
+  /** Dispose of an absorbed item with its owner decision reference (ticket 201). */
+  disposeAbsorbedItem(
+    itemId: string,
+    input: { by: string; decisionRef: string },
+  ): Promise<AbsorptionMutationResult>
   /** Set who an item is for (ticket #16). */
   setItemWho(itemId: string, input: { by: string; who: 'owner' | 'agent' }): Promise<WhoResult>
   /** Edit non-gate item fields (ticket #16): title, area, who. */
@@ -382,6 +391,16 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
           body: JSON.stringify(input),
         })
       ).card,
+    absorbItem: (itemId, input) =>
+      request<AbsorptionMutationResult>(`/api/items/${encodeURIComponent(itemId)}/absorb`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    disposeAbsorbedItem: (itemId, input) =>
+      request<AbsorptionMutationResult>(
+        `/api/items/${encodeURIComponent(itemId)}/dispose-absorbed`,
+        { method: 'POST', body: JSON.stringify(input) },
+      ),
     setItemWho: (itemId, input) =>
       request<WhoResult>(`/api/items/${encodeURIComponent(itemId)}/who`, {
         method: 'POST',
