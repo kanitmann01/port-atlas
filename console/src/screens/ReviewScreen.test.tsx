@@ -624,6 +624,77 @@ describe('the review screen (real in-process handler)', () => {
     }
   }, 60000)
 
+  it('shows distinct D35 outcomes and labels a legacy extraction-gap mapping outcome honestly', async () => {
+    const fixture = await boot((workspace) => {
+      savePortItem(workspace.registryDir, item({ id: 'F-001', title: 'Ask panel' }))
+      writeProposalFixture(workspace.cacheDir, {
+        runId: 'run-map197',
+        id: 'P-001',
+        kind: 'ports_to',
+        createdAt: '2026-12-11T10:00:00.000Z',
+        item: 'F-001',
+        title: 'Cross-mapping for F-001',
+        content: {
+          itemId: 'F-001',
+          conformance: [
+            {
+              tier: 'tier0',
+              outcome: 'excepted',
+              sourcePointer: 'agent-desk:File/parser.py',
+              targetPointer: 'nexuus-bot:File/parser.ts',
+              evidence: ['agent-desk:File/parser.py'],
+            },
+            {
+              tier: 'tier1',
+              outcome: 'mismatched',
+              sourcePointer: 'agent-desk:Screen/main',
+              targetPointer: 'nexuus-bot:Screen/other',
+              evidence: ['agent-desk:Screen/main'],
+            },
+            {
+              tier: 'tier2',
+              outcome: 'extraction-unavailable',
+              sourcePointer: 'agent-desk:Symbol/parse',
+              evidence: ['agent-desk:Symbol/parse'],
+              rationale: 'tier not present in source/target extraction',
+            },
+            {
+              tier: 'tier3',
+              outcome: 'genuinely-not-applicable',
+              sourcePointer: 'agent-desk:File/parser.py',
+              evidence: ['agent-desk:File/parser.py'],
+              rationale: 'the parser holds no data points inside functions',
+            },
+          ],
+          exceptions: [
+            {
+              tier: 'tier0',
+              sourceBehaviour: 'source tier not extracted',
+              targetDifference: 'target tier not extracted',
+              reason: 'tier not present in source/target extraction',
+            },
+          ],
+        },
+      })
+    })
+    try {
+      renderReview(fixture)
+      expect(await screen.findByText('Cross-mapping for F-001')).toBeVisible()
+      expect(screen.getAllByText(/legacy extraction gap/).length).toBeGreaterThan(0)
+      expect(screen.getByText(/Legacy extraction gaps:/)).toBeVisible()
+      expect(screen.getByText(/never reclassified/)).toBeVisible()
+      expect(screen.getAllByText(/mismatched/).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/extraction-unavailable/).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/genuinely-not-applicable/).length).toBeGreaterThan(0)
+      expect(
+        screen.getAllByText(/Rationale: tier not present in source\/target extraction/).length,
+      ).toBeGreaterThan(0)
+      expect(screen.getAllByText(/no target pointer recorded/).length).toBeGreaterThan(0)
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
   it('moves between proposal cards with the arrow keys and keeps focus visible', async () => {
     const fixture = await boot(seedQueue)
     try {

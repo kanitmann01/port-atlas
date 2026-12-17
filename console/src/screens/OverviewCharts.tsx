@@ -24,7 +24,7 @@ import type { DestinationId } from '../shell/destination-ids.ts'
  */
 
 export const SCOPE_DEFINITION =
-  'Scope counts leaf items by board state over time from recorded events, and Done counts only items whose proof record passes with no behaviour-check failures, every Tier 0 to Tier 3 entry matched or excepted, approved exceptions and leanness breaches, and owner confirmation present, so linked, planned or checked items are not done.'
+  'Scope counts leaf items by board state over time from recorded events, and Done counts only items whose proof record passes with no behaviour-check failures, every Tier 0 to Tier 3 entry matched, genuinely-not-applicable with a structural rationale, or covered by an approved exception, with no mismatched, missing expected functionality or extraction-unavailable tier, approved exceptions and leanness breaches, and owner confirmation present, so linked, planned or checked items are not done.'
 
 export const BURN_DEFINITION =
   'Burn shows token spend per run over time from recorded swarm and porting run events, for cost observability only and never as evidence of leanness or completion.'

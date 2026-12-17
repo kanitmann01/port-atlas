@@ -639,6 +639,21 @@ function CanvasDetailPane({
             <dd className="font-mono break-all text-text-2">
               {conformance.proofTier.targetPointer ?? 'No target pointer recorded'}
             </dd>
+            {conformance.proofTier.rationale === undefined ? null : (
+              <>
+                <dt className="text-muted">Rationale</dt>
+                <dd className="text-text-2">{conformance.proofTier.rationale}</dd>
+              </>
+            )}
+            {conformance.legacyExtractionGap === true ? (
+              <>
+                <dt className="text-muted">Legacy outcome</dt>
+                <dd className="text-text-2">
+                  Stored as excepted for an extraction gap; kept readable and not reclassified. It
+                  does not pass as a complete conformance claim or an approved exception.
+                </dd>
+              </>
+            ) : null}
           </>
         )}
         {conformance.exception === undefined ? null : (

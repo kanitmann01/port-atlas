@@ -1,4 +1,4 @@
-import type { ProofTier, Status } from '../../../src/shared/vocab.ts'
+import type { ProofTier, Status, TierConformanceOutcome } from '../../../src/shared/vocab.ts'
 
 /**
  * The shapes the console server answers with. They mirror the JSON, and the
@@ -646,9 +646,12 @@ export interface BehaviourCheck {
 /** One tier's conformance entry on a proof record (Tier 0 to Tier 3). */
 export interface TierConformance {
   tier: ProofTier
-  outcome: 'matched' | 'missing' | 'excepted'
+  /** One of the six D35 outcomes, or a legacy stored `excepted` record. */
+  outcome: TierConformanceOutcome
   sourcePointer: string
   targetPointer?: string
+  /** Required for genuinely-not-applicable; may explain an extraction gap. */
+  rationale?: string
 }
 
 /** The full proof record for one item, as GET /api/items/:id carries it. */

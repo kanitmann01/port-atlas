@@ -35,6 +35,8 @@ export type IconName =
   | 'filter'
   | 'diamond'
   | 'unassessed'
+  | 'inapplicable'
+  | 'unavailable'
 
 /** Inline SVG strokes, drawn here: no icon font, no emoji, no external asset. */
 const PATHS: Record<IconName, ReactNode> = {
@@ -180,6 +182,19 @@ const PATHS: Record<IconName, ReactNode> = {
   filter: <path d="M2.5 3.5h11l-4.3 4.9v4.1l-2.4 1.1V8.4z" />,
   diamond: <path d="M8 2.5l5.5 5.5L8 13.5 2.5 8z" />,
   unassessed: <circle cx="8" cy="8" r="5.5" strokeDasharray="2.5 2.5" />,
+  inapplicable: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M4.2 4.2l7.6 7.6" />
+    </>
+  ),
+  unavailable: (
+    <>
+      <path d="M5.5 2.5H3a.5.5 0 0 0-.5.5v10a.5.5 0 0 0 .5.5h2.5" />
+      <path d="M10.5 2.5H13a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5h-2.5" />
+      <path d="M6.2 8h1.1M8.7 8h1.1" strokeDasharray="1.4 1.4" />
+    </>
+  ),
 }
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {

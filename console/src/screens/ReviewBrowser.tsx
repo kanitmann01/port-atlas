@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { isLegacyExtractionGapException } from '../../../src/shared/vocab.ts'
 import { type ApiError, ApiError as ApiErrorClass } from '../api/client.ts'
 import type {
   EditProposalInput,
@@ -812,6 +813,7 @@ interface MappingConformanceView {
   outcome: string
   sourcePointer: string
   targetPointer?: string | undefined
+  rationale?: string | undefined
   evidence: string[]
 }
 
@@ -842,31 +844,59 @@ function mappingContentOf(proposal: ReviewProposalView): MappingContentView | nu
  * exceptions, ticket hints and proposed flows the decision applies. Copy
  * stays honest: accepting records conformance only.
  */
+function mappingEntryIsLegacy(content: MappingContentView, entry: MappingConformanceView): boolean {
+  return (
+    entry.outcome === 'excepted' &&
+    (content.exceptions ?? []).some(
+      (exception) => exception.tier === entry.tier && isLegacyExtractionGapException(exception),
+    )
+  )
+}
+
 function MappingSummary({ content }: { content: MappingContentView }) {
   return (
     <div className="flex flex-col gap-2" data-mapping-summary={content.itemId}>
       <div className="grid grid-cols-1 gap-2 min-[720px]:grid-cols-2">
         <div className="rounded-control border border-rule bg-surface-2 px-2 py-1">
           <p className="text-body-sm font-semibold text-text">Source (old item {content.itemId})</p>
-          {content.conformance.map((entry) => (
-            <p key={entry.tier} className="text-body-sm break-words text-text-2">
-              {entry.tier} ({entry.outcome}): {entry.sourcePointer}
-              <span className="text-caption text-muted">
-                {' '}
-                Evidence: {entry.evidence.join(', ')}
-              </span>
-            </p>
-          ))}
+          {content.conformance.map((entry) => {
+            const legacy = mappingEntryIsLegacy(content, entry)
+            return (
+              <p key={entry.tier} className="text-body-sm break-words text-text-2">
+                {entry.tier} ({entry.outcome}
+                {legacy ? ', legacy extraction gap' : ''}): {entry.sourcePointer}
+                {entry.rationale === undefined ? null : (
+                  <span className="text-caption text-muted"> Rationale: {entry.rationale}</span>
+                )}
+                <span className="text-caption text-muted">
+                  {' '}
+                  Evidence: {entry.evidence.join(', ')}
+                </span>
+              </p>
+            )
+          })}
         </div>
         <div className="rounded-control border border-rule bg-surface-2 px-2 py-1">
           <p className="text-body-sm font-semibold text-text">Target (new item)</p>
-          {content.conformance.map((entry) => (
-            <p key={entry.tier} className="text-body-sm break-words text-text-2">
-              {entry.tier} ({entry.outcome}): {entry.targetPointer ?? 'no target pointer (missing)'}
-            </p>
-          ))}
+          {content.conformance.map((entry) => {
+            const legacy = mappingEntryIsLegacy(content, entry)
+            return (
+              <p key={entry.tier} className="text-body-sm break-words text-text-2">
+                {entry.tier} ({entry.outcome}
+                {legacy ? ', legacy extraction gap' : ''}):{' '}
+                {entry.targetPointer ?? 'no target pointer recorded'}
+              </p>
+            )
+          })}
         </div>
       </div>
+      {content.conformance.some((entry) => mappingEntryIsLegacy(content, entry)) ? (
+        <p className="text-body-sm text-bad">
+          Legacy extraction gaps: stored `excepted` outcomes from earlier records are kept readable
+          and labelled legacy, never reclassified, and they do not pass as complete capability
+          conformance or approved exceptions.
+        </p>
+      ) : null}
       {(content.exceptions ?? []).map((exception) => (
         <p
           key={`${exception.tier}:${exception.targetDifference}`}

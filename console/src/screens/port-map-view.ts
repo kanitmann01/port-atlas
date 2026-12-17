@@ -1,3 +1,8 @@
+import {
+  isLegacyExtractionGapOutcome,
+  TIER_CONFORMANCE_OUTCOME_LABELS,
+  type TierConformanceOutcome,
+} from '../../../src/shared/vocab.ts'
 import type {
   BoardException,
   CapabilityFacts,
@@ -372,7 +377,7 @@ export function tierRankOf(node: GraphNode): number {
 }
 
 /** How a node's tier stands against its target: a proof outcome or an honest not-assessed. */
-export type ConformanceOutcome = 'matched' | 'missing' | 'excepted' | 'not-assessed'
+export type ConformanceOutcome = TierConformanceOutcome | 'not-assessed'
 
 export interface NodeConformance {
   outcome: ConformanceOutcome
@@ -380,14 +385,14 @@ export interface NodeConformance {
   label: string
   /** The proof tier entry behind the outcome, when a proof recorded one. */
   proofTier?: TierConformance | undefined
-  /** The approved exception record pointer, when the outcome is excepted. */
+  /** The exception record pointer, when the outcome is excepted. */
   exception?: BoardException | undefined
+  /** True for a stored legacy `excepted` extraction-gap record, labelled not reclassified. */
+  legacyExtractionGap?: boolean | undefined
 }
 
 const CONFORMANCE_LABELS: Record<ConformanceOutcome, string> = {
-  matched: 'Matched',
-  missing: 'Missing',
-  excepted: 'Excepted',
+  ...TIER_CONFORMANCE_OUTCOME_LABELS,
   'not-assessed': 'Not assessed',
 }
 
@@ -427,11 +432,18 @@ export function nodeConformance(
       proofTier.outcome === 'excepted'
         ? proof?.exceptions.find((entry) => entry.tier === tier)
         : undefined
+    const legacyExtractionGap =
+      proof !== null &&
+      tier !== null &&
+      isLegacyExtractionGapOutcome(proofTier.outcome, tier, proof.exceptions)
     return {
       outcome: proofTier.outcome,
-      label: CONFORMANCE_LABELS[proofTier.outcome],
+      label: legacyExtractionGap
+        ? 'Excepted (legacy extraction gap)'
+        : CONFORMANCE_LABELS[proofTier.outcome],
       proofTier,
       exception,
+      legacyExtractionGap,
     }
   }
   const own = dataPointOutcome(node)

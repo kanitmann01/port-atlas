@@ -161,6 +161,94 @@ function seed(workspace: Workspace): void {
   )
   // F-009: nothing recorded yet.
   savePortItem(registryDir, item({ id: 'F-009', criteria: undefined }))
+  // F-010: distinct D35 outcomes with rationales and blockers.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-010',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'the repository is a library with no user-facing capability layer',
+          },
+          {
+            tier: 'tier1',
+            outcome: 'mismatched',
+            sourcePointer: 'agent-desk:Screen/main',
+            targetPointer: 'nexuus-bot:Screen/other',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'agent-desk:Symbol/parse',
+            rationale: 'tier not present in source/target extraction',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'missing',
+            sourcePointer: 'agent-desk:DataPoint/zoom',
+          },
+        ],
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+      },
+    }),
+  )
+  // F-011: historical Migration 1/2 stored excepted extraction gap.
+  savePortItem(
+    registryDir,
+    item({
+      id: 'F-011',
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260' },
+        ],
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'excepted',
+            sourcePointer: 'agent-desk:File/parser.py',
+            targetPointer: 'nexuus-bot:File/parser.ts',
+          },
+          {
+            tier: 'tier1',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier1',
+            targetPointer: 'nexuus-bot:tier1',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier2',
+            targetPointer: 'nexuus-bot:tier2',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'matched',
+            sourcePointer: 'agent-desk:tier3',
+            targetPointer: 'nexuus-bot:tier3',
+          },
+        ],
+        exceptions: [
+          {
+            tier: 'tier0',
+            sourceBehaviour: 'source tier not extracted',
+            targetDifference: 'target tier not extracted',
+            reason: 'tier not present in source/target extraction',
+            approver: 'owner',
+          },
+        ],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 1 },
+        ownerConfirmation: { by: 'owner', at: ISO },
+      },
+    }),
+  )
   for (const id of ['F-001', 'F-002', 'F-004']) {
     enqueueItem({ registryDir, itemId: id, now: () => new Date(ISO) })
   }
@@ -294,6 +382,50 @@ describe('the proof detail screen (real in-process handler)', () => {
       renderProof(fixture, 'F-002')
       expect(await screen.findByText('Outcome: missing')).toBeVisible()
       expect(screen.getAllByText(/Tier 3 data points is missing/).length).toBeGreaterThan(0)
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('shows the distinct D35 outcomes with rationale and names extraction-unavailable as a blocker', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-010')
+      expect(await screen.findByText('Outcome: genuinely-not-applicable')).toBeVisible()
+      expect(screen.getByText('Outcome: mismatched')).toBeVisible()
+      expect(screen.getByText('Outcome: extraction-unavailable')).toBeVisible()
+      expect(screen.getByText('Outcome: missing')).toBeVisible()
+      expect(
+        screen.getByText(
+          /Rationale: the repository is a library with no user-facing capability layer/,
+        ),
+      ).toBeVisible()
+      expect(
+        screen.getByText(/Rationale: tier not present in source\/target extraction/),
+      ).toBeVisible()
+      expect(bodyText()).toContain('Tier 1 component (tier1) is mismatched')
+      expect(bodyText()).toContain('Tier 2 code connections (tier2) is extraction-unavailable')
+      expect(bodyText()).toContain('Tier 3 data points is missing expected functionality')
+      expect(bodyText()).not.toContain('Tier 0 capability (tier0) is')
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('labels a historical legacy excepted extraction gap honestly without reclassifying it', async () => {
+    const fixture = await boot()
+    try {
+      renderProof(fixture, 'F-011')
+      expect(await screen.findByText('Outcome: excepted')).toBeVisible()
+      expect(
+        screen.getByText(/Legacy outcome: stored excepted for an extraction gap; not reclassified/),
+      ).toBeVisible()
+      expect(
+        screen.getByText(/Legacy extraction-gap record: stored under the old `excepted` outcome/),
+      ).toBeVisible()
+      expect(bodyText()).toContain(
+        'Tier 0 capability (tier0) is legacy excepted for an extraction gap',
+      )
     } finally {
       fixture.cleanup()
     }
@@ -506,14 +638,18 @@ describe('the proof detail screen (real in-process handler)', () => {
       await screen.findByText(/no criteria are recorded/)
       expect(screen.getAllByText(/Blocker: no proof record/).length).toBeGreaterThan(0)
       expect(screen.getByText(/no criteria are recorded for this item yet/)).toBeVisible()
-      // The no-proof tier blocker defines matched, missing and excepted in
-      // plain words (ticket 169), matching the reference wording.
-      expect(screen.getByText(/judged matched, missing or excepted/)).toBeVisible()
+      // The no-proof tier explanation defines all six D35 outcomes in
+      // plain words, matching the reference wording.
+      expect(screen.getByText(/judged with one of six outcomes/)).toBeVisible()
       expect(screen.getByText(/matched means the new code/)).toBeVisible()
+      expect(screen.getByText(/mismatched means conformance contradicts/)).toBeVisible()
+      expect(screen.getByText(/genuinely-not-applicable means the tier structurally/)).toBeVisible()
       expect(
-        screen.getByText(/missing means no entry \(or a missing new counterpart\) and blocks/),
+        screen.getByText(/extraction-unavailable means the tier could not be extracted/),
       ).toBeVisible()
+      expect(screen.getByText(/missing means expected functionality is absent/)).toBeVisible()
       expect(screen.getByText(/excepted means a deliberate difference/)).toBeVisible()
+      expect(screen.getByText(/Legacy stored records keep their/)).toBeVisible()
       expect(screen.getByText(/Exception gate is closed/)).toBeVisible()
       expect(screen.getByText(/Owner confirmation gate is closed/)).toBeVisible()
       // No search on this surface: one item, missing parts named as blockers.

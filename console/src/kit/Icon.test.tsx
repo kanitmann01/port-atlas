@@ -14,6 +14,7 @@ afterEach(cleanup)
  * to issue 98 assign; pass, fail, waive and convert to issue 96; clock and
  * refresh to issue 98; treeToggle and filter to issue 101, filter also to
  * issue 98; diamond and unassessed to issue 5 (canvas conformance shapes).
+ * inapplicable and unavailable to issue 197 (the six D35 tier outcomes).
  * The caret predates this set and is not the treeToggle glyph. The
  * features glyph is the destination icon for ticket 155.
  */
@@ -52,6 +53,8 @@ const NAMES_BY_NAME: Record<IconName, true> = {
   filter: true,
   diamond: true,
   unassessed: true,
+  inapplicable: true,
+  unavailable: true,
 }
 
 const NAMES = Object.keys(NAMES_BY_NAME) as IconName[]

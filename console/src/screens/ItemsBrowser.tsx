@@ -8,7 +8,11 @@ import {
   useState,
 } from 'react'
 import { rollUpStatus } from '../../../src/core/status/engine.ts'
-import type { Status } from '../../../src/shared/vocab.ts'
+import {
+  isLegacyExtractionGapException,
+  isLegacyExtractionGapOutcome,
+  type Status,
+} from '../../../src/shared/vocab.ts'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
 import type {
   BoardCard,
@@ -854,7 +858,10 @@ function buildDisplayRows(ordered: readonly BoardCard[], viewMode: 'list' | 'tre
 
 function tierSummary(row: BoardCard): string {
   if (!row.hasProof) return row.tiers.length === 0 ? 'No proof recorded' : 'No proof recorded'
-  const parts = row.tiers.map((tier) => `${tier.tier} ${tier.outcome}`)
+  const parts = row.tiers.map((tier) => {
+    const legacy = isLegacyExtractionGapOutcome(tier.outcome, tier.tier, row.exceptions)
+    return `${tier.tier} ${tier.outcome}${legacy ? ' (legacy extraction gap)' : ''}`
+  })
   return parts.length === 0 ? 'Proof recorded' : parts.join(', ')
 }
 
@@ -1493,13 +1500,20 @@ function ItemSidePanel({
         )}
         {row.tiers.length === 0 ? null : (
           <ul className="flex list-none flex-col gap-1 p-0">
-            {row.tiers.map((tier) => (
-              <li key={tier.tier} className="text-body-sm break-words text-text-2">
-                <span className="font-mono text-caption text-muted">{tier.tier}</span>{' '}
-                {tier.outcome}: {tier.sourcePointer}
-                {tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}
-              </li>
-            ))}
+            {row.tiers.map((tier) => {
+              const legacy = isLegacyExtractionGapOutcome(tier.outcome, tier.tier, row.exceptions)
+              return (
+                <li key={tier.tier} className="text-body-sm break-words text-text-2">
+                  <span className="font-mono text-caption text-muted">{tier.tier}</span>{' '}
+                  {tier.outcome}: {tier.sourcePointer}
+                  {tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}
+                  {tier.rationale === undefined ? null : ` (rationale: ${tier.rationale})`}
+                  {legacy
+                    ? ' Legacy outcome: stored excepted for an extraction gap, not reclassified.'
+                    : null}
+                </li>
+              )
+            })}
           </ul>
         )}
         {row.behaviourChecks.length === 0 ? null : (
@@ -1518,6 +1532,9 @@ function ItemSidePanel({
           <p className="text-body-sm text-text-2">
             {row.exceptionCount} exception{row.exceptionCount === 1 ? '' : 's'} recorded (
             {row.unapprovedExceptionCount} unapproved).
+            {row.exceptions.some(isLegacyExtractionGapException)
+              ? ' Legacy extraction-gap exception records are labelled as legacy, not reclassified, and do not pass as approved exceptions.'
+              : null}
           </p>
         )}
       </section>

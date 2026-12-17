@@ -18,6 +18,9 @@ export type PortMapFlowNode = Node<PortMapCanvasNodeData, 'portMap'>
 /** The shape beside each conformance label: meaning is never colour alone. */
 const CONFORMANCE_ICONS: Record<ConformanceOutcome, IconName> = {
   matched: 'pass',
+  mismatched: 'fail',
+  'genuinely-not-applicable': 'inapplicable',
+  'extraction-unavailable': 'unavailable',
   missing: 'diamond',
   excepted: 'waive',
   'not-assessed': 'unassessed',

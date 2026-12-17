@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ProofTier } from '../../../src/shared/vocab.ts'
+import {
+  isLegacyExtractionGapException,
+  isLegacyExtractionGapOutcome,
+  type ProofTier,
+} from '../../../src/shared/vocab.ts'
 import type { ApiClient, ApiError } from '../api/client.ts'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
 import type {
@@ -689,16 +693,26 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 next="Next step: an assigned agent returns proof with a conformance entry per tier."
               />
               <p className="max-w-[72ch] text-body-sm text-muted">
-                Each tier entry is judged matched, missing or excepted: matched means the new code
-                shows the same behaviour as the old at that tier and passes; missing means no entry
-                (or a missing new counterpart) and blocks; excepted means a deliberate difference
+                Each tier entry is judged with one of six outcomes: matched means the new code shows
+                the same behaviour as the old at that tier and passes; mismatched means conformance
+                contradicts the source and blocks; genuinely-not-applicable means the tier
+                structurally does not apply, needs a recorded rationale that is not an extraction
+                failure, and remains distinct from extraction failure; extraction-unavailable means
+                the tier could not be extracted (a product limitation, never an approved match or
+                exception) and blocks complete capability conformance and Done; missing means
+                expected functionality is absent and blocks; excepted means a deliberate difference
                 recorded with its reason, and passes only once the owner approves that exception.
+                Legacy stored records keep their `excepted` outcome with honest legacy labelling and
+                are never reclassified.
               </p>
             </>
           ) : (
             <ul className="flex list-none flex-col gap-1.5 p-0">
               {TIER_IDS.map((tier) => {
                 const entry = proof.tiers.find((candidate) => candidate.tier === tier)
+                const legacyExtractionGap =
+                  entry !== undefined &&
+                  isLegacyExtractionGapOutcome(entry.outcome, tier, proof.exceptions)
                 return (
                   <li
                     key={tier}
@@ -711,11 +725,24 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                     {entry === undefined ? (
                       <span className="text-body-sm text-bad">
                         Blocker: no conformance entry recorded. Next step: the holding agent returns
-                        this tier as matched, missing or excepted.
+                        this tier as matched, mismatched, genuinely-not-applicable,
+                        extraction-unavailable, missing or excepted.
                       </span>
                     ) : (
                       <>
                         <span className="text-body-sm text-text">Outcome: {entry.outcome}</span>
+                        {legacyExtractionGap ? (
+                          <span className="text-body-sm text-bad">
+                            Legacy outcome: stored excepted for an extraction gap; not reclassified
+                            and does not pass as a complete conformance claim or an approved
+                            exception.
+                          </span>
+                        ) : null}
+                        {entry.rationale === undefined ? null : (
+                          <span className="text-body-sm break-words text-text-2">
+                            Rationale: {entry.rationale}
+                          </span>
+                        )}
                         <span className="text-caption break-all text-muted">
                           {entry.sourcePointer}
                         </span>
@@ -766,6 +793,13 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                       ? 'Not approved by the owner yet.'
                       : `Approved by ${exception.approver}.`}
                   </p>
+                  {isLegacyExtractionGapException(exception) ? (
+                    <p className="text-body-sm text-bad">
+                      Legacy extraction-gap record: stored under the old `excepted` outcome, kept
+                      readable and not reclassified. It does not pass as a match or an approved
+                      exception and blocks complete conformance and Done.
+                    </p>
+                  ) : null}
                 </li>
               ))}
             </ul>
