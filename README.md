@@ -75,7 +75,7 @@ Then read the reference below for the remaining commands (`sync`, `run`, the che
 
 From there, the unaided journey in the console is: run mining and accept what is right in Review, browse the discovered features on the Features screen, select what moves (a file on the Port Map, or a whole feature on Features), draft and approve criteria on the proof detail, assign it in the queue (the form names the porting runners), then port, prove and promote from the command line (`atlas run port --item <id> --runner opencode` (or claude or codex), `atlas run prove --item <id>`, `atlas run promote --item <id>`), and confirm done on the proof detail once its checks pass.
 
-One step needs declaring before prove can run: the authoritative implementation validation contract. `atlas run prove` requires `porting.authoritativeImplementation` in the workspace `atlas.config.json` and refuses coded (`ATLAS_PROVING_VALIDATION_CONFIG_MISSING`) with a migration fix when it is absent; existing workspaces without it stay readable for status and UI, but new proof needs it. The contract declares the target's authoritative source patterns, ordered validation command argv arrays (never shell strings), generated artifact mappings with their reproduce command, and the test command argv (for `node --test` include the tap reporter part `--test-reporter=tap` so the executed and skipped counts parse). The fields are documented in the reference:
+One step needs declaring before prove can run: the authoritative implementation validation contract. `atlas run prove` requires `porting.authoritativeImplementation` in the workspace `atlas.config.json` and refuses coded (`ATLAS_PROVING_VALIDATION_CONFIG_MISSING`) with a migration fix when it is absent; existing workspaces without it stay readable for status and UI, but new proof needs it. The contract declares the target's authoritative source patterns, ordered validation command argv arrays (never shell strings), generated artifact mappings with their reproduce command, optional runtime twin candidate patterns, and the test command argv (for `node --test` include the tap reporter part `--test-reporter=tap` so the executed and skipped counts parse). Prove scans ignored and test directories for undeclared same-stem runtime duplicates, refuses escaping symlinks, hashes every worktree file before and after validation and tests, and binds the post-validation revision, config digest, logs and artifact hashes into the proof. The fields are documented in the reference:
 
 ```json
 {
@@ -97,9 +97,11 @@ One step needs declaring before prove can run: the authoritative implementation 
           "id": "runtime",
           "sources": ["src/**/*.ts"],
           "artifacts": ["dist/**/*.js"],
-          "reproduce": ["node", "scripts/build-runtime.mjs"]
+          "reproduce": ["node", "scripts/build-runtime.mjs"],
+          "timeoutMs": 120000
         }
       ],
+      "runtimeTwins": { "patterns": ["**/*.js"], "allow": ["docs/**"] },
       "tests": { "command": ["node", "--test", "--test-reporter=tap"], "timeoutMs": 120000 }
     }
   }
