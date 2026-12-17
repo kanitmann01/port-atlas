@@ -26,6 +26,8 @@ export interface ConsoleData extends ConsoleStatus {
 interface JobSlotState {
   sequence: number
   job: Job | null
+  /** The selection sequence owned by an in-flight startBuild/startSync, or null. */
+  pendingStart: number | null
 }
 
 interface JobSlotRef {
@@ -167,19 +169,33 @@ function useBuildJob(
   /** Select a new job: bump the sequence so earlier async responses are stale. */
   const applyJob = useCallback(
     (next: Job | null): void => {
-      jobState.current = { sequence: jobState.current.sequence + 1, job: next }
+      jobState.current = {
+        sequence: jobState.current.sequence + 1,
+        job: next,
+        pendingStart: null,
+      }
       setJob(next)
     },
     [jobState],
   )
+  /** Claim the next selection sequence for a user start action. */
+  const beginStart = useCallback((): number => {
+    const sequence = jobState.current.sequence + 1
+    jobState.current = {
+      sequence,
+      job: jobState.current.job,
+      pendingStart: sequence,
+    }
+    return sequence
+  }, [jobState])
   const trackJob = useCallback(
     (next: Job): void => {
       applyJob(next)
     },
     [applyJob],
   )
-  const startBuild = useStartBuild(api, jobState, applyJob)
-  const startSync = useStartSync(api, jobState, applyJob)
+  const startBuild = useStartBuild(api, jobState, beginStart, applyJob)
+  const startSync = useStartSync(api, jobState, beginStart, applyJob)
 
   // Adopt the server's active job on load and on focus when no job is held,
   // when the held job is terminal, or when a different active job is reported.
@@ -188,6 +204,9 @@ function useBuildJob(
   // regresses a terminal job.
   useEffect(() => {
     if (statusJobSequence !== jobState.current.sequence) return
+    // A pending start owns this sequence: a status response, especially a
+    // fresh null, must not clear the slot or invalidate the start's landing.
+    if (jobState.current.pendingStart !== null) return
     const current = jobState.current.job
     const reported = status?.job
     if (reported === null || reported === undefined) {
@@ -218,6 +237,7 @@ function useBuildJob(
         const next = await api.job(pollJobId)
         if (cancelled) return
         if (jobState.current.sequence !== pollSequence) return
+        if (jobState.current.pendingStart !== null) return
         if (jobState.current.job?.id !== pollJobId) return
         jobState.current.job = next
         setJob(next)
@@ -265,11 +285,11 @@ function useTrayClock(job: Job | null): number {
 function useStartBuild(
   api: ApiClient,
   jobState: JobSlotRef,
+  beginStart: () => number,
   applyJob: (job: Job) => void,
 ): () => void {
   return useCallback(() => {
-    jobState.current.sequence += 1
-    const sequence = jobState.current.sequence
+    const sequence = beginStart()
     void (async () => {
       try {
         const next = await api.startBuild()
@@ -280,18 +300,18 @@ function useStartBuild(
         applyJob(failedStartJob(error as ApiError))
       }
     })()
-  }, [api, applyJob, jobState])
+  }, [api, beginStart, applyJob, jobState])
 }
 
 /** Starts the shared sync job, and turns a refused start into a failed job to show. */
 function useStartSync(
   api: ApiClient,
   jobState: JobSlotRef,
+  beginStart: () => number,
   applyJob: (job: Job) => void,
 ): () => void {
   return useCallback(() => {
-    jobState.current.sequence += 1
-    const sequence = jobState.current.sequence
+    const sequence = beginStart()
     void (async () => {
       try {
         const next = await api.startSync()
@@ -302,12 +322,12 @@ function useStartSync(
         applyJob(failedStartJob(error as ApiError, 'sync'))
       }
     })()
-  }, [api, applyJob, jobState])
+  }, [api, beginStart, applyJob, jobState])
 }
 
 /** Everything the shell reads from the server, in one place. */
 export function useConsoleData(api: ApiClient, jobPollMs: number): ConsoleData {
-  const jobState = useRef<JobSlotState>({ sequence: 0, job: null })
+  const jobState = useRef<JobSlotState>({ sequence: 0, job: null, pendingStart: null })
   const workspace = useConsoleStatus(api, jobState)
   const build = useBuildJob(api, jobPollMs, workspace, jobState)
   return { ...workspace, ...build }

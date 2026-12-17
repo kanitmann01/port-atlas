@@ -1,5 +1,6 @@
 import { delimiter, join } from 'node:path'
 import { type RenderResult, render } from '@testing-library/react'
+import type { JobBuildHandler, JobSyncHandler } from '../../../src/core/jobs/runner.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import {
   DB_FILE,
@@ -64,6 +65,10 @@ export interface BootOptions {
   sourceFiles?: Record<string, string>
   /** Put this runner stub folder first on the server's PATH, for swarm retry tests. */
   runnerStubDir?: string
+  /** Override the server build handler, for controlled running build tests. */
+  runBuild?: JobBuildHandler | undefined
+  /** Override the server sync handler, for controlled running sync tests. */
+  runSync?: JobSyncHandler | undefined
 }
 
 /**
@@ -101,7 +106,8 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
     // package root from, so the folder is named here.
     consoleDir: join(seam.root, 'console'),
     status: () => statusReport(workspace, { env }),
-    runBuild: (onProgress) => buildGraph({ workspace, env, onProgress }),
+    runBuild: options.runBuild ?? ((onProgress) => buildGraph({ workspace, env, onProgress })),
+    ...(options.runSync === undefined ? {} : { runSync: options.runSync }),
   })
   const exchange = await server.app.request(`${HARNESS_ORIGIN}/api/session`, {
     method: 'POST',

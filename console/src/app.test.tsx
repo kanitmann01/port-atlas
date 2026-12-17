@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type JobSlice, JobStore } from '../../src/core/jobs/store.ts'
 import { DB_FILE } from '../../src/core/workspace/config.ts'
 import { createRunnerStub } from '../../src/swarm/stub.test-utils.ts'
+import { ApiError } from './api/client.ts'
 import type { Job, StatusReport } from './api/types.ts'
 import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
@@ -556,6 +557,99 @@ describe('the console shell', () => {
       own.cleanup()
     }
   }, 90000)
+
+  it('keeps a pending build start when a fresh null status arrives before it lands', async () => {
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    const own = await bootConsole({
+      runBuild: (_onProgress, signal) =>
+        new Promise<{ nodes: number; edges: number }>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('build stopped')), {
+            once: true,
+          })
+        }),
+    })
+    const realStartBuild = own.api.startBuild.bind(own.api)
+    let startCalls = 0
+    let releaseStart: () => void = () => {}
+    const startGate = new Promise<void>((resolve) => {
+      releaseStart = resolve
+    })
+    vi.spyOn(own.api, 'startBuild').mockImplementation(async () => {
+      startCalls += 1
+      if (startCalls === 1) {
+        throw new ApiError({
+          code: 'CONSOLE_OFFLINE',
+          message: 'The console could not reach the server',
+          status: 0,
+        })
+      }
+      await startGate
+      return realStartBuild()
+    })
+    const realStatus = own.api.status.bind(own.api)
+    let intercept = false
+    let markCaptured = (): void => {}
+    const captured = new Promise<void>((resolve) => {
+      markCaptured = resolve
+    })
+    vi.spyOn(own.api, 'status').mockImplementation(async () => {
+      const report = await realStatus()
+      if (intercept) {
+        intercept = false
+        markCaptured()
+      }
+      return report
+    })
+    let view: ReturnType<typeof renderConsole> | undefined
+    try {
+      view = renderConsole(own)
+      fireEvent.click(await screen.findByRole('button', { name: 'Build the graph' }))
+      await screen.findByText('The build failed')
+      fireEvent.click(screen.getByRole('button', { name: 'Build the graph' }))
+      await waitFor(() => expect(startCalls).toBe(2))
+
+      // The second click owns a pending start; a fresh focus refresh before
+      // the deferred start reaches the server sees no active job.
+      intercept = true
+      window.dispatchEvent(new Event('focus'))
+      await captured
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      offset = 31_000
+      releaseStart()
+      expect(
+        await screen.findByRole('button', { name: /Build graph: / }, { timeout: 5000 }),
+      ).toBeVisible()
+
+      let jobId = ''
+      await waitFor(
+        () => {
+          const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+          try {
+            const active = store
+              .list()
+              .find(
+                (job) =>
+                  job.type === 'build' && (job.state === 'queued' || job.state === 'running'),
+              )
+            expect(active).toBeDefined()
+            jobId = active?.id ?? ''
+          } finally {
+            store.close()
+          }
+        },
+        { timeout: 5000 },
+      )
+      await own.api.cancelJob(jobId)
+      await own.server.jobs.waitFor(jobId)
+    } finally {
+      view?.unmount()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      clock.mockRestore()
+      own.cleanup()
+    }
+  }, 60000)
 
   it('keeps a newer tracked retry when a delayed status response reports an older active job', async () => {
     const stub = createRunnerStub({ behaviour: 'setInterval(() => {}, 1000)' })

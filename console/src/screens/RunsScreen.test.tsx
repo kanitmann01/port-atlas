@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  act,
   cleanup,
   configure,
   fireEvent,
@@ -16,7 +17,7 @@ import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
 import { createRunnerStub } from '../../../src/swarm/stub.test-utils.ts'
-import type { JobSlice, StatusReport } from '../api/types.ts'
+import type { Job, JobSlice, StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
 import { RunsBrowser } from './RunsBrowser.tsx'
@@ -907,6 +908,140 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     }
   }, 90000)
 
+  it('ignores an older overlapping retry response after a newer retry starts', async () => {
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run A',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            task: 'ontology',
+            state: 'partial',
+            startedAt: '2026-12-16T00:00:00.000Z',
+            endedAt: '2026-12-16T00:00:09.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/beta',
+                index: 1,
+                state: 'failed',
+                phase: 'Failed',
+                attempts: 2,
+                errorCode: 'ATLAS_RUNNER_FAILED',
+              }),
+            ],
+          },
+          {
+            name: 'Ontology run B',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            task: 'ontology',
+            state: 'partial',
+            startedAt: '2026-12-16T00:01:00.000Z',
+            endedAt: '2026-12-16T00:01:09.000Z',
+            done: 1,
+            total: 2,
+            phase: 'Run partial',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/src/beta',
+                index: 1,
+                state: 'failed',
+                phase: 'Failed',
+                attempts: 2,
+                errorCode: 'ATLAS_RUNNER_FAILED',
+              }),
+            ],
+          },
+        ]),
+    })
+    try {
+      const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+      let jobA: Job
+      let jobB: Job
+      try {
+        const all = store.list()
+        const foundA = all.find((entry) => entry.name === 'Ontology run A')
+        const foundB = all.find((entry) => entry.name === 'Ontology run B')
+        if (foundA === undefined || foundB === undefined) throw new Error('seeded jobs missing')
+        jobA = foundA
+        jobB = foundB
+      } finally {
+        store.close()
+      }
+      const retryA = deferred<Job>()
+      const retryB = deferred<Job>()
+      const retrySpy = vi.spyOn(own.api, 'retryJob')
+      retrySpy.mockImplementationOnce(() => retryA.promise)
+      retrySpy.mockImplementationOnce(() => retryB.promise)
+      const onTrackJob = vi.fn()
+      render(<RunsBrowser {...screenProps(own, { onTrackJob })} />)
+      await screen.findByRole('grid', { name: 'Job history' })
+
+      fireEvent.click(screen.getByRole('row', { name: /Ontology run A, Partial,/ }))
+      const detailA = await screen.findByRole('region', {
+        name: /job detail for Ontology run A/i,
+      })
+      fireEvent.click(within(detailA).getByRole('button', { name: 'Retry run' }))
+
+      fireEvent.click(screen.getByRole('row', { name: /Ontology run B, Partial,/ }))
+      const detailB = await screen.findByRole('region', {
+        name: /job detail for Ontology run B/i,
+      })
+      fireEvent.click(within(detailB).getByRole('button', { name: 'Retry run' }))
+      await waitFor(() => expect(retrySpy).toHaveBeenCalledTimes(2))
+
+      const startedB: Job = {
+        ...jobB,
+        id: 'retry-job-b',
+        state: 'running',
+        parentJobId: jobB.id,
+        phase: 'Starting 2 slices',
+        endedAt: null,
+      }
+      const startedA: Job = {
+        ...jobA,
+        id: 'retry-job-a',
+        state: 'running',
+        parentJobId: jobA.id,
+        phase: 'Starting 2 slices',
+        endedAt: null,
+      }
+      await act(async () => {
+        retryB.resolve(startedB)
+      })
+      await waitFor(() => expect(onTrackJob).toHaveBeenCalledWith(startedB))
+      await act(async () => {
+        retryA.resolve(startedA)
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(onTrackJob).toHaveBeenCalledTimes(1)
+      expect(onTrackJob).toHaveBeenLastCalledWith(startedB)
+      expect(screen.getByText(/Retry started as job retry-job-b/)).toBeVisible()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
   it('shows a coded retry refusal in the detail when the retry precondition fails', async () => {
     const stub = createRunnerStub()
     const own = await bootConsole({
@@ -1038,6 +1173,19 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
     }
   }, 60000)
 })
+
+interface Deferred<T> {
+  promise: Promise<T>
+  resolve(value: T): void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
 
 function liveSlice(overrides: Partial<JobSlice> & { key: string; index: number }): JobSlice {
   return {

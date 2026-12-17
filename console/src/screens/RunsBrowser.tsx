@@ -223,6 +223,9 @@ export function RunsBrowser(props: ScreenProps) {
     message: string
   } | null>(null)
   const [retryNotice, setRetryNotice] = useState<string | null>(null)
+  // Orders overlapping retry requests so an older response cannot replace a
+  // newer retry in the shared job slot or selection.
+  const retryRequestRef = useRef(0)
   // URL state (ticket 21): seed filter, page and focus once from the link.
   const [stateFilter, setStateFilter] = useState<'all' | JobState>(() =>
     urlParams?.state !== undefined &&
@@ -312,11 +315,14 @@ export function RunsBrowser(props: ScreenProps) {
 
   const retryRun = useCallback(
     async (id: string): Promise<void> => {
+      const request = retryRequestRef.current + 1
+      retryRequestRef.current = request
       setRetryingId(id)
       setRetryError(null)
       setRetryNotice(null)
       try {
         const created = await api.retryJob(id)
+        if (retryRequestRef.current !== request) return
         onTrackJob?.(created)
         setStateFilter('all')
         setOffset(0)
@@ -324,13 +330,14 @@ export function RunsBrowser(props: ScreenProps) {
         setRetryNotice(`Retry started as job ${created.id}, linked to job ${id}.`)
         setRefreshTick((tick) => tick + 1)
       } catch (cause) {
+        if (retryRequestRef.current !== request) return
         setRetryError(
           cause instanceof ApiErrorClass
             ? { id, code: cause.code, message: cause.message }
             : { id, code: 'CONSOLE_OFFLINE', message: 'The retry could not start' },
         )
       } finally {
-        setRetryingId(null)
+        if (retryRequestRef.current === request) setRetryingId(null)
       }
     },
     [api, onTrackJob],
