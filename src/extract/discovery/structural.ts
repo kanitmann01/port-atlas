@@ -365,42 +365,67 @@ function lineContaining(lines: readonly string[], snippet: string): number {
   return 1
 }
 
-/** Package-level Go declarations (no receivers): funcs, types, vars and consts. */
+function goBraceDelta(line: string): number {
+  let delta = 0
+  for (const character of line) {
+    if (character === '{') delta += 1
+    else if (character === '}') delta -= 1
+  }
+  return delta
+}
+
+/**
+ * Package-level Go declarations (no receivers): funcs, types, vars and consts.
+ * Grouped const/var/type specs are read only at brace depth zero so struct
+ * fields and interface methods never become package symbols.
+ */
 function goPackageSymbols(text: string): SymbolInfo[] {
   const symbols: SymbolInfo[] = []
-  const lines = text.split('\n')
+  const sourceLines = text.split('\n')
+  const codeLines = maskGoCode(text).split('\n')
   let block: 'const' | 'var' | 'type' | null = null
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? ''
+  let depth = 0
+  for (let index = 0; index < sourceLines.length; index += 1) {
+    const code = codeLines[index] ?? ''
     if (block !== null) {
-      if (/^\)/.test(line)) {
+      if (depth === 0 && /^\s*\)/.test(code)) {
         block = null
+        depth += goBraceDelta(code)
         continue
       }
-      const entry = /^\s*([A-Za-z_]\w*)\b/.exec(line)
-      if (entry?.[1] !== undefined) {
-        symbols.push({ name: entry[1], line: index + 1 })
+      if (depth === 0) {
+        const spec = /^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\b/.exec(code)
+        if (spec?.[1] !== undefined) {
+          for (const name of spec[1].split(/\s*,\s*/)) {
+            if (name !== '_') symbols.push({ name, line: index + 1 })
+          }
+        }
       }
+      depth += goBraceDelta(code)
       continue
     }
-    const startBlock = /^(const|var|type)\s*\(\s*$/.exec(line)
-    if (startBlock !== null) {
-      block = startBlock[1] as 'const' | 'var' | 'type'
-      continue
-    }
-    // Package-level declarations start at column 0; local declarations are indented.
-    const patterns = [
-      /^func\s+([A-Za-z_]\w*)\s*\(/,
-      /^type\s+([A-Za-z_]\w*)\b/,
-      /^(?:const|var)\s+([A-Za-z_]\w*)\b/,
-    ]
-    for (const pattern of patterns) {
-      const match = pattern.exec(line)
-      if (match?.[1] !== undefined) {
-        symbols.push({ name: match[1], line: index + 1 })
-        break
+    if (depth === 0) {
+      const startBlock = /^\s*(const|var|type)\s*\(\s*$/.exec(code.replace(/[ \t]+$/, ''))
+      if (startBlock !== null) {
+        block = startBlock[1] as 'const' | 'var' | 'type'
+        depth += goBraceDelta(code)
+        continue
+      }
+      // Package-level declarations sit outside braces; methods and local declarations do not.
+      const patterns = [
+        /^\s*func\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(/,
+        /^\s*type\s+([A-Za-z_]\w*)\b/,
+        /^\s*(?:const|var)\s+([A-Za-z_]\w*)\b/,
+      ]
+      for (const pattern of patterns) {
+        const match = pattern.exec(code)
+        if (match?.[1] !== undefined) {
+          symbols.push({ name: match[1], line: index + 1 })
+          break
+        }
       }
     }
+    depth += goBraceDelta(code)
   }
   return symbols
 }

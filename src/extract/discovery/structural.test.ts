@@ -156,3 +156,28 @@ describe('structural discovery node provenance', () => {
     expect(unit?.provenance.evidence.some((entry) => entry.nodeId === moduleId)).toBe(true)
   })
 })
+
+describe('structural discovery Go grouped declarations', () => {
+  it('does not treat grouped struct fields as package symbols or add a false cycle', () => {
+    const result = extract({
+      'go.mod': 'module example.com/app\n\ngo 1.24\n',
+      'internal/domain/expense/expense.go':
+        'package expense\n\nimport fx "example.com/app/internal/domain/money"\n\nfunc Spend() int { return fx.Convert() }\n',
+      'internal/domain/money/a.go': 'package money\n\nfunc Convert() int { return 1 }\n',
+      'internal/domain/money/b.go':
+        'package money\n\ntype (\n\tOther struct {\n\t\tConvert int\n\t}\n)\n',
+    })
+    const units = allUnitsOf(result)
+    const unitFor = (file: string) => {
+      const found = units.find((unit) => unit.file === file)
+      if (found === undefined) throw new Error(`missing unit ${file}`)
+      return found
+    }
+    const expense = unitFor('internal/domain/expense/expense.go')
+    const aId = 'unit:gocost-web:file:internal/domain/money/a.go'
+    const bId = 'unit:gocost-web:file:internal/domain/money/b.go'
+    expect(expense.dependsOn).toContain(aId)
+    expect(expense.dependsOn).not.toContain(bId)
+    expect(unitFor('internal/domain/money/a.go').dependsOn).not.toContain(bId)
+  })
+})
