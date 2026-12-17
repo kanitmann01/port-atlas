@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { type JobSlice, JobStore } from './store.ts'
 
@@ -205,7 +209,13 @@ describe('the job store', () => {
         finishedAt: '2026-12-16T00:00:02.000Z',
         durationMs: 1000,
       })
-      expect(cancelled?.slices[1]?.state).toBe('pending')
+      expect(cancelled?.slices[1]).toMatchObject({
+        state: 'skipped',
+        phase: 'Skipped',
+        errorCode: 'ATLAS_RUN_CANCELLED',
+        reason: 'not started: run cancelled',
+        finishedAt: '2026-12-16T00:00:02.000Z',
+      })
 
       // A late progress write cannot reopen or overwrite the cancelled record.
       const late = store.updateSwarmProgress(job.id, {
@@ -219,7 +229,7 @@ describe('the job store', () => {
       })
       expect(late?.state).toBe('cancelled')
       expect(late?.phase).toBe('Cancelled')
-      expect(late?.slices.map((entry) => entry.state)).toEqual(['failed', 'pending'])
+      expect(late?.slices.map((entry) => entry.state)).toEqual(['failed', 'skipped'])
 
       // The settled CLI snapshot updates progress and slices but keeps cancel's
       // state, error and preserved note.
@@ -333,6 +343,208 @@ describe('the job store', () => {
       expect(store.get(partial.id)?.state).toBe('partial')
     } finally {
       store.close()
+    }
+  })
+
+  it('skips rows that became terminal between the interruption read and write', () => {
+    const store = open()
+    try {
+      const succeeded = store.createSwarmJob(
+        { name: 'One', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'a', 'running'), slice(1, 'b', 'pending')],
+        },
+      )
+      const cancelled = store.createSwarmJob(
+        { name: 'Two', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 1 slice',
+          total: 1,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'c', 'running')],
+        },
+      )
+      const stillRunning = store.createSwarmJob(
+        { name: 'Three', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'd', 'running'), slice(1, 'e', 'pending')],
+        },
+      )
+      const changed = store.interruptUnfinished({
+        beforeUpdate: (job) => {
+          if (job.name === 'One') {
+            store.update(job.id, {
+              state: 'succeeded',
+              done: 2,
+              total: 2,
+              phase: 'Run succeeded',
+              endedAt: '2026-12-16T00:00:05.000Z',
+              slices: [
+                { ...slice(0, 'a'), state: 'succeeded', phase: 'Succeeded' },
+                { ...slice(1, 'b'), state: 'succeeded', phase: 'Succeeded' },
+              ],
+            })
+          } else if (job.name === 'Two') {
+            store.cancel(job.id, {
+              phase: 'Cancelled',
+              error: { code: 'ATLAS_RUN_CANCELLED', message: 'The run was cancelled' },
+              preserved: 'completed slices stay in the slice cache',
+              endedAt: '2026-12-16T00:00:06.000Z',
+              sliceErrorCode: 'ATLAS_RUN_CANCELLED',
+            })
+          }
+        },
+      })
+      expect(changed.map((job) => job.id)).toEqual([stillRunning.id])
+      expect(store.get(succeeded.id)).toMatchObject({
+        state: 'succeeded',
+        done: 2,
+        total: 2,
+        phase: 'Run succeeded',
+        endedAt: '2026-12-16T00:00:05.000Z',
+        error: null,
+        failedSlices: [],
+      })
+      expect(store.get(succeeded.id)?.slices.map((entry) => entry.state)).toEqual([
+        'succeeded',
+        'succeeded',
+      ])
+      expect(store.get(cancelled.id)).toMatchObject({
+        state: 'cancelled',
+        phase: 'Cancelled',
+        endedAt: '2026-12-16T00:00:06.000Z',
+        error: { code: 'ATLAS_RUN_CANCELLED' },
+      })
+      expect(store.get(cancelled.id)?.slices[0]).toMatchObject({
+        state: 'failed',
+        phase: 'Cancelled',
+        reason: 'cancelled',
+      })
+      expect(store.get(stillRunning.id)).toMatchObject({
+        state: 'failed',
+        error: { code: 'interrupted' },
+        failedSlices: ['d'],
+      })
+      expect(store.get(stillRunning.id)?.slices.map((entry) => entry.state)).toEqual([
+        'failed',
+        'pending',
+      ])
+    } finally {
+      store.close()
+    }
+  })
+
+  it('keeps a terminal snapshot from another connection and rejects late finishes after interruption', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-job-interrupt-'))
+    const path = join(dir, 'graph.db')
+    const connectionA = new JobStore(path)
+    const connectionB = new JobStore(path)
+    try {
+      const succeeded = connectionA.createSwarmJob(
+        { name: 'Succeeded run', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 1 slice',
+          total: 1,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'a', 'running')],
+        },
+      )
+      const finished = connectionA.finishSwarmJob(succeeded.id, {
+        state: 'succeeded',
+        done: 1,
+        total: 1,
+        phase: 'Run succeeded',
+        endedAt: '2026-12-16T00:00:05.000Z',
+        error: null,
+        preserved: null,
+        slices: [{ ...slice(0, 'a'), state: 'succeeded', phase: 'Succeeded' }],
+      })
+      const cancelled = connectionA.createSwarmJob(
+        { name: 'Cancelled run', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'b', 'running'), slice(1, 'c', 'pending')],
+        },
+      )
+      const cancelledRecord = connectionA.cancel(cancelled.id, {
+        phase: 'Cancelled',
+        error: { code: 'ATLAS_RUN_CANCELLED', message: 'The run was cancelled' },
+        preserved: 'completed slices stay in the slice cache',
+        endedAt: '2026-12-16T00:00:06.000Z',
+        sliceErrorCode: 'ATLAS_RUN_CANCELLED',
+      })
+      const unfinished = connectionA.createSwarmJob(
+        { name: 'Unfinished run', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 2 slices',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [slice(0, 'd', 'running'), slice(1, 'e', 'pending')],
+        },
+      )
+      const changed = connectionB.interruptUnfinished()
+      expect(changed.map((job) => job.id)).toEqual([unfinished.id])
+      expect(connectionB.get(succeeded.id)).toEqual(finished)
+      expect(connectionB.get(cancelled.id)).toEqual(cancelledRecord)
+      const lateFinish = connectionA.finishSwarmJob(unfinished.id, {
+        state: 'succeeded',
+        done: 2,
+        total: 2,
+        phase: 'Run succeeded',
+        endedAt: '2026-12-16T00:00:09.000Z',
+        error: null,
+        preserved: null,
+        slices: [
+          { ...slice(0, 'd'), state: 'succeeded', phase: 'Succeeded' },
+          { ...slice(1, 'e'), state: 'succeeded', phase: 'Succeeded' },
+        ],
+      })
+      expect(lateFinish.state).toBe('failed')
+      expect(lateFinish.error?.code).toBe('interrupted')
+      expect(lateFinish.slices.map((entry) => entry.state)).toEqual(['failed', 'pending'])
+      expect(connectionA.get(unfinished.id)).toEqual(lateFinish)
+    } finally {
+      connectionA.close()
+      connectionB.close()
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
+
+  it('reads corrupt stored slices and error text without breaking the job list', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-job-corrupt-'))
+    const path = join(dir, 'graph.db')
+    const store = new JobStore(path)
+    const job = store.create({ name: 'Build graph', type: 'build', startedBy: 'console' })
+    store.close()
+    const raw = new Database(path)
+    try {
+      raw
+        .prepare('UPDATE jobs SET slices = ?, failed_slices = ?, error = ? WHERE id = ?')
+        .run('not json', '{"bad":true}', 'not json', job.id)
+    } finally {
+      raw.close()
+    }
+    const reopened = new JobStore(path)
+    try {
+      const read = reopened.get(job.id)
+      expect(read?.slices).toEqual([])
+      expect(read?.failedSlices).toEqual([])
+      expect(read?.error).toEqual({
+        code: 'ATLAS_INTERNAL',
+        message: 'The stored job error is unreadable',
+      })
+      expect(reopened.list()).toHaveLength(1)
+    } finally {
+      reopened.close()
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
     }
   })
 })

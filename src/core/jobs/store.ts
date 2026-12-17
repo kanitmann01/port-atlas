@@ -180,20 +180,40 @@ interface JobRow {
   failed_slices: string | null
 }
 
-/** Parse a stored JSON column defensively: absent or malformed reads as empty. */
-function parseJson<T>(raw: string | null, schema: z.ZodType<T>, fallback: T, label: string): T {
+/**
+ * Parse a stored JSON column defensively: absent, malformed or schema-invalid
+ * content reads as the empty fallback, so one corrupt historical row never
+ * breaks the whole job list.
+ */
+function parseJson<T>(raw: string | null, schema: z.ZodType<T>, fallback: T): T {
   if (raw === null || raw === '') return fallback
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
-  } catch (error) {
-    throw new Error(
-      `The stored ${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-    )
+  } catch {
+    return fallback
   }
   const result = schema.safeParse(parsed)
-  if (!result.success) throw new Error(`The stored ${label} does not match its schema`)
-  return result.data
+  return result.success ? result.data : fallback
+}
+
+/** Parse a stored job error defensively without discarding a readable anatomy. */
+function parseStoredError(raw: string | null): JobError | null {
+  if (raw === null || raw === '') return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      typeof (parsed as { code?: unknown }).code === 'string' &&
+      typeof (parsed as { message?: unknown }).message === 'string'
+    ) {
+      return parsed as JobError
+    }
+  } catch {
+    // fall through to the coded unreadable error
+  }
+  return { code: 'ATLAS_INTERNAL', message: 'The stored job error is unreadable' }
 }
 
 function rowToJob(row: JobRow): JobRecord {
@@ -211,10 +231,10 @@ function rowToJob(row: JobRow): JobRecord {
     createdAt: row.created_at,
     startedAt: row.started_at,
     endedAt: row.ended_at,
-    error: row.error === null ? null : (JSON.parse(row.error) as JobError),
+    error: parseStoredError(row.error),
     preserved: row.preserved,
-    slices: parseJson(row.slices, jobSlicesSchema, [], 'job slices'),
-    failedSlices: parseJson(row.failed_slices, failedSlicesSchema, [], 'failed slice keys'),
+    slices: parseJson(row.slices, jobSlicesSchema, []),
+    failedSlices: parseJson(row.failed_slices, failedSlicesSchema, []),
   }
   return job
 }
@@ -257,6 +277,11 @@ export const INTERRUPTED_ERROR: JobError = {
   why: 'A queued or running job belongs to an earlier server process, which is gone',
   fix: 'Start the job again from the console',
   preserved: INTERRUPTED_PRESERVED,
+}
+
+/** Test seam for deterministic interruption interleaving inside the transaction. */
+export interface InterruptUnfinishedOptions {
+  beforeUpdate?: (job: JobRecord) => void
 }
 
 /** Job records in the workspace database, beside the graph. */
@@ -466,20 +491,33 @@ export class JobStore {
       if (current === null) return null
       if (current.state !== 'queued' && current.state !== 'running') return current
       const hasSlices = current.slices.length > 0
+      const cancelledCode = input.sliceErrorCode ?? input.error.code
       const slices = hasSlices
-        ? current.slices.map((slice) =>
-            slice.state === 'running'
-              ? {
-                  ...slice,
-                  state: 'failed' as const,
-                  phase: 'Cancelled',
-                  errorCode: input.sliceErrorCode ?? input.error.code,
-                  reason: 'cancelled',
-                  finishedAt: input.endedAt,
-                  durationMs: elapsedMs(slice.startedAt, input.endedAt),
-                }
-              : slice,
-          )
+        ? current.slices.map((slice) => {
+            if (slice.state === 'running') {
+              return {
+                ...slice,
+                state: 'failed' as const,
+                phase: 'Cancelled',
+                errorCode: cancelledCode,
+                reason: 'cancelled',
+                finishedAt: input.endedAt,
+                durationMs: elapsedMs(slice.startedAt, input.endedAt),
+              }
+            }
+            if (slice.state === 'pending') {
+              return {
+                ...slice,
+                state: 'skipped' as const,
+                phase: 'Skipped',
+                errorCode: cancelledCode,
+                reason: 'not started: run cancelled',
+                finishedAt: input.endedAt,
+                durationMs: null,
+              }
+            }
+            return slice
+          })
         : current.slices
       const failed = failedSliceKeys(slices)
       const result = hasSlices
@@ -514,29 +552,37 @@ export class JobStore {
 
   /**
    * Mark every job left queued or running by an earlier process as failed with
-   * the code `interrupted`. Returns the jobs it changed. A swarm job keeps its
-   * per-slice record: succeeded, failed, cached and unstarted slices keep
-   * their states, and only a slice still marked running becomes failed with
-   * code `interrupted`, so a retry can identify every slice.
+   * the code `interrupted`. Returns the jobs it changed. The read and every
+   * conditional update run in one immediate transaction, so a concurrent
+   * finish or cancel that landed first keeps its terminal snapshot and slices
+   * are never overwritten. A swarm job keeps its per-slice record: succeeded,
+   * failed, cached and unstarted slices keep their states, and only a slice
+   * still marked running becomes failed with code `interrupted`, so a retry
+   * can identify every slice.
    */
-  interruptUnfinished(): JobRecord[] {
-    const unfinished = this.db
-      .prepare(`SELECT * FROM jobs WHERE state IN ('queued', 'running') ORDER BY rowid ASC`)
-      .all() as JobRow[]
+  interruptUnfinished(options: InterruptUnfinishedOptions = {}): JobRecord[] {
     const endedAt = new Date().toISOString()
-    const changed: JobRecord[] = []
-    for (const row of unfinished) {
-      const job = this.get(row.id)
-      if (job === null) continue
-      const isSwarm = job.type === 'swarm'
-      const error = isSwarm
-        ? { ...INTERRUPTED_ERROR, preserved: INTERRUPTED_SWARM_PRESERVED }
-        : INTERRUPTED_ERROR
-      const preserved = isSwarm ? INTERRUPTED_SWARM_PRESERVED : INTERRUPTED_PRESERVED
-      const slices =
-        job.slices.length === 0
-          ? job.slices
-          : job.slices.map((slice) =>
+    const run = this.db.transaction((): JobRecord[] => {
+      const unfinished = this.db
+        .prepare(`SELECT id FROM jobs WHERE state IN ('queued', 'running') ORDER BY rowid ASC`)
+        .all() as Array<{ id: string }>
+      const changed: JobRecord[] = []
+      for (const row of unfinished) {
+        const snapshot = this.get(row.id)
+        if (snapshot === null) continue
+        if (snapshot.state !== 'queued' && snapshot.state !== 'running') continue
+        options.beforeUpdate?.(snapshot)
+        const job = this.get(row.id)
+        if (job === null) continue
+        if (job.state !== 'queued' && job.state !== 'running') continue
+        const isSwarm = job.type === 'swarm'
+        const error = isSwarm
+          ? { ...INTERRUPTED_ERROR, preserved: INTERRUPTED_SWARM_PRESERVED }
+          : INTERRUPTED_ERROR
+        const preserved = isSwarm ? INTERRUPTED_SWARM_PRESERVED : INTERRUPTED_PRESERVED
+        const hasSlices = job.slices.length > 0
+        const slices = hasSlices
+          ? job.slices.map((slice) =>
               slice.state === 'running'
                 ? {
                     ...slice,
@@ -549,16 +595,36 @@ export class JobStore {
                   }
                 : slice,
             )
-      changed.push(
-        this.update(row.id, {
-          state: 'failed',
-          error,
-          preserved,
-          endedAt,
-          ...(job.slices.length === 0 ? {} : { slices }),
-        }),
-      )
-    }
-    return changed
+          : job.slices
+        const result = hasSlices
+          ? this.db
+              .prepare(
+                `UPDATE jobs
+                 SET state = 'failed', error = ?, preserved = ?, ended_at = ?,
+                     slices = ?, failed_slices = ?
+                 WHERE id = ? AND state IN ('queued', 'running')`,
+              )
+              .run(
+                JSON.stringify(error),
+                preserved,
+                endedAt,
+                JSON.stringify(canonicalSlices(slices)),
+                JSON.stringify(failedSliceKeys(slices)),
+                job.id,
+              )
+          : this.db
+              .prepare(
+                `UPDATE jobs
+                 SET state = 'failed', error = ?, preserved = ?, ended_at = ?
+                 WHERE id = ? AND state IN ('queued', 'running')`,
+              )
+              .run(JSON.stringify(error), preserved, endedAt, job.id)
+        if (result.changes === 0) continue
+        const updated = this.get(job.id)
+        if (updated !== null) changed.push(updated)
+      }
+      return changed
+    })
+    return run.immediate()
   }
 }

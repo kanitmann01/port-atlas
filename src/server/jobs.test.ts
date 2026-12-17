@@ -732,6 +732,107 @@ describe('live swarm job records over HTTP (ticket #204)', () => {
     expect(history.jobs.find((job) => job.id === 'legacy-job')?.slices).toEqual([])
   })
 
+  it('settles pending slices skipped and keeps failed keys honest when cancelling a leftover swarm job', async () => {
+    const made = await fixture()
+    const store = new JobStore(join(made.workspace.cacheDir, DB_FILE))
+    let jobId = ''
+    try {
+      const job = store.createSwarmJob(
+        { name: 'Ontology run', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Running ontology:agent-desk:Area/alpha',
+          total: 2,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [
+            jobSlice({
+              key: 'ontology:agent-desk:Area/alpha',
+              index: 0,
+              state: 'running',
+              phase: 'Running',
+              attempts: 1,
+              startedAt: '2026-12-16T00:00:01.000Z',
+            }),
+            jobSlice({ key: 'ontology:agent-desk:Area/beta', index: 1 }),
+          ],
+        },
+      )
+      jobId = job.id
+    } finally {
+      store.close()
+    }
+    const response = await call(made, `/api/jobs/${jobId}/cancel`, { method: 'POST' })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { job: JobRecord }
+    expect(body.job).toMatchObject({
+      id: jobId,
+      state: 'cancelled',
+      phase: 'Cancelled',
+      error: { code: 'ATLAS_RUN_CANCELLED' },
+      done: 0,
+      total: 2,
+      failedSlices: ['ontology:agent-desk:Area/alpha'],
+    })
+    expect(body.job.endedAt).not.toBeNull()
+    expect(body.job.slices[0]).toMatchObject({
+      state: 'failed',
+      phase: 'Cancelled',
+      errorCode: 'ATLAS_RUN_CANCELLED',
+      reason: 'cancelled',
+    })
+    expect(body.job.slices[1]).toMatchObject({
+      state: 'skipped',
+      phase: 'Skipped',
+      errorCode: 'ATLAS_RUN_CANCELLED',
+      reason: 'not started: run cancelled',
+      finishedAt: body.job.endedAt,
+    })
+  })
+
+  it('keeps the jobs list readable when one stored row has corrupt slice columns', async () => {
+    const made = await fixture()
+    const store = new JobStore(join(made.workspace.cacheDir, DB_FILE))
+    let jobId = ''
+    try {
+      const job = store.createSwarmJob(
+        { name: 'Ontology run', type: 'swarm', startedBy: 'cli', runner: 'opencode' },
+        {
+          phase: 'Starting 1 slice',
+          total: 1,
+          startedAt: '2026-12-16T00:00:00.000Z',
+          slices: [jobSlice({ key: 'ontology:agent-desk:Area/alpha', index: 0 })],
+        },
+      )
+      jobId = job.id
+    } finally {
+      store.close()
+    }
+    const raw = new Database(join(made.workspace.cacheDir, DB_FILE))
+    try {
+      raw
+        .prepare('UPDATE jobs SET slices = ?, failed_slices = ?, error = ? WHERE id = ?')
+        .run('not json', '{"bad":true}', 'not json', jobId)
+    } finally {
+      raw.close()
+    }
+    const response = await call(made, '/api/jobs')
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { jobs: JobRecord[]; total: number }
+    expect(body.total).toBe(1)
+    const row = body.jobs.find((job) => job.id === jobId)
+    expect(row).toMatchObject({
+      id: jobId,
+      state: 'running',
+      slices: [],
+      failedSlices: [],
+      error: { code: 'ATLAS_INTERNAL', message: 'The stored job error is unreadable' },
+    })
+    const detail = await call(made, `/api/jobs/${jobId}`)
+    expect(detail.status).toBe(200)
+    const detailBody = (await detail.json()) as { job: JobRecord }
+    expect(detailBody.job.slices).toEqual([])
+    expect(detailBody.job.failedSlices).toEqual([])
+  })
+
   it('refuses validation identities reading or cancelling production job state', async () => {
     const made = await fixture()
     if (made.ownerCredential === undefined) throw new Error('missing owner credential')
