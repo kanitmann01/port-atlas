@@ -372,3 +372,110 @@ describe('scope plan derivation node-key existing items (ticket #213 finding 2)'
     expect(readFileSync(path, 'utf8')).toBe(before)
   })
 })
+
+describe('explicit scope contradiction handling (ticket #214)', () => {
+  it('keeps a requested unit contradiction for explicit unit scopes and refuses approval', () => {
+    const registryDir = tempRegistry()
+    const contradiction = {
+      id: 'contradiction:ai-overlap:expenses',
+      summary: 'Two AI groups claim the expenses anchor',
+      claims: [
+        {
+          source: 'ai-grouping' as const,
+          statement: 'overlapping groups share expenses',
+          evidence: [],
+        },
+      ],
+      unresolved: true,
+    }
+    const explicitUnit = {
+      ...unit('unit:agent-desk:file:src/expenses/routes.ts', 'src/expenses/routes.ts'),
+      contradictions: [contradiction],
+    }
+    const record = discoveryRecordSchema.parse({
+      schemaVersion: 1,
+      runId: 'discovery-explicit',
+      method: 'structural',
+      sourceRepo: 'agent-desk',
+      sourceCommit: 'aaaaaaa',
+      inputDigest: 'd'.repeat(64),
+      generatedAt: '2026-12-16T00:00:00.000Z',
+      builderVersion: 1,
+      tierOutcomes: [
+        { tier: 'tier0', outcome: 'discovered', evidence: [] },
+        { tier: 'tier1', outcome: 'discovered', evidence: [] },
+      ],
+      capabilities: [
+        {
+          id: 'cap:agent-desk:expenses',
+          sourceRepo: 'agent-desk',
+          name: 'Expenses',
+          description: 'Expense routes',
+          structuralKeys: ['expenses'],
+          entryPoints: [],
+          provenance: {
+            methods: ['structural'],
+            structuralKeys: ['expenses'],
+            evidence: [
+              {
+                kind: 'route',
+                file: 'src/expenses/routes.ts',
+                line: 1,
+                pointer: 'src/expenses/routes.ts:1',
+              },
+            ],
+          },
+          confidence: 0.8,
+          uncertainty: [],
+          unresolvedDependencies: [],
+          contradictions: [contradiction],
+          units: [explicitUnit],
+          exclusions: [],
+        },
+      ],
+      supportUnits: [],
+      unassignedFiles: [],
+      contradictions: [contradiction],
+      extractionGaps: [],
+    })
+    saveDiscoveryRecords(registryDir, [record])
+    const unitId = explicitUnit.id
+    const derived = deriveScopePlan({
+      registryDir,
+      ...CONTEXT,
+      request: scopePlanRequestSchema.parse({
+        ...REQUEST,
+        capabilityId: null,
+        unitIds: [unitId],
+      }),
+    })
+    expect(derived.content.conflicts).toEqual([
+      expect.objectContaining({
+        id: contradiction.id,
+        kind: 'contradiction',
+      }),
+    ])
+    expect(derived.content.blockers.length).toBeGreaterThan(0)
+    const revision = amendScopePlan({
+      registryDir,
+      ...CONTEXT,
+      identity: 'owner',
+      capabilityId: null,
+      unitIds: [unitId],
+    })
+    expect(revision.conflicts.some((conflict) => conflict.id === contradiction.id)).toBe(true)
+    try {
+      approveScopePlan({
+        registryDir,
+        planId: revision.planId,
+        revision: 1,
+        identity: 'owner',
+      })
+      throw new Error('expected scope approval to refuse the contradiction')
+    } catch (error) {
+      expect(error).toBeInstanceOf(AtlasError)
+      expect((error as AtlasError).code).toBe(ATLAS_CODES.scopePlanConflict)
+    }
+    expect(scopePlanDetail(registryDir, revision.planId).approvals).toHaveLength(0)
+  })
+})

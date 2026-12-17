@@ -627,7 +627,11 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
     }
     return true
   }
-  const selectedUnitIds = new Set((selection?.units ?? []).map((unit) => unit.id))
+  // Every unit the request selected directly (capability selection, explicit
+  // unitIds/files and explicit includes) is in baseRequired before
+  // exclusions; dependency closure additions are filtered to contradictions
+  // that actually name the dependency file.
+  const selectedUnitIds = new Set(baseRequired.keys())
   const referencesFile = (contradiction: Contradiction, file: string): boolean =>
     contradiction.claims.some((claim) =>
       claim.evidence.some((pointer) => pointer === file || pointer.startsWith(`${file}:`)),
