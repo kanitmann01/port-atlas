@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { addIdentity, setWorkspaceClassification } from '../core/identity/store.ts'
@@ -549,6 +549,8 @@ describe('atlas run prove (seam)', () => {
     expect(simulated.code, simulated.stderr).toBe(0)
     expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
     expect(existsSync(queueFile)).toBe(false)
+    const runsDir = join(seam.workspace, '.atlas', 'runs')
+    const runsAfterSimulated = readdirSync(runsDir).sort()
     const productionIdentity = await runInProcess(seam, [
       ...args,
       '--identity-credential',
@@ -557,6 +559,7 @@ describe('atlas run prove (seam)', () => {
     expect(productionIdentity.code).toBe(1)
     expect(productionIdentity.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
     expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(readdirSync(runsDir).sort()).toEqual(runsAfterSimulated)
     setWorkspaceClassification(registryDir, 'production', ownerCredential)
     const afterReclassify = await runInProcess(seam, [
       ...args,
@@ -566,7 +569,71 @@ describe('atlas run prove (seam)', () => {
     expect(afterReclassify.code).toBe(1)
     expect(afterReclassify.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
     expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(readdirSync(runsDir).sort()).toEqual(runsAfterSimulated)
     expect(existsSync(queueFile)).toBe(false)
+  })
+
+  it('refuses an uncredentialed prove against a validation overlay held by an unconfigured identity before any test runs', async () => {
+    const { seam, ownerCredential } = await setupProveSeam('validator')
+    const registryDir = join(seam.workspace, 'registry')
+    const queueFile = join(registryDir, 'queue.json')
+    const overlayFile = join(registryDir, 'queue.validation.json')
+    rmSync(queueFile)
+    const existing = requirePortItem(registryDir, 'F-001') as never as Record<string, unknown>
+    const withoutProof = { ...existing }
+    delete withoutProof.proof
+    savePortItem(registryDir, withoutProof as never)
+    setWorkspaceClassification(registryDir, 'validation', ownerCredential)
+    enqueueItem({ registryDir, itemId: 'F-001', identity: 'validator' })
+    assignQueuedItem({
+      registryDir,
+      itemId: 'F-001',
+      identity: 'validator',
+      agentId: 'agent-c',
+      sourcePath: seam.source,
+      targetPath: seam.target,
+    })
+    expect(existsSync(queueFile)).toBe(false)
+    const markerPath = join(seam.root, 'test-ran.marker')
+    const markerScript = join(seam.root, 'marker.cjs')
+    writeFileSync(
+      markerScript,
+      `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran')
+console.log('# pass 1')
+console.log('# fail 0')
+console.log('# skipped 0')
+`,
+    )
+    const runsDir = join(seam.workspace, '.atlas', 'runs')
+    const runsBefore = readdirSync(runsDir).sort()
+    const eventsBefore = readFileSync(join(registryDir, 'events.jsonl'), 'utf8')
+    const overlayBefore = readFileSync(overlayFile, 'utf8')
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      markerScript,
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_PROVING_VALIDATION_HOLDER_REQUIRED')
+    expect(result.stderr).toContain('agent-c')
+    expect(result.stderr).toContain('no test ran')
+    expect(existsSync(markerPath)).toBe(false)
+    expect(readdirSync(runsDir).sort()).toEqual(runsBefore)
+    expect(readFileSync(join(registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
+    expect(readFileSync(overlayFile, 'utf8')).toBe(overlayBefore)
+    expect(existsSync(queueFile)).toBe(false)
+    expect(requirePortItem(registryDir, 'F-001').proof).toBeUndefined()
+    const jobs = new JobStore(join(seam.workspace, '.atlas', 'graph.db'))
+    try {
+      expect(jobs.list().filter((job) => job.type === 'prove')).toHaveLength(0)
+    } finally {
+      jobs.close()
+    }
   })
 
   it('refuses the space form for a dash-led argv part as a usage error', async () => {
