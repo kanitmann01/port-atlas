@@ -5,6 +5,8 @@ import { canonicalJson, type Json } from '../shared/json.ts'
 import {
   type AdvisorProposal,
   advisorProposalSchema,
+  type CriteriaProposal,
+  criteriaProposalSchema,
   type GenericProposal,
   genericProposalSchema,
 } from '../shared/proposal.ts'
@@ -16,7 +18,7 @@ export function proposalPath(
   cacheDir: string,
   runId: string,
   id: string,
-  kind: 'ontology' | 'advisor' | 'feature' | 'ports_to' = 'ontology',
+  kind: 'ontology' | 'advisor' | 'feature' | 'ports_to' | 'criteria' = 'ontology',
 ): string {
   return join(cacheDir, 'proposals', kind, runId, `${id}.json`)
 }
@@ -76,4 +78,18 @@ export function writeAdvisorProposal(
 ): string {
   const validated = advisorProposalSchema.parse(proposal)
   return writeProposalFile(proposalPath(cacheDir, runId, validated.id, 'advisor'), validated)
+}
+
+/**
+ * Validate, sort the keys and write one criteria-draft proposal atomically,
+ * under `proposals/criteria/<run id>/`, where the review queue reads it
+ * (ticket #203).
+ */
+export function writeCriteriaDraftProposal(
+  cacheDir: string,
+  runId: string,
+  proposal: CriteriaProposal,
+): string {
+  const validated = criteriaProposalSchema.parse(proposal)
+  return writeProposalFile(proposalPath(cacheDir, runId, validated.id, 'criteria'), validated)
 }

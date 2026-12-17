@@ -1,14 +1,16 @@
 import type { AutoLinkCandidate } from '../core/registry/linking.ts'
+import type { JobSheet, TierPointer } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import type { ProofTier } from '../shared/vocab.ts'
 import { type AdvisorScope, advisorTaskDefinition } from './advisor.ts'
+import { criteriaDraftScopeOfSlice, criteriaDraftTaskDefinition } from './criteria-draft.ts'
 import { mappingTaskDefinition } from './mapping.ts'
 import { miningTaskDefinition } from './mining.ts'
 import { type OntologyPair, ontologyTaskDefinition } from './ontology.ts'
 import type { PlannedSlice, SliceFile, SliceNodeIndex } from './planning.ts'
 import type { RunnerBundle } from './runner.ts'
 
-export type BundleTask = 'ontology' | 'advisor' | 'mining' | 'mapping'
+export type BundleTask = 'ontology' | 'advisor' | 'mining' | 'mapping' | 'criteria-draft'
 
 export interface BundleInput {
   runId: string
@@ -35,6 +37,12 @@ export interface BundlePayload {
   mode?: string
   /** Approved criteria text on a post-port bundle; absent otherwise. */
   criteria?: string[]
+  /** The job sheet of the item a criteria-draft bundle is scoped to. */
+  jobSheet?: JobSheet
+  /** The item's tier pointers (tier maps) on a criteria-draft bundle. */
+  tierPointers?: TierPointer[]
+  /** Module areas of the cited source files on a criteria-draft bundle. */
+  modules?: string[]
   instruction: string
   /** The floor vocabulary: a starting point the swarm may extend. */
   vocabulary: { kinds: string[]; relations: string[] }
@@ -81,6 +89,8 @@ export function bundleFileName(sliceKey: string): string {
  * that slice's files.
  */
 export function buildBundle(input: BundleInput): RunnerBundle {
+  const criteriaScope =
+    input.task === 'criteria-draft' ? criteriaDraftScopeOfSlice(input.slice) : undefined
   const definition =
     input.task === 'advisor'
       ? advisorTaskDefinition(input.advisor ?? { itemId: '', module: input.slice.title })
@@ -88,7 +98,9 @@ export function buildBundle(input: BundleInput): RunnerBundle {
         ? miningTaskDefinition(input.pair ?? {})
         : input.task === 'mapping'
           ? mappingTaskDefinition(input.pair ?? {})
-          : ontologyTaskDefinition(input.pair ?? {})
+          : input.task === 'criteria-draft'
+            ? criteriaDraftTaskDefinition(criteriaScope ?? { itemId: '' }, input.pair ?? {})
+            : ontologyTaskDefinition(input.pair ?? {})
   const payload: BundlePayload = {
     runId: input.runId,
     slice: input.slice.key,
@@ -103,11 +115,24 @@ export function buildBundle(input: BundleInput): RunnerBundle {
             : { criteria: [...input.advisor.criteria] }),
         }
       : {}),
+    ...(criteriaScope === undefined
+      ? {}
+      : {
+          item: criteriaScope.itemId,
+          ...(criteriaScope.modules === undefined || criteriaScope.modules.length === 0
+            ? {}
+            : { modules: [...criteriaScope.modules], module: criteriaScope.modules.join(', ') }),
+          ...(criteriaScope.jobSheet === undefined ? {} : { jobSheet: criteriaScope.jobSheet }),
+          ...(criteriaScope.tierPointers === undefined
+            ? {}
+            : { tierPointers: criteriaScope.tierPointers.map((pointer) => ({ ...pointer })) }),
+        }),
     instruction: input.instruction ?? definition.instruction,
     vocabulary: definition.vocabulary,
     content: input.slice.files,
     ...(input.slice.targetFiles === undefined ? {} : { targetContent: input.slice.targetFiles }),
-    ...((input.task === 'mining' || input.task === 'mapping') && input.slice.nodeIndex !== undefined
+    ...((input.task === 'mining' || input.task === 'mapping' || input.task === 'criteria-draft') &&
+    input.slice.nodeIndex !== undefined
       ? { nodeIndex: input.slice.nodeIndex }
       : {}),
     ...(input.task === 'mapping' && input.slice.targetNodeIndex !== undefined
@@ -119,7 +144,8 @@ export function buildBundle(input: BundleInput): RunnerBundle {
     ...(input.task === 'mapping' && input.slice.autoLinkedCandidates !== undefined
       ? { autoLinkedCandidates: input.slice.autoLinkedCandidates }
       : {}),
-    ...(input.task === 'mapping' && input.slice.tierAvailability !== undefined
+    ...((input.task === 'mapping' || input.task === 'criteria-draft') &&
+    input.slice.tierAvailability !== undefined
       ? { tierAvailability: input.slice.tierAvailability }
       : {}),
     outputSchema: definition.outputSchema,

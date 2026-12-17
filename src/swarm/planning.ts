@@ -1,18 +1,20 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { GraphStore } from '../core/graph/store.ts'
+import { buildJobSheet } from '../core/queue/job-sheet.ts'
 import {
   type AutoLinkCandidate,
   deriveAutoLinkCandidates,
   normalizedPortPath,
   tiersPresentForRepos,
 } from '../core/registry/linking.ts'
-import type { Node, PortItem } from '../shared/contracts.ts'
+import type { JobSheet, Node, PortItem } from '../shared/contracts.ts'
 import { nodeRepoSchema } from '../shared/contracts.ts'
 import { parseNodeId } from '../shared/ids.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { moduleArea } from '../shared/module-area.ts'
 import type { ProofTier } from '../shared/vocab.ts'
+import type { CriteriaDraftScope } from './criteria-draft.ts'
 import { sliceKey } from './rules.ts'
 
 export { moduleArea } from '../shared/module-area.ts'
@@ -159,6 +161,12 @@ export interface PlannedSlice {
    * slices that do not carry the field.
    */
   tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
+  /**
+   * The item scope a criteria-draft slice carries (ticket #203): its item id,
+   * module areas, job sheet (the stored sheet when queued, otherwise a stable
+   * preview) and tier pointers. Absent on the other tasks' slices.
+   */
+  criteriaDraft?: CriteriaDraftScope
   report: SliceReport
   /** Keys of slices served from this one: their bundles were identical. */
   aliases: string[]
@@ -544,6 +552,79 @@ export function planMappingSlices(input: PlanMappingSlicesInput): PlannedSlice[]
     })
 }
 
+export interface PlanCriteriaDraftSlicesInput {
+  store: GraphStore
+  /** The source repository's name as the workspace config and the graph tag it. */
+  sourceRepository: string
+  /** The configured target repository's name, for tier availability. */
+  targetRepository: string
+  /** The pinned source export for the current build. */
+  sourceExportDir: string
+  /** The port items to draft criteria for: one slice per item, in id order. */
+  items: readonly PortItem[]
+  /** Stored job sheets by item id, when the item is queued (optional). */
+  jobSheets?: ReadonlyMap<string, JobSheet> | undefined
+}
+
+/**
+ * A preview job sheet uses a fixed timestamp so repeating a criteria-draft run
+ * over an item that is not queued yet keeps the same input digest and reuses
+ * the cache instead of churning proposals on every clock tick.
+ */
+const CRITERIA_PREVIEW_JOB_SHEET_TIME = '1970-01-01T00:00:00.000Z'
+
+/**
+ * Plan the criteria-draft task's slices (ticket #203): one per port item,
+ * scoped to the item's source files read as bounded excerpts from the pinned
+ * read-only source export, with the item's job sheet and tier map context
+ * carried on the slice. Node ids are copied from the current build's node
+ * index so evidence can be grounded; missing nodes or files are reported, never
+ * dropped silently. Planning reads only and persists nothing.
+ */
+export function planCriteriaDraftSlices(input: PlanCriteriaDraftSlicesInput): PlannedSlice[] {
+  const repo = nodeRepoSchema.parse(input.sourceRepository)
+  const targetRepo = nodeRepoSchema.parse(input.targetRepository)
+  const allNodes = input.store.listNodes().nodes
+  const sourceTiers = tiersPresentForRepos(allNodes, new Set([repo]))
+  const targetTiers = tiersPresentForRepos(allNodes, new Set([targetRepo]))
+  return [...input.items]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((item) => {
+      const gathered = pathsOfNodes(input.store, item.sourceNodeIds)
+      const read = readExcerpts(input.sourceExportDir, gathered.paths)
+      const modules = [...new Set(gathered.paths.map((entry) => moduleArea(entry.path)))].sort()
+      const report: SliceReport = {
+        ...read.report,
+        missingPaths: [...new Set([...read.report.missingPaths, ...gathered.missing])],
+      }
+      const nodeIndex = buildNodeIndex(allNodes, read.files, new Set([repo]))
+      const jobSheet =
+        input.jobSheets?.get(item.id) ??
+        buildJobSheet(item, {
+          revision: 1,
+          generatedAt: CRITERIA_PREVIEW_JOB_SHEET_TIME,
+        })
+      const criteriaDraft: CriteriaDraftScope = {
+        itemId: item.id,
+        title: item.title,
+        modules,
+        jobSheet,
+        tierPointers: (item.tierPointers ?? []).map((pointer) => ({ ...pointer })),
+      }
+      return {
+        key: sliceKey({ task: 'criteria-draft', repo, kind: 'Item', name: item.id }),
+        title: item.title,
+        nodeIds: [...item.sourceNodeIds].sort(),
+        files: read.files,
+        nodeIndex,
+        tierAvailability: { source: sourceTiers, target: targetTiers },
+        criteriaDraft,
+        report,
+        aliases: [],
+      } satisfies PlannedSlice
+    })
+}
+
 export interface AdvisorItemScopeInput {
   store: GraphStore
   /** The pinned export of the source repository for the current build. */
@@ -765,6 +846,7 @@ export function sliceContent(slice: {
   targetEvidenceUnavailable?: string
   autoLinkedCandidates?: readonly AutoLinkCandidate[]
   tierAvailability?: { source: ProofTier[]; target?: ProofTier[] }
+  criteriaDraft?: CriteriaDraftScope
 }): string {
   return canonicalJson({
     files: slice.files,
@@ -778,21 +860,31 @@ export function sliceContent(slice: {
       ? {}
       : { autoLinkedCandidates: slice.autoLinkedCandidates }),
     ...(slice.tierAvailability === undefined ? {} : { tierAvailability: slice.tierAvailability }),
+    ...(slice.criteriaDraft === undefined ? {} : { criteriaDraft: slice.criteriaDraft }),
   } as unknown as Json)
 }
 
 /**
  * Characters a slice carries into its bundle: excerpt characters plus node
- * index characters (ticket #143). This feeds the preflight token estimate,
- * so the index counts here even though SliceReport stays excerpt-only.
+ * index characters (ticket #143) and, on a criteria-draft slice, its item
+ * scope (job sheet and tier pointers). This feeds the preflight token
+ * estimate, so the index counts here even though SliceReport stays
+ * excerpt-only.
  */
 export function sliceChars(slice: {
   files: readonly SliceFile[]
   nodeIndex?: SliceNodeIndex
   targetNodeIndex?: SliceNodeIndex
+  criteriaDraft?: CriteriaDraftScope
 }): number {
   const excerpts = slice.files.reduce((sum, file) => sum + file.text.length, 0)
-  return excerpts + nodeIndexChars(slice.nodeIndex) + nodeIndexChars(slice.targetNodeIndex)
+  const scopeChars =
+    slice.criteriaDraft === undefined
+      ? 0
+      : canonicalJson(slice.criteriaDraft as unknown as Json).length
+  return (
+    excerpts + nodeIndexChars(slice.nodeIndex) + nodeIndexChars(slice.targetNodeIndex) + scopeChars
+  )
 }
 
 /** The slices --only selects: an exact key, an alias, or a key's tail (`Screen/main`). */

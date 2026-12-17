@@ -12,6 +12,13 @@ import { buildBundle } from './bundle.ts'
 import type { SliceCache } from './cache.ts'
 import { appendBoundedRunnerWarning, mergeBoundedRunnerWarnings } from './cli-runner.ts'
 import {
+  buildCriteriaDraftProposal,
+  type CriteriaDraftAnswer,
+  criteriaDraftAnswerSchema,
+  criteriaDraftScopeOfSlice,
+  criteriaDraftTaskDefinition,
+} from './criteria-draft.ts'
+import {
   buildMappingProposal,
   type MappingAnswer,
   mappingAnswerSchema,
@@ -35,6 +42,7 @@ import type { PlannedSlice } from './planning.ts'
 import { sliceContent } from './planning.ts'
 import {
   writeAdvisorProposal,
+  writeCriteriaDraftProposal,
   writeMappingProposal,
   writeMiningProposal,
   writeProposal,
@@ -51,7 +59,7 @@ import {
 } from './rules.ts'
 import type { Runner } from './runner.ts'
 
-export type TaskName = 'ontology' | 'advisor' | 'mining' | 'mapping'
+export type TaskName = 'ontology' | 'advisor' | 'mining' | 'mapping' | 'criteria-draft'
 
 /** A small default: two CLIs at once is plenty for one local machine. */
 export const DEFAULT_CONCURRENCY = 2
@@ -260,6 +268,9 @@ function taskDefinitionFor(input: StartRunInput, slice: PlannedSlice): unknown {
   }
   if (input.task === 'mining') return miningTaskDefinition(input.pair ?? {})
   if (input.task === 'mapping') return mappingTaskDefinition(input.pair ?? {})
+  if (input.task === 'criteria-draft') {
+    return criteriaDraftTaskDefinition(criteriaDraftScopeOfSlice(slice), input.pair ?? {})
+  }
   return ontologyTaskDefinition(input.pair ?? {})
 }
 
@@ -610,7 +621,12 @@ function failOrRetry(
   return false
 }
 
-type SliceAnswer = OntologyAnswer | AdvisorAnswer | MiningAnswer | MappingAnswer
+type SliceAnswer =
+  | OntologyAnswer
+  | AdvisorAnswer
+  | MiningAnswer
+  | MappingAnswer
+  | CriteriaDraftAnswer
 
 function succeedSlice(
   context: RunContext,
@@ -675,6 +691,23 @@ function succeedSlice(
     })
     if (built.proposal !== null) {
       writeMiningProposal(context.input.cacheDir, context.input.runId, built.proposal)
+      entry.proposalId = built.proposal.id
+    }
+  } else if (context.input.task === 'criteria-draft') {
+    const built = buildCriteriaDraftProposal({
+      id: proposalId(index),
+      runId: context.input.runId,
+      slice,
+      answer: answer as CriteriaDraftAnswer,
+      createdAt: time,
+    })
+    if (built.answerRefusal !== undefined) {
+      const detail = built.answerRefusal.issues.join('; ')
+      const reason = `${ATLAS_CODES.runnerOutputInvalid}: criteria-draft answer refused: ${detail}`
+      return failOrRetry(context, entry, slice.key, digest, reason, tokens, time)
+    }
+    if (built.proposal !== null) {
+      writeCriteriaDraftProposal(context.input.cacheDir, context.input.runId, built.proposal)
       entry.proposalId = built.proposal.id
     }
   } else {
@@ -772,7 +805,9 @@ function parseAnswer(task: TaskName, text: string): { answer: SliceAnswer } | { 
         ? miningAnswerSchema.safeParse(parsed)
         : task === 'mapping'
           ? mappingAnswerSchema.safeParse(parsed)
-          : ontologyAnswerSchema.safeParse(parsed)
+          : task === 'criteria-draft'
+            ? criteriaDraftAnswerSchema.safeParse(parsed)
+            : ontologyAnswerSchema.safeParse(parsed)
   if (!result.success) {
     return {
       reason: `the answer does not match the proposal schema: ${result.error.issues

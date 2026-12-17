@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { gateRecordSchema, paritySchema } from './contracts.ts'
+import { criterionEntrySchema, gateRecordSchema, paritySchema } from './contracts.ts'
 import { itemIdSchema, nodeIdSchema } from './ids.ts'
 import {
   isGenuineInapplicabilityRationale,
@@ -20,6 +20,7 @@ export const PROPOSAL_KINDS = [
   'tracked_by',
   'flow',
   'advisor',
+  'criteria',
 ] as const
 export const proposalKindSchema = z.enum(PROPOSAL_KINDS)
 export type ProposalKind = z.infer<typeof proposalKindSchema>
@@ -173,6 +174,25 @@ export const advisorProposalSchema = z.strictObject({
   notes: z.array(advisorProposalNoteSchema),
 })
 export type AdvisorProposal = z.infer<typeof advisorProposalSchema>
+
+/**
+ * The criteria-draft proposal written by the criteria-draft pass (ticket
+ * #203): source-derived acceptance criteria entries for one item. Each entry
+ * validates through the shared criteria contract (`criterionEntrySchema`), and
+ * accepting the proposal in Review saves them as an unapproved draft revision
+ * only: it approves no criteria, converts no advisor notes and starts no
+ * porting, so criteria approval remains the owner gate.
+ */
+export const criteriaProposalSchema = z.strictObject({
+  ...proposalBaseFields,
+  kind: z.literal('criteria'),
+  /** The item these criteria are drafted for (a port item id such as F-012). */
+  item: z.string().min(1),
+  /** The slice key this answer came from. */
+  slice: z.string().min(1),
+  entries: z.array(criterionEntrySchema).min(1),
+})
+export type CriteriaProposal = z.infer<typeof criteriaProposalSchema>
 
 /**
  * One mined entry (ticket #14): a Tier 0 capability, Tier 1 component,
@@ -517,6 +537,7 @@ export type GenericProposal = z.infer<typeof genericProposalSchema>
 export const proposalRecordSchema = z.discriminatedUnion('kind', [
   ontologyProposalSchema,
   advisorProposalSchema,
+  criteriaProposalSchema,
   genericProposalSchema,
 ])
 export type ProposalRecord = z.infer<typeof proposalRecordSchema>
