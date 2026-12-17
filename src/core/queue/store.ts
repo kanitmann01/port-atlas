@@ -526,6 +526,24 @@ function itemsById(registryDir: string): Map<string, PortItem> {
  * the status engine. Gate and dependency blockers stay distinct kinds.
  */
 /**
+ * The queue record for a caller that may be a validation simulation:
+ * production queue.json only unless the caller is validation-only and the
+ * workspace is classified validation, in which case the marked overlay is
+ * merged over the production queue. Production callers always read base.
+ */
+export function loadQueueRecordForActor(
+  registryDir: string,
+  options: { validationOnly?: boolean | undefined } = {},
+): QueueRecord {
+  const base = loadQueueRecord(registryDir)
+  const includeValidation = options.validationOnly === true && isValidationWorkspace(registryDir)
+  return {
+    schemaVersion: 1,
+    entries: effectiveEntries(registryDir, base, includeValidation),
+  }
+}
+
+/**
  * The queue record for views: production queue.json, plus the marked
  * validation overlay only while the workspace is classified validation.
  */

@@ -34,10 +34,11 @@ import {
   authorizeAction,
   eventIdentityFields,
   loadIdentityStore,
+  type ResolvedIdentity,
 } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
-import { loadQueueRecord } from '../queue/store.ts'
+import { loadQueueRecord, loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
 import {
   type AuthoritativeImplementationConfig,
@@ -166,6 +167,8 @@ export interface ProvePortedItemInput {
   itemId: string
   /** The caller identity; must equal the assignment holder. Defaults to the holder. */
   agentId?: string | undefined
+  /** Optional acting identity hint used to select a validation overlay assignment. */
+  identity?: string | ResolvedIdentity | undefined
   /**
    * Optional test command override. When omitted, the authoritative
    * contract's tests.command is used, then legacy porting.testCommand.
@@ -644,9 +647,43 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   const cacheDir = cacheDirOf(input, registryDir)
   const item = requirePortItem(registryDir, input.itemId)
 
-  const entry = loadQueueRecord(registryDir).entries.find(
+  const store = loadIdentityStore(registryDir)
+  const actingIdentityId = typeof input.identity === 'string' ? input.identity : input.identity?.id
+  const actingIdentity =
+    actingIdentityId === undefined
+      ? undefined
+      : store.identities.find((identity) => identity.id === actingIdentityId)
+  const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
+  const agentIdentity =
+    agentId === undefined ? undefined : store.identities.find((identity) => identity.id === agentId)
+  const validationActor =
+    actingIdentity?.kind === 'validation' ||
+    (actingIdentity === undefined && agentIdentity?.kind === 'validation')
+  const baseEntry = loadQueueRecord(registryDir).entries.find(
     (candidate) => candidate.itemId === input.itemId,
   )
+  let entry = validationActor
+    ? loadQueueRecordForActor(registryDir, { validationOnly: true }).entries.find(
+        (candidate) => candidate.itemId === input.itemId,
+      )
+    : baseEntry
+  if (
+    (entry === undefined || entry.state !== 'assigned' || entry.assignment === undefined) &&
+    actingIdentityId === undefined &&
+    agentId === undefined &&
+    store.workspaceClassification === 'validation'
+  ) {
+    const overlayEntry = loadQueueRecordForActor(registryDir, {
+      validationOnly: true,
+    }).entries.find((candidate) => candidate.itemId === input.itemId)
+    if (
+      overlayEntry?.state === 'assigned' &&
+      overlayEntry.assignment !== undefined &&
+      overlayEntry.validationOnly === true
+    ) {
+      entry = overlayEntry
+    }
+  }
   if (entry === undefined || entry.state !== 'assigned' || entry.assignment === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.queueNotAssigned,
@@ -658,13 +695,21 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   }
   const assignment = entry.assignment
   const holder = assignment.agentId
-  const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
   if (agentId !== undefined && agentId !== holder) {
     throw new AtlasError({
       code: ATLAS_CODES.portingNotHolder,
       message: `Agent ${agentId} does not hold item ${input.itemId}`,
       why: `the job sheet is assigned to ${holder}, and only the holder may return its proof`,
       fix: `Retry as ${holder}, or release and reassign the item first`,
+      preserved: 'nothing was changed: no proof was recorded and no test ran',
+    })
+  }
+  if (actingIdentity?.kind === 'validation' && holder !== actingIdentity.id) {
+    throw new AtlasError({
+      code: ATLAS_CODES.portingNotHolder,
+      message: `Validation identity ${actingIdentity.id} does not hold item ${input.itemId}`,
+      why: `the job sheet is assigned to ${holder}, and a validation simulation may prove only its own validation assignment`,
+      fix: `Assign the item to ${actingIdentity.id} in the validation workspace, or act with the production holder`,
       preserved: 'nothing was changed: no proof was recorded and no test ran',
     })
   }

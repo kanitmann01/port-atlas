@@ -868,6 +868,106 @@ describe('the server identity binding (real builder, real handler)', () => {
     expect(findPortItem(workspace.registryDir, 'F-002')?.proof).toEqual(tiersOnly)
   })
 
+  it('returns validation-only proof from a validation overlay assignment without touching production queue', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
+    for (const [id, node] of [
+      ['F-102', 'agent-desk:File/one-oh-two.py'],
+      ['F-103', 'agent-desk:File/one-oh-three.py'],
+    ] as const) {
+      savePortItem(workspace.registryDir, {
+        schemaVersion: 1,
+        id,
+        title: `Item ${id}`,
+        area: 'Ask',
+        parity: 'none',
+        sourceNodeIds: [node],
+        links: [],
+        tickets: [],
+        criteria: approvedCriteria(),
+      })
+    }
+    const queueFile = join(workspace.registryDir, 'queue.json')
+    setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner)
+    expect(existsSync(queueFile)).toBe(false)
+    const enqueue = await server.app.request(
+      `${ORIGIN}/api/queue/F-102/enqueue`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(enqueue.status).toBe(200)
+    const assigned = await server.app.request(
+      `${ORIGIN}/api/queue/F-102/assign`,
+      post(
+        cookie,
+        { agentId: 'validator', concurrencyLimit: 2 },
+        'validator',
+        credentials.validator,
+      ),
+    )
+    expect(assigned.status).toBe(200)
+    const returned = await server.app.request(
+      `${ORIGIN}/api/board/F-102/return`,
+      post(
+        cookie,
+        { by: 'validator', proof: proof(), expectedCriteriaRevision: 1 },
+        'validator',
+        credentials.validator,
+      ),
+    )
+    expect(returned.status).toBe(200)
+    expect(findPortItem(workspace.registryDir, 'F-102')?.proof?.validationOnly).toBe(true)
+    expect(existsSync(queueFile)).toBe(false)
+
+    const enqueueTwo = await server.app.request(
+      `${ORIGIN}/api/queue/F-103/enqueue`,
+      post(cookie, {}, 'validator', credentials.validator),
+    )
+    expect(enqueueTwo.status).toBe(200)
+    const assignedTwo = await server.app.request(
+      `${ORIGIN}/api/queue/F-103/assign`,
+      post(
+        cookie,
+        { agentId: 'validator', concurrencyLimit: 2 },
+        'validator',
+        credentials.validator,
+      ),
+    )
+    expect(assignedTwo.status).toBe(200)
+    const productionAttempt = await server.app.request(
+      `${ORIGIN}/api/board/F-103/return`,
+      post(
+        cookie,
+        { by: 'agent-a', proof: proof(), expectedCriteriaRevision: 1 },
+        'agent-a',
+        credentials.agent,
+      ),
+    )
+    expect(productionAttempt.status).toBe(409)
+    expect(((await productionAttempt.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_QUEUE_NOT_ASSIGNED',
+    )
+    expect(findPortItem(workspace.registryDir, 'F-103')?.proof).toBeUndefined()
+    expect(existsSync(queueFile)).toBe(false)
+
+    setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner)
+    const productionView = await server.app.request(`${ORIGIN}/api/queue`, get(cookie))
+    expect(((await productionView.json()) as { entries: unknown[] }).entries).toEqual([])
+    const afterReclassify = await server.app.request(
+      `${ORIGIN}/api/board/F-103/return`,
+      post(
+        cookie,
+        { by: 'agent-a', proof: proof(), expectedCriteriaRevision: 1 },
+        'agent-a',
+        credentials.agent,
+      ),
+    )
+    expect(afterReclassify.status).toBe(409)
+    expect(((await afterReclassify.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_QUEUE_NOT_ASSIGNED',
+    )
+    expect(findPortItem(workspace.registryDir, 'F-102')?.proof?.validationOnly).toBe(true)
+    expect(existsSync(queueFile)).toBe(false)
+  })
+
   it('annotates historical proxy events and approvals without rewriting the event log', async () => {
     const { workspace, server, cookie } = await boot(true)
     const historical = {

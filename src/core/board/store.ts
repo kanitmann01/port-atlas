@@ -13,7 +13,7 @@ import {
   gateRecordFor,
   type ResolvedIdentity,
 } from '../identity/store.ts'
-import { loadQueueRecord } from '../queue/store.ts'
+import { loadQueueRecordForActor } from '../queue/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
 import { proofBlockers } from '../status/engine.ts'
 
@@ -209,9 +209,9 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
 export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   const authorization = input.authorization ?? authorizeBoard(input, 'board.return', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
-  const entry = loadQueueRecord(input.registryDir).entries.find(
-    (candidate) => candidate.itemId === input.itemId,
-  )
+  const entry = loadQueueRecordForActor(input.registryDir, {
+    validationOnly: authorization?.validationOnly === true,
+  }).entries.find((candidate) => candidate.itemId === input.itemId)
   if (entry?.state !== 'assigned') {
     throw new AtlasError({
       code: ATLAS_CODES.queueNotAssigned,
@@ -231,6 +231,15 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
         `${claimedReturner} does not hold the job sheet for ${item.id}: held by ${holder ?? '(nobody)'}`,
       ],
       'Return proof as the holding agent, or release and reassign the job sheet first',
+    )
+  }
+  if (authorization?.validationOnly === true && holder !== authorization.identityId) {
+    throw gateBlocked(
+      item.id,
+      [
+        `validation identity ${authorization.identityId} does not hold the job sheet for ${item.id}: held by ${holder ?? '(nobody)'}`,
+      ],
+      'Return simulated proof only for a validation identity assignment, or act with the production holder',
     )
   }
   const currentRevision = item.criteria?.revision ?? 0

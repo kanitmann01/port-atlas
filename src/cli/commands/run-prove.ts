@@ -1,4 +1,4 @@
-import { loadIdentityStore } from '../../core/identity/store.ts'
+import { identityCredentialMatches, loadIdentityStore } from '../../core/identity/store.ts'
 import {
   type ProvingPlan,
   type ProvingResult,
@@ -9,7 +9,7 @@ import { loadWorkspace, MAX_TIMEOUT_MS } from '../../core/workspace/config.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { BEHAVIOUR_CHECK_KINDS } from '../../shared/vocab.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
-import { verifyHolderCredential } from '../identity-credentials.ts'
+import { presentedCredential, verifyHolderCredential } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
@@ -66,15 +66,21 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
   const kind = checkKind ?? workspace.config.porting?.checkKind
   const agentId = stringFlag(parsed, 'agent')
 
+  const store = loadIdentityStore(workspace.registryDir)
+  const credential = presentedCredential(parsed, io)
+  const credentialIdentity =
+    credential === undefined
+      ? undefined
+      : store.identities.find((entry) => identityCredentialMatches(entry, credential))?.id
   const proveInput = {
     workspace,
     itemId,
+    ...(credentialIdentity === undefined ? {} : { identity: credentialIdentity }),
     ...(agentId === undefined ? {} : { agentId }),
     ...(testCommand === undefined ? {} : { testCommand }),
     ...(kind === undefined ? {} : { checkKind: kind }),
   }
   const plan = planProving(proveInput)
-  const store = loadIdentityStore(workspace.registryDir)
   if (store.identities.some((entry) => entry.id === plan.holderAgentId)) {
     verifyHolderCredential({
       registryDir: workspace.registryDir,
@@ -96,11 +102,7 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
   process.once('SIGINT', onSigint)
   try {
     const result = await provePortedItem({
-      workspace,
-      itemId,
-      ...(agentId === undefined ? {} : { agentId }),
-      ...(testCommand === undefined ? {} : { testCommand }),
-      ...(kind === undefined ? {} : { checkKind: kind }),
+      ...proveInput,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       signal: controller.signal,
     })

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { addIdentity, setWorkspaceClassification } from '../core/identity/store.ts'
@@ -507,6 +507,65 @@ describe('atlas run prove (seam)', () => {
     expect(simulated.code, simulated.stderr).toBe(0)
     const item = requirePortItem(registryDir, 'F-001')
     expect(item.proof?.validationOnly).toBe(true)
+  })
+
+  it('proves from a validation overlay assignment and keeps production prove ignoring it', async () => {
+    const { seam, passScript, ownerCredential, validatorCredential } =
+      await setupProveSeam('validator')
+    const registryDir = join(seam.workspace, 'registry')
+    const queueFile = join(registryDir, 'queue.json')
+    rmSync(queueFile)
+    const existing = requirePortItem(registryDir, 'F-001') as never as Record<string, unknown>
+    const withoutProof = { ...existing }
+    delete withoutProof.proof
+    savePortItem(registryDir, withoutProof as never)
+    setWorkspaceClassification(registryDir, 'validation', ownerCredential)
+    enqueueItem({ registryDir, itemId: 'F-001', identity: 'validator' })
+    assignQueuedItem({
+      registryDir,
+      itemId: 'F-001',
+      identity: 'validator',
+      agentId: 'validator',
+      sourcePath: seam.source,
+      targetPath: seam.target,
+    })
+    expect(existsSync(queueFile)).toBe(false)
+    const args = [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+    ]
+    const simulated = await runInProcess(seam, [
+      ...args,
+      '--identity-credential',
+      validatorCredential,
+    ])
+    expect(simulated.code, simulated.stderr).toBe(0)
+    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(existsSync(queueFile)).toBe(false)
+    const productionIdentity = await runInProcess(seam, [
+      ...args,
+      '--identity-credential',
+      ownerCredential,
+    ])
+    expect(productionIdentity.code).toBe(1)
+    expect(productionIdentity.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
+    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    setWorkspaceClassification(registryDir, 'production', ownerCredential)
+    const afterReclassify = await runInProcess(seam, [
+      ...args,
+      '--identity-credential',
+      validatorCredential,
+    ])
+    expect(afterReclassify.code).toBe(1)
+    expect(afterReclassify.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
+    expect(requirePortItem(registryDir, 'F-001').proof?.validationOnly).toBe(true)
+    expect(existsSync(queueFile)).toBe(false)
   })
 
   it('refuses the space form for a dash-led argv part as a usage error', async () => {
