@@ -92,6 +92,8 @@ function readEvents(s: Seam): string {
   }
 }
 
+let ownerCredential = ''
+
 async function init(s: Seam): Promise<void> {
   const result = await runInProcess(s, [
     'init',
@@ -104,6 +106,12 @@ async function init(s: Seam): Promise<void> {
     '--json',
   ])
   expect(result.code, result.stderr).toBe(0)
+  ownerCredential = parseJson<{ ownerCredential?: string }>(result).ownerCredential ?? ''
+  expect(ownerCredential).toBeTruthy()
+}
+
+function withCredential(s: Seam): NodeJS.ProcessEnv {
+  return { ...s.env, ATLAS_IDENTITY_CREDENTIAL: ownerCredential }
 }
 
 describe('the item work-queue CLI seam (ticket #16)', { timeout: 60_000 }, () => {
@@ -122,22 +130,22 @@ describe('the item work-queue CLI seam (ticket #16)', { timeout: 60_000 }, () =>
     })
 
     // No decision reference: refused, writing nothing in item or log.
-    const refused = await runInProcess(s, ['item', 'skip', 'F-201', '--by', 'owner'])
+    const refused = await runInProcess(
+      s,
+      ['item', 'skip', 'F-201', '--by', 'owner'],
+      withCredential(s),
+    )
     expect(refused.code).toBe(1)
     expect(refused.stderr).toContain('ATLAS_ITEM_SKIP_REFERENCE_REQUIRED')
     expect(readItem(s, 'F-201').decisionRefs).toBeUndefined()
     expect(readEvents(s)).not.toContain('item.skipped')
 
     // With a reference, as a real node process: persisted and logged.
-    const skipped = runAsProcess(s, [
-      'item',
-      'skip',
-      'F-201',
-      '--decision',
-      'shared:Decision/adr-9',
-      '--by',
-      'owner',
-    ])
+    const skipped = runAsProcess(
+      s,
+      ['item', 'skip', 'F-201', '--decision', 'shared:Decision/adr-9', '--by', 'owner'],
+      withCredential(s),
+    )
     expect(skipped.code, skipped.stderr).toBe(0)
     expect(readItem(s, 'F-201').decisionRefs).toEqual(['shared:Decision/adr-9'])
     const events = readEvents(s)
@@ -152,7 +160,11 @@ describe('the item work-queue CLI seam (ticket #16)', { timeout: 60_000 }, () =>
     expect(facts?.decisionRefs).toEqual(['shared:Decision/adr-9'])
 
     // Who is set through the same seam, with the honest label offer.
-    const who = await runInProcess(s, ['item', 'who', 'F-201', '--who', 'agent', '--by', 'owner'])
+    const who = await runInProcess(
+      s,
+      ['item', 'who', 'F-201', '--who', 'agent', '--by', 'owner'],
+      withCredential(s),
+    )
     expect(who.code, who.stderr).toBe(0)
     expect(who.stdout).toContain('ready-for-agent')
     expect(who.stdout).toContain('not available in this build')
@@ -181,31 +193,39 @@ describe('the item work-queue CLI seam (ticket #16)', { timeout: 60_000 }, () =>
     const digest = parseJson<StatusJson>(before).item?.proofDigest
     expect(digest).toBeTruthy()
 
-    const stale = await runInProcess(s, [
-      'item',
-      'confirm-done',
-      'F-202',
-      '--by',
-      'owner',
-      '--proof-digest',
-      'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
-    ])
+    const stale = await runInProcess(
+      s,
+      [
+        'item',
+        'confirm-done',
+        'F-202',
+        '--by',
+        'owner',
+        '--proof-digest',
+        'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      ],
+      withCredential(s),
+    )
     expect(stale.code).toBe(1)
     expect(stale.stderr).toContain('ATLAS_BOARD_STALE_PROOF_DIGEST')
     const proofAfterStale = readItem(s, 'F-202').proof as Record<string, unknown>
     expect(proofAfterStale.ownerConfirmation).toBeUndefined()
     expect(readEvents(s)).not.toContain('board.doneConfirmed')
 
-    const confirmed = await runInProcess(s, [
-      'item',
-      'confirm-done',
-      'F-202',
-      '--by',
-      'owner',
-      '--proof-digest',
-      digest as string,
-      '--json',
-    ])
+    const confirmed = await runInProcess(
+      s,
+      [
+        'item',
+        'confirm-done',
+        'F-202',
+        '--by',
+        'owner',
+        '--proof-digest',
+        digest as string,
+        '--json',
+      ],
+      withCredential(s),
+    )
     expect(confirmed.code, confirmed.stderr).toBe(0)
     const proofAfter = readItem(s, 'F-202').proof as {
       ownerConfirmation?: { by: string }

@@ -57,6 +57,9 @@ export const eventRecordSchema = z.object({
   validationOnly: z.boolean().optional(),
   criteriaRevision: z.number().int().nonnegative().optional(),
   decision: z.string().min(1).optional(),
+  workspaceClassification: z.enum(['production', 'validation']).optional(),
+  classificationAt: z.iso.datetime({ offset: true }).optional(),
+  classificationEvidence: z.string().min(1).optional(),
 })
 export type EventRecord = z.infer<typeof eventRecordSchema>
 

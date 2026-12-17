@@ -10,6 +10,7 @@ import type {
   AcceptanceCriteria,
   AdvisorNote,
   CriterionEntry,
+  GateRecordView,
   ItemReadView,
   LeannessNormalized,
   LifecycleStatus,
@@ -166,6 +167,34 @@ function nextStepFor(blocker: string, kind: 'criteria gate' | 'proof gate'): str
     return 'record the missing criteria in the criteria editor above, then approve the current revision'
   }
   return 'resolve the named proof blocker with the holding agent, then confirm done again'
+}
+
+function gateAttribution(record: GateRecordView | undefined): string | null {
+  if (record === undefined) return null
+  const parts = [`recorded by ${record.identityId} (${record.identityKind})`]
+  if (record.validationOnly === true || record.identityKind === 'validation') {
+    parts.push('validation-only, not production owner authorization')
+  }
+  if (record.delegatedAuthority !== undefined && record.delegatedAuthority !== null) {
+    parts.push(`delegated authority ${record.delegatedAuthority}`)
+  }
+  if (record.workspaceClassification !== undefined) {
+    parts.push(`workspace ${record.workspaceClassification}`)
+  }
+  if (record.evidenceRevision !== undefined) {
+    parts.push(`evidence revision ${record.evidenceRevision}`)
+  }
+  return parts.join(', ')
+}
+
+function GateRecordLine({ record }: { record: GateRecordView | undefined }) {
+  const text = gateAttribution(record)
+  if (text === null) return null
+  return (
+    <span className="block text-caption text-muted" data-gate-record={record?.identityKind}>
+      Stored gate record: {text}.
+    </span>
+  )
 }
 
 export interface ProofDetailScreenProps {
@@ -609,6 +638,12 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               {view.approvalAnnotations.map((annotation) => annotation.message).join(' ')}
             </p>
           )}
+          {view.proof?.validationOnly === true ? (
+            <p className="text-body-sm text-bad" data-validation-only="true">
+              Validation-only simulation proof: these approvals carry validationOnly marks and never
+              count as production owner authorization or Done.
+            </p>
+          ) : null}
           <p className="text-body-sm break-all text-muted">
             Proof digest issued by the item read route:{' '}
             <span className="font-mono text-text">{digest ?? 'none (no proof recorded)'}</span>
@@ -812,6 +847,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                       exception and blocks complete conformance and Done.
                     </p>
                   ) : null}
+                  <GateRecordLine record={exception.gateRecord} />
                 </li>
               ))}
             </ul>
@@ -859,6 +895,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               ) : (
                 <NormalizedLeannessDetails normalized={proof.leanness.normalized} />
               )}
+              <GateRecordLine record={proof.leanness.gateRecord} />
             </div>
           )}
         </section>
@@ -1110,6 +1147,7 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
               <p className="text-body-sm text-text">
                 <Icon name="badge" /> Approved by {criteria.approval.by} at {criteria.approval.at}{' '}
                 for revision {criteria.approval.revision}.
+                <GateRecordLine record={criteria.approval.gateRecord} />
               </p>
             ) : (
               <>
@@ -1308,10 +1346,13 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                         </Button>
                       </div>
                     ) : (
-                      <p className="text-body-sm text-text-2">
-                        <Icon name="check" /> Approved by {exception.approver}. The recorded
-                        approval stands.
-                      </p>
+                      <>
+                        <p className="text-body-sm text-text-2">
+                          <Icon name="check" /> Approved by {exception.approver}. The recorded
+                          approval stands.
+                        </p>
+                        <GateRecordLine record={exception.gateRecord} />
+                      </>
                     )}
                   </li>
                 ))}
@@ -1339,10 +1380,13 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 {proof.leanness.testLoc} lines.
               </p>
             ) : proof.leanness.breachApprover !== undefined ? (
-              <p className="text-body-sm text-text-2">
-                <Icon name="check" /> Leanness breach approved by {proof.leanness.breachApprover}{' '}
-                for helpers {proof.leanness.singleUseHelpers.join(', ')}.
-              </p>
+              <>
+                <p className="text-body-sm text-text-2">
+                  <Icon name="check" /> Leanness breach approved by {proof.leanness.breachApprover}{' '}
+                  for helpers {proof.leanness.singleUseHelpers.join(', ')}.
+                </p>
+                <GateRecordLine record={proof.leanness.gateRecord} />
+              </>
             ) : (
               <>
                 <p className="text-body-sm text-text">
@@ -1386,11 +1430,14 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                 done is confirmed here.
               </p>
             ) : proof.ownerConfirmation !== undefined ? (
-              <p className="text-body-sm text-text">
-                <Icon name="badge" /> Confirmed done by {proof.ownerConfirmation.by} at{' '}
-                {proof.ownerConfirmation.at}, at criteria revision {revisionNow}. The recorded
-                confirmation stands.
-              </p>
+              <>
+                <p className="text-body-sm text-text">
+                  <Icon name="badge" /> Confirmed done by {proof.ownerConfirmation.by} at{' '}
+                  {proof.ownerConfirmation.at}, at criteria revision {revisionNow}. The recorded
+                  confirmation stands.
+                </p>
+                <GateRecordLine record={proof.ownerConfirmation.gateRecord} />
+              </>
             ) : (
               <>
                 <p className="text-body-sm text-text">

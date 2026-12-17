@@ -1,3 +1,4 @@
+import type { GateRecord } from '../../shared/contracts.ts'
 import {
   type GenericProposal,
   type MinedContent,
@@ -78,6 +79,9 @@ export interface AcceptMinedInput {
   proposal: GenericProposal
   /** Who accepted, recorded on every feature created; defaults to `owner`. */
   acceptedBy?: string | undefined
+  /** True when a validation identity accepted this proposal in simulation. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
   /** When acceptance happened, recorded on every feature created. */
   now?: (() => Date) | undefined
 }
@@ -95,7 +99,8 @@ function uniqueNodeIds(nodeIds: readonly string[]): string[] {
 export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceResult {
   const content = minedEntriesOf(input.proposal)
   if (content === null) return { mined: false, createdFeatureIds: [], skipped: [] }
-  const existing = loadFeatures(input.registryDir)
+  const validationOnly = input.validationOnly === true
+  const existing = loadFeatures(input.registryDir, { includeValidationOnly: validationOnly })
   const signatures = new Set(existing.map((feature) => feature.signature))
   let next = nextFeatureNumber(existing)
   const acceptedAt = (input.now ?? (() => new Date()))().toISOString()
@@ -130,6 +135,8 @@ export function acceptMinedProposal(input: AcceptMinedInput): MinedAcceptanceRes
       proposalKey: key,
       acceptedAt,
       acceptedBy,
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(input.gateRecord === undefined ? {} : { gateRecord: input.gateRecord }),
     })
     signatures.add(signature)
     createdFeatureIds.push(id)

@@ -431,6 +431,7 @@ export interface BoardException {
   targetDifference: string
   reason: string
   approver?: string
+  gateRecord?: GateRecordView
 }
 
 export interface LeannessFileMeasure {
@@ -514,6 +515,7 @@ export interface BoardLeanness {
   testLoc: number
   normalized?: LeannessNormalized
   breachApprover?: string
+  gateRecord?: GateRecordView
 }
 
 /**
@@ -556,7 +558,11 @@ export interface BoardCard {
   exceptionCount: number
   unapprovedExceptionCount: number
   leanness: BoardLeanness | null
-  ownerConfirmation: { by: string; at: string } | null
+  ownerConfirmation: {
+    by: string
+    at: string
+    gateRecord?: GateRecordView
+  } | null
   tickets: Array<{ number: number; kind: string }>
   /** Who works this item (ticket #16), or null until set. */
   who: 'owner' | 'agent' | null
@@ -671,11 +677,27 @@ export interface AdvisorNote {
   disposition?: AdvisorNoteDisposition
 }
 
+/** Stored attribution metadata for one gate decision (issue 198). */
+export interface GateRecordView {
+  identityId: string
+  identityKind: 'owner' | 'delegated-operator' | 'agent' | 'validation'
+  delegatedAuthority?: string | null
+  validationOnly?: boolean
+  at: string
+  evidenceRevision?: string
+  criteriaRevision?: number
+  decision: string
+  workspaceClassification?: 'production' | 'validation'
+  classificationAt?: string
+  classificationEvidence?: string
+}
+
 /** The owner approval of one criteria revision: which revision, by whom, when. */
 export interface CriteriaApproval {
   revision: number
   by: string
   at: string
+  gateRecord?: GateRecordView
 }
 
 /** The acceptance criteria for one item, stored under a revision. */
@@ -736,7 +758,8 @@ export interface ProofRecordView {
   tiers: TierConformance[]
   exceptions: BoardException[]
   leanness?: BoardLeanness
-  ownerConfirmation?: { by: string; at: string }
+  validationOnly?: boolean
+  ownerConfirmation?: { by: string; at: string; gateRecord?: GateRecordView }
 }
 
 /**
@@ -1175,7 +1198,12 @@ export interface SessionView {
     authenticated: true
     identity: ActingIdentityView
     workspaceClassification: 'production' | 'validation'
-    identities: Array<{ id: string; kind: ActingIdentityView['kind']; displayName?: string }>
+    identities: Array<{
+      id: string
+      kind: ActingIdentityView['kind']
+      displayName?: string
+      credentialConfigured?: boolean
+    }>
   }
 }
 

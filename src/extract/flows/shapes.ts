@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { gateRecordSchema } from '../../shared/contracts.ts'
 import { graphNodeIdSchema, itemIdSchema, parseNodeId } from '../../shared/ids.ts'
 import { isRepositoryToken, type RepositoryName } from '../../shared/repos.ts'
 
@@ -107,6 +108,9 @@ export const documentedFlowSchema = z.object({
   sourceDocument: evidencePointerSchema,
   provenance: flowProvenanceSchema,
   steps: z.array(flowStepSchema).min(1),
+  /** True when a validation identity confirmed this flow in simulation. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type DocumentedFlow = z.infer<typeof documentedFlowSchema>
 

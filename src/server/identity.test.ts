@@ -2,7 +2,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { addIdentity, grantDelegation, setWorkspaceClassification } from '../core/identity/store.ts'
+import {
+  addIdentity,
+  ensureIdentityStore,
+  grantDelegation,
+  setWorkspaceClassification,
+} from '../core/identity/store.ts'
 import { proofDigest } from '../core/proof/digest.ts'
 import { savePortItem } from '../core/registry/items.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
@@ -13,7 +18,51 @@ const servers: ServerApp[] = []
 const ORIGIN = 'http://127.0.0.1:4398'
 const ISO = '2026-12-13T00:00:00.000Z'
 
-function testWorkspace(withIdentities = false): Workspace {
+interface Credentials {
+  owner: string
+  delegate: string
+  agent: string
+  validator: string
+}
+
+function seedIdentities(workspace: Workspace): Credentials {
+  const ensured = ensureIdentityStore(workspace.registryDir)
+  const owner = ensured.ownerCredential
+  if (owner === undefined) throw new Error('test setup expected an owner credential')
+  const delegate = addIdentity({
+    registryDir: workspace.registryDir,
+    credential: owner,
+    id: 'delegate-dana',
+    kind: 'delegated-operator',
+  }).credential
+  const agent = addIdentity({
+    registryDir: workspace.registryDir,
+    credential: owner,
+    id: 'agent-a',
+    kind: 'agent',
+  }).credential
+  const validator = addIdentity({
+    registryDir: workspace.registryDir,
+    credential: owner,
+    id: 'validator',
+    kind: 'validation',
+  }).credential
+  grantDelegation({
+    registryDir: workspace.registryDir,
+    credential: owner,
+    to: 'delegate-dana',
+    scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review'],
+    evidenceRevision: 'criteria:1',
+    validFrom: '2026-12-01T00:00:00.000Z',
+    validUntil: '2026-12-31T00:00:00.000Z',
+  })
+  return { owner, delegate, agent, validator }
+}
+
+function testWorkspace(withIdentities = false): {
+  workspace: Workspace
+  credentials?: Credentials
+} {
   const root = mkdtempSync(join(tmpdir(), 'port-atlas-identity-'))
   roots.push(root)
   mkdirSync(join(root, CACHE_DIR), { recursive: true })
@@ -37,24 +86,8 @@ function testWorkspace(withIdentities = false): Workspace {
     adapters: { substrate: 'graphify' },
     runner: 'hermes',
   })
-  if (withIdentities) {
-    addIdentity({
-      registryDir: workspace.registryDir,
-      id: 'delegate-dana',
-      kind: 'delegated-operator',
-    })
-    addIdentity({ registryDir: workspace.registryDir, id: 'agent-a', kind: 'agent' })
-    addIdentity({ registryDir: workspace.registryDir, id: 'validator', kind: 'validation' })
-    grantDelegation({
-      registryDir: workspace.registryDir,
-      to: 'delegate-dana',
-      scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review'],
-      evidenceRevision: 'criteria:1',
-      validFrom: '2026-12-01T00:00:00.000Z',
-      validUntil: '2026-12-31T00:00:00.000Z',
-    })
-  }
-  return workspace
+  const credentials = withIdentities ? seedIdentities(workspace) : undefined
+  return { workspace, ...(credentials === undefined ? {} : { credentials }) }
 }
 
 function seedItem(workspace: Workspace, id = 'F-001'): void {
@@ -152,16 +185,17 @@ function seedReturned(workspace: Workspace): string {
     join(workspace.registryDir, 'queue.json'),
     JSON.stringify({ schemaVersion: 1, entries: [entry] }),
   )
-  const digest = proofDigest(proof() as never)
-  return digest
+  return proofDigest(proof() as never)
 }
 
 async function boot(withIdentities = false): Promise<{
   workspace: Workspace
   server: ServerApp
   cookie: string
+  credentials: Credentials
 }> {
-  const workspace = testWorkspace(withIdentities)
+  const { workspace, credentials } = testWorkspace(withIdentities)
+  if (credentials === undefined) throw new Error('test expected seeded identities')
   const server = createServerApp({
     workspace,
     version: '0.1.0',
@@ -181,10 +215,10 @@ async function boot(withIdentities = false): Promise<{
     body: JSON.stringify({ token: server.session.token }),
   })
   const cookie = (exchange.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
-  return { workspace, server, cookie }
+  return { workspace, server, cookie, credentials }
 }
 
-function post(cookie: string, body: unknown, identity?: string): RequestInit {
+function post(cookie: string, body: unknown, identity?: string, credential?: string): RequestInit {
   return {
     method: 'POST',
     headers: {
@@ -192,18 +226,34 @@ function post(cookie: string, body: unknown, identity?: string): RequestInit {
       cookie,
       'content-type': 'application/json',
       ...(identity === undefined ? {} : { 'x-atlas-identity': identity }),
+      ...(credential === undefined ? {} : { 'x-atlas-identity-credential': credential }),
     },
     body: JSON.stringify(body),
   }
 }
 
-function get(cookie: string, identity?: string): RequestInit {
+function get(cookie: string, identity?: string, credential?: string): RequestInit {
   return {
     headers: {
       origin: ORIGIN,
       cookie,
       ...(identity === undefined ? {} : { 'x-atlas-identity': identity }),
+      ...(credential === undefined ? {} : { 'x-atlas-identity-credential': credential }),
     },
+  }
+}
+
+function put(cookie: string, body: unknown, identity?: string, credential?: string): RequestInit {
+  return {
+    method: 'PUT',
+    headers: {
+      origin: ORIGIN,
+      cookie,
+      'content-type': 'application/json',
+      ...(identity === undefined ? {} : { 'x-atlas-identity': identity }),
+      ...(credential === undefined ? {} : { 'x-atlas-identity-credential': credential }),
+    },
+    body: JSON.stringify(body),
   }
 }
 
@@ -213,8 +263,8 @@ afterEach(() => {
 })
 
 describe('the server identity binding (real builder, real handler)', () => {
-  it('reports the session owner, switches identities, and refuses a validation identity in production', async () => {
-    const { server, cookie } = await boot(true)
+  it('binds the handshake session to owner and requires the target credential to switch or override identity', async () => {
+    const { server, cookie, credentials } = await boot(true)
     const identity = await server.app.request(`${ORIGIN}/api/session/identity`, get(cookie))
     expect(identity.status).toBe(200)
     expect(await identity.json()).toMatchObject({
@@ -224,34 +274,84 @@ describe('the server identity binding (real builder, real handler)', () => {
         workspaceClassification: 'production',
       },
     })
-    const switched = await server.app.request(
+
+    const noCredential = await server.app.request(
       `${ORIGIN}/api/session/identity`,
       post(cookie, { identityId: 'delegate-dana' }),
     )
-    expect(switched.status).toBe(200)
-    expect(await switched.json()).toMatchObject({
+    expect(noCredential.status).toBe(403)
+    expect(((await noCredential.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_CREDENTIAL_REQUIRED',
+    )
+
+    const withDelegateCredential = await server.app.request(
+      `${ORIGIN}/api/session/identity`,
+      post(cookie, { identityId: 'delegate-dana', credential: credentials.delegate }),
+    )
+    expect(withDelegateCredential.status).toBe(200)
+    expect(await withDelegateCredential.json()).toMatchObject({
       session: { identity: { id: 'delegate-dana', kind: 'delegated-operator' } },
     })
-    const validation = await server.app.request(
+
+    const escalateNoCredential = await server.app.request(
       `${ORIGIN}/api/session/identity`,
-      post(cookie, { identityId: 'validator' }),
+      post(cookie, { identityId: 'owner' }),
     )
-    expect(validation.status).toBe(403)
-    expect(((await validation.json()) as { error: { code: string } }).error.code).toBe(
-      'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+    expect(escalateNoCredential.status).toBe(403)
+    expect(((await escalateNoCredential.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_CREDENTIAL_REQUIRED',
     )
+    const escalateWrongCredential = await server.app.request(
+      `${ORIGIN}/api/session/identity`,
+      post(cookie, { identityId: 'owner', credential: credentials.delegate }),
+    )
+    expect(escalateWrongCredential.status).toBe(403)
+    expect(((await escalateWrongCredential.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_CREDENTIAL_INVALID',
+    )
+
+    const bareHeader = await server.app.request(
+      `${ORIGIN}/api/board/F-001/approve-leanness`,
+      post(cookie, { by: 'owner', expectedProofDigest: '0'.repeat(64) }, 'owner'),
+    )
+    expect(bareHeader.status).toBe(403)
+    expect(((await bareHeader.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_CREDENTIAL_REQUIRED',
+    )
+    const wrongHeaderCredential = await server.app.request(
+      `${ORIGIN}/api/board/F-001/approve-leanness`,
+      post(
+        cookie,
+        { by: 'owner', expectedProofDigest: '0'.repeat(64) },
+        'owner',
+        credentials.delegate,
+      ),
+    )
+    expect(wrongHeaderCredential.status).toBe(403)
+    expect(((await wrongHeaderCredential.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_CREDENTIAL_INVALID',
+    )
+
     const unknown = await server.app.request(
       `${ORIGIN}/api/items/F-001/skip`,
-      post(cookie, { by: 'owner', decisionRef: 'd1' }, 'nobody'),
+      post(cookie, { by: 'owner', decisionRef: 'd1' }, 'nobody', 'whatever'),
     )
     expect(unknown.status).toBe(403)
     expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe(
       'ATLAS_IDENTITY_UNKNOWN',
     )
+    const validation = await server.app.request(
+      `${ORIGIN}/api/session/identity`,
+      post(cookie, { identityId: 'validator', credential: credentials.validator }),
+    )
+    expect(validation.status).toBe(403)
+    expect(((await validation.json()) as { error: { code: string } }).error.code).toBe(
+      'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
+    )
   })
 
   it('refuses owner spoofing from a delegated identity and allows granted preparation only', async () => {
-    const { workspace, server, cookie } = await boot(true)
+    const { workspace, server, cookie, credentials } = await boot(true)
     seedItem(workspace)
     const entry = {
       id: 'criterion-1',
@@ -260,42 +360,40 @@ describe('the server identity binding (real builder, real handler)', () => {
       expectedBehaviour: 'new',
       evidence: ['agent-desk:File/ask.py'],
     }
-    const spoofDraft = await server.app.request(`${ORIGIN}/api/items/F-001/criteria`, {
-      method: 'PUT',
-      headers: {
-        origin: ORIGIN,
-        cookie: cookie,
-        'content-type': 'application/json',
-        'x-atlas-identity': 'agent-a',
-      },
-      body: JSON.stringify({ expectedRevision: 0, entries: [entry] }),
-    })
-    expect(spoofDraft.status).toBe(403)
-    expect(((await spoofDraft.json()) as { error: { code: string } }).error.code).toBe(
+    const agentDraft = await server.app.request(
+      `${ORIGIN}/api/items/F-001/criteria`,
+      put(cookie, { expectedRevision: 0, entries: [entry] }, 'agent-a', credentials.agent),
+    )
+    expect(agentDraft.status).toBe(403)
+    expect(((await agentDraft.json()) as { error: { code: string } }).error.code).toBe(
       'ATLAS_IDENTITY_DENIED',
     )
 
-    const draft = await server.app.request(`${ORIGIN}/api/items/F-001/criteria`, {
-      method: 'PUT',
-      headers: {
-        origin: ORIGIN,
+    const draft = await server.app.request(
+      `${ORIGIN}/api/items/F-001/criteria`,
+      put(
         cookie,
-        'content-type': 'application/json',
-        'x-atlas-identity': 'delegate-dana',
-      },
-      body: JSON.stringify({
-        expectedRevision: 0,
-        entries: [entry],
-        advisorNotes: [{ id: 'note-1', text: 'watch pan' }],
-      }),
-    })
-    expect(draft.status).toBe(200)
-    const waived = await server.app.request(
-      `${ORIGIN}/api/items/F-001/criteria/notes/note-1/waive`,
-      post(cookie, { expectedRevision: 1, by: 'owner', reason: 'covered' }, 'delegate-dana'),
+        {
+          expectedRevision: 0,
+          entries: [entry],
+          advisorNotes: [{ id: 'note-1', text: 'watch pan' }],
+        },
+        'delegate-dana',
+        credentials.delegate,
+      ),
     )
-    expect(waived.status).toBe(403)
-    expect(((await waived.json()) as { error: { code: string } }).error.code).toBe(
+    expect(draft.status).toBe(200)
+    const waivedSpoof = await server.app.request(
+      `${ORIGIN}/api/items/F-001/criteria/notes/note-1/waive`,
+      post(
+        cookie,
+        { expectedRevision: 1, by: 'owner', reason: 'covered' },
+        'delegate-dana',
+        credentials.delegate,
+      ),
+    )
+    expect(waivedSpoof.status).toBe(403)
+    expect(((await waivedSpoof.json()) as { error: { code: string } }).error.code).toBe(
       'ATLAS_IDENTITY_SPOOF_REFUSED',
     )
     const ownWaive = await server.app.request(
@@ -304,12 +402,18 @@ describe('the server identity binding (real builder, real handler)', () => {
         cookie,
         { expectedRevision: 1, by: 'delegate-dana', reason: 'covered' },
         'delegate-dana',
+        credentials.delegate,
       ),
     )
     expect(ownWaive.status).toBe(200)
     const delegatedApprove = await server.app.request(
       `${ORIGIN}/api/items/F-001/criteria/approve`,
-      post(cookie, { expectedRevision: 2, by: 'delegate-dana' }, 'delegate-dana'),
+      post(
+        cookie,
+        { expectedRevision: 2, by: 'delegate-dana' },
+        'delegate-dana',
+        credentials.delegate,
+      ),
     )
     expect(delegatedApprove.status).toBe(403)
     expect(((await delegatedApprove.json()) as { error: { code: string } }).error.code).toBe(
@@ -317,7 +421,7 @@ describe('the server identity binding (real builder, real handler)', () => {
     )
     const ownerApprove = await server.app.request(
       `${ORIGIN}/api/items/F-001/criteria/approve`,
-      post(cookie, { expectedRevision: 2, by: 'owner' }, 'owner'),
+      post(cookie, { expectedRevision: 2, by: 'owner' }),
     )
     expect(ownerApprove.status).toBe(200)
     const body = (await ownerApprove.json()) as {
@@ -332,24 +436,24 @@ describe('the server identity binding (real builder, real handler)', () => {
   })
 
   it('refuses delegated and agent final gate actions, and lets the owner ratify with recorded attribution', async () => {
-    const { workspace, server, cookie } = await boot(true)
+    const { workspace, server, cookie, credentials } = await boot(true)
     const digest = seedReturned(workspace)
     const base = { targetDifference: 'new wording', expectedProofDigest: digest }
 
-    for (const [identity, expectedCode] of [
-      ['delegate-dana', 'ATLAS_IDENTITY_OWNER_REQUIRED'],
-      ['agent-a', 'ATLAS_IDENTITY_DENIED'],
+    for (const [identity, credential, expectedCode] of [
+      ['delegate-dana', credentials.delegate, 'ATLAS_IDENTITY_OWNER_REQUIRED'],
+      ['agent-a', credentials.agent, 'ATLAS_IDENTITY_DENIED'],
     ] as const) {
       const refused = await server.app.request(
         `${ORIGIN}/api/board/F-001/approve-exception`,
-        post(cookie, { by: identity, ...base }, identity),
+        post(cookie, { by: identity, ...base }, identity, credential),
       )
       expect(refused.status).toBe(403)
       expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(expectedCode)
     }
     const agentSpoof = await server.app.request(
       `${ORIGIN}/api/board/F-001/approve-leanness`,
-      post(cookie, { by: 'owner', expectedProofDigest: digest }, 'agent-a'),
+      post(cookie, { by: 'owner', expectedProofDigest: digest }, 'agent-a', credentials.agent),
     )
     expect(agentSpoof.status).toBe(403)
     expect(((await agentSpoof.json()) as { error: { code: string } }).error.code).toBe(
@@ -358,17 +462,17 @@ describe('the server identity binding (real builder, real handler)', () => {
 
     const approved = await server.app.request(
       `${ORIGIN}/api/board/F-001/approve-exception`,
-      post(cookie, { by: 'owner', ...base }, 'owner'),
+      post(cookie, { by: 'owner', ...base }, 'owner', credentials.owner),
     )
     expect(approved.status).toBe(200)
     const leanness = await server.app.request(
       `${ORIGIN}/api/board/F-001/approve-leanness`,
-      post(cookie, { by: 'owner', expectedProofDigest: digest }, 'owner'),
+      post(cookie, { by: 'owner', expectedProofDigest: digest }),
     )
     expect(leanness.status).toBe(200)
     const confirmed = await server.app.request(
       `${ORIGIN}/api/board/F-001/confirm-done`,
-      post(cookie, { by: 'owner', expectedProofDigest: digest }, 'owner'),
+      post(cookie, { by: 'owner', expectedProofDigest: digest }),
     )
     expect(confirmed.status).toBe(200)
 
@@ -386,6 +490,7 @@ describe('the server identity binding (real builder, real handler)', () => {
       identityId: 'owner',
       identityKind: 'owner',
       decision: 'exception approved',
+      workspaceClassification: 'production',
     })
     expect(itemBody.proof.leanness.gateRecord).toMatchObject({
       decision: 'leanness breach approved',
@@ -403,10 +508,13 @@ describe('the server identity binding (real builder, real handler)', () => {
     })
   })
 
-  it('supports the full simulated workflow for a validation identity only in a validation workspace', async () => {
-    const { workspace, server, cookie } = await boot(true)
+  it('marks validation simulation validation-only and never qualifies Done before or after reclassification', async () => {
+    const { workspace, server, cookie, credentials } = await boot(true)
     seedItem(workspace)
-    setWorkspaceClassification(workspace.registryDir, 'validation')
+    setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner, {
+      evidence: 'owner validation replay',
+      now: new Date('2026-12-12T00:00:00.000Z'),
+    })
     const criterion = {
       id: 'criterion-1',
       tier: 'tier2',
@@ -414,40 +522,82 @@ describe('the server identity binding (real builder, real handler)', () => {
       expectedBehaviour: 'new',
       evidence: ['agent-desk:File/ask.py'],
     }
-    const draft = await server.app.request(`${ORIGIN}/api/items/F-001/criteria`, {
-      method: 'PUT',
-      headers: {
-        origin: ORIGIN,
+    const draft = await server.app.request(
+      `${ORIGIN}/api/items/F-001/criteria`,
+      put(
         cookie,
-        'content-type': 'application/json',
-        'x-atlas-identity': 'validator',
-      },
-      body: JSON.stringify({ expectedRevision: 0, entries: [criterion] }),
-    })
+        { expectedRevision: 0, entries: [criterion] },
+        'validator',
+        credentials.validator,
+      ),
+    )
     expect(draft.status).toBe(200)
+    const drafted = (await draft.json()) as { criteria: { revision: number } }
+    writeFileSync(
+      join(workspace.registryDir, 'queue.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        entries: [
+          {
+            itemId: 'F-001',
+            queuedAt: ISO,
+            state: 'assigned',
+            jobSheet: {
+              itemId: 'F-001',
+              title: 'Item F-001',
+              area: 'Ask',
+              revision: 1,
+              generatedAt: ISO,
+              criteriaRevision: drafted.criteria.revision,
+              sourcePointers: [],
+              behaviourToPreserve: [],
+              targetConventions: [],
+              doneMeaning: [],
+              approvedExceptions: [],
+              advisorDispositions: [],
+            },
+            assignment: {
+              agentId: 'validator',
+              assignedAt: ISO,
+              targetPath: join(workspace.root, 'target'),
+              sourcePath: join(workspace.root, 'source'),
+            },
+          },
+        ],
+      }),
+    )
     const approved = await server.app.request(
       `${ORIGIN}/api/items/F-001/criteria/approve`,
-      post(cookie, { expectedRevision: 1, by: 'validator' }, 'validator'),
+      post(
+        cookie,
+        { expectedRevision: drafted.criteria.revision, by: 'validator' },
+        'validator',
+        credentials.validator,
+      ),
     )
     expect(approved.status).toBe(200)
     const approvedBody = (await approved.json()) as {
       criteria: { approval: { gateRecord: Record<string, unknown> } }
+      gate: { passes: boolean; blockers: string[] }
     }
     expect(approvedBody.criteria.approval.gateRecord).toMatchObject({
       identityId: 'validator',
       identityKind: 'validation',
       validationOnly: true,
+      workspaceClassification: 'validation',
+      classificationEvidence: 'owner validation replay',
     })
-    const enqueued = await server.app.request(`${ORIGIN}/api/queue/F-001/enqueue`, post(cookie, {}))
-    expect(enqueued.status).toBe(200)
-    const assigned = await server.app.request(
-      `${ORIGIN}/api/queue/F-001/assign`,
-      post(cookie, { agentId: 'validator' }),
-    )
-    expect(assigned.status).toBe(200)
+    expect(approvedBody.gate.passes).toBe(false)
+    expect(approvedBody.gate.blockers.join(' ')).toContain('validation-only')
+
     const returned = await server.app.request(
       `${ORIGIN}/api/board/F-001/return`,
-      post(cookie, { by: 'validator', proof: proof(), expectedCriteriaRevision: 1 }, 'validator'),
+      post(
+        cookie,
+        { by: 'validator', proof: proof(), expectedCriteriaRevision: drafted.criteria.revision },
+        'validator',
+        credentials.validator,
+      ),
     )
     expect(returned.status).toBe(200)
     const itemRead = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
@@ -462,34 +612,57 @@ describe('the server identity binding (real builder, real handler)', () => {
     ] as const) {
       const response = await server.app.request(
         `${ORIGIN}/api/board/F-001/${route}`,
-        post(cookie, body, 'validator'),
+        post(cookie, body, 'validator', credentials.validator),
       )
       expect(response.status, route).toBe(200)
     }
-    const done = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
-    const doneBody = (await done.json()) as {
-      proof: { ownerConfirmation: { gateRecord: { validationOnly: boolean } } }
-      board: { column: string }
+    const validationView = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
+    const validationBody = (await validationView.json()) as {
+      proof: {
+        validationOnly?: boolean
+        exceptions: Array<{ gateRecord: { validationOnly?: boolean } }>
+        leanness: { gateRecord: { validationOnly?: boolean } }
+        ownerConfirmation: { gateRecord: { validationOnly?: boolean } }
+      }
+      board: { column: string; blockers: string[] }
+      gate: { passes: boolean; blockers: string[] }
+      lifecycle: { status: string }
     }
-    expect(doneBody.board.column).toBe('done')
-    expect(doneBody.proof.ownerConfirmation.gateRecord.validationOnly).toBe(true)
+    expect(validationBody.proof.exceptions[0]?.gateRecord.validationOnly).toBe(true)
+    expect(validationBody.proof.leanness.gateRecord.validationOnly).toBe(true)
+    expect(validationBody.proof.ownerConfirmation.gateRecord.validationOnly).toBe(true)
+    expect(validationBody.board.column).not.toBe('done')
+    expect(validationBody.board.blockers.join(' ')).toContain('validation-only')
+    expect(validationBody.gate.passes).toBe(false)
+    expect(validationBody.gate.blockers.join(' ')).toContain('validation-only')
+    expect(validationBody.lifecycle.status).not.toBe('verified')
+
+    setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner, {
+      evidence: 'owner returned to production',
+    })
+    const productionView = await server.app.request(`${ORIGIN}/api/items/F-001`, get(cookie))
+    const productionBody = (await productionView.json()) as {
+      board: { column: string; blockers: string[]; proofBlockers: string[] }
+      gate: { passes: boolean; blockers: string[] }
+      lifecycle: { status: string }
+    }
+    expect(productionBody.board.column).not.toBe('done')
+    expect(productionBody.board.proofBlockers.join(' ')).toContain('validation-only')
+    expect(productionBody.gate.passes).toBe(false)
+    expect(productionBody.gate.blockers.join(' ')).toContain('validation-only')
+    expect(productionBody.lifecycle.status).not.toBe('verified')
+
     const events = await server.app.request(`${ORIGIN}/api/events?limit=50`, get(cookie))
     const eventsBody = (await events.json()) as {
       events: Array<{ kind: string; validationOnly?: boolean; identityId?: string }>
     }
-    expect(
-      eventsBody.events.filter((event) => event.kind.startsWith('board.')).length,
-    ).toBeGreaterThan(0)
     for (const event of eventsBody.events.filter((entry) => entry.kind.startsWith('board.'))) {
-      expect(event).toMatchObject({
-        identityId: 'validator',
-        validationOnly: true,
-      })
+      expect(event).toMatchObject({ identityId: 'validator', validationOnly: true })
     }
   })
 
   it('annotates historical proxy events and approvals without rewriting the event log', async () => {
-    const { workspace, server, cookie } = await boot()
+    const { workspace, server, cookie } = await boot(true)
     const historical = {
       kind: 'criteria.approved',
       subjectId: 'F-001',

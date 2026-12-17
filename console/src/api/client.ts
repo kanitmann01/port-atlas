@@ -98,8 +98,8 @@ export interface ApiClient {
   exchangeToken(token: string): Promise<void>
   /** The server-bound acting identity for this session (D38). */
   sessionIdentity(): Promise<SessionView>
-  /** Switch the session's bound identity to a configured identity id. */
-  setSessionIdentity(identityId: string): Promise<SessionView>
+  /** Switch the session's bound identity using that identity's credential. */
+  setSessionIdentity(identityId: string, credential: string): Promise<SessionView>
   board(): Promise<BoardView>
   items(): Promise<BoardCard[]>
   item(itemId: string): Promise<ItemReadView>
@@ -282,10 +282,10 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       await request('/api/session', { method: 'POST', body: JSON.stringify({ token }) })
     },
     sessionIdentity: () => request<SessionView>('/api/session/identity'),
-    setSessionIdentity: (identityId) =>
+    setSessionIdentity: (identityId, credential) =>
       request<SessionView>('/api/session/identity', {
         method: 'POST',
-        body: JSON.stringify({ identityId }),
+        body: JSON.stringify({ identityId, credential }),
       }),
     board: () => request<BoardView>('/api/board'),
     items: async () => (await request<{ items: BoardCard[] }>('/api/items')).items,

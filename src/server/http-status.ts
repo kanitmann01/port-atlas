@@ -70,6 +70,8 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.identityStoreInvalid]: 500,
   [ATLAS_CODES.identityInvalid]: 400,
   [ATLAS_CODES.identityUnknown]: 403,
+  [ATLAS_CODES.identityCredentialRequired]: 403,
+  [ATLAS_CODES.identityCredentialInvalid]: 403,
   [ATLAS_CODES.identitySpoofRefused]: 403,
   [ATLAS_CODES.identityOwnerRequired]: 403,
   [ATLAS_CODES.identityDelegationRequired]: 403,

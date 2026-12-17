@@ -29,6 +29,12 @@ import { recordAgentReturn } from '../board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor, tokenUsageSchema } from '../events/log.ts'
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from '../exec/exec.ts'
+import {
+  type Authorization,
+  authorizeAction,
+  eventIdentityFields,
+  loadIdentityStore,
+} from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord } from '../queue/store.ts'
@@ -564,6 +570,7 @@ function worktreeMismatch(message: string, why: string): AtlasError {
 
 interface Resolved {
   plan: ProvingPlan
+  authorization: Authorization
   registryDir: string
   cacheDir: string
   workspaceRoot: string
@@ -582,6 +589,35 @@ interface Resolved {
  */
 export function planProving(input: ProvePortedItemInput): ProvingPlan {
   return resolveProving(input).plan
+}
+
+function proveHolderAuthorization(registryDir: string, holder: string, now?: Date): Authorization {
+  const store = loadIdentityStore(registryDir)
+  const entry = store.identities.find((identity) => identity.id === holder)
+  if (entry === undefined) {
+    return {
+      identityId: holder,
+      identityKind: 'agent',
+      delegatedAuthority: null,
+      evidenceRevision: null,
+      validationOnly: false,
+      workspaceClassification: store.workspaceClassification,
+      ...(store.classificationUpdatedAt === undefined
+        ? {}
+        : { classificationAt: store.classificationUpdatedAt }),
+      ...(store.classificationEvidence === undefined
+        ? {}
+        : { classificationEvidence: store.classificationEvidence }),
+    }
+  }
+  return authorizeAction({
+    registryDir,
+    identity: holder,
+    action: 'board.return',
+    by: holder,
+    store,
+    ...(now === undefined ? {} : { now }),
+  })
 }
 
 function resolveProving(input: ProvePortedItemInput): Resolved {
@@ -633,6 +669,11 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     })
   }
 
+  const authorization = proveHolderAuthorization(
+    registryDir,
+    holder,
+    input.now === undefined ? undefined : input.now(),
+  )
   const candidate = scanOutcomes(cacheDir, input.itemId)
   if (candidate === null) {
     throw new AtlasError({
@@ -761,6 +802,7 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   }
   return {
     plan,
+    authorization,
     registryDir,
     cacheDir,
     workspaceRoot,
@@ -1683,6 +1725,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   const resolved = resolveProving(input)
   const {
     plan,
+    authorization,
     registryDir,
     cacheDir,
     workspaceRoot,
@@ -2188,6 +2231,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     proof,
     expectedCriteriaRevision: plan.criteriaRevision,
     preserveAuthoritativeValidation: true,
+    authorization,
     eventLog,
     ...(input.now === undefined ? {} : { now: input.now }),
   })
@@ -2197,7 +2241,10 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     eventLog.append({
       kind: 'porting.proofGenerated',
       subjectId: plan.itemId,
-      actor: plan.holderAgentId,
+      ...eventIdentityFields(authorization, {
+        actor: plan.holderAgentId,
+        decision: 'proof generated',
+      }),
       time: endedAt,
       after: asJson({
         proveRunId: plan.proveRunId,

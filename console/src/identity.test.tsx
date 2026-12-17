@@ -12,21 +12,33 @@ import {
 import { savePortItem } from '../../src/core/registry/items.ts'
 import type { Workspace } from '../../src/core/workspace/config.ts'
 import { ProofDetailScreen } from './screens/ProofDetailScreen.tsx'
-import { bootConsole } from './test/harness.tsx'
+import { bootConsole, type ConsoleFixture } from './test/harness.tsx'
 
 afterEach(cleanup)
 
 const ISO = '2026-12-13T00:00:00.000Z'
 
-function seed(workspace: Workspace): void {
-  addIdentity({
+interface Seeded {
+  delegateCredential: string
+  validatorCredential: string
+}
+
+function seed(workspace: Workspace, ownerCredential: string): Seeded {
+  const delegateCredential = addIdentity({
     registryDir: workspace.registryDir,
+    credential: ownerCredential,
     id: 'delegate-dana',
     kind: 'delegated-operator',
-  })
-  addIdentity({ registryDir: workspace.registryDir, id: 'validator', kind: 'validation' })
+  }).credential
+  const validatorCredential = addIdentity({
+    registryDir: workspace.registryDir,
+    credential: ownerCredential,
+    id: 'validator',
+    kind: 'validation',
+  }).credential
   grantDelegation({
     registryDir: workspace.registryDir,
+    credential: ownerCredential,
     to: 'delegate-dana',
     scopes: ['criteria.prepare', 'proposal.review'],
     evidenceRevision: 'criteria:1',
@@ -52,27 +64,58 @@ function seed(workspace: Workspace): void {
         },
       ],
       advisorNotes: [],
-      approval: { revision: 1, by: 'owner', at: ISO },
+      approval: {
+        revision: 1,
+        by: 'owner',
+        at: ISO,
+        gateRecord: {
+          identityId: 'owner',
+          identityKind: 'owner',
+          at: ISO,
+          decision: 'criteria approved',
+          criteriaRevision: 1,
+          workspaceClassification: 'production',
+        },
+      },
     },
   })
+  return { delegateCredential, validatorCredential }
+}
+
+function seedConsole(fixture: ConsoleFixture): Seeded {
+  if (fixture.ownerCredential === undefined) throw new Error('missing owner credential')
+  return seed(fixture.workspace, fixture.ownerCredential)
 }
 
 describe('console acting identity and historical annotations', () => {
-  it('reports the session identity and switches to a configured delegated identity, refusing validation in production', async () => {
-    const fixture = await bootConsole({ afterBuild: seed })
+  it('reports the session identity and switches only with the identity credential', async () => {
+    const fixture = await bootConsole()
+    const seeded = seedConsole(fixture)
     try {
       const owner = await fixture.api.sessionIdentity()
       expect(owner.session).toMatchObject({
         identity: { id: 'owner', kind: 'owner', canRatify: true },
         workspaceClassification: 'production',
       })
-      const switched = await fixture.api.setSessionIdentity('delegate-dana')
+      await expect(fixture.api.setSessionIdentity('delegate-dana', 'wrong')).rejects.toMatchObject({
+        code: 'ATLAS_IDENTITY_CREDENTIAL_INVALID',
+        status: 403,
+      })
+      const switched = await fixture.api.setSessionIdentity(
+        'delegate-dana',
+        seeded.delegateCredential,
+      )
       expect(switched.session.identity).toMatchObject({
         id: 'delegate-dana',
         kind: 'delegated-operator',
         canRatify: false,
       })
-      await expect(fixture.api.setSessionIdentity('validator')).rejects.toMatchObject({
+      await expect(
+        fixture.api.setSessionIdentity('owner', seeded.delegateCredential),
+      ).rejects.toMatchObject({ code: 'ATLAS_IDENTITY_CREDENTIAL_INVALID', status: 403 })
+      await expect(
+        fixture.api.setSessionIdentity('validator', seeded.validatorCredential),
+      ).rejects.toMatchObject({
         code: 'ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED',
         status: 403,
       })
@@ -81,15 +124,19 @@ describe('console acting identity and historical annotations', () => {
     }
   }, 60000)
 
-  it('displays the acting delegated identity on the proof screen instead of masquerading as owner', async () => {
-    const fixture = await bootConsole({ afterBuild: seed })
+  it('displays the acting delegated identity and stored gate records instead of masquerading as owner', async () => {
+    const fixture = await bootConsole()
+    const seeded = seedConsole(fixture)
     try {
-      await fixture.api.setSessionIdentity('delegate-dana')
+      await fixture.api.setSessionIdentity('delegate-dana', seeded.delegateCredential)
       render(<ProofDetailScreen api={fixture.api} itemId="F-001" onBack={() => {}} />)
       expect(
         await screen.findAllByText(/Acting as delegate-dana \(delegated operator\)/),
       ).toBeTruthy()
       expect(screen.queryByText(/Acting as owner, the single-owner console identity/)).toBeNull()
+      expect(
+        screen.getAllByText(/Stored gate record: recorded by owner \(owner\)/).length,
+      ).toBeGreaterThan(0)
     } finally {
       fixture.cleanup()
     }
@@ -122,15 +169,17 @@ describe('console acting identity and historical annotations', () => {
     }
   }, 60000)
 
-  it('shows validation-only labeling when the workspace is classified validation', async () => {
-    const fixture = await bootConsole({
-      afterBuild: (workspace) => {
-        seed(workspace)
-        setWorkspaceClassification(workspace.registryDir, 'validation')
-      },
-    })
+  it('shows validation-only labeling and stored validation attribution in a validation workspace', async () => {
+    const fixture = await bootConsole()
+    const seeded = seedConsole(fixture)
     try {
-      await fixture.api.setSessionIdentity('validator')
+      setWorkspaceClassification(
+        fixture.workspace.registryDir,
+        'validation',
+        fixture.ownerCredential ?? '',
+        { evidence: 'console validation replay' },
+      )
+      await fixture.api.setSessionIdentity('validator', seeded.validatorCredential)
       render(<ProofDetailScreen api={fixture.api} itemId="F-001" onBack={() => {}} />)
       expect(
         await screen.findAllByText(/Acting as validator \(validation identity\), validation-only/),

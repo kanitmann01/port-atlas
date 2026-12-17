@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { confirmItemDone } from '../../core/board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
-import { resolveIdentity } from '../../core/identity/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
 import {
@@ -15,6 +14,7 @@ import {
 import { findPortItem } from '../../core/registry/items.ts'
 import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
+import { authenticateCliIdentity } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_OK } from './shared.ts'
 
@@ -119,13 +119,26 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
   }
   for (const name of parsed.flags.keys()) {
     if (name === 'json' || name === 'help') continue
-    if (!['by', 'identity', 'decision', 'who', 'title', 'area', 'proof-digest'].includes(name)) {
+    if (
+      ![
+        'by',
+        'identity',
+        'identity-credential',
+        'credential',
+        'credential-file',
+        'decision',
+        'who',
+        'title',
+        'area',
+        'proof-digest',
+      ].includes(name)
+    ) {
       throw new UsageError(`Unknown flag for item: --${name}`)
     }
   }
   const workspace = loadWorkspace(io.cwd)
   const registryDir = workspace.registryDir
-  const identity = resolveIdentity(registryDir, stringFlag(parsed, 'identity'))
+  const identity = authenticateCliIdentity({ registryDir, parsed, io })
   const by = stringFlag(parsed, 'by') ?? (identity.kind === 'owner' ? 'cli' : identity.id)
   const item = findPortItem(registryDir, itemId)
   if (item === null) {

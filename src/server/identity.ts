@@ -3,6 +3,7 @@ import { AtlasError } from '../core/errors.ts'
 import {
   type AuthorityScope,
   type Authorization,
+  authenticateIdentity,
   authorizeAction,
   loadIdentityStore,
   type ResolvedIdentity,
@@ -13,20 +14,30 @@ import type { ResourceContext } from './context.ts'
 import { failWithCode } from './security.ts'
 
 /**
- * Server-side identity binding (decision D38, issue #198). The handshake
- * session carries an active identity (default: the workspace's owner
- * identity, so local-first single-owner use is unchanged). A request may
- * also name a configured identity with the `x-atlas-identity` header, which
- * must exist in the tracked identity store; it never elevates a claim to
- * owner because the bound identity is the one authorization checks.
+ * Server-side identity binding (decision D38, issue #198). The one-time
+ * serve handshake binds the session to the owner (owner console onboarding);
+ * POST /api/session/identity switches the session only with the target
+ * identity credential. A request may override the identity only when it
+ * presents BOTH `x-atlas-identity` and the matching
+ * `x-atlas-identity-credential` (or token) header; a bare identity header is
+ * refused, so no client-supplied id can claim the owner.
  */
 export function requestIdentity(c: Context, context: ResourceContext): ResolvedIdentity {
   const store = loadIdentityStore(context.workspace.registryDir)
   const header = c.req.header('x-atlas-identity')
-  const requested =
-    header !== undefined && header.trim() !== ''
-      ? header.trim()
-      : (context.session.identityId ?? undefined)
+  if (header !== undefined && header.trim() !== '') {
+    const credential =
+      c.req.header('x-atlas-identity-credential') ??
+      c.req.header('x-atlas-identity-token') ??
+      c.req.header('x-atlas-credential')
+    return authenticateIdentity({
+      registryDir: context.workspace.registryDir,
+      identityId: header.trim(),
+      credential,
+      store,
+    })
+  }
+  const requested = context.session.identityId ?? store.ownerIdentityId
   return resolveIdentity(context.workspace.registryDir, requested, store)
 }
 
@@ -60,7 +71,14 @@ export function sessionView(
       canRatify: boolean
     }
     workspaceClassification: string
-    identities: Array<{ id: string; kind: IdentityKind; displayName?: string }>
+    classificationAt?: string
+    classificationEvidence?: string
+    identities: Array<{
+      id: string
+      kind: IdentityKind
+      displayName?: string
+      credentialConfigured: boolean
+    }>
   }
 } {
   const store = loadIdentityStore(context.workspace.registryDir)
@@ -81,10 +99,17 @@ export function sessionView(
         canRatify: identity.kind === 'owner',
       },
       workspaceClassification: store.workspaceClassification,
+      ...(store.classificationUpdatedAt === undefined
+        ? {}
+        : { classificationAt: store.classificationUpdatedAt }),
+      ...(store.classificationEvidence === undefined
+        ? {}
+        : { classificationEvidence: store.classificationEvidence }),
       identities: store.identities.map((entry) => ({
         id: entry.id,
         kind: entry.kind,
         ...(entry.displayName === undefined ? {} : { displayName: entry.displayName }),
+        credentialConfigured: entry.credentialHash !== undefined,
       })),
     },
   }

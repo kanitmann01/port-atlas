@@ -16,6 +16,7 @@ import {
 } from '../../shared/contracts.ts'
 import { behaviourCheckKindSchema } from '../../shared/vocab.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
+import { ensureIdentityStore } from '../identity/store.ts'
 
 /** Tracked workspace config at the workspace root. */
 export const CONFIG_FILE = 'atlas.config.json'
@@ -599,6 +600,8 @@ export interface InitResult {
   workspace: Workspace
   /** False when a config already existed and was kept as it is. */
   created: boolean
+  /** Owner credential shown once when this init created the identity store/owner credential. */
+  ownerCredential?: string | undefined
 }
 
 /**
@@ -611,7 +614,14 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
   if (existsSync(join(root, CONFIG_FILE))) {
     const workspace = loadWorkspace(root)
     ensureWorkspaceFolders(root)
-    return { workspace, created: false }
+    const identity = ensureIdentityStore(workspace.registryDir)
+    return {
+      workspace,
+      created: false,
+      ...(identity.ownerCredential === undefined
+        ? {}
+        : { ownerCredential: identity.ownerCredential }),
+    }
   }
   if (options.source === undefined || options.target === undefined) {
     throw new AtlasError({
@@ -654,7 +664,14 @@ export async function initWorkspace(options: InitOptions): Promise<InitResult> {
   }
   ensureWorkspaceFolders(root)
   writeFileSync(join(root, CONFIG_FILE), `${JSON.stringify(parsed.data, null, 2)}\n`, 'utf8')
-  return { workspace: workspaceFrom(root, parsed.data), created: true }
+  const identity = ensureIdentityStore(join(root, REGISTRY_DIR))
+  return {
+    workspace: workspaceFrom(root, parsed.data),
+    created: true,
+    ...(identity.ownerCredential === undefined
+      ? {}
+      : { ownerCredential: identity.ownerCredential }),
+  }
 }
 
 function ensureWorkspaceFolders(root: string): void {

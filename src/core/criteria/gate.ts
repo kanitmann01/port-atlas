@@ -1,4 +1,9 @@
 import type { AcceptanceCriteria, PortItem } from '../../shared/contracts.ts'
+import {
+  gateRecordIsValidationOnly,
+  gateRecordRefusalReason,
+  isValidationOnlyAttribution,
+} from '../../shared/gate-authority.ts'
 
 /**
  * The criteria gate state for one item: the queryable record later queue
@@ -28,6 +33,42 @@ export interface CriteriaGateState {
  * An empty blocker list is a pass. The reason for a pending note names the
  * note by id, so the refusal can be acted on without hunting.
  */
+function prerequisiteBlockers(criteria: AcceptanceCriteria): {
+  blockers: string[]
+  pendingNotes: string[]
+} {
+  const blockers: string[] = []
+  const pendingNotes: string[] = []
+  if (criteria.entries.length === 0) {
+    blockers.push('no criteria entries are recorded')
+  }
+  const entryIds = new Set(criteria.entries.map((entry) => entry.id))
+  for (const note of criteria.advisorNotes) {
+    if (isValidationOnlyAttribution(note)) continue
+    const disposition = note.disposition
+    const dispositionRefusal =
+      disposition !== undefined && gateRecordIsValidationOnly(disposition.gateRecord)
+        ? `advisor note "${note.id}" disposition is validation-only`
+        : undefined
+    if (disposition === undefined || dispositionRefusal !== undefined) {
+      pendingNotes.push(note.id)
+      blockers.push(
+        `advisor note "${note.id}" is neither converted to a named check nor waived by the owner`,
+      )
+    } else if (disposition.kind === 'converted' && !entryIds.has(disposition.criterionId)) {
+      blockers.push(
+        `advisor note "${note.id}" is converted to criterion "${disposition.criterionId}", which is not in the criteria`,
+      )
+    }
+  }
+  return { blockers, pendingNotes }
+}
+
+/** Content and advisor-note prerequisites, excluding approval state blockers. */
+export function criteriaPrerequisiteBlockers(criteria: AcceptanceCriteria): string[] {
+  return prerequisiteBlockers(criteria).blockers
+}
+
 export function criteriaGate(criteria: AcceptanceCriteria | undefined): CriteriaGateState {
   if (criteria === undefined) {
     return {
@@ -39,34 +80,23 @@ export function criteriaGate(criteria: AcceptanceCriteria | undefined): Criteria
       pendingNotes: [],
     }
   }
-  const blockers: string[] = []
-  const pendingNotes: string[] = []
-  if (criteria.entries.length === 0) {
-    blockers.push('no criteria entries are recorded')
-  }
-  const entryIds = new Set(criteria.entries.map((entry) => entry.id))
-  for (const note of criteria.advisorNotes) {
-    if (note.disposition === undefined) {
-      pendingNotes.push(note.id)
-      blockers.push(
-        `advisor note "${note.id}" is neither converted to a named check nor waived by the owner`,
-      )
-    } else if (
-      note.disposition.kind === 'converted' &&
-      !entryIds.has(note.disposition.criterionId)
-    ) {
-      blockers.push(
-        `advisor note "${note.id}" is converted to criterion "${note.disposition.criterionId}", which is not in the criteria`,
-      )
-    }
-  }
-  const approved = criteria.approval?.revision === criteria.revision
+  const { blockers, pendingNotes } = prerequisiteBlockers(criteria)
+  let approved = criteria.approval?.revision === criteria.revision
   if (criteria.approval === undefined) {
     blockers.push(`criteria revision ${criteria.revision} is not approved by the owner`)
-  } else if (!approved) {
-    blockers.push(
-      `approval is for revision ${criteria.approval.revision}, not the current revision ${criteria.revision}`,
+  } else {
+    const refusal = gateRecordRefusalReason(
+      criteria.approval.gateRecord,
+      `criteria revision ${criteria.approval.revision} approval`,
     )
+    if (refusal !== undefined) {
+      approved = false
+      blockers.push(refusal)
+    } else if (!approved) {
+      blockers.push(
+        `approval is for revision ${criteria.approval.revision}, not the current revision ${criteria.revision}`,
+      )
+    }
   }
   return {
     present: true,

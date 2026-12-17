@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { ItemWho, PortItem } from '../../shared/contracts.ts'
+import type { DecisionRefRecord, ItemWho, PortItem } from '../../shared/contracts.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -8,6 +8,7 @@ import {
   type Authorization,
   authorizeAction,
   eventIdentityFields,
+  gateRecordFor,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { requirePortItem, savePortItem } from './items.ts'
@@ -104,7 +105,31 @@ export function recordItemSkip(input: RecordItemSkipInput): PortItem {
   const item = requirePortItem(input.registryDir, input.itemId)
   const before = [...(item.decisionRefs ?? [])]
   const after = before.includes(decisionRef) ? before : [...before, decisionRef]
-  const saved = savePortItem(input.registryDir, { ...item, decisionRefs: after })
+  let nextRecords: DecisionRefRecord[] | undefined
+  if (authorization !== null) {
+    const at = clock(input)
+    const gateRecord = gateRecordFor(authorization, {
+      at,
+      decision: 'item skipped',
+    })
+    const entry: DecisionRefRecord = {
+      decisionRef,
+      identityId: authorization.identityId,
+      identityKind: authorization.identityKind,
+      ...(authorization.validationOnly ? { validationOnly: true } : {}),
+      at,
+      gateRecord,
+    }
+    const existing = (item.decisionRefRecords ?? []).filter(
+      (record) => record.decisionRef !== decisionRef,
+    )
+    nextRecords = [...existing, entry]
+  }
+  const saved = savePortItem(input.registryDir, {
+    ...item,
+    decisionRefs: after,
+    ...(nextRecords === undefined ? {} : { decisionRefRecords: nextRecords }),
+  })
   record(
     input,
     'item.skipped',

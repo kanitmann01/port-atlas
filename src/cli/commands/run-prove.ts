@@ -1,3 +1,4 @@
+import { loadIdentityStore } from '../../core/identity/store.ts'
 import {
   type ProvingPlan,
   type ProvingResult,
@@ -8,6 +9,7 @@ import { loadWorkspace, MAX_TIMEOUT_MS } from '../../core/workspace/config.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { BEHAVIOUR_CHECK_KINDS } from '../../shared/vocab.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
+import { verifyHolderCredential } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
@@ -35,6 +37,9 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
     'dry-run',
     'json',
     'help',
+    'identity-credential',
+    'credential',
+    'credential-file',
   ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run prove: --${name}`)
@@ -61,14 +66,25 @@ export async function runProveCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
   const kind = checkKind ?? workspace.config.porting?.checkKind
   const agentId = stringFlag(parsed, 'agent')
 
-  if (parsed.flags.get('dry-run') === true) {
-    const plan = planProving({
-      workspace,
-      itemId,
-      ...(agentId === undefined ? {} : { agentId }),
-      ...(testCommand === undefined ? {} : { testCommand }),
-      ...(kind === undefined ? {} : { checkKind: kind }),
+  const proveInput = {
+    workspace,
+    itemId,
+    ...(agentId === undefined ? {} : { agentId }),
+    ...(testCommand === undefined ? {} : { testCommand }),
+    ...(kind === undefined ? {} : { checkKind: kind }),
+  }
+  const plan = planProving(proveInput)
+  const store = loadIdentityStore(workspace.registryDir)
+  if (store.identities.some((entry) => entry.id === plan.holderAgentId)) {
+    verifyHolderCredential({
+      registryDir: workspace.registryDir,
+      identityId: plan.holderAgentId,
+      parsed,
+      io,
+      store,
     })
+  }
+  if (parsed.flags.get('dry-run') === true) {
     io.stdout(parsed.json ? planJson(plan) : planText(plan))
     return EXIT_OK
   }

@@ -1,4 +1,9 @@
 import type { PortItem, ProofRecord, TicketFacts, TicketKind } from '../../shared/contracts.ts'
+import {
+  gateRecordIsValidationOnly,
+  gateRecordRefusalReason,
+  isValidationOnlyAttribution,
+} from '../../shared/gate-authority.ts'
 import type { ProofTier, Status } from '../../shared/vocab.ts'
 import {
   isGenuineInapplicabilityRationale,
@@ -70,8 +75,43 @@ function isNorthStarEvidence(evidence: string): boolean {
  * them: behaviour checks, tier conformance, exceptions, leanness, then the
  * owner's separate confirmation. An empty list means the record proves done.
  */
+function productionTiers(proof: ProofRecord): ProofRecord['tiers'] {
+  return proof.tiers.filter((entry) => !isValidationOnlyAttribution(entry))
+}
+
+function productionExceptions(proof: ProofRecord): ProofRecord['exceptions'] {
+  return proof.exceptions.filter((exception) => !isValidationOnlyAttribution(exception))
+}
+
+function productionDecisionRefs(item: PortItem): string[] {
+  const records = item.decisionRefRecords ?? []
+  return (item.decisionRefs ?? []).filter((ref) => {
+    const matching = records.filter((record) => record.decisionRef === ref)
+    if (matching.length === 0) return true
+    const latest = matching[matching.length - 1]
+    if (latest === undefined) return true
+    return (
+      !isValidationOnlyAttribution(latest) &&
+      gateRecordRefusalReason(latest.gateRecord, 'decision reference') === undefined
+    )
+  })
+}
+
+function productionTickets(item: PortItem): PortItem['tickets'] {
+  return item.tickets.filter((ticket) => !isValidationOnlyAttribution(ticket))
+}
+
+function productionLinks(item: PortItem): PortItem['links'] {
+  return item.links.filter((link) => !isValidationOnlyAttribution(link))
+}
+
 export function proofBlockers(proof: ProofRecord): string[] {
   const blockers: string[] = []
+  if (proof.validationOnly === true) {
+    blockers.push('proof record is validation-only and is not production evidence')
+  }
+  const tiers = productionTiers(proof)
+  const exceptions = productionExceptions(proof)
   if (proof.behaviourChecks.length === 0) {
     blockers.push('no behaviour checks recorded')
   }
@@ -83,7 +123,7 @@ export function proofBlockers(proof: ProofRecord): string[] {
     }
   }
   const byTier = new Map<ProofTier, ProofRecord['tiers'][number]>()
-  for (const entry of proof.tiers) byTier.set(entry.tier, entry)
+  for (const entry of tiers) byTier.set(entry.tier, entry)
   for (const tier of PROOF_TIERS) {
     const entry = byTier.get(tier)
     const label = PROOF_TIER_LABELS[tier]
@@ -107,37 +147,66 @@ export function proofBlockers(proof: ProofRecord): string[] {
     } else if (entry.outcome === 'missing') {
       blockers.push(`${label} is missing expected functionality`)
     } else if (entry.outcome === 'excepted') {
-      const tierExceptions = proof.exceptions.filter((exception) => exception.tier === tier)
+      const tierExceptions = exceptions.filter((exception) => exception.tier === tier)
       const legacy = tierExceptions.find((exception) => isLegacyExtractionGapException(exception))
       if (legacy !== undefined) {
         blockers.push(
           `${label} (${tier}) is legacy excepted for an extraction gap (${legacy.reason}); legacy extraction gaps block complete conformance and Done`,
         )
       } else {
-        const approved = tierExceptions.some((exception) => exception.approver !== undefined)
+        const approved = tierExceptions.some(
+          (exception) =>
+            exception.approver !== undefined &&
+            gateRecordRefusalReason(
+              exception.gateRecord,
+              `exception "${exception.targetDifference}" approval`,
+            ) === undefined,
+        )
         if (!approved) {
-          blockers.push(`${label} (${tier}) is excepted without an approved exception for ${tier}`)
+          const validationOnly = tierExceptions.some(
+            (exception) =>
+              exception.approver !== undefined && gateRecordIsValidationOnly(exception.gateRecord),
+          )
+          blockers.push(
+            validationOnly
+              ? `${label} (${tier}) approval is validation-only and is not production owner authorization`
+              : `${label} (${tier}) is excepted without an approved exception for ${tier}`,
+          )
         }
       }
     }
   }
-  for (const exception of proof.exceptions) {
+  for (const exception of exceptions) {
     if (exception.approver === undefined) {
       blockers.push(`exception "${exception.targetDifference}" is not approved by the owner`)
+    } else {
+      const refusal = gateRecordRefusalReason(
+        exception.gateRecord,
+        `exception "${exception.targetDifference}" approval`,
+      )
+      if (refusal !== undefined) blockers.push(refusal)
     }
   }
   if (proof.leanness === undefined) {
     blockers.push('leanness is not recorded')
-  } else if (
-    proof.leanness.singleUseHelpers.length > 0 &&
-    proof.leanness.breachApprover === undefined
-  ) {
-    blockers.push(
-      `unapproved leanness breach: single-use helper(s) ${proof.leanness.singleUseHelpers.join(', ')}`,
-    )
+  } else if (proof.leanness.singleUseHelpers.length > 0) {
+    if (proof.leanness.breachApprover === undefined) {
+      blockers.push(
+        `unapproved leanness breach: single-use helper(s) ${proof.leanness.singleUseHelpers.join(', ')}`,
+      )
+    } else {
+      const refusal = gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval')
+      if (refusal !== undefined) blockers.push(refusal)
+    }
   }
   if (proof.ownerConfirmation === undefined) {
     blockers.push('owner confirmation is missing')
+  } else {
+    const refusal = gateRecordRefusalReason(
+      proof.ownerConfirmation.gateRecord,
+      'owner confirmation',
+    )
+    if (refusal !== undefined) blockers.push(refusal)
   }
   return blockers
 }
@@ -149,8 +218,8 @@ export function proofBlockers(proof: ProofRecord): string[] {
  */
 export function isExceptedProof(proof: ProofRecord | undefined): boolean {
   if (proof === undefined) return false
-  if (proof.tiers.some((entry) => entry.outcome === 'excepted')) return true
-  if (proof.exceptions.length > 0) return true
+  if (productionTiers(proof).some((entry) => entry.outcome === 'excepted')) return true
+  if (productionExceptions(proof).length > 0) return true
   return (
     proof.leanness !== undefined &&
     proof.leanness.singleUseHelpers.length > 0 &&
@@ -170,10 +239,10 @@ export function isSkippedByEngineRules(
   tickets: readonly TicketFacts[] = [],
 ): boolean {
   if (item.parity === 'replaced') return true
-  if (item.links.some((link) => link.parity === 'full')) return false
-  if ((item.decisionRefs ?? []).length > 0) return true
+  if (productionLinks(item).some((link) => link.parity === 'full')) return false
+  if (productionDecisionRefs(item).length > 0) return true
   const facts = new Map(tickets.map((ticket) => [ticket.number, ticket]))
-  return item.tickets.some((ref) => {
+  return productionTickets(item).some((ref) => {
     const fact = facts.get(ref.number)
     return (
       ref.kind === 'issue' &&
@@ -192,7 +261,7 @@ export function isSkippedByEngineRules(
 export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): StatusResult {
   const facts = new Map<number, TicketFacts>()
   for (const ticket of tickets) facts.set(ticket.number, ticket)
-  const linked: LinkedTicket[] = item.tickets.map((ref) => {
+  const linked: LinkedTicket[] = productionTickets(item).map((ref) => {
     const fact = facts.get(ref.number)
     if (fact === undefined) {
       return { number: ref.number, kind: ref.kind, state: 'open', labels: [] }
@@ -206,7 +275,8 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
     if (fact.stateReason !== undefined) ticket.stateReason = fact.stateReason
     return ticket
   })
-  const hasFullLink = item.links.some((link) => link.parity === 'full')
+  const links = productionLinks(item)
+  const hasFullLink = links.some((link) => link.parity === 'full')
 
   // A stored legacy status override derives nothing (ticket #16): it is
   // display data only, shown labelled by the surfaces that carry it.
@@ -215,7 +285,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
   if (item.parity === 'replaced') {
     return { status: 'skipped', reason: 'Parity is replaced.' }
   }
-  const decisions = item.decisionRefs ?? []
+  const decisions = productionDecisionRefs(item)
   const notPlanned = linked.find(
     (ticket) =>
       ticket.kind === 'issue' && ticket.state === 'closed' && ticket.stateReason === 'not_planned',
@@ -285,7 +355,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
   // reviewed by anyone, so they do not count as reviewed links here. Any
   // other link (confirmed, proposed, override, or a parity above none)
   // keeps the reviewed reading. Links still never feed Done either way.
-  const hasReviewedLink = item.links.some(
+  const hasReviewedLink = links.some(
     (link) =>
       !(link.provenance === 'parsed' && link.parity === 'none' && link.confirmedBy === undefined),
   )

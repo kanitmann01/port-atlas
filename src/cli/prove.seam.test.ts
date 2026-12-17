@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { addIdentity, setWorkspaceClassification } from '../core/identity/store.ts'
 import { JobStore } from '../core/jobs/store.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
 import { requirePortItem, savePortItem } from '../core/registry/items.ts'
@@ -19,6 +20,8 @@ interface ProveSetup {
   failScript: string
   emptyScript: string
   itemPath: string
+  ownerCredential: string
+  validatorCredential: string
 }
 
 /**
@@ -27,7 +30,7 @@ interface ProveSetup {
  * shape `atlas run port` records. The ported file uses its only helper,
  * so leanness reports no single-use helper.
  */
-async function setupProveSeam(): Promise<ProveSetup> {
+async function setupProveSeam(holderAgentId = 'agent-1'): Promise<ProveSetup> {
   const seam = createSeam()
   seams.push(seam)
   const init = await runInProcess(seam, [
@@ -38,9 +41,18 @@ async function setupProveSeam(): Promise<ProveSetup> {
     seam.target,
     '--owner',
     'acme',
+    '--json',
   ])
   expect(init.code, init.stderr).toBe(0)
+  const ownerCredential = parseJson<{ ownerCredential?: string }>(init).ownerCredential ?? ''
+  expect(ownerCredential).toBeTruthy()
   const registryDir = join(seam.workspace, 'registry')
+  const validatorCredential = addIdentity({
+    registryDir,
+    credential: ownerCredential,
+    id: 'validator',
+    kind: 'validation',
+  }).credential
   savePortItem(registryDir, {
     schemaVersion: 1,
     id: 'F-001',
@@ -79,7 +91,7 @@ async function setupProveSeam(): Promise<ProveSetup> {
   assignQueuedItem({
     registryDir,
     itemId: 'F-001',
-    agentId: 'agent-1',
+    agentId: holderAgentId,
     targetPath: seam.target,
     sourcePath: seam.source,
   })
@@ -101,7 +113,7 @@ async function setupProveSeam(): Promise<ProveSetup> {
       {
         runId: portingRunId,
         itemId: 'F-001',
-        agentId: 'agent-1',
+        agentId: holderAgentId,
         runnerName: 'claude',
         model: null,
         outcome: 'succeeded',
@@ -152,6 +164,8 @@ async function setupProveSeam(): Promise<ProveSetup> {
     failScript,
     emptyScript,
     itemPath: join(registryDir, 'items', 'F-001.json'),
+    ownerCredential,
+    validatorCredential,
   }
 }
 
@@ -458,6 +472,36 @@ describe('atlas run prove (seam)', () => {
     const parsed = parseJson<{ outcome: string; testCommand: string[] }>(result)
     expect(parsed.outcome).toBe('passed')
     expect(parsed.testCommand).toEqual([process.execPath, passScript, '--run'])
+  })
+
+  it('requires the holder credential and refuses a validation holder in production', async () => {
+    const { seam, passScript, ownerCredential, validatorCredential } =
+      await setupProveSeam('validator')
+    const argsBase = [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+    ]
+    const production = await runInProcess(seam, argsBase)
+    expect(production.code).toBe(1)
+    expect(production.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED')
+    setWorkspaceClassification(join(seam.workspace, 'registry'), 'validation', ownerCredential)
+    const noCredential = await runInProcess(seam, argsBase)
+    expect(noCredential.code).toBe(1)
+    expect(noCredential.stderr).toContain('ATLAS_IDENTITY_CREDENTIAL_REQUIRED')
+    const simulated = await runInProcess(seam, [
+      ...argsBase,
+      '--identity-credential',
+      validatorCredential,
+    ])
+    expect(simulated.code, simulated.stderr).toBe(0)
+    const item = requirePortItem(join(seam.workspace, 'registry'), 'F-001')
+    expect(item.proof?.validationOnly).toBe(true)
   })
 
   it('refuses the space form for a dash-led argv part as a usage error', async () => {

@@ -40,6 +40,8 @@ export interface ConsoleFixture {
   workspace: Workspace
   server: ServerApp
   api: ApiClient
+  /** Owner credential shown once by workspace initialization, for identity seam tests. */
+  ownerCredential?: string | undefined
   /** Make every later request fail like a dropped connection. */
   setOffline(offline: boolean): void
   cleanup(): void
@@ -69,7 +71,7 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
   installDomStubs()
   const seam = createSeam({ withGhStub: options.withGhStub === true })
   const env: NodeJS.ProcessEnv = { ...seam.env, ...(options.env ?? {}) }
-  await initWorkspace({
+  const initialized = await initWorkspace({
     root: seam.workspace,
     source: seam.source,
     target: seam.target,
@@ -122,6 +124,9 @@ export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFix
     workspace,
     server,
     api,
+    ...(initialized.ownerCredential === undefined
+      ? {}
+      : { ownerCredential: initialized.ownerCredential }),
     setOffline: (value) => {
       offline = value
     },

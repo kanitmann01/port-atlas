@@ -10,7 +10,7 @@ Commands:
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
   item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
-  identity  Configure identities, delegation grants and workspace classification (list|add|grant|revoke|classify)
+  identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
   issues  Preview target issues from the queue, and preview linking an item into a ticket (creation deferred)
   sync    Read the target repository's issues and pull requests through gh
   serve   Start the local console on 127.0.0.1 and print its URL
@@ -56,6 +56,10 @@ issues options:
 
 item options:
   --identity <id>         Configured identity bound to this action (default: the workspace owner)
+  --identity-credential <token>
+                          Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                          File holding the bound identity credential
   --by <actor>            Who acts, recorded in the event log (default: cli; claiming owner from another identity is refused)
   --decision <ref>        Decision reference a skip rests on (required for skip)
   --who <owner|agent>     Who works the item
@@ -66,6 +70,10 @@ item options:
   --feature <id>          Discovered feature id in the selection (select only, repeatable)
 
 identity options:
+  --identity-credential <token>
+                          Owner credential authenticating add, grant, revoke and classify (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                          File holding the owner credential
   --id <id>               New identity id (add) or grant id (grant)
   --kind <kind>           Identity kind: owner, delegated-operator, agent or validation (add)
   --name <name>           Display name (add)
@@ -95,6 +103,10 @@ run options:
   --only <slice>        Plan and run one slice: its key, its tail (Screen/main) or an alias (refused for advisor and for mapping with --item, where --item selects its one slice)
   --item <id>           Port item an advisor or mapping run is scoped to (optional for mapping, where it plans only that item's slice instead of the whole graph), the assigned item a port run consumes, the assigned item a prove run tests, or the proven item a promote run commits (required for advisor, port, prove and promote; refused for ontology and mining)
   --agent <id>          Assignment holder a port or prove run acts as (port and prove only; default the holder, a mismatch is refused)
+  --identity-credential <token>
+                          Credential of the configured assignment holder on a prove run (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                          File holding the assignment holder credential (prove)
   --test-command <part> One argv part of the test command a prove run executes directly in the porting worktree, no shell (prove only, repeatable; default: porting.authoritativeImplementation.tests.command, then legacy porting.testCommand in atlas.config.json; a part starting with dashes needs the --test-command=<part> form, and an empty part is a usage error; for node --test include --test-reporter=tap so the counts parse)
   --check-kind <kind>   Behaviour check kind a prove run records: unit, integration or manual-scenario (prove only; default: porting.checkKind in the config, else unit)
   --timeout <ms>        Runner timeout in milliseconds for a port run, test timeout for a prove run (port and prove only)

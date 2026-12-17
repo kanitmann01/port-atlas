@@ -6,6 +6,7 @@ import type {
   GateRecord,
   PortItem,
 } from '../../shared/contracts.ts'
+import { isValidationOnlyAttribution } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -15,10 +16,11 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  gateRecordRefusalReason,
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { requirePortItem, savePortItem } from '../registry/items.ts'
-import { criteriaGate } from './gate.ts'
+import { criteriaPrerequisiteBlockers } from './gate.ts'
 
 /**
  * Criteria writes. Every write names the revision it expects: a mismatch is
@@ -176,10 +178,29 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
   const authorization = authorizeCriteria(input, 'criteria.prepare')
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
+  const revision = currentRevision(item) + 1
+  const validationOnly = authorization?.validationOnly === true
+  const draftGateRecord =
+    validationOnly && authorization !== null
+      ? gateRecordFor(authorization, {
+          at: clock(input),
+          decision: 'criteria drafted',
+          criteriaRevision: revision,
+        })
+      : undefined
+  const providedNotes = input.advisorNotes?.map((note) => ({
+    ...note,
+    ...(validationOnly && !isValidationOnlyAttribution(note)
+      ? {
+          validationOnly: true,
+          ...(draftGateRecord === undefined ? {} : { gateRecord: draftGateRecord }),
+        }
+      : {}),
+  }))
   const criteria: AcceptanceCriteria = {
-    revision: currentRevision(item) + 1,
+    revision,
     entries: input.entries,
-    advisorNotes: input.advisorNotes ?? current?.advisorNotes ?? [],
+    advisorNotes: providedNotes ?? current?.advisorNotes ?? [],
   }
   return write(
     input,
@@ -203,6 +224,9 @@ export function saveCriteriaDraft(input: SaveCriteriaDraftInput): PortItem {
 export interface AttachAdvisorNotesInput extends CriteriaWriteOptions {
   /** Notes as an advisor proposal carries them: id, text, optional evidence. */
   notes: ReadonlyArray<{ id: string; text: string; evidence?: string[] | undefined }>
+  /** Override marking for completion of a recorded validation decision. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
 }
 
 /**
@@ -214,6 +238,17 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
   const authorization = authorizeCriteria(input, 'criteria.prepare')
   const item = requirePortItem(input.registryDir, input.itemId)
   const current = assertRevision(item, input.expectedRevision)
+  const validationOnly = authorization?.validationOnly === true || input.validationOnly === true
+  const nextRevision = currentRevision(item) + 1
+  const gateRecord =
+    validationOnly && authorization !== null
+      ? (input.gateRecord ??
+        gateRecordFor(authorization, {
+          at: clock(input),
+          decision: 'advisor notes attached',
+          criteriaRevision: nextRevision,
+        }))
+      : undefined
   if (current === undefined) {
     // Notes attach onto a draft; with no criteria there is nothing to attach to.
     return saveCriteriaDraft({
@@ -223,23 +258,46 @@ export function attachAdvisorNotes(input: AttachAdvisorNotesInput): PortItem {
         id: note.id,
         text: note.text,
         ...(note.evidence === undefined ? {} : { evidence: [...note.evidence] }),
+        ...(validationOnly
+          ? {
+              validationOnly: true,
+              ...(gateRecord === undefined ? {} : { gateRecord }),
+            }
+          : {}),
       })),
     })
   }
-  const known = new Set(current.advisorNotes.map((note) => note.id))
+  const allIds = new Set(current.advisorNotes.map((note) => note.id))
+  const productionIds = new Set(
+    current.advisorNotes
+      .filter((note) => !isValidationOnlyAttribution(note))
+      .map((note) => note.id),
+  )
   const fresh = input.notes
-    .filter((note) => !known.has(note.id))
+    .filter((note) => (validationOnly ? !allIds.has(note.id) : !productionIds.has(note.id)))
     .map((note) => ({
       id: note.id,
       text: note.text,
       ...(note.evidence === undefined ? {} : { evidence: [...note.evidence] }),
+      ...(validationOnly
+        ? {
+            validationOnly: true,
+            ...(gateRecord === undefined ? {} : { gateRecord }),
+          }
+        : {}),
     }))
   // Already attached: keep the revision and every disposition as they are.
   if (fresh.length === 0) return item
+  const freshIds = new Set(fresh.map((note) => note.id))
+  const retained = validationOnly
+    ? current.advisorNotes
+    : current.advisorNotes.filter(
+        (note) => !(isValidationOnlyAttribution(note) && freshIds.has(note.id)),
+      )
   const criteria: AcceptanceCriteria = {
     revision: current.revision + 1,
     entries: current.entries,
-    advisorNotes: [...current.advisorNotes, ...fresh],
+    advisorNotes: [...retained, ...fresh],
   }
   return write(
     input,
@@ -431,11 +489,7 @@ export interface ApproveCriteriaInput extends CriteriaWriteOptions {
 
 /** The approval blockers: every gate blocker except the approval ones. */
 function approvalBlockers(criteria: AcceptanceCriteria): string[] {
-  return criteriaGate(criteria).blockers.filter(
-    (blocker) =>
-      !blocker.includes('not approved by the owner') &&
-      !blocker.startsWith('approval is for revision'),
-  )
+  return criteriaPrerequisiteBlockers(criteria)
 }
 
 /**
@@ -460,7 +514,12 @@ export function approveCriteria(input: ApproveCriteriaInput): PortItem {
       preserved: `the criteria (revision ${current.revision}) are unchanged, with no approval recorded`,
     })
   }
-  if (current.approval?.revision === current.revision) return item
+  if (
+    current.approval?.revision === current.revision &&
+    gateRecordRefusalReason(current.approval.gateRecord, 'criteria approval') === undefined
+  ) {
+    return item
+  }
   const at = clock(input)
   const gateRecord: GateRecord | undefined =
     authorization === null

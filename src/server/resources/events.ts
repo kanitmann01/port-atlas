@@ -69,6 +69,15 @@ export function eventsResource(app: Hono, context: ResourceContext): void {
             ? {}
             : { criteriaRevision: event.criteriaRevision }),
           ...(event.decision === undefined ? {} : { decision: event.decision }),
+          ...(event.workspaceClassification === undefined
+            ? {}
+            : { workspaceClassification: event.workspaceClassification }),
+          ...(event.classificationAt === undefined
+            ? {}
+            : { classificationAt: event.classificationAt }),
+          ...(event.classificationEvidence === undefined
+            ? {}
+            : { classificationEvidence: event.classificationEvidence }),
           annotations,
         }))
       return c.json({ events, total: all.length })

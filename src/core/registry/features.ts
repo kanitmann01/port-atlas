@@ -38,7 +38,10 @@ function featuresPath(registryDir: string): string {
  * record, not an error; a corrupt or schema-breaking file is refused by
  * name.
  */
-export function loadFeatures(registryDir: string): DiscoveredFeature[] {
+export function loadFeatures(
+  registryDir: string,
+  options: { includeValidationOnly?: boolean } = {},
+): DiscoveredFeature[] {
   const path = featuresPath(registryDir)
   if (!existsSync(path)) return []
   let raw: unknown
@@ -66,7 +69,9 @@ export function loadFeatures(registryDir: string): DiscoveredFeature[] {
       preserved: 'nothing was changed',
     })
   }
-  return parsed.data.entries
+  return options.includeValidationOnly === true
+    ? parsed.data.entries
+    : parsed.data.entries.filter((entry) => entry.validationOnly !== true)
 }
 
 /** Write the whole discovered-features record through the one atomic writer. */
@@ -127,15 +132,17 @@ export function featureCoverage(
     if (isSkippedByEngineRules(item, [])) continue
     for (const nodeId of item.sourceNodeIds) covered.add(nodeId)
   }
-  return features.map((feature) => {
-    const coveredNodeIds = feature.sourceNodeIds.filter((nodeId) => covered.has(nodeId))
-    const uncoveredNodeIds = feature.sourceNodeIds.filter((nodeId) => !covered.has(nodeId))
-    const status: FeatureCoverageStatus =
-      uncoveredNodeIds.length === 0
-        ? 'covered'
-        : coveredNodeIds.length === 0
-          ? 'uncovered'
-          : 'partially-covered'
-    return { featureId: feature.id, status, coveredNodeIds, uncoveredNodeIds }
-  })
+  return features
+    .filter((feature) => feature.validationOnly !== true)
+    .map((feature) => {
+      const coveredNodeIds = feature.sourceNodeIds.filter((nodeId) => covered.has(nodeId))
+      const uncoveredNodeIds = feature.sourceNodeIds.filter((nodeId) => !covered.has(nodeId))
+      const status: FeatureCoverageStatus =
+        uncoveredNodeIds.length === 0
+          ? 'covered'
+          : coveredNodeIds.length === 0
+            ? 'uncovered'
+            : 'partially-covered'
+      return { featureId: feature.id, status, coveredNodeIds, uncoveredNodeIds }
+    })
 }

@@ -9,17 +9,32 @@ import {
   confirmItemDone,
   recordAgentReturn,
 } from '../board/store.ts'
-import { approveCriteria, saveCriteriaDraft, waiveAdvisorNote } from '../criteria/store.ts'
+import { criteriaGate } from '../criteria/gate.ts'
+import {
+  approveCriteria,
+  attachAdvisorNotes,
+  saveCriteriaDraft,
+  waiveAdvisorNote,
+} from '../criteria/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
 import { proofDigest } from '../proof/digest.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
-import { savePortItem } from '../registry/items.ts'
-import { proofBlockers } from '../status/engine.ts'
+import { loadFeatures } from '../registry/features.ts'
+import { loadFlows } from '../registry/flows.ts'
+import { recordItemSkip } from '../registry/item-writes.ts'
+import { findPortItem, savePortItem } from '../registry/items.ts'
+import { rejectedMappingSignatures } from '../registry/mapping.ts'
+import { rejectedMiningSignatures } from '../registry/mining.ts'
+import { ontologyApprovalBlocker, readOntology } from '../registry/ontology.ts'
+import { decideProposal, reviewQueue } from '../review/decide.ts'
+import { reviewWorkspace, writeProposalFixture } from '../review/fixture.test-utils.ts'
+import { deriveStatus, proofBlockers } from '../status/engine.ts'
 import {
   addIdentity,
   annotateEvent,
   authorizeAction,
+  ensureIdentityStore,
   grantDelegation,
   IDENTITIES_FILE,
   identityStoreSchema,
@@ -27,10 +42,22 @@ import {
   loadIdentityStore,
   revokeDelegation,
   setWorkspaceClassification,
+  verifyIdentityCredential,
+  verifyOwnerCredential,
 } from './store.ts'
 
 const dirs: string[] = []
+const ownerCredentials = new Map<string, string>()
 const ISO = '2026-12-13T00:00:00.000Z'
+
+function ownerCredentialFor(registry: string): string {
+  const known = ownerCredentials.get(registry)
+  if (known !== undefined) return known
+  const ensured = ensureIdentityStore(registry)
+  if (ensured.ownerCredential === undefined) throw new Error('no owner credential created')
+  ownerCredentials.set(registry, ensured.ownerCredential)
+  return ensured.ownerCredential
+}
 
 function tempRegistry(): string {
   const dir = mkdtempSync(join(tmpdir(), 'atlas-identity-'))
@@ -48,13 +75,20 @@ afterEach(() => {
 
 function configured(): string {
   const registry = tempRegistry()
-  addIdentity({ registryDir: registry, id: 'delegate-dana', kind: 'delegated-operator' })
-  addIdentity({ registryDir: registry, id: 'agent-a', kind: 'agent' })
-  addIdentity({ registryDir: registry, id: 'validator', kind: 'validation' })
+  const credential = ownerCredentialFor(registry)
+  addIdentity({
+    registryDir: registry,
+    credential,
+    id: 'delegate-dana',
+    kind: 'delegated-operator',
+  })
+  addIdentity({ registryDir: registry, credential, id: 'agent-a', kind: 'agent' })
+  addIdentity({ registryDir: registry, credential, id: 'validator', kind: 'validation' })
   grantDelegation({
     registryDir: registry,
+    credential,
     to: 'delegate-dana',
-    scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review', 'exception.approve'],
+    scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review', 'item.edit'],
     evidenceRevision: 'criteria:1',
     validFrom: '2026-12-01T00:00:00.000Z',
     validUntil: '2026-12-31T00:00:00.000Z',
@@ -175,9 +209,13 @@ describe('the identity store and delegation grants', () => {
       from: 'owner',
       to: 'delegate-dana',
       evidenceRevision: 'criteria:1',
-      scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review', 'exception.approve'],
+      scopes: ['criteria.prepare', 'criteria.disposition', 'proposal.review', 'item.edit'],
     })
-    const revoked = revokeDelegation(registry, 'DG-001')
+    expect(store.identities.every((entry) => entry.credentialHash !== undefined)).toBe(true)
+    const rawStore = readFileSync(join(registry, IDENTITIES_FILE), 'utf8')
+    expect(rawStore).toContain('credentialHash')
+    expect(rawStore).not.toContain(ownerCredentialFor(registry))
+    const revoked = revokeDelegation(registry, 'DG-001', ownerCredentialFor(registry))
     expect(revoked.revokedAt).toBeTruthy()
     expect(loadIdentityStore(registry).delegations[0]?.revokedAt).toBe(revoked.revokedAt)
   })
@@ -272,7 +310,7 @@ describe('gate authority by identity kind', () => {
       authorizeAction({
         registryDir: registry,
         identity: 'delegate-dana',
-        action: 'item.edit',
+        action: 'board.return',
         now: new Date('2026-12-13T00:00:00.000Z'),
       }),
     )
@@ -324,7 +362,7 @@ describe('gate authority by identity kind', () => {
       authorizeAction({ registryDir: registry, identity: 'validator', action: 'done.confirm' }),
     )
     expect(refused.code).toBe(ATLAS_CODES.validationWorkspaceRequired)
-    setWorkspaceClassification(registry, 'validation')
+    setWorkspaceClassification(registry, 'validation', ownerCredentialFor(registry))
     const simulated = authorizeAction({
       registryDir: registry,
       identity: 'validator',
@@ -486,9 +524,13 @@ describe('attributed core writes and stored gate metadata', () => {
     expect(proofBlockers(confirmed.proof as ProofRecord)).toEqual([])
   })
 
-  it('marks validation-workspace simulation validation-only and completes the full workflow', () => {
+  it('marks validation-workspace simulation validation-only and never qualifies production approval', () => {
     const registry = configured()
-    setWorkspaceClassification(registry, 'validation')
+    const ownerCredential = ownerCredentialFor(registry)
+    setWorkspaceClassification(registry, 'validation', ownerCredential, {
+      evidence: 'owner validation replay',
+      now: new Date('2026-12-12T00:00:00.000Z'),
+    })
     item(registry)
     saveCriteriaDraft({
       registryDir: registry,
@@ -510,7 +552,17 @@ describe('attributed core writes and stored gate metadata', () => {
       identityId: 'validator',
       identityKind: 'validation',
       validationOnly: true,
+      workspaceClassification: 'validation',
+      classificationEvidence: 'owner validation replay',
     })
+    expect(criteriaGate(approved.criteria).passes).toBe(false)
+    expect(criteriaGate(approved.criteria).blockers.join(' ')).toContain('validation-only')
+    setWorkspaceClassification(registry, 'production', ownerCredential)
+    const itemAfter = JSON.parse(readFileSync(join(registry, 'items', 'F-001.json'), 'utf8')) as {
+      criteria?: Parameters<typeof criteriaGate>[0]
+    }
+    expect(criteriaGate(itemAfter.criteria).passes).toBe(false)
+    expect(criteriaGate(itemAfter.criteria).blockers.join(' ')).toContain('validation-only')
     const events = new EventLog(join(registry, 'events.jsonl')).read()
     expect(events.find((event) => event.kind === 'criteria.drafted')).toMatchObject({
       actor: 'validator',
@@ -522,6 +574,626 @@ describe('attributed core writes and stored gate metadata', () => {
       validationOnly: true,
       decision: 'criteria approved',
     })
+  })
+})
+
+describe('credential binding and owner-only administration', () => {
+  it('requires a matching credential and hashes it in the store, refusing unverified admin', () => {
+    const registry = tempRegistry()
+    const ensured = ensureIdentityStore(registry)
+    const credential = ensured.ownerCredential
+    expect(credential).toBeTruthy()
+    expect(readFileSync(join(registry, IDENTITIES_FILE), 'utf8')).not.toContain(credential ?? '')
+    expect(
+      verifyIdentityCredential({ registryDir: registry, identityId: 'owner', credential }),
+    ).toMatchObject({ id: 'owner', kind: 'owner' })
+    expect(
+      refusal(() => verifyIdentityCredential({ registryDir: registry, identityId: 'owner' })).code,
+    ).toBe(ATLAS_CODES.identityCredentialRequired)
+    expect(
+      refusal(() =>
+        verifyIdentityCredential({
+          registryDir: registry,
+          identityId: 'owner',
+          credential: 'wrong',
+        }),
+      ).code,
+    ).toBe(ATLAS_CODES.identityCredentialInvalid)
+    expect(refusal(() => verifyOwnerCredential(loadIdentityStore(registry), undefined)).code).toBe(
+      ATLAS_CODES.identityCredentialRequired,
+    )
+    expect(
+      refusal(() =>
+        addIdentity({ registryDir: registry, credential: 'wrong', id: 'x', kind: 'agent' }),
+      ).code,
+    ).toBe(ATLAS_CODES.identityCredentialInvalid)
+    const added = addIdentity({
+      registryDir: registry,
+      credential: credential ?? '',
+      id: 'agent-a',
+      kind: 'agent',
+    })
+    expect('credential' in added).toBe(true)
+    expect(readFileSync(join(registry, IDENTITIES_FILE), 'utf8')).not.toContain(added.credential)
+    expect(
+      refusal(() =>
+        addIdentity({
+          registryDir: registry,
+          credential: added.credential,
+          id: 'agent-b',
+          kind: 'agent',
+        }),
+      ).code,
+    ).toBe(ATLAS_CODES.identityOwnerRequired)
+    expect(
+      refusal(() =>
+        grantDelegation({
+          registryDir: registry,
+          credential: credential ?? '',
+          to: 'agent-a',
+          scopes: ['criteria.prepare'],
+          evidenceRevision: 'rev-1',
+        }),
+      ).code,
+    ).toBe(ATLAS_CODES.identityInvalid)
+    expect(() => setWorkspaceClassification(registry, 'validation', 'wrong')).toThrow(
+      /owner credential/,
+    )
+  })
+
+  it('refuses owner-only grant scopes in the schema and function', () => {
+    const registry = configured()
+    const credential = ownerCredentialFor(registry)
+    expect(
+      refusal(() =>
+        grantDelegation({
+          registryDir: registry,
+          credential,
+          to: 'delegate-dana',
+          scopes: ['done.confirm'],
+          evidenceRevision: 'rev-9',
+        }),
+      ).code,
+    ).toBe(ATLAS_CODES.identityInvalid)
+    const store = loadIdentityStore(registry)
+    expect(
+      identityStoreSchema.safeParse({
+        ...store,
+        delegations: [
+          {
+            id: 'DG-999',
+            from: 'owner',
+            to: 'delegate-dana',
+            scopes: ['done.confirm'],
+            validFrom: '2026-12-01T00:00:00.000Z',
+            evidenceRevision: 'rev-9',
+          },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+})
+
+describe('validation ontology acceptance', () => {
+  it('marks ontology acceptance validation-only with classification metadata and never qualifies production', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const credential = ownerCredentialFor(workspace.registryDir)
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential, {
+      evidence: 'owner ontology replay',
+    })
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-ontology',
+      id: 'P-001',
+      kind: 'ontology',
+      createdAt: ISO,
+      types: [{ name: 'Screen', definition: 'A product surface' }],
+      relations: [],
+    })
+    const result = decideProposal(
+      {
+        cacheDir: workspace.cacheDir,
+        registryDir: workspace.registryDir,
+        eventLog: workspace.eventLog,
+        identity: 'validator',
+      },
+      'run-ontology/P-001',
+      { action: 'accept' },
+    )
+    expect(result.decision).toBe('accepted')
+    const ontology = readOntology(workspace.registryDir)
+    expect(ontology?.approval.gateRecord).toMatchObject({
+      identityId: 'validator',
+      identityKind: 'validation',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+      classificationEvidence: 'owner ontology replay',
+      decision: 'accepted',
+    })
+    expect(ontologyApprovalBlocker(ontology as never)).toContain('validation-only')
+    setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    expect(ontologyApprovalBlocker(readOntology(workspace.registryDir) as never)).toContain(
+      'validation-only',
+    )
+  })
+})
+
+describe('delegated advisor acceptance atomicity', () => {
+  it('preauthorizes criteria attach before appending the review event, leaving no incomplete decision', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const owner = ownerCredentialFor(workspace.registryDir)
+    const delegate = addIdentity({
+      registryDir: workspace.registryDir,
+      credential: owner,
+      id: 'delegate-dana',
+      kind: 'delegated-operator',
+    })
+    grantDelegation({
+      registryDir: workspace.registryDir,
+      credential: owner,
+      to: 'delegate-dana',
+      scopes: ['proposal.review'],
+      evidenceRevision: 'criteria:1',
+    })
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-900',
+      title: 'Advisor target',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/ask.py'],
+      links: [],
+      tickets: [],
+      criteria: { revision: 1, entries: [criterion], advisorNotes: [] },
+    })
+    const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', 'run-advisor')
+    mkdirSync(advisorDir, { recursive: true })
+    writeFileSync(
+      join(advisorDir, 'P-001.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'P-001',
+        runId: 'run-advisor',
+        kind: 'advisor',
+        item: 'F-900',
+        module: 'ask',
+        slice: 'advisor:F-900',
+        notes: [{ id: 'note-new', text: 'new risk' }],
+        sourceEvidence: ['advisor:agent-desk:File/ask.py'],
+        rationale: 'risk',
+        quotedExcerpts: ['def ask():'],
+        decision: 'pending',
+        createdAt: ISO,
+      }),
+    )
+    expect(
+      refusal(() =>
+        decideProposal(
+          {
+            cacheDir: workspace.cacheDir,
+            registryDir: workspace.registryDir,
+            eventLog: workspace.eventLog,
+            identity: 'delegate-dana',
+          },
+          'run-advisor/P-001',
+          { action: 'accept' },
+        ),
+      ).code,
+    ).toBe(ATLAS_CODES.identityDelegationRequired)
+    expect(workspace.eventLog.read()).toEqual([])
+    expect(delegate.credential.length).toBeGreaterThan(10)
+  })
+})
+
+describe('validation-only state never escapes into production', () => {
+  it('ignores validation skip, review decisions, side effects and advisor notes after reclassification', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const credential = ownerCredentialFor(workspace.registryDir)
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
+    savePortItem(workspace.registryDir, {
+      schemaVersion: 1,
+      id: 'F-900',
+      title: 'Validation target',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/ask.py'],
+      links: [],
+      tickets: [],
+      criteria: {
+        revision: 1,
+        entries: [criterion],
+        advisorNotes: [],
+        approval: { revision: 1, by: 'owner', at: ISO },
+      },
+    })
+
+    recordItemSkip({
+      registryDir: workspace.registryDir,
+      itemId: 'F-900',
+      decisionRef: 'adr-validation',
+      by: 'validator',
+      identity: 'validator',
+    })
+    const skippedItem = findPortItem(workspace.registryDir, 'F-900')
+    expect(skippedItem?.decisionRefs).toContain('adr-validation')
+    expect(skippedItem?.decisionRefRecords?.[0]).toMatchObject({
+      decisionRef: 'adr-validation',
+      validationOnly: true,
+    })
+
+    const featureEntry = {
+      tier: 'tier2',
+      title: 'Validation panel',
+      area: 'ask',
+      sourceNodeIds: ['agent-desk:File/ask.py'],
+      evidence: ['agent-desk:File/ask.py:1'],
+      confidence: 0.7,
+    }
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-v',
+      id: 'P-001',
+      kind: 'feature',
+      createdAt: ISO,
+      content: { entries: [featureEntry] },
+    })
+    const rejectEntry = { ...featureEntry, title: 'Rejected validation panel' }
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-v',
+      id: 'P-004',
+      kind: 'feature',
+      createdAt: ISO,
+      content: { entries: [rejectEntry] },
+    })
+    const mappingContent = {
+      itemId: 'F-900',
+      conformance: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: tier === 'tier1' ? ('excepted' as const) : ('matched' as const),
+        sourcePointer: `agent-desk:${tier}`,
+        ...(tier === 'tier1' ? {} : { targetPointer: `nexuus-bot:${tier}` }),
+        ...(tier === 'tier1' ? { targetPointer: 'nexuus-bot:tier1' } : {}),
+        evidence: [`agent-desk:${tier}`],
+      })),
+      exceptions: [
+        {
+          tier: 'tier1',
+          sourceBehaviour: 'old',
+          targetDifference: 'new',
+          reason: 'localise',
+        },
+      ],
+      trackedBy: [{ number: 900, kind: 'pr' }],
+      flows: [
+        {
+          id: 'validation-flow',
+          name: 'Validation flow',
+          steps: [
+            {
+              index: 1,
+              text: 'Open validation panel',
+              evidence: {
+                repository: 'agent-desk',
+                path: 'docs/PRD.md',
+                startLine: 1,
+                endLine: 2,
+              },
+            },
+          ],
+        },
+      ],
+    }
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-v',
+      id: 'P-002',
+      kind: 'ports_to',
+      createdAt: ISO,
+      item: 'F-900',
+      content: mappingContent,
+    })
+    const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', 'run-v')
+    mkdirSync(advisorDir, { recursive: true })
+    writeFileSync(
+      join(advisorDir, 'P-003.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'P-003',
+        runId: 'run-v',
+        kind: 'advisor',
+        item: 'F-900',
+        module: 'ask',
+        slice: 'advisor:F-900',
+        notes: [{ id: 'note-validation', text: 'validation risk' }],
+        sourceEvidence: ['advisor:agent-desk:File/ask.py'],
+        rationale: 'risk',
+        quotedExcerpts: ['def ask():'],
+        decision: 'pending',
+        createdAt: ISO,
+      }),
+    )
+    const options = {
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+      identity: 'validator',
+    }
+    expect(decideProposal(options, 'run-v/P-001', { action: 'accept' }).decision).toBe('accepted')
+    expect(decideProposal(options, 'run-v/P-002', { action: 'accept' }).decision).toBe('accepted')
+    expect(decideProposal(options, 'run-v/P-003', { action: 'accept' }).decision).toBe('accepted')
+    expect(decideProposal(options, 'run-v/P-004', { action: 'reject' }).decision).toBe('rejected')
+
+    expect(loadFeatures(workspace.registryDir, { includeValidationOnly: true })).toHaveLength(1)
+    expect(loadFeatures(workspace.registryDir, { includeValidationOnly: true })[0]).toMatchObject({
+      validationOnly: true,
+    })
+    expect(loadFlows(workspace.registryDir, { includeValidationOnly: true })).toHaveLength(1)
+    expect(
+      findPortItem(workspace.registryDir, 'F-900')?.proof?.tiers.every(
+        (entry) => entry.validationOnly === true,
+      ),
+    ).toBe(true)
+    expect(findPortItem(workspace.registryDir, 'F-900')?.criteria?.advisorNotes[0]).toMatchObject({
+      id: 'note-validation',
+      validationOnly: true,
+    })
+
+    // Reclassify to production: none of the validation state counts.
+    setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    const productionItem = findPortItem(workspace.registryDir, 'F-900')
+    expect(deriveStatus(productionItem as never, []).status).not.toBe('skipped')
+    expect(loadFeatures(workspace.registryDir)).toEqual([])
+    expect(loadFlows(workspace.registryDir)).toEqual([])
+    expect(
+      rejectedMiningSignatures({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog }).size,
+    ).toBe(0)
+    expect(
+      rejectedMappingSignatures({ cacheDir: workspace.cacheDir, eventLog: workspace.eventLog })
+        .size,
+    ).toBe(0)
+    const queue = reviewQueue({
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+    })
+    expect(queue.items.map((item) => item.key).sort()).toEqual([
+      'run-v/P-001',
+      'run-v/P-002',
+      'run-v/P-003',
+      'run-v/P-004',
+    ])
+    expect(queue.incomplete).toEqual([])
+    expect(criteriaGate(productionItem?.criteria).pendingNotes).not.toContain('note-validation')
+    expect(proofBlockers((productionItem?.proof ?? {}) as ProofRecord).join(' ')).not.toContain(
+      'validation-only',
+    )
+    expect(proofBlockers((productionItem?.proof ?? {}) as ProofRecord).join(' ')).toContain(
+      'has no conformance entry',
+    )
+
+    // Owner can perform the real decisions afterwards.
+    const ownerOptions = { ...options, identity: 'owner' }
+    expect(
+      decideProposal(ownerOptions, 'run-v/P-001', { action: 'accept' }).createdFeatureIds,
+    ).toEqual(['DF-001'])
+    expect(loadFeatures(workspace.registryDir)).toHaveLength(1)
+    expect(loadFeatures(workspace.registryDir)[0]?.validationOnly).toBeUndefined()
+    expect(
+      decideProposal(ownerOptions, 'run-v/P-002', { action: 'accept' }).acceptedFlowIds,
+    ).toEqual(['agent-desk:Flow/validation-flow'])
+    const ownerMapped = findPortItem(workspace.registryDir, 'F-900')
+    expect(loadFlows(workspace.registryDir)).toHaveLength(1)
+    expect(ownerMapped?.proof?.tiers.every((entry) => entry.validationOnly === undefined)).toBe(
+      true,
+    )
+    expect(
+      ownerMapped?.proof?.exceptions.every((entry) => entry.validationOnly === undefined),
+    ).toBe(true)
+    expect(ownerMapped?.tickets.every((ticket) => ticket.validationOnly === undefined)).toBe(true)
+    expect(
+      decideProposal(ownerOptions, 'run-v/P-003', { action: 'accept' }).advisorNotesAttached,
+    ).toEqual(['note-validation'])
+    const ownerAdvisor = findPortItem(workspace.registryDir, 'F-900')
+    expect(ownerAdvisor?.criteria?.advisorNotes).toHaveLength(1)
+    expect(ownerAdvisor?.criteria?.advisorNotes[0]?.validationOnly).toBeUndefined()
+    recordItemSkip({
+      registryDir: workspace.registryDir,
+      itemId: 'F-900',
+      decisionRef: 'adr-owner',
+      by: 'owner',
+      identity: 'owner',
+    })
+    expect(deriveStatus(findPortItem(workspace.registryDir, 'F-900') as never, []).status).toBe(
+      'skipped',
+    )
+  })
+})
+
+describe('owner re-ratification after validation simulation', () => {
+  it('replaces validation exception, leanness and Done approvals with production owner records', () => {
+    const registry = configured()
+    const credential = ownerCredentialFor(registry)
+    item(registry, true)
+    setWorkspaceClassification(registry, 'validation', credential)
+    approveProofException({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      targetDifference: 'new wording',
+      now: () => new Date(ISO),
+    })
+    approveLeannessBreach({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    confirmItemDone({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'validator',
+      identity: 'validator',
+      now: () => new Date(ISO),
+    })
+    setWorkspaceClassification(registry, 'production', credential)
+    const simulated = findPortItem(registry, 'F-001') as never as { proof: ProofRecord }
+    expect(proofBlockers(simulated.proof).join(' ')).toContain('validation-only')
+    const ownerException = approveProofException({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'owner',
+      identity: 'owner',
+      targetDifference: 'new wording',
+      now: () => new Date('2026-12-13T01:00:00.000Z'),
+    })
+    expect(ownerException.proof?.exceptions[0]?.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+    })
+    const ownerLeanness = approveLeannessBreach({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'owner',
+      identity: 'owner',
+      now: () => new Date('2026-12-13T02:00:00.000Z'),
+    })
+    expect(ownerLeanness.proof?.leanness?.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+    })
+    const afterLeanness = proofBlockers(ownerLeanness.proof as ProofRecord).join(' ')
+    expect(afterLeanness).not.toContain('exception "new wording" approval is validation-only')
+    expect(afterLeanness).not.toContain('leanness breach approval is validation-only')
+    expect(afterLeanness).toContain('owner confirmation is validation-only')
+    const done = confirmItemDone({
+      registryDir: registry,
+      itemId: 'F-001',
+      by: 'owner',
+      identity: 'owner',
+      now: () => new Date('2026-12-13T03:00:00.000Z'),
+    })
+    expect(done.proof?.ownerConfirmation?.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+    })
+    expect(done.proof?.ownerConfirmation?.gateRecord?.validationOnly).toBeUndefined()
+    expect(proofBlockers(done.proof as ProofRecord)).toEqual([])
+  })
+
+  it('lets the owner replace validation-only ontology acceptance', () => {
+    const workspace = reviewWorkspace()
+    dirs.push(workspace.root)
+    const credential = ownerCredentialFor(workspace.registryDir)
+    addIdentity({
+      registryDir: workspace.registryDir,
+      credential,
+      id: 'validator',
+      kind: 'validation',
+    })
+    setWorkspaceClassification(workspace.registryDir, 'validation', credential)
+    writeProposalFixture(workspace.cacheDir, {
+      runId: 'run-ontology',
+      id: 'P-001',
+      kind: 'ontology',
+      createdAt: ISO,
+      types: [{ name: 'Screen', definition: 'A product surface' }],
+      relations: [],
+    })
+    const options = {
+      cacheDir: workspace.cacheDir,
+      registryDir: workspace.registryDir,
+      eventLog: workspace.eventLog,
+    }
+    decideProposal({ ...options, identity: 'validator' }, 'run-ontology/P-001', {
+      action: 'accept',
+    })
+    expect(ontologyApprovalBlocker(readOntology(workspace.registryDir) as never)).toContain(
+      'validation-only',
+    )
+    setWorkspaceClassification(workspace.registryDir, 'production', credential)
+    expect(
+      decideProposal({ ...options, identity: 'owner' }, 'run-ontology/P-001', { action: 'accept' })
+        .decision,
+    ).toBe('accepted')
+    const ontology = readOntology(workspace.registryDir)
+    expect(ontology?.approval.gateRecord).toMatchObject({
+      identityId: 'owner',
+      identityKind: 'owner',
+    })
+    expect(ontology?.approval.gateRecord?.validationOnly).toBeUndefined()
+    expect(ontologyApprovalBlocker(ontology as never)).toBeUndefined()
+  })
+})
+
+describe('structured criteria prerequisite blockers', () => {
+  it('does not let a note id containing validation-only hide its undisposed blocker', () => {
+    const registry = tempRegistry()
+    savePortItem(registry, {
+      schemaVersion: 1,
+      id: 'F-001',
+      title: 'Note id item',
+      area: 'Ask',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/ask.py'],
+      links: [],
+      tickets: [],
+    })
+    saveCriteriaDraft({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 0,
+      entries: [criterion],
+    })
+    const attached = attachAdvisorNotes({
+      registryDir: registry,
+      itemId: 'F-001',
+      expectedRevision: 1,
+      notes: [{ id: 'note-validation-only-risk', text: 'real risk' }],
+    })
+    expect(attached.criteria?.revision).toBe(2)
+    expect(() =>
+      approveCriteria({
+        registryDir: registry,
+        itemId: 'F-001',
+        expectedRevision: 2,
+        by: 'owner',
+      }),
+    ).toThrow(/note-validation-only-risk/)
+  })
+})
+
+describe('legacy identity store adoption', () => {
+  it('records the actual adopted classification in evidence and issues the missing owner credential once', () => {
+    const registry = tempRegistry()
+    writeFileSync(
+      join(registry, IDENTITIES_FILE),
+      JSON.stringify({
+        schemaVersion: 1,
+        workspaceClassification: 'validation',
+        ownerIdentityId: 'owner',
+        identities: [{ id: 'owner', kind: 'owner' }],
+        delegations: [],
+      }),
+    )
+    const ensured = ensureIdentityStore(registry)
+    expect(ensured.ownerCredential).toBeTruthy()
+    expect(ensured.store.classificationEvidence).toContain('validation')
+    expect(ensured.store.classificationEvidence).not.toContain('existing production')
+    expect(ensureIdentityStore(registry).ownerCredential).toBeUndefined()
   })
 })
 
@@ -561,6 +1233,33 @@ describe('non-destructive historical proxy annotations', () => {
       proxyActors: ['opencode-live166'],
     })
     expect(readFileSync(logPath, 'utf8')).toBe(before)
+  })
+
+  it('does not derive proxy annotations for new events with identityId or gateRecord', () => {
+    const registry = configured()
+    const rules = loadEventAnnotations(registry)
+    const newEvent = {
+      kind: 'criteria.approved',
+      subjectId: 'r/P-001',
+      actor: 'opencode-new',
+      identityId: 'opencode-new',
+      identityKind: 'delegated-operator',
+      time: ISO,
+      after: {
+        revision: 1,
+        gateRecord: { identityId: 'opencode-new', identityKind: 'delegated-operator' },
+      },
+    }
+    expect(annotateEvent(newEvent, 0, rules)).toEqual([])
+    const attributed = {
+      kind: 'criteria.approved',
+      subjectId: 'r/P-002',
+      actor: 'open-proxy',
+      identityId: 'open-proxy',
+      identityKind: 'agent',
+      time: ISO,
+    }
+    expect(annotateEvent(attributed, 1, rules)).toEqual([])
   })
 
   it('merges separately stored annotation rules matched by index or fields', () => {

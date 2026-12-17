@@ -7,6 +7,7 @@ import type { Workspace } from '../core/workspace/config.ts'
 import { syncTickets } from '../tracker/sync.ts'
 import { SERVER_CODES } from './codes.ts'
 import type { ResourceContext, StatusView } from './context.ts'
+import { failIdentity, requestIdentity } from './identity.ts'
 import { defaultConsoleDir } from './paths.ts'
 import { boardResource } from './resources/board.ts'
 import { chartsResource } from './resources/charts.ts'
@@ -142,6 +143,17 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     env: options.env,
     port: () => port,
   }
+  app.use('/api/*', async (c, next) => {
+    const header = c.req.header('x-atlas-identity')
+    if (header !== undefined && header.trim() !== '') {
+      try {
+        requestIdentity(c, context)
+      } catch (error) {
+        return failIdentity(c, error)
+      }
+    }
+    return next()
+  })
   const resources = [
     sessionResource,
     healthResource,

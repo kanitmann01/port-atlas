@@ -41,6 +41,10 @@ export const gateRecordSchema = z.object({
   evidenceRevision: z.string().min(1).optional(),
   criteriaRevision: z.number().int().nonnegative().optional(),
   decision: z.string().min(1),
+  /** Workspace classification in force when the decision was recorded (D42). */
+  workspaceClassification: z.enum(['production', 'validation']).optional(),
+  classificationAt: z.iso.datetime({ offset: true }).optional(),
+  classificationEvidence: z.string().min(1).optional(),
 })
 export type GateRecord = z.infer<typeof gateRecordSchema>
 
@@ -154,6 +158,9 @@ export type TicketKind = z.infer<typeof ticketKindSchema>
 export const ticketRefSchema = z.object({
   number: z.number().int().positive(),
   kind: ticketKindSchema,
+  /** True when a validation identity recorded this ticket hint in simulation. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type TicketRef = z.infer<typeof ticketRefSchema>
 
@@ -164,6 +171,8 @@ export const portLinkSchema = z.object({
   confidence: z.number().min(0).max(1).optional(),
   confirmedAt: z.iso.datetime({ offset: true }).optional(),
   confirmedBy: z.string().min(1).optional(),
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type PortLink = z.infer<typeof portLinkSchema>
 
@@ -211,6 +220,9 @@ export const tierConformanceSchema = z
     sourcePointer: z.string().min(1),
     targetPointer: z.string().min(1).optional(),
     rationale: z.string().min(1).optional(),
+    /** True when a validation identity recorded this conformance in simulation. */
+    validationOnly: z.boolean().optional(),
+    gateRecord: gateRecordSchema.optional(),
   })
   .superRefine((entry, ctx) => {
     if (outcomeNeedsTargetPointer(entry.outcome) && entry.targetPointer === undefined) {
@@ -246,6 +258,7 @@ export const proofExceptionSchema = z.object({
   targetDifference: z.string().min(1),
   reason: z.string().min(1),
   approver: z.string().min(1).optional(),
+  validationOnly: z.boolean().optional(),
   gateRecord: gateRecordSchema.optional(),
 })
 export type ProofException = z.infer<typeof proofExceptionSchema>
@@ -528,6 +541,8 @@ export const proofRecordSchema = z
     exceptions: z.array(proofExceptionSchema),
     leanness: leannessSchema.optional(),
     authoritativeValidation: authoritativeValidationSchema.optional(),
+    /** Marks a machine proof returned under a validation identity simulation (D42). */
+    validationOnly: z.boolean().optional(),
     ownerConfirmation: ownerConfirmationSchema.optional(),
   })
   .superRefine((proof, ctx) => {
@@ -588,6 +603,9 @@ export const advisorNoteSchema = z.object({
   text: z.string().min(1),
   evidence: z.array(z.string().min(1)).optional(),
   disposition: advisorNoteDispositionSchema.optional(),
+  /** True when a validation identity attached this note in simulation. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type AdvisorNote = z.infer<typeof advisorNoteSchema>
 
@@ -659,6 +677,17 @@ export const tierPointerSchema = z.object({
 })
 export type TierPointer = z.infer<typeof tierPointerSchema>
 
+/** One decision reference recorded by a skip, with its identity provenance. */
+export const decisionRefRecordSchema = z.object({
+  decisionRef: z.string().min(1),
+  identityId: z.string().min(1),
+  identityKind: identityKindSchema,
+  validationOnly: z.boolean().optional(),
+  at: z.iso.datetime({ offset: true }),
+  gateRecord: gateRecordSchema.optional(),
+})
+export type DecisionRefRecord = z.infer<typeof decisionRefRecordSchema>
+
 /** One source feature tracked through the port, stored as one JSON file. */
 export const portItemSchema = z.object({
   schemaVersion: z.literal(1),
@@ -676,6 +705,8 @@ export const portItemSchema = z.object({
   links: z.array(portLinkSchema),
   tickets: z.array(ticketRefSchema),
   decisionRefs: z.array(z.string().min(1)).optional(),
+  /** Provenance of each recorded decision reference; legacy refs have no record. */
+  decisionRefRecords: z.array(decisionRefRecordSchema).optional(),
   /** Who works this item (ticket #16); absent until set with `A`. */
   who: itemWhoSchema.optional(),
   statusOverride: statusOverrideSchema.optional(),

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { ensureIdentityStore } from '../../core/identity/store.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { buildGraph } from '../../extract/build.ts'
 import { statusReport } from '../../extract/status.ts'
@@ -39,6 +40,9 @@ export async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
     port = Number(portText)
   }
   const workspace = loadWorkspace(io.cwd)
+  const identity = ensureIdentityStore(workspace.registryDir, {
+    evidence: 'atlas serve ensured the workspace identity store',
+  })
   const consoleDir = defaultConsoleDir()
   if (!existsSync(join(consoleDir, 'index.html'))) {
     throw new AtlasError({
@@ -65,9 +69,30 @@ export async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<numbe
     runBuild: (onProgress, signal) => buildGraph({ workspace, env: io.env, onProgress, signal }),
   })
   if (parsed.json) {
-    io.stdout(JSON.stringify({ url: running.url, host: '127.0.0.1', port: running.port }, null, 2))
+    io.stdout(
+      JSON.stringify(
+        {
+          url: running.url,
+          host: '127.0.0.1',
+          port: running.port,
+          ...(identity.ownerCredential === undefined
+            ? {}
+            : {
+                ownerCredential: identity.ownerCredential,
+                identity: { id: 'owner', kind: 'owner', credential: identity.ownerCredential },
+              }),
+        },
+        null,
+        2,
+      ),
+    )
   } else {
     io.stdout(`console  ${running.url}`)
+    if (identity.ownerCredential !== undefined) {
+      io.stdout(
+        `identity owner credential ${identity.ownerCredential} (shown once; pass it with --identity-credential or ATLAS_IDENTITY_CREDENTIAL)`,
+      )
+    }
     io.stdout('Press Ctrl+C to stop.')
   }
   await new Promise<void>((resolveStop) => {

@@ -19,7 +19,10 @@ export function flowPath(registryDir: string, flowId: string): string {
  * order. A missing folder means no accepted proposed flows yet. A file that
  * is not valid JSON or does not match the flow schema is refused by name.
  */
-export function loadFlows(registryDir: string): DocumentedFlow[] {
+export function loadFlows(
+  registryDir: string,
+  options: { includeValidationOnly?: boolean } = {},
+): DocumentedFlow[] {
   const dir = join(registryDir, FLOWS_DIR)
   if (!existsSync(dir)) return []
   const names = readdirSync(dir)
@@ -52,6 +55,7 @@ export function loadFlows(registryDir: string): DocumentedFlow[] {
         preserved: 'nothing was changed',
       })
     }
+    if (parsed.data.validationOnly === true && options.includeValidationOnly !== true) continue
     flows.push(parsed.data)
   }
   return flows

@@ -160,6 +160,8 @@ export const ATLAS_CODES = {
   identityStoreInvalid: 'ATLAS_IDENTITY_STORE_INVALID',
   identityInvalid: 'ATLAS_IDENTITY_INVALID',
   identityUnknown: 'ATLAS_IDENTITY_UNKNOWN',
+  identityCredentialRequired: 'ATLAS_IDENTITY_CREDENTIAL_REQUIRED',
+  identityCredentialInvalid: 'ATLAS_IDENTITY_CREDENTIAL_INVALID',
   identitySpoofRefused: 'ATLAS_IDENTITY_SPOOF_REFUSED',
   identityOwnerRequired: 'ATLAS_IDENTITY_OWNER_REQUIRED',
   identityDelegationRequired: 'ATLAS_IDENTITY_DELEGATION_REQUIRED',

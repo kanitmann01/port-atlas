@@ -8,6 +8,10 @@
  */
 import { existsSync } from 'node:fs'
 import type { GateRecord } from '../../shared/contracts.ts'
+import {
+  gateRecordRefusalReason,
+  isValidationOnlyAttribution,
+} from '../../shared/gate-authority.ts'
 import { asJson, canonicalJson } from '../../shared/json.ts'
 import {
   DECISION_EVENT_KINDS,
@@ -41,7 +45,13 @@ import {
   type MappingSkip,
 } from '../registry/mapping.ts'
 import { acceptMinedProposal, type MinedSkip } from '../registry/mining.ts'
-import { type Ontology, ontologyPath, readOntology, writeOntology } from '../registry/ontology.ts'
+import {
+  type Ontology,
+  ontologyApprovalBlocker,
+  ontologyPath,
+  readOntology,
+  writeOntology,
+} from '../registry/ontology.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
 import {
   effectiveDecision,
@@ -233,13 +243,24 @@ function duplicateTarget(options: ReviewDecisionOptions, key: string, named: str
  * Refuse an accept when an ontology is already approved: the registry write
  * goes through the one writer, which never replaces an approval.
  */
-function assertOntologyAvailable(registryDir: string): void {
+function assertOntologyAvailable(
+  registryDir: string,
+  incomingGateRecord?: GateRecord | undefined,
+): void {
   const approved = readOntology(registryDir)
   if (approved === null) return
+  const blocker = ontologyApprovalBlocker(approved)
+  if (
+    blocker !== undefined &&
+    incomingGateRecord !== undefined &&
+    gateRecordRefusalReason(incomingGateRecord, 'ontology acceptance') === undefined
+  ) {
+    return
+  }
   throw new AtlasError({
     code: ATLAS_CODES.ontologyApproved,
     message: 'An ontology is already approved',
-    why: `the registry holds version ${approved.version}, approved by ${approved.approval.by} at ${approved.approval.at}`,
+    why: `the registry holds version ${approved.version}, approved by ${approved.approval.by} at ${approved.approval.at}${blocker === undefined ? '' : `; ${blocker}`}`,
     fix: 'Change the ontology through Review instead of accepting another proposal',
     preserved: `the approved ontology (version ${approved.version}) is unchanged`,
   })
@@ -251,15 +272,17 @@ function writeApprovedOntology(
   proposal: OntologyProposal,
   at: string,
   actor: string = REVIEW_ACTOR,
+  gateRecord?: GateRecord | undefined,
+  replaceValidationOnly = false,
 ): Ontology {
   const ontology: Ontology = {
     schemaVersion: 1,
     version: 1,
     types: proposal.types,
     relations: proposal.relations,
-    approval: { by: actor, at },
+    approval: { by: actor, at, ...(gateRecord === undefined ? {} : { gateRecord }) },
   }
-  writeOntology(registryDir, ontology)
+  writeOntology(registryDir, ontology, { replaceValidationOnly })
   return ontology
 }
 
@@ -422,11 +445,17 @@ interface AdvisorAttachOutcome {
 function attachAcceptedAdvisorNotes(
   options: ReviewDecisionOptions,
   proposal: AdvisorProposalRecord,
+  validationOnly = false,
+  gateRecord?: GateRecord | undefined,
 ): AdvisorAttachOutcome {
   const item = findPortItem(options.registryDir, proposal.item)
   if (item === null) return { attached: [], skipped: 'unknown-item' }
   if (item.criteria === undefined) return { attached: [], skipped: 'no-criteria' }
-  const known = new Set(item.criteria.advisorNotes.map((note) => note.id))
+  const known = new Set(
+    item.criteria.advisorNotes
+      .filter((note) => validationOnly || !isValidationOnlyAttribution(note))
+      .map((note) => note.id),
+  )
   const seen = new Set<string>()
   const fresh = proposal.notes.filter((note) => {
     if (known.has(note.id) || seen.has(note.id)) return false
@@ -440,6 +469,8 @@ function attachAcceptedAdvisorNotes(
     expectedRevision: item.criteria.revision,
     notes: fresh,
     eventLog: options.eventLog,
+    ...(validationOnly ? { validationOnly: true } : {}),
+    ...(gateRecord === undefined ? {} : { gateRecord }),
     ...(options.identity === undefined ? {} : { identity: options.identity }),
     ...(options.now === undefined ? {} : { now: options.now }),
   })
@@ -453,6 +484,9 @@ function completeRecorded(
   recorded: RecordedDecision,
 ): CompletionResult {
   const before = stored.proposal
+  const recordedValidationOnly =
+    recorded.gateRecord !== undefined &&
+    isValidationOnlyAttribution({ gateRecord: recorded.gateRecord })
   const completed: MissingPart[] = []
   let ontology: Ontology | null = null
   let createdFeatureIds: string[] = []
@@ -463,15 +497,24 @@ function completeRecorded(
   let advisorNotesAttached: string[] = []
   let advisorNotesSkipped: string | undefined
   if (recorded.decision === 'accepted' && before.kind === 'ontology') {
-    ontology = readOntology(options.registryDir)
-    if (ontology === null) {
+    const existing = readOntology(options.registryDir)
+    const replaceValidationOnly =
+      existing !== null &&
+      ontologyApprovalBlocker(existing) !== undefined &&
+      recorded.gateRecord !== undefined &&
+      gateRecordRefusalReason(recorded.gateRecord, 'ontology acceptance') === undefined
+    if (existing === null || replaceValidationOnly) {
       ontology = writeApprovedOntology(
         options.registryDir,
         before,
         recorded.decidedAt,
         recorded.decidedBy,
+        recorded.gateRecord,
+        replaceValidationOnly,
       )
       completed.push('ontology')
+    } else {
+      ontology = existing
     }
   }
   if (recorded.decision === 'accepted' && before.kind === 'feature') {
@@ -480,6 +523,8 @@ function completeRecorded(
       registryDir: options.registryDir,
       proposal: before,
       acceptedBy: recorded.decidedBy,
+      validationOnly: recordedValidationOnly,
+      ...(recorded.gateRecord === undefined ? {} : { gateRecord: recorded.gateRecord }),
       now: () => new Date(recorded.decidedAt),
     })
     createdFeatureIds = mined.createdFeatureIds
@@ -491,6 +536,8 @@ function completeRecorded(
     const mapped: MappingAcceptanceResult = acceptMappingProposal({
       registryDir: options.registryDir,
       proposal: before,
+      validationOnly: recordedValidationOnly,
+      ...(recorded.gateRecord === undefined ? {} : { gateRecord: recorded.gateRecord }),
     })
     conformanceItemIds = mapped.conformanceItemIds
     acceptedFlowIds = mapped.acceptedFlowIds
@@ -499,7 +546,12 @@ function completeRecorded(
   if (recorded.decision === 'accepted' && before.kind === 'advisor') {
     // Idempotent: notes whose id is already attached are skipped, and an
     // item with no criteria draft yet attaches nothing (ticket #162).
-    const attached = attachAcceptedAdvisorNotes(options, before)
+    const attached = attachAcceptedAdvisorNotes(
+      options,
+      before,
+      recordedValidationOnly,
+      recorded.gateRecord,
+    )
     advisorNotesAttached = attached.attached
     advisorNotesSkipped = attached.skipped
   }
@@ -615,12 +667,29 @@ function recordDecision(
   const duplicateOf = resolveDuplicate(options, key, request)
   const reason = resolveReason(key, request)
   const time = clock(options)
-  if (request.action === 'accept' && before.kind === 'ontology') {
-    assertOntologyAvailable(options.registryDir)
-  }
+  const validationOnly = authorization?.validationOnly === true
   const decidedBy = authorization?.identityId ?? REVIEW_ACTOR
   const gateRecord: GateRecord | undefined =
     authorization === null ? undefined : gateRecordFor(authorization, { at: time, decision })
+  if (request.action === 'accept' && before.kind === 'ontology') {
+    assertOntologyAvailable(options.registryDir, gateRecord)
+  }
+  if (request.action === 'accept' && before.kind === 'advisor' && options.identity !== undefined) {
+    const item = findPortItem(options.registryDir, before.item)
+    if (item?.criteria !== undefined) {
+      const known = new Set(item.criteria.advisorNotes.map((note) => note.id))
+      if (before.notes.some((note) => !known.has(note.id))) {
+        const identityId =
+          typeof options.identity === 'string' ? options.identity : options.identity.id
+        authorizeAction({
+          registryDir: options.registryDir,
+          identity: identityId,
+          action: 'criteria.prepare',
+          ...(options.now === undefined ? {} : { now: options.now() }),
+        })
+      }
+    }
+  }
   const after = proposalRecordSchema.parse({
     ...before,
     decision,
@@ -646,9 +715,19 @@ function recordDecision(
     after: asJson(after),
     time,
   })
+  const replaceValidationOnly =
+    gateRecord !== undefined &&
+    gateRecordRefusalReason(gateRecord, 'ontology acceptance') === undefined
   const ontology =
     request.action === 'accept' && before.kind === 'ontology'
-      ? writeApprovedOntology(options.registryDir, before, time, decidedBy)
+      ? writeApprovedOntology(
+          options.registryDir,
+          before,
+          time,
+          decidedBy,
+          gateRecord,
+          replaceValidationOnly,
+        )
       : null
   // Accepting a mined feature proposal records its discovered features
   // (tickets #14, #146); a generic feature proposal records nothing. The
@@ -660,6 +739,8 @@ function recordDecision(
           registryDir: options.registryDir,
           proposal: before,
           acceptedBy: decidedBy,
+          validationOnly,
+          ...(gateRecord === undefined ? {} : { gateRecord }),
           now: () => new Date(time),
         })
       : null
@@ -669,7 +750,12 @@ function recordDecision(
   // mined features, so a repeat decision completes a lost write.
   const mapped =
     request.action === 'accept' && before.kind === 'ports_to'
-      ? acceptMappingProposal({ registryDir: options.registryDir, proposal: before })
+      ? acceptMappingProposal({
+          registryDir: options.registryDir,
+          proposal: before,
+          validationOnly,
+          ...(gateRecord === undefined ? {} : { gateRecord }),
+        })
       : null
   // Accepting an advisor proposal attaches its notes to the item criteria
   // through the criteria store (ticket #162, D32), written before the
@@ -678,7 +764,7 @@ function recordDecision(
   // result names the skip; the acceptance itself still stands.
   const advisorAttach =
     request.action === 'accept' && before.kind === 'advisor'
-      ? attachAcceptedAdvisorNotes(options, before)
+      ? attachAcceptedAdvisorNotes(options, before, validationOnly, gateRecord)
       : null
   writeJsonAtomic(stored.path, asJson(after))
   return {

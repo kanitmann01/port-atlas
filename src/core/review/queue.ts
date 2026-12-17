@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { type GateRecord, gateRecordSchema, type Parity } from '../../shared/contracts.ts'
+import { gateRecordIsValidationOnly } from '../../shared/gate-authority.ts'
 import type { Json } from '../../shared/json.ts'
 import {
   DECISION_EVENT_KINDS,
@@ -39,6 +40,8 @@ export interface RecordedDecision {
   note?: string | undefined
   /** Truthful attribution recorded beside the decision (D38); absent on legacy events. */
   gateRecord?: GateRecord | undefined
+  /** True for a validation-workspace simulation decision that never qualifies production. */
+  validationOnly?: boolean | undefined
 }
 
 /** Everything the Review screen shows for one proposal. */
@@ -151,7 +154,10 @@ const DECISION_KINDS: ReadonlySet<string> = new Set(Object.values(DECISION_EVENT
  * The decisions the event log holds, by proposal key. The log is the durable
  * truth: a proposal file rewritten to pending still stays decided.
  */
-export function recordedDecisions(eventLog: EventLog): Map<string, RecordedDecision> {
+export function recordedDecisions(
+  eventLog: EventLog,
+  options: { includeValidationOnly?: boolean } = {},
+): Map<string, RecordedDecision> {
   const decisions = new Map<string, RecordedDecision>()
   for (const event of eventLog.read()) {
     if (!DECISION_KINDS.has(event.kind)) continue
@@ -165,7 +171,15 @@ export function recordedDecisions(eventLog: EventLog): Map<string, RecordedDecis
         preserved: 'the event log is unchanged',
       })
     }
-    decisions.set(event.subjectId, parsed.data)
+    const validationOnly =
+      event.validationOnly === true ||
+      event.identityKind === 'validation' ||
+      gateRecordIsValidationOnly(parsed.data.gateRecord)
+    if (validationOnly && options.includeValidationOnly !== true) continue
+    decisions.set(event.subjectId, {
+      ...parsed.data,
+      ...(validationOnly ? { validationOnly: true } : {}),
+    })
   }
   return decisions
 }
@@ -179,7 +193,9 @@ export function effectiveDecision(
   proposal: ProposalRecord,
   decisions: Map<string, RecordedDecision>,
 ): ProposalDecision {
-  return decisions.get(proposalKey(proposal.runId, proposal.id))?.decision ?? 'pending'
+  const recorded = decisions.get(proposalKey(proposal.runId, proposal.id))
+  if (recorded === undefined || recorded.validationOnly === true) return 'pending'
+  return recorded.decision
 }
 
 /**

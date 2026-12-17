@@ -234,6 +234,9 @@ export const discoveredFeatureSchema = z.strictObject({
   proposalKey: z.string().min(1),
   acceptedAt: z.iso.datetime({ offset: true }),
   acceptedBy: z.string().min(1),
+  /** True when a validation identity accepted this feature in simulation. */
+  validationOnly: z.boolean().optional(),
+  gateRecord: gateRecordSchema.optional(),
 })
 export type DiscoveredFeature = z.infer<typeof discoveredFeatureSchema>
 

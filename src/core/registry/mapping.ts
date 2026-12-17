@@ -1,5 +1,6 @@
 import type { DocumentedFlow } from '../../extract/flows/shapes.ts'
-import type { ProofException, TicketRef } from '../../shared/contracts.ts'
+import type { GateRecord, ProofException, TicketRef } from '../../shared/contracts.ts'
+import { isValidationOnlyAttribution } from '../../shared/gate-authority.ts'
 import {
   type GenericProposal,
   type MappingContent,
@@ -103,6 +104,9 @@ export function mappingContentOf(proposal: GenericProposal): MappingContent | nu
 export interface AcceptMappingInput {
   registryDir: string
   proposal: GenericProposal
+  /** True when a validation identity accepted this proposal in simulation. */
+  validationOnly?: boolean | undefined
+  gateRecord?: GateRecord | undefined
 }
 
 /** The source repository token of a pointer, when it is a node id. */
@@ -119,7 +123,11 @@ function repositoryOfPointer(pointer: string): string | null {
  * old side), falling back to the first step's evidence repository. Steps keep
  * their evidence verbatim and name the mapped item.
  */
-function confirmedFlow(content: MappingContent, flow: MappingFlow): DocumentedFlow {
+function confirmedFlow(
+  content: MappingContent,
+  flow: MappingFlow,
+  provenance?: { validationOnly?: boolean; gateRecord?: GateRecord },
+): DocumentedFlow {
   const sourceRepo =
     content.conformance
       .map((entry) => repositoryOfPointer(entry.sourcePointer))
@@ -145,6 +153,8 @@ function confirmedFlow(content: MappingContent, flow: MappingFlow): DocumentedFl
       evidence: { ...step.evidence },
       mentions: [],
     })),
+    ...(provenance?.validationOnly === true ? { validationOnly: true } : {}),
+    ...(provenance?.gateRecord === undefined ? {} : { gateRecord: provenance.gateRecord }),
   }
 }
 
@@ -155,6 +165,14 @@ function confirmedFlow(content: MappingContent, flow: MappingFlow): DocumentedFl
  * a recorded acceptance writes the same state again and no more.
  */
 export function acceptMappingProposal(input: AcceptMappingInput): MappingAcceptanceResult {
+  const validationOnly = input.validationOnly === true
+  const provenance =
+    validationOnly || input.gateRecord !== undefined
+      ? {
+          ...(validationOnly ? { validationOnly: true } : {}),
+          ...(input.gateRecord === undefined ? {} : { gateRecord: input.gateRecord }),
+        }
+      : undefined
   const content = mappingContentOf(input.proposal)
   if (content === null) {
     return {
@@ -172,16 +190,28 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
     return { mapped: true, conformanceItemIds: [], trackedByRefs: [], acceptedFlowIds: [], skipped }
   }
   const proof = item.proof ?? { behaviourChecks: [], tiers: [], exceptions: [] }
-  const tiers = [...proof.tiers]
+  const priorTiers = validationOnly
+    ? [...proof.tiers]
+    : proof.tiers.filter((candidate) => !isValidationOnlyAttribution(candidate))
+  const tiers = [...priorTiers]
   for (const entry of content.conformance) {
+    const at = tiers.findIndex((candidate) => candidate.tier === entry.tier)
+    if (
+      validationOnly &&
+      at >= 0 &&
+      !isValidationOnlyAttribution(tiers[at] as (typeof tiers)[number])
+    ) {
+      continue
+    }
     const tier = {
       tier: entry.tier,
       outcome: entry.outcome,
       sourcePointer: entry.sourcePointer,
       ...(entry.targetPointer === undefined ? {} : { targetPointer: entry.targetPointer }),
       ...(entry.rationale === undefined ? {} : { rationale: entry.rationale }),
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
     }
-    const at = tiers.findIndex((candidate) => candidate.tier === entry.tier)
     if (at >= 0) tiers[at] = tier
     else tiers.push(tier)
   }
@@ -204,14 +234,21 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
       continue
     }
     proposalIdentities.add(identity)
-    proposalExceptions.push({ ...exception })
+    proposalExceptions.push({
+      ...exception,
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
+    })
   }
   const replacedTiers = new Set<ProofException['tier']>([
     ...content.conformance.map((entry) => entry.tier),
     ...proposalExceptions.map((exception) => exception.tier),
   ])
+  const priorExceptions = validationOnly
+    ? proof.exceptions
+    : proof.exceptions.filter((prior) => !isValidationOnlyAttribution(prior))
   const priorByIdentity = new Map<string, ProofException>()
-  for (const prior of proof.exceptions) {
+  for (const prior of priorExceptions) {
     const identity = exceptionIdentity(prior)
     const known = priorByIdentity.get(identity)
     if (known === undefined || (known.approver === undefined && prior.approver !== undefined)) {
@@ -219,7 +256,7 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
     }
   }
   const exceptions: ProofException[] = []
-  for (const prior of proof.exceptions) {
+  for (const prior of priorExceptions) {
     if (!replacedTiers.has(prior.tier)) {
       exceptions.push(prior)
     } else if (!proposalIdentities.has(exceptionIdentity(prior))) {
@@ -236,11 +273,25 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
     // rule above: same tier, sourceBehaviour, targetDifference and reason).
     exceptions.push(prior?.approver !== undefined ? prior : exception)
   }
-  const tickets = [...item.tickets]
+  const tickets = validationOnly
+    ? [...item.tickets]
+    : item.tickets.filter((ticket) => !isValidationOnlyAttribution(ticket))
   const trackedByRefs: TicketRef[] = []
   for (const hint of content.trackedBy ?? []) {
-    const ref: TicketRef = { number: hint.number, kind: hint.kind }
-    if (!tickets.some((ticket) => ticket.number === ref.number && ticket.kind === ref.kind)) {
+    const ref: TicketRef = {
+      number: hint.number,
+      kind: hint.kind,
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(validationOnly && input.gateRecord !== undefined ? { gateRecord: input.gateRecord } : {}),
+    }
+    if (
+      !tickets.some(
+        (ticket) =>
+          ticket.number === ref.number &&
+          ticket.kind === ref.kind &&
+          ticket.validationOnly === ref.validationOnly,
+      )
+    ) {
       tickets.push(ref)
       trackedByRefs.push(ref)
     }
@@ -250,7 +301,7 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
   // strip it (ticket #158) instead of carrying Done confirmation forward
   // onto conformance the owner never confirmed.
   const proofWithoutConfirmation = { ...proof }
-  delete proofWithoutConfirmation.ownerConfirmation
+  if (!validationOnly) delete proofWithoutConfirmation.ownerConfirmation
   savePortItem(input.registryDir, {
     ...item,
     tickets,
@@ -259,7 +310,7 @@ export function acceptMappingProposal(input: AcceptMappingInput): MappingAccepta
   const acceptedFlowIds: string[] = []
   for (const flow of content.flows ?? []) {
     try {
-      const saved = saveFlow(input.registryDir, confirmedFlow(content, flow))
+      const saved = saveFlow(input.registryDir, confirmedFlow(content, flow, provenance))
       acceptedFlowIds.push(saved.id)
     } catch (error) {
       skipped.push({

@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -68,10 +69,16 @@ export const identityIdSchema = z
     'Identity ids contain letters, digits, dots, hyphens and underscores',
   )
 
+const credentialHashSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, 'A credential hash is a 64 character lowercase SHA-256 hex digest')
+
 export const identityEntrySchema = z.strictObject({
   id: identityIdSchema,
   kind: identityKindSchema,
   displayName: z.string().min(1).optional(),
+  /** SHA-256 of the identity credential; the plaintext is shown once and never stored. */
+  credentialHash: credentialHashSchema.optional(),
   createdAt: z.iso.datetime({ offset: true }).optional(),
 })
 export type IdentityEntry = z.infer<typeof identityEntrySchema>
@@ -91,6 +98,15 @@ export const delegationGrantSchema = z
     revokedAt: z.iso.datetime({ offset: true }).optional(),
   })
   .superRefine((grant, ctx) => {
+    for (const scope of grant.scopes) {
+      if (OWNER_ONLY_SCOPES.has(scope)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Owner-only scope ${scope} cannot be granted to a delegated operator`,
+          path: ['scopes'],
+        })
+      }
+    }
     if (grant.to === grant.from) {
       ctx.addIssue({
         code: 'custom',
@@ -115,6 +131,8 @@ export const identityStoreSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
     workspaceClassification: workspaceClassificationSchema.default('production'),
+    classificationUpdatedAt: z.iso.datetime({ offset: true }).optional(),
+    classificationEvidence: z.string().min(1).optional(),
     ownerIdentityId: identityIdSchema.default('owner'),
     identities: z.array(identityEntrySchema).min(1),
     delegations: z.array(delegationGrantSchema),
@@ -250,21 +268,212 @@ export function saveIdentityStore(registryDir: string, store: IdentityStore): Id
   return parsed
 }
 
+export function hashIdentityCredential(credential: string): string {
+  return createHash('sha256').update(credential, 'utf8').digest('hex')
+}
+
+export function newIdentityCredential(): string {
+  return randomBytes(24).toString('base64url')
+}
+
+export interface EnsureIdentityStoreResult {
+  store: IdentityStore
+  /** Plaintext owner credential, returned only when this call created it. */
+  ownerCredential?: string
+}
+
+/**
+ * Make sure the tracked identity store exists with a hashed credential for
+ * the owner. An existing store with a hashed credential is returned as is,
+ * so credentials are never rotated or revealed twice. Called by workspace
+ * initialization and atlas serve to keep owner onboarding workable.
+ */
+export function ensureIdentityStore(
+  registryDir: string,
+  options: { now?: (() => Date) | undefined; evidence?: string | undefined } = {},
+): EnsureIdentityStoreResult {
+  const path = identityStorePath(registryDir)
+  const now = (options.now ?? (() => new Date()))().toISOString()
+  if (!existsSync(path)) {
+    const credential = newIdentityCredential()
+    const store = saveIdentityStore(registryDir, {
+      ...defaultIdentityStore(),
+      classificationUpdatedAt: now,
+      classificationEvidence: options.evidence ?? 'initial production classification',
+      identities: [
+        {
+          id: 'owner',
+          kind: 'owner',
+          displayName: 'Owner',
+          credentialHash: hashIdentityCredential(credential),
+          createdAt: now,
+        },
+      ],
+    })
+    return { store, ownerCredential: credential }
+  }
+  const store = loadIdentityStore(registryDir)
+  const ownerIndex = store.identities.findIndex((entry) => entry.id === store.ownerIdentityId)
+  const owner = store.identities[ownerIndex]
+  let credential: string | undefined
+  let identities = store.identities
+  if (owner !== undefined && owner.credentialHash === undefined) {
+    credential = newIdentityCredential()
+    const hash = hashIdentityCredential(credential)
+    identities = store.identities.map((entry, index) =>
+      index === ownerIndex ? { ...entry, credentialHash: hash } : entry,
+    )
+  }
+  const needsClassification =
+    store.classificationUpdatedAt === undefined || store.classificationEvidence === undefined
+  if (identities === store.identities && !needsClassification) return { store }
+  const updated = saveIdentityStore(registryDir, {
+    ...store,
+    ...(needsClassification
+      ? {
+          classificationUpdatedAt: now,
+          classificationEvidence:
+            options.evidence ?? `existing ${store.workspaceClassification} classification adopted`,
+        }
+      : {}),
+    identities,
+  })
+  return { store: updated, ...(credential === undefined ? {} : { ownerCredential: credential }) }
+}
+
+export function identityCredentialMatches(identity: IdentityEntry, credential: string): boolean {
+  if (identity.credentialHash === undefined) return false
+  const candidate = Buffer.from(hashIdentityCredential(credential), 'hex')
+  const expected = Buffer.from(identity.credentialHash, 'hex')
+  return candidate.length === expected.length && timingSafeEqual(candidate, expected)
+}
+
+/** Verify one identity's credential; a missing or wrong credential is refused coded. */
+export function verifyIdentityCredential(input: {
+  registryDir: string
+  identityId?: string | undefined
+  credential?: string | undefined
+  store?: IdentityStore | undefined
+}): IdentityEntry {
+  const store = input.store ?? loadIdentityStore(input.registryDir)
+  const identityId =
+    input.identityId === undefined || input.identityId.trim() === ''
+      ? store.ownerIdentityId
+      : input.identityId.trim()
+  const identity = store.identities.find((candidate) => candidate.id === identityId)
+  if (identity === undefined) {
+    throw refusal(
+      ATLAS_CODES.identityUnknown,
+      `Unknown identity ${identityId}`,
+      `registry/${IDENTITIES_FILE} lists no identity ${identityId}`,
+      'Use a configured identity id, or initialize the workspace with atlas init',
+    )
+  }
+  if (input.credential === undefined || input.credential.trim() === '') {
+    throw refusal(
+      ATLAS_CODES.identityCredentialRequired,
+      `Identity ${identityId} requires its credential`,
+      `no credential was presented for ${identityId}; an identity id alone never binds an action`,
+      'Present the identity credential with --identity-credential, ATLAS_IDENTITY_CREDENTIAL, or a stored credential file',
+    )
+  }
+  if (identity.credentialHash === undefined) {
+    throw refusal(
+      ATLAS_CODES.identityCredentialInvalid,
+      `Identity ${identityId} has no credential configured`,
+      `registry/${IDENTITIES_FILE} has no credential hash for ${identityId}`,
+      'Run atlas init or atlas serve to issue the owner credential for this workspace once',
+    )
+  }
+  if (!identityCredentialMatches(identity, input.credential)) {
+    throw refusal(
+      ATLAS_CODES.identityCredentialInvalid,
+      `The credential for identity ${identityId} is not valid`,
+      'the presented credential does not match the stored credential hash',
+      'Use the credential shown when the identity was created; an identity cannot claim another identity credential',
+    )
+  }
+  return identity
+}
+
+/** Verify that a presented credential authenticates the workspace owner. */
+export function verifyOwnerCredential(store: IdentityStore, credential?: string): IdentityEntry {
+  const owner = store.identities.find((entry) => entry.id === store.ownerIdentityId)
+  if (owner === undefined) {
+    throw storeInvalid('identities', `the owner identity ${store.ownerIdentityId} is missing`)
+  }
+  if (credential === undefined || credential.trim() === '') {
+    throw refusal(
+      ATLAS_CODES.identityCredentialRequired,
+      'The owner credential is required for this action',
+      'identity administration and workspace classification are owner-only authenticated actions',
+      'Present the owner credential with --identity-credential, ATLAS_IDENTITY_CREDENTIAL, or ATLAS_IDENTITY_CREDENTIAL_FILE',
+    )
+  }
+  if (!identityCredentialMatches(owner, credential)) {
+    const other = store.identities.find(
+      (entry) => entry.id !== store.ownerIdentityId && identityCredentialMatches(entry, credential),
+    )
+    if (other !== undefined) {
+      throw refusal(
+        ATLAS_CODES.identityOwnerRequired,
+        `Identity ${other.id} (${other.kind}) cannot administer identities or classify the workspace`,
+        `the presented credential belongs to ${other.id}, not the owner identity ${store.ownerIdentityId}`,
+        'Have the human owner authenticate with the owner credential',
+      )
+    }
+    throw refusal(
+      ATLAS_CODES.identityCredentialInvalid,
+      'The owner credential is not valid',
+      'the presented credential does not match the stored owner credential hash',
+      'Use the owner credential shown when the workspace was initialized or when serve started',
+    )
+  }
+  return owner
+}
+
+/** Authenticate an identity by credential and return the resolved identity. */
+export function authenticateIdentity(input: {
+  registryDir: string
+  identityId?: string | undefined
+  credential?: string | undefined
+  store?: IdentityStore | undefined
+}): ResolvedIdentity {
+  const store = input.store ?? loadIdentityStore(input.registryDir)
+  const entry = verifyIdentityCredential({ ...input, store })
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    ...(entry.displayName === undefined ? {} : { displayName: entry.displayName }),
+    workspaceClassification: store.workspaceClassification,
+  }
+}
+
 export interface AddIdentityInput {
   registryDir: string
+  /** Owner credential authenticating the identity administration action. */
+  credential: string
   id: string
   kind: IdentityKind
   displayName?: string | undefined
   now?: (() => Date) | undefined
 }
 
+export interface AddedIdentity extends IdentityEntry {
+  /** Plaintext credential shown once; only its hash is stored in the identity store. */
+  credential: string
+}
+
 /** Add one identity to the store; an existing identical id is refused, not overwritten. */
-export function addIdentity(input: AddIdentityInput): IdentityEntry {
+export function addIdentity(input: AddIdentityInput): AddedIdentity {
   const store = loadIdentityStore(input.registryDir)
+  verifyOwnerCredential(store, input.credential)
+  const credential = newIdentityCredential()
   const entry = identityEntrySchema.parse({
     id: input.id,
     kind: input.kind,
     ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
+    credentialHash: hashIdentityCredential(credential),
     createdAt: (input.now ?? (() => new Date()))().toISOString(),
   })
   if (store.identities.some((identity) => identity.id === entry.id)) {
@@ -280,11 +489,13 @@ export function addIdentity(input: AddIdentityInput): IdentityEntry {
     ...store,
     identities: [...store.identities, entry],
   })
-  return entry
+  return { ...entry, credential }
 }
 
 export interface GrantDelegationInput {
   registryDir: string
+  /** Owner credential authenticating the delegation grant. */
+  credential: string
   id?: string | undefined
   to: string
   scopes: readonly AuthorityScope[]
@@ -298,9 +509,20 @@ export interface GrantDelegationInput {
 /** Record an explicit owner delegation grant for a delegated-operator identity. */
 export function grantDelegation(input: GrantDelegationInput): DelegationGrant {
   const store = loadIdentityStore(input.registryDir)
+  verifyOwnerCredential(store, input.credential)
   const owner = store.identities.find((identity) => identity.id === store.ownerIdentityId)
   if (owner === undefined) {
     throw storeInvalid(identityStorePath(input.registryDir), 'the owner identity is missing')
+  }
+  const ownerOnly = input.scopes.filter((scope) => OWNER_ONLY_SCOPES.has(scope))
+  if (ownerOnly.length > 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.identityInvalid,
+      message: `Owner-only scope(s) cannot be delegated: ${ownerOnly.join(', ')}`,
+      why: 'final owner gates (criteria approval, business exceptions, leanness waiver, scope reduction and completion) cannot be granted to a delegated operator',
+      fix: 'Grant only preparative scopes such as criteria.prepare, criteria.disposition, item.edit, board.return or proposal.review',
+      preserved: 'the identity store is unchanged',
+    })
   }
   const now = (input.now ?? (() => new Date()))().toISOString()
   const sequence = store.delegations.length + 1
@@ -363,9 +585,15 @@ export function grantDelegation(input: GrantDelegationInput): DelegationGrant {
   return grant
 }
 
-/** Revoke one grant by id; the record stays in the store with revokedAt set. */
-export function revokeDelegation(registryDir: string, id: string, now?: Date): DelegationGrant {
+/** Revoke one grant by id; the owner credential authorizes it. */
+export function revokeDelegation(
+  registryDir: string,
+  id: string,
+  credential: string,
+  now?: Date,
+): DelegationGrant {
   const store = loadIdentityStore(registryDir)
+  verifyOwnerCredential(store, credential)
   const index = store.delegations.findIndex((grant) => grant.id === id)
   if (index < 0) {
     throw new AtlasError({
@@ -386,13 +614,23 @@ export function revokeDelegation(registryDir: string, id: string, now?: Date): D
   return revoked
 }
 
-/** Classify the workspace for validation simulation or production work (D42). */
+/** Classify the workspace for validation simulation or production work (D42, owner-only). */
 export function setWorkspaceClassification(
   registryDir: string,
   classification: WorkspaceClassification,
+  credential?: string,
+  options: { evidence?: string | undefined; now?: Date | undefined } = {},
 ): IdentityStore {
   const store = loadIdentityStore(registryDir)
-  return saveIdentityStore(registryDir, { ...store, workspaceClassification: classification })
+  verifyOwnerCredential(store, credential)
+  const at = (options.now ?? new Date()).toISOString()
+  return saveIdentityStore(registryDir, {
+    ...store,
+    workspaceClassification: classification,
+    classificationUpdatedAt: at,
+    classificationEvidence:
+      options.evidence ?? `owner classified workspace ${classification} at ${at}`,
+  })
 }
 
 export interface ResolvedIdentity {
@@ -436,6 +674,22 @@ export interface Authorization {
   evidenceRevision: string | null
   validationOnly: boolean
   workspaceClassification: WorkspaceClassification
+  classificationAt?: string | undefined
+  classificationEvidence?: string | undefined
+}
+
+function classificationFields(store: IdentityStore): {
+  classificationAt?: string
+  classificationEvidence?: string
+} {
+  return {
+    ...(store.classificationUpdatedAt === undefined
+      ? {}
+      : { classificationAt: store.classificationUpdatedAt }),
+    ...(store.classificationEvidence === undefined
+      ? {}
+      : { classificationEvidence: store.classificationEvidence }),
+  }
 }
 
 function refusal(code: string, message: string, why: string, fix: string): AtlasError {
@@ -512,6 +766,7 @@ export function authorizeAction(input: {
       evidenceRevision: null,
       validationOnly: true,
       workspaceClassification: store.workspaceClassification,
+      ...classificationFields(store),
     }
   }
   if (identity.kind === 'owner') {
@@ -522,6 +777,7 @@ export function authorizeAction(input: {
       evidenceRevision: null,
       validationOnly: false,
       workspaceClassification: store.workspaceClassification,
+      ...classificationFields(store),
     }
   }
   if (identity.kind === 'agent') {
@@ -533,6 +789,7 @@ export function authorizeAction(input: {
         evidenceRevision: null,
         validationOnly: false,
         workspaceClassification: store.workspaceClassification,
+        ...classificationFields(store),
       }
     }
     throw refusal(
@@ -582,6 +839,7 @@ export function authorizeAction(input: {
     evidenceRevision: active.evidenceRevision,
     validationOnly: false,
     workspaceClassification: store.workspaceClassification,
+    ...classificationFields(store),
   }
 }
 
@@ -607,8 +865,20 @@ export function gateRecordFor(
     ...(evidenceRevision === undefined ? {} : { evidenceRevision }),
     ...(input.criteriaRevision === undefined ? {} : { criteriaRevision: input.criteriaRevision }),
     decision: input.decision,
+    workspaceClassification: authorization.workspaceClassification,
+    ...(authorization.classificationAt === undefined
+      ? {}
+      : { classificationAt: authorization.classificationAt }),
+    ...(authorization.classificationEvidence === undefined
+      ? {}
+      : { classificationEvidence: authorization.classificationEvidence }),
   })
 }
+
+export {
+  gateRecordIsValidationOnly,
+  gateRecordRefusalReason,
+} from '../../shared/gate-authority.ts'
 
 /** Event-log metadata fields that bind the actual identity to a write. */
 export function eventIdentityFields(
@@ -627,6 +897,9 @@ export function eventIdentityFields(
   validationOnly?: boolean
   criteriaRevision?: number
   decision?: string
+  workspaceClassification: WorkspaceClassification
+  classificationAt?: string
+  classificationEvidence?: string
 } {
   const evidenceRevision = authorization.evidenceRevision
   return {
@@ -640,6 +913,13 @@ export function eventIdentityFields(
     ...(authorization.validationOnly ? { validationOnly: true } : {}),
     ...(input.criteriaRevision === undefined ? {} : { criteriaRevision: input.criteriaRevision }),
     ...(input.decision === undefined ? {} : { decision: input.decision }),
+    workspaceClassification: authorization.workspaceClassification,
+    ...(authorization.classificationAt === undefined
+      ? {}
+      : { classificationAt: authorization.classificationAt }),
+    ...(authorization.classificationEvidence === undefined
+      ? {}
+      : { classificationEvidence: authorization.classificationEvidence }),
   }
 }
 
@@ -778,22 +1058,45 @@ function matchesRule(
   return true
 }
 
+function containsGateRecord(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some((entry) => containsGateRecord(entry))
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).some(
+      ([key, entry]) => key === 'gateRecord' || containsGateRecord(entry),
+    )
+  }
+  return false
+}
+
 /**
  * Annotate one event non-destructively: derived proxy-action annotations from
- * disclosed proxy actors and evidence `by` values, plus any separately stored
- * annotation rules matching the event. Old log lines are never rewritten.
+ * disclosed proxy actors and evidence `by` values (legacy events only, never
+ * events that carry identityId or gateRecord attribution), plus any separately
+ * stored annotation rules matching the event. Old log lines are never rewritten.
  */
 export function annotateEvent(
-  event: { kind: string; subjectId: string; actor: string; time: string; after?: unknown },
+  event: {
+    kind: string
+    subjectId: string
+    actor: string
+    time: string
+    after?: unknown
+    before?: unknown
+    identityId?: string | undefined
+  },
   index: number,
   rules: readonly EventAnnotationRuleParsed[],
   store?: IdentityStore,
 ): EventAnnotation[] {
   const annotations: EventAnnotation[] = []
-  const actors = evidenceActorsOf(event)
+  const legacy =
+    event.identityId === undefined &&
+    !containsGateRecord(event.after) &&
+    !containsGateRecord(event.before)
+  const actors = legacy ? evidenceActorsOf(event) : []
   const proxyActors = actors.filter((actor) => isKnownProxyActor(actor))
   const ownerName = store?.ownerIdentityId ?? 'owner'
-  if (proxyActors.length > 0) {
+  if (legacy && proxyActors.length > 0) {
     const actorIsOwnerClaim = event.actor === 'owner' || event.actor === ownerName
     annotations.push({
       kind: 'proxy-action',
@@ -805,7 +1108,7 @@ export function annotateEvent(
         : `Historical proxy action by ${proxyActors.join(', ')}; it is not human owner ratification.`,
     })
   }
-  if (isKnownProxyActor(event.actor) && proxyActors.length === 0) {
+  if (legacy && isKnownProxyActor(event.actor) && proxyActors.length === 0) {
     annotations.push({
       kind: 'proxy-action',
       derived: true,

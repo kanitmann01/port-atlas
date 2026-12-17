@@ -22,7 +22,7 @@ export async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number
       `Unknown substrate adapter: ${substrate} (expected graphify or graphify-ts)`,
     )
   }
-  const { workspace, created } = await initWorkspace({
+  const { workspace, created, ownerCredential } = await initWorkspace({
     root: io.cwd,
     source: stringFlag(parsed, 'source'),
     target: stringFlag(parsed, 'target'),
@@ -60,6 +60,12 @@ export async function initCommand(parsed: ParsedArgs, io: CliIo): Promise<number
           repositories: workspace.config.repositories,
           adapters: workspace.config.adapters,
           runner: workspace.config.runner,
+          ...(ownerCredential === undefined
+            ? {}
+            : {
+                ownerCredential,
+                identity: { id: 'owner', kind: 'owner', credential: ownerCredential },
+              }),
         },
         null,
         2,

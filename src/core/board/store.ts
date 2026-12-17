@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import type { GateRecord, PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -194,6 +195,8 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
    * caller-supplied binding stripped.
    */
   preserveAuthoritativeValidation?: boolean | undefined
+  /** Preauthorized holder authorization for the machine prove path only. */
+  authorization?: Authorization | undefined
 }
 
 /**
@@ -204,7 +207,7 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
  * criteria revision, writing nothing either way.
  */
 export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
-  const authorization = authorizeBoard(input, 'board.return', input.by)
+  const authorization = input.authorization ?? authorizeBoard(input, 'board.return', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const entry = loadQueueRecord(input.registryDir).entries.find(
     (candidate) => candidate.itemId === input.itemId,
@@ -240,7 +243,9 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       preserved: 'the item is unchanged, with no proof recorded',
     })
   }
-  const proof = agentProof(input.proof, input.preserveAuthoritativeValidation === true)
+  const stripped = agentProof(input.proof, input.preserveAuthoritativeValidation === true)
+  const proof =
+    authorization?.validationOnly === true ? { ...stripped, validationOnly: true } : stripped
   const at = clock(input)
   return write(
     input,
@@ -295,7 +300,10 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
     })
   }
   const existing = proof.exceptions[index] as ProofRecord['exceptions'][number]
-  if (existing.approver !== undefined) {
+  if (
+    existing.approver !== undefined &&
+    gateRecordRefusalReason(existing.gateRecord, 'exception approval') === undefined
+  ) {
     throw gateBlocked(
       item.id,
       [`exception "${existing.targetDifference}" is already approved by ${existing.approver}`],
@@ -315,7 +323,14 @@ export function approveProofException(input: ApproveProofExceptionInput): PortIt
         })
   const exceptions = proof.exceptions.map((exception, candidateIndex) =>
     candidateIndex === index
-      ? { ...exception, approver: input.by, ...(gateRecord === undefined ? {} : { gateRecord }) }
+      ? {
+          tier: exception.tier,
+          sourceBehaviour: exception.sourceBehaviour,
+          targetDifference: exception.targetDifference,
+          reason: exception.reason,
+          approver: input.by,
+          ...(gateRecord === undefined ? {} : { gateRecord }),
+        }
       : exception,
   )
   return write(
@@ -368,7 +383,10 @@ export function approveLeannessBreach(input: ApproveLeannessBreachInput): PortIt
       'Nothing needs approving; approve the remaining gates instead',
     )
   }
-  if (proof.leanness.breachApprover !== undefined) {
+  if (
+    proof.leanness.breachApprover !== undefined &&
+    gateRecordRefusalReason(proof.leanness.gateRecord, 'leanness breach approval') === undefined
+  ) {
     throw gateBlocked(
       item.id,
       [`leanness breach is already approved by ${proof.leanness.breachApprover}`],
@@ -429,7 +447,10 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
   const authorization = authorizeBoard(input, 'done.confirm', input.by)
   const item = requirePortItem(input.registryDir, input.itemId)
   const proof = requireProof(item)
-  if (proof.ownerConfirmation !== undefined) {
+  if (
+    proof.ownerConfirmation !== undefined &&
+    gateRecordRefusalReason(proof.ownerConfirmation.gateRecord, 'owner confirmation') === undefined
+  ) {
     throw new AtlasError({
       code: ATLAS_CODES.boardAlreadyConfirmed,
       message: `Item ${item.id} is already confirmed done by ${proof.ownerConfirmation.by}`,
@@ -438,11 +459,15 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
       preserved: 'the proof record is unchanged',
     })
   }
+  const proofForBlockers = { ...proof }
+  if (proofForBlockers.ownerConfirmation !== undefined) delete proofForBlockers.ownerConfirmation
   const blockers = [
-    ...proofBlockers(proof).filter((blocker) => blocker !== 'owner confirmation is missing'),
+    ...proofBlockers(proofForBlockers).filter(
+      (blocker) => blocker !== 'owner confirmation is missing',
+    ),
     ...criteriaGate(item.criteria).blockers,
   ]
-  if (blockers.length > 0) {
+  if (blockers.length > 0 && authorization?.validationOnly !== true) {
     throw gateBlocked(
       item.id,
       blockers,
