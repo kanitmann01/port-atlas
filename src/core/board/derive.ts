@@ -89,10 +89,14 @@ export function deriveBoardState(
   item: PortItem,
   queueEntry: QueueEntry | undefined,
   readyBlockers: readonly string[] = [],
+  extraProofBlockers: readonly string[] = [],
 ): BoardDerivation {
   const derived = deriveStatus(item, [])
   const gate = criteriaGate(item.criteria)
-  const allProofBlockers = item.proof === undefined ? [] : proofBlockers(item.proof, item)
+  const allProofBlockers = [
+    ...(item.proof === undefined ? [] : proofBlockers(item.proof, item)),
+    ...extraProofBlockers,
+  ]
   const substantive = allProofBlockers.filter((blocker) => blocker !== OWNER_CONFIRMATION_BLOCKER)
   const proofComplete = item.proof !== undefined && allProofBlockers.length === 0
   const awaitingOwner =

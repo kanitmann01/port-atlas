@@ -17,6 +17,7 @@ import {
   PROOF_TIER_LABELS,
   type ProofTier,
 } from '../../shared/vocab.ts'
+import { suiteOnDiskBlockers } from '../acceptance/suites.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -203,6 +204,9 @@ function gateBlocked(itemId: string, blockers: readonly string[], fix: string): 
 function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean): ProofRecord {
   // Independent acceptance evidence is never accepted from an agent return;
   // only the verifier task attaches it through recordIndependentAcceptance.
+  // Every proof written by a current write path carries the both-evidence
+  // requirement marker so a new plain return can never masquerade as a
+  // historical proof and skip the implementation or acceptance gate.
   return {
     behaviourChecks: proof.behaviourChecks,
     tiers: proof.tiers.map((entry) => ({
@@ -241,6 +245,7 @@ function agentProof(proof: ProofRecord, preserveAuthoritativeValidation: boolean
     ...(preserveAuthoritativeValidation && proof.authoritativeValidation !== undefined
       ? { authoritativeValidation: proof.authoritativeValidation }
       : {}),
+    requiresBothEvidence: true,
   }
 }
 
@@ -320,6 +325,20 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
     item.proof.validationOnly !== true
   ) {
     return item
+  }
+  if (
+    input.preserveAuthoritativeValidation !== true &&
+    item.proof !== undefined &&
+    (item.proof.authoritativeValidation !== undefined ||
+      item.proof.independentAcceptance !== undefined)
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.boardVerifiedEvidenceProtected,
+      message: `Item ${item.id} already carries verified implementation or independent acceptance evidence`,
+      why: 'a plain agent board return cannot overwrite or erase authoritative validation evidence or independent acceptance evidence; only the machine prove path or the verifier acceptance path may replace its own evidence',
+      fix: 'Leave the verified evidence in place; re-prove the implementation as the holder, or have the verifier run acceptance verification again',
+      preserved: 'the item and its verified evidence are unchanged',
+    })
   }
   // New returns use the strict write shape: a genuinely-not-applicable claim
   // without structured support (ticket #211) is refused before anything lands.
@@ -687,6 +706,9 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
     ...proofBlockers(proofForBlockers, item).filter(
       (blocker) => blocker !== 'owner confirmation is missing',
     ),
+    ...(proofForBlockers.independentAcceptance === undefined
+      ? []
+      : suiteOnDiskBlockers(input.registryDir, proofForBlockers.independentAcceptance)),
     ...criteriaGate(item.criteria).blockers,
   ]
   if (blockers.length > 0 && authorization?.validationOnly !== true) {

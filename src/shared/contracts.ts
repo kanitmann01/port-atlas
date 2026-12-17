@@ -22,7 +22,7 @@ import {
 export const MAX_TIMEOUT_MS = 2_147_483_647
 export const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
 
-/** The four identity kinds a gate action can originate from (decision D38). */
+/** The five identity kinds a gate action can originate from (decision D38). */
 export const IDENTITY_KINDS = [
   'owner',
   'delegated-operator',
@@ -675,6 +675,17 @@ function checkReferenceProvenance(
       path: ['equivalenceClaim'],
     })
   }
+  if (
+    reference.sourceEvidence !== undefined &&
+    reference.provenance !== 'observed-from-source' &&
+    reference.equivalenceClaim === 'independently-observed-from-source'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'An observed source equivalence claim requires observed-from-source provenance',
+      path: ['equivalenceClaim'],
+    })
+  }
   if (reference.provenance === 'observed-from-source' && reference.sourceEvidence === undefined) {
     ctx.addIssue({
       code: 'custom',
@@ -842,12 +853,27 @@ export const pinnedSourcePathSchema = z
     'Pinned source paths must not contain parent traversal or .git segments',
   )
 
+/**
+ * One pinned source commit directory token. It is a single safe path segment
+ * under `.atlas/repos/<repo>/`, so separators, traversal, absolute paths,
+ * backslashes, quotes and colon syntax are refused before any path join.
+ */
+export const pinnedCommitSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+    'Pinned commit ids are one safe token with letters, digits, dots, hyphens and underscores',
+  )
+  .refine((value) => !value.includes('..'), 'Pinned commit ids must not contain .. traversal')
+
 /** One piece of pinned, read-only source evidence (never executed or written). */
 export const behaviourSpecSourceEvidenceSchema = z.object({
   pointer: z.string().min(1),
   path: pinnedSourcePathSchema,
   sha256: sha256HexSchema,
-  commit: z.string().min(1).optional(),
+  commit: pinnedCommitSchema.optional(),
 })
 export type BehaviourSpecSourceEvidence = z.infer<typeof behaviourSpecSourceEvidenceSchema>
 
@@ -1001,17 +1027,41 @@ export const behaviourSpecSchema = z
       'reference fixture id',
       'referenceFixtures',
     )
-    for (const fixture of spec.referenceFixtures) {
+    const sourcePointers = new Set(spec.sourceEvidence.map((entry) => entry.pointer))
+    spec.referenceFixtures.forEach((fixture, index) => {
       for (const criterionId of fixture.criterionIds) {
         if (!expectedIds.has(criterionId)) {
           ctx.addIssue({
             code: 'custom',
             message: `Reference fixture ${fixture.id} names criterion ${criterionId}, which has no expected behaviour`,
-            path: ['referenceFixtures'],
+            path: ['referenceFixtures', index, 'criterionIds'],
           })
         }
       }
-    }
+      if (
+        fixture.provenance === 'observed-from-source' ||
+        fixture.equivalenceClaim === 'independently-observed-from-source'
+      ) {
+        if (fixture.sourceEvidence === undefined || !sourcePointers.has(fixture.sourceEvidence)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Reference fixture ${fixture.id} claims observed source evidence ${fixture.sourceEvidence ?? '(none)'}, which is not a pinned sourceEvidence entry of this specification`,
+            path: ['referenceFixtures', index, 'sourceEvidence'],
+          })
+        }
+      }
+      if (
+        fixture.provenance === 'inferred-from-specification' &&
+        fixture.sourceEvidence !== undefined &&
+        !sourcePointers.has(fixture.sourceEvidence)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Reference fixture ${fixture.id} names source evidence ${fixture.sourceEvidence}, which is not a pinned sourceEvidence entry of this specification`,
+          path: ['referenceFixtures', index, 'sourceEvidence'],
+        })
+      }
+    })
   })
 export type BehaviourSpec = z.infer<typeof behaviourSpecSchema>
 
@@ -1146,6 +1196,7 @@ export const independentAcceptanceSchema = z
         id: z.string().min(1),
         provenance: acceptanceReferenceProvenanceSchema,
         equivalenceClaim: acceptanceEquivalenceClaimSchema.optional(),
+        sourceEvidence: z.string().min(1).optional(),
       }),
     ),
     sourceEquivalence: z.enum([
@@ -1209,6 +1260,35 @@ export const independentAcceptanceSchema = z
         path: ['referenceProvenance'],
       })
     }
+    const pinnedPointers = new Set(evidence.sourceEvidence.map((entry) => entry.pointer))
+    const observedReferences = [
+      ...evidence.referenceProvenance,
+      ...evidence.results.cases.flatMap((entry) =>
+        entry.reference === undefined
+          ? []
+          : [
+              {
+                id: entry.caseId,
+                provenance: entry.reference.provenance,
+                equivalenceClaim: entry.reference.equivalenceClaim,
+                sourceEvidence: entry.reference.sourceEvidence,
+              },
+            ],
+      ),
+    ].filter(
+      (entry) =>
+        entry.provenance === 'observed-from-source' ||
+        entry.equivalenceClaim === 'independently-observed-from-source',
+    )
+    for (const reference of observedReferences) {
+      if (reference.sourceEvidence === undefined || !pinnedPointers.has(reference.sourceEvidence)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Observed reference ${reference.id} is not bound to a verified pinned sourceEvidence entry`,
+          path: ['referenceProvenance'],
+        })
+      }
+    }
   })
 export type IndependentAcceptance = z.infer<typeof independentAcceptanceSchema>
 
@@ -1262,6 +1342,12 @@ export const proofRecordSchema = z
     authoritativeValidation: authoritativeValidationSchema.optional(),
     /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
     independentAcceptance: independentAcceptanceSchema.optional(),
+    /**
+     * Marks a proof written by a current write path: both the authoritative
+     * implementation validation binding and independent acceptance evidence
+     * are required (D46). Historical stored proofs lack this marker.
+     */
+    requiresBothEvidence: z.literal(true).optional(),
     /** Marks a machine proof returned under a validation identity simulation (D42). */
     validationOnly: z.boolean().optional(),
     ownerConfirmation: ownerConfirmationSchema.optional(),

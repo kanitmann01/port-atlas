@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor } from '../events/log.ts'
+import { assertNotVerifierIdentity } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
 import { requirePortItem } from '../registry/items.ts'
@@ -315,6 +316,20 @@ function resolvePromotion(input: PromotePortedItemInput): Resolved {
   const holder =
     entry?.state === 'assigned' && entry.assignment !== undefined ? entry.assignment.agentId : null
   const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
+  if (holder !== null) {
+    assertNotVerifierIdentity({
+      registryDir,
+      identityId: holder,
+      subject: `promote item ${input.itemId}`,
+    })
+  }
+  if (agentId !== undefined) {
+    assertNotVerifierIdentity({
+      registryDir,
+      identityId: agentId,
+      subject: `promote item ${input.itemId}`,
+    })
+  }
   if (
     holder === null ||
     holder !== outcome.agentId ||

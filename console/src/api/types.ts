@@ -677,6 +677,7 @@ export interface IndependentAcceptanceView {
     id: string
     provenance: 'inferred-from-specification' | 'observed-from-source'
     equivalenceClaim?: 'inferred-from-specification' | 'independently-observed-from-source'
+    sourceEvidence?: string
   }>
   sourceEquivalence: 'not-claimed' | 'inferred-from-specification' | 'observed-from-source'
 }
@@ -847,7 +848,7 @@ export interface AdvisorNote {
 /** Stored attribution metadata for one gate decision (issue 198). */
 export interface GateRecordView {
   identityId: string
-  identityKind: 'owner' | 'delegated-operator' | 'agent' | 'validation'
+  identityKind: 'owner' | 'delegated-operator' | 'agent' | 'validation' | 'verifier'
   delegatedAuthority?: string | null
   validationOnly?: boolean
   at: string

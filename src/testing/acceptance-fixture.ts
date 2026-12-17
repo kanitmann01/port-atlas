@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   type AcceptanceCase,
   type AcceptanceSuiteManifest,
@@ -11,6 +13,7 @@ import { sha256Hex } from '../shared/sha256.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
 const SHA = 'a'.repeat(64)
+const SUITE_FILE_CONTENT = 'process.exit(0)\n'
 
 export interface AcceptanceFixtureOptions {
   itemId?: string
@@ -25,6 +28,7 @@ export interface AcceptanceFixtureOptions {
   claimObserved?: boolean
   target?: Partial<IndependentAcceptance['target']>
   breakManifestDigest?: boolean
+  suiteFileContent?: string
 }
 
 /**
@@ -66,6 +70,8 @@ export function acceptanceEvidenceFixture(
     at: ISO,
     decision: 'acceptance suite authored',
   }
+  const suiteFileContent = options.suiteFileContent ?? SUITE_FILE_CONTENT
+  const suiteFileHash = sha256Hex(suiteFileContent)
   const manifestCandidate: AcceptanceSuiteManifest = {
     schemaVersion: 1,
     suiteId: options.suiteId ?? 'SUITE-1',
@@ -73,7 +79,7 @@ export function acceptanceEvidenceFixture(
     title: 'Acceptance suite fixture',
     scope,
     cases,
-    files: [{ path: 'case.cjs', sha256: SHA }],
+    files: [{ path: 'case.cjs', sha256: suiteFileHash }],
     authoredBy,
     createdAt: ISO,
   }
@@ -268,4 +274,35 @@ export function authoritativeValidationFixture(
     generatedArtifacts: [],
     tests: evidence.validationConfig.config.tests,
   }
+}
+
+/** Write the fixture suite version to disk so read/gate paths can verify it. */
+export function writeAcceptanceSuiteFixture(
+  registryDir: string,
+  evidence: IndependentAcceptance,
+): void {
+  const versionDir = join(
+    registryDir,
+    'acceptance',
+    'suites',
+    evidence.suite.suiteId,
+    `v${evidence.suite.version}`,
+  )
+  const filesDir = join(versionDir, 'files')
+  mkdirSync(filesDir, { recursive: true })
+  const manifest = evidence.suite.manifest
+  for (const file of manifest.files) {
+    const content = file.path === 'case.cjs' ? SUITE_FILE_CONTENT : ''
+    writeFileSync(join(filesDir, ...file.path.split('/')), content, 'utf8')
+  }
+  writeFileSync(
+    join(versionDir, 'suite.json'),
+    `${canonicalJson(manifest as unknown as Json)}\n`,
+    'utf8',
+  )
+  writeFileSync(
+    join(versionDir, 'manifest.sha256'),
+    `${sha256Hex(canonicalJson(manifest as unknown as Json))}\n`,
+    'utf8',
+  )
 }

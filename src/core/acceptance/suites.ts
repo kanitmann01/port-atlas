@@ -131,13 +131,29 @@ export function verifyAcceptanceSuiteIntegrity(loaded: {
   versionDir: string
   filesDir: string
 }): void {
-  const { manifest, manifestDigest, filesDir } = loaded
+  const { manifest, manifestDigest, versionDir, filesDir } = loaded
   const expectedDigest = suiteManifestDigest(manifest)
   if (expectedDigest !== manifestDigest) {
     throw new AtlasError({
       code: ATLAS_CODES.acceptanceSuiteHashMismatch,
       message: `Acceptance suite ${manifest.suiteId} v${manifest.version} manifest changed after authoring`,
       why: `recorded manifest digest ${manifestDigest} differs from the current ${expectedDigest}`,
+      fix: 'Restore the authored suite version unchanged, or author a new suite version as the verifier',
+      preserved: 'nothing was changed: the suite was only read',
+    })
+  }
+  const rootEntries = readdirSync(versionDir).sort()
+  const unexpectedRoot = rootEntries.filter(
+    (entry) =>
+      entry !== SUITE_MANIFEST_FILE &&
+      entry !== SUITE_MANIFEST_HASH_FILE &&
+      entry !== SUITE_FILES_FOLDER,
+  )
+  if (unexpectedRoot.length > 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceSuiteHashMismatch,
+      message: `Acceptance suite ${manifest.suiteId} v${manifest.version} has unexpected files after authoring`,
+      why: `unexpected entries in the suite version folder: ${unexpectedRoot.join(', ')}`,
       fix: 'Restore the authored suite version unchanged, or author a new suite version as the verifier',
       preserved: 'nothing was changed: the suite was only read',
     })
@@ -491,4 +507,28 @@ export function findAcceptanceSuiteForItem(
   }
   const selected = covering[0] as { suiteId: string; latest: number }
   return loadAcceptanceSuite(registryDir, selected.suiteId, version ?? selected.latest)
+}
+
+/**
+ * Check on-disk suite integrity and manifest binding for a proof's embedded
+ * independent acceptance evidence. Used by gate and read paths so a suite
+ * edited or deleted after verification blocks Done by name.
+ */
+export function suiteOnDiskBlockers(
+  registryDir: string,
+  evidence: { suite: { suiteId: string; version: number; manifestDigest: string } },
+): string[] {
+  try {
+    const loaded = loadAcceptanceSuite(registryDir, evidence.suite.suiteId, evidence.suite.version)
+    if (loaded.manifestDigest !== evidence.suite.manifestDigest) {
+      return [
+        `acceptance suite ${evidence.suite.suiteId} v${evidence.suite.version} manifest digest no longer matches the independent acceptance evidence`,
+      ]
+    }
+    return []
+  } catch (error) {
+    return [
+      `acceptance suite ${evidence.suite.suiteId} v${evidence.suite.version} failed on-disk integrity verification: ${error instanceof Error ? error.message : String(error)}`,
+    ]
+  }
 }

@@ -164,7 +164,7 @@ function events(registry: string): string {
 }
 
 describe('agent return', () => {
-  it('records proof, strips forged owner approvals, and lands in being checked', () => {
+  it('records proof, strips forged owner approvals, and marks a new proof incomplete until both evidence gates pass', () => {
     const registry = assignedRegistry()
     const saved = recordAgentReturn({
       registryDir: registry,
@@ -179,9 +179,77 @@ describe('agent return', () => {
     })
     // The forged owner confirmation never reaches the record.
     expect(saved.proof?.ownerConfirmation).toBeUndefined()
-    expect(deriveBoardState(saved, undefined).column).toBe('being-checked')
+    expect(saved.proof?.requiresBothEvidence).toBe(true)
+    expect(saved.proof?.authoritativeValidation).toBeUndefined()
+    expect(saved.proof?.independentAcceptance).toBeUndefined()
+    const derived = deriveBoardState(saved, undefined)
+    expect(derived.column).toBe('blocked')
+    expect(derived.proofBlockers).toContain('implementation validation binding is missing')
+    expect(derived.proofBlockers).toContain('independent acceptance evidence is missing')
     expect(events(registry)).toContain('board.returned')
     expect(events(registry)).toContain('agent-a')
+  })
+
+  it('refuses a plain return that would overwrite verified implementation evidence', () => {
+    const registry = assignedRegistry()
+    const current = findPortItem(registry, 'F-001') as PortItem
+    const authoritativeValidation = {
+      contractVersion: 1 as const,
+      implementationRevision: {
+        portingRunId: 'run-1',
+        branch: 'port/F-001-run-1',
+        baseCommit: 'base',
+        headCommit: 'head',
+        treeHash: 'a'.repeat(64),
+        authoritativeSourceCount: 1,
+        authoritativeSourceDigest: 'b'.repeat(64),
+      },
+      configDigest: 'c'.repeat(64),
+      config: {
+        sources: { include: ['src/**/*.ts'], exclude: [] },
+        validationCommands: [{ id: 'validate', argv: ['node', 'validate.cjs'] }],
+        generatedArtifacts: [],
+        tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+      },
+      validationResults: [
+        {
+          id: 'validate',
+          argv: ['node', 'validate.cjs'],
+          exitCode: 0,
+          outcome: 'passed' as const,
+          startedAt: ISO,
+          endedAt: ISO,
+          durationMs: 1,
+          logPath: '.atlas/runs/run-1/validation-validate.log',
+          logDigest: 'd'.repeat(64),
+        },
+      ],
+      generatedArtifacts: [],
+      tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+    }
+    savePortItem(registry, {
+      ...current,
+      proof: {
+        ...returnedProof({
+          exceptions: [],
+          leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+        }),
+        authoritativeValidation,
+      },
+    })
+    const before = findPortItem(registry, 'F-001')
+    expect(() =>
+      recordAgentReturn({
+        registryDir: registry,
+        itemId: 'F-001',
+        by: 'agent-a',
+        proof: returnedProof(),
+        expectedCriteriaRevision: 1,
+      }),
+    ).toThrow(/already carries verified implementation or independent acceptance evidence/)
+    expect(findPortItem(registry, 'F-001')?.proof?.authoritativeValidation).toEqual(
+      before?.proof?.authoritativeValidation,
+    )
   })
 
   it('strips forged exception and leanness approvals, so returned proof stays blocked', () => {
@@ -280,16 +348,35 @@ describe('agent return', () => {
 })
 
 describe('owner gate actions', () => {
+  function historicalProof(): ProofRecord {
+    return {
+      behaviourChecks: [
+        { kind: 'unit', name: 'zoom works', result: 'passed', evidence: 'pr-260 test output' },
+      ],
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: 'matched' as const,
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [
+        {
+          tier: 'tier2',
+          sourceBehaviour: 'old wording',
+          targetDifference: 'new wording',
+          reason: 'localise',
+        },
+      ],
+      leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    }
+  }
+
   function returnedRegistry(): string {
+    // Historical stored proof: old records without the both-evidence marker
+    // remain readable and exercise the owner gate actions unchanged.
     const registry = assignedRegistry()
-    recordAgentReturn({
-      registryDir: registry,
-      itemId: 'F-001',
-      by: 'agent-a',
-      proof: returnedProof(),
-      expectedCriteriaRevision: 1,
-      now: () => new Date(LATER),
-    })
+    const current = findPortItem(registry, 'F-001') as PortItem
+    savePortItem(registry, { ...current, proof: historicalProof() })
     return registry
   }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import type { ProofRecord } from '../shared/contracts.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  writeAcceptanceSuiteFixture,
 } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -81,6 +82,7 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
     adapters: { substrate: 'graphify' },
     runner: 'hermes',
   })
+  writeAcceptanceSuiteFixture(workspace.registryDir, acceptanceEvidenceFixture())
   savePortItem(workspace.registryDir, {
     schemaVersion: 1,
     id: 'F-001',
@@ -213,5 +215,25 @@ describe('independent acceptance read surfaces over the HTTP handler', () => {
     const historical = board.rows.find((row) => row.itemId === 'F-003')
     expect(historical?.independentAcceptance).toBeNull()
     expect(historical?.proofBlockers).toEqual([])
+  })
+
+  it('blocks gate/read paths when an authored suite is tampered on disk after verification', async () => {
+    const { workspace, server } = boot()
+    const cookie = await authenticate(server)
+    const before = await getJson<ItemBody>(server, cookie, '/api/items/F-001')
+    expect(before.board.column).toBe('done')
+    writeFileSync(
+      join(workspace.registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'case.cjs'),
+      'process.exit(1)\n',
+    )
+    const after = await getJson<ItemBody>(server, cookie, '/api/items/F-001')
+    expect(after.board.column).toBe('blocked')
+    expect(after.board.proofBlockers.join(' ')).toContain('failed on-disk integrity verification')
+    const board = await getJson<{
+      rows: Array<{ itemId: string; column: string | null; proofBlockers: string[] }>
+    }>(server, cookie, '/api/board')
+    const row = board.rows.find((entry) => entry.itemId === 'F-001')
+    expect(row?.column).toBe('blocked')
+    expect(row?.proofBlockers.join(' ')).toContain('failed on-disk integrity verification')
   })
 })

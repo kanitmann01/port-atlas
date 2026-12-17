@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ProofRecord } from '../../shared/contracts.ts'
+import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import {
   approveLeannessBreach,
   approveProofException,
@@ -184,6 +184,13 @@ function assigned(registry: string): void {
     expectedCriteriaRevision: 1,
     now: () => new Date(ISO),
   })
+  // These identity tests exercise gate attribution on a historical stored
+  // proof record (no both-evidence marker), which remains readable.
+  const stored = findPortItem(registry, 'F-001') as PortItem
+  if (stored.proof !== undefined) {
+    const { requiresBothEvidence: _drop, ...historical } = stored.proof
+    savePortItem(registry, { ...stored, proof: historical })
+  }
 }
 
 describe('the identity store and delegation grants', () => {

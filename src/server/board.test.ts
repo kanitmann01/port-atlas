@@ -3,6 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
+import {
+  acceptanceEvidenceFixture,
+  authoritativeValidationFixture,
+  writeAcceptanceSuiteFixture,
+} from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const roots: string[] = []
@@ -318,32 +323,113 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       expectedProofDigest: digest,
     })
     expect(leanness.status).toBe(200)
-    const checkingBoard = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
-    expect(checkingBoard.cards.find((card) => card.itemId === 'F-001')?.column).toBe(
-      'being-checked',
+    const blockedAfterApprovals = (await call(server, cookie, '/api/board'))
+      .json as unknown as BoardBody
+    const stillBlocked = blockedAfterApprovals.cards.find((card) => card.itemId === 'F-001')
+    expect(stillBlocked?.column).toBe('blocked')
+    expect(stillBlocked?.blockers.join(' ')).toContain(
+      'implementation validation binding is missing',
     )
+    expect(stillBlocked?.blockers.join(' ')).toContain('independent acceptance evidence is missing')
 
-    // Only now can the owner confirm done.
+    // A plain HTTP return never qualifies for Done: both implementation
+    // validation binding and independent acceptance evidence are required.
     const confirmed = await call(server, cookie, '/api/board/F-001/confirm-done', {
       by: 'Dana',
       expectedProofDigest: digest,
     })
-    expect(confirmed.status).toBe(200)
+    expect(confirmed.status).toBe(409)
     const finalBoard = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
-    const done = finalBoard.cards.find((card) => card.itemId === 'F-001')
-    expect(done?.column).toBe('done')
-    expect(done?.status).toBe('verified')
-    expect(done?.ownerConfirmation?.by).toBe('Dana')
+    const notDone = finalBoard.cards.find((card) => card.itemId === 'F-001')
+    expect(notDone?.column).toBe('blocked')
+    expect(notDone?.ownerConfirmation).toBeNull()
     expect(
       finalBoard.columns.find((column) => column.id === 'done')?.cards.map((c) => c.itemId),
-    ).toEqual(['F-001'])
+    ).toEqual([])
 
     const events = readFileSync(join(workspace.registryDir, 'events.jsonl'), 'utf8')
     expect(events).toContain('board.returned')
     expect(events).toContain('board.exceptionApproved')
     expect(events).toContain('board.leannessApproved')
-    expect(events).toContain('board.doneConfirmed')
+    expect(events).not.toContain('board.doneConfirmed')
     expect(events).toContain('Dana')
+    const refused = (confirmed.json as unknown as { error: Record<string, string> }).error
+    expect(refused.code).toBe('ATLAS_BOARD_GATE_BLOCKED')
+    expect(refused.why).toContain('implementation validation binding is missing')
+    expect(refused.why).toContain('independent acceptance evidence is missing')
+  })
+
+  it('refuses a plain HTTP return over verified evidence without erasing fields or reaching Done', async () => {
+    const { workspace, server, cookie } = await boot()
+    const evidence = acceptanceEvidenceFixture({ itemId: 'F-004' })
+    writeAcceptanceSuiteFixture(workspace.registryDir, evidence)
+    const { ownerConfirmation: _omitConfirmation, ...cleanProof } = returnedProof()
+    const proof = {
+      ...cleanProof,
+      exceptions: [],
+      leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+      authoritativeValidation: authoritativeValidationFixture(),
+      independentAcceptance: evidence,
+    }
+    writeItem(workspace.root, 'F-004', { proof })
+    expect((await call(server, cookie, '/api/queue/F-004/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-004/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    const refused = await call(server, cookie, '/api/board/F-004/return', {
+      by: 'agent-a',
+      proof: returnedProof(),
+      expectedCriteriaRevision: 1,
+    })
+    expect(refused.status).toBe(409)
+    const error = (refused.json as unknown as { error: Record<string, string> }).error
+    expect(error.code).toBe('ATLAS_BOARD_VERIFIED_EVIDENCE_PROTECTED')
+    const read = (await call(server, cookie, '/api/items/F-004')).json as unknown as {
+      proof: {
+        authoritativeValidation?: unknown
+        independentAcceptance?: unknown
+        requiresBothEvidence?: boolean
+      }
+      board: { column: string }
+    }
+    expect(read.proof.authoritativeValidation).toBeTruthy()
+    expect(read.proof.independentAcceptance).toBeTruthy()
+    expect(read.proof.requiresBothEvidence).toBeUndefined()
+    expect(read.board.column).toBe('being-checked')
+  })
+
+  it('keeps historical stored proof records readable and confirmable while new proofs need both evidence gates', async () => {
+    const { workspace, server, cookie } = await boot()
+    writeItem(workspace.root, 'F-005', {
+      proof: {
+        behaviourChecks: [
+          { kind: 'unit', name: 'historical check', result: 'passed', evidence: 'old log' },
+        ],
+        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+          tier,
+          outcome: 'matched',
+          sourcePointer: `agent-desk:${tier}`,
+          targetPointer: `nexuus-bot:${tier}`,
+        })),
+        exceptions: [],
+        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+      proofDigest: string
+      board: { column: string; proofBlockers: string[] }
+    }
+    expect(read.board.column).toBe('being-checked')
+    expect(read.board.proofBlockers).toEqual(['owner confirmation is missing'])
+    const confirmed = await call(server, cookie, '/api/board/F-005/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: read.proofDigest,
+    })
+    expect(confirmed.status).toBe(200)
+    const after = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+      board: { column: string }
+    }
+    expect(after.board.column).toBe('done')
   })
 
   it('serves the items list from the same ordering and derived status as the board', async () => {
@@ -492,15 +578,17 @@ describe('the board HTTP surface (real builder, real handler)', () => {
         },
       ],
       leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+      requiresBothEvidence: true,
     })
 
-    // The same actions with the fresh digest proceed under the existing rules.
+    // Approvals with the fresh digest proceed; Done stays blocked because a
+    // plain HTTP return has no implementation binding or independent acceptance.
     for (const attempt of attempts) {
       const accepted = await call(server, cookie, attempt.path, {
         ...attempt.body,
         expectedProofDigest: secondDigest,
       })
-      const expected = attempt.path.endsWith('confirm-done') ? 200 : 200
+      const expected = attempt.path.endsWith('confirm-done') ? 409 : 200
       expect(accepted.status, attempt.path).toBe(expected)
     }
     const after = (await call(server, cookie, '/api/items/F-001')).json as unknown as {

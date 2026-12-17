@@ -8,6 +8,7 @@ import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  writeAcceptanceSuiteFixture,
 } from '../../../src/testing/acceptance-fixture.ts'
 import { bootConsole } from '../test/harness.tsx'
 import { ProofDetailScreen } from './ProofDetailScreen.tsx'
@@ -48,7 +49,10 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
     authoritativeValidation: authoritativeValidationFixture(),
-    independentAcceptance: acceptanceEvidenceFixture({ inferredReference: true }),
+    independentAcceptance: acceptanceEvidenceFixture({
+      itemId: 'F-010',
+      inferredReference: true,
+    }),
     ...overrides,
   }
 }
@@ -69,6 +73,8 @@ function item(id: string, proofValue: ProofRecord): PortItem {
 }
 
 function seed(workspace: Workspace): void {
+  const evidence = proof().independentAcceptance
+  if (evidence !== undefined) writeAcceptanceSuiteFixture(workspace.registryDir, evidence)
   savePortItem(workspace.registryDir, item('F-010', proof()))
   savePortItem(workspace.registryDir, item('F-011', proof({ independentAcceptance: undefined })))
   savePortItem(
@@ -95,7 +101,7 @@ describe('proof detail independent acceptance surface', () => {
         'does not claim independently observed source equivalence',
       )
       expect(document.body.textContent).toContain('case-zoom-follows-pointer (boundary): passed')
-      expect(document.body.textContent).toContain('Covered: F-001:zoom-follows-pointer')
+      expect(document.body.textContent).toContain('Covered: F-010:zoom-follows-pointer')
       expect(screen.getByText('implementation zoom test')).toBeVisible()
     } finally {
       fixture.cleanup()

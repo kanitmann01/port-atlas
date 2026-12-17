@@ -12,6 +12,7 @@ import type {
   TierPointer,
 } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
+import { suiteOnDiskBlockers } from '../acceptance/suites.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
 import { loadQueueRecordForView } from '../queue/store.ts'
 import { loadPortItems } from '../registry/items.ts'
@@ -100,7 +101,11 @@ export interface WorkView {
 }
 
 /** Build the shared view from already-loaded items and queue record. */
-export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): WorkView {
+export function buildWorkView(
+  items: readonly PortItem[],
+  queue: QueueRecord,
+  registryDir?: string,
+): WorkView {
   const order = orderQueuedItems(items)
   const positions = new Map(order.map((itemId, index) => [itemId, index]))
   const byId = new Map(items.map((item) => [item.id, item]))
@@ -111,10 +116,15 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
     .map((item) => {
       const entry = entriesById.get(item.id)
       const ready = entry === undefined ? [] : queueBlockers(item, byId)
+      const extraProofBlockers =
+        registryDir === undefined || item.proof?.independentAcceptance === undefined
+          ? []
+          : suiteOnDiskBlockers(registryDir, item.proof.independentAcceptance)
       const derived = deriveBoardState(
         item,
         entry,
         ready.map((blocker) => blocker.message),
+        extraProofBlockers,
       )
       const exceptions = item.proof?.exceptions ?? []
       const skipped = derived.status === 'skipped'
@@ -186,5 +196,5 @@ export function buildWorkView(items: readonly PortItem[], queue: QueueRecord): W
 
 /** Load the shared view from a registry folder (items plus queue record). */
 export function loadWorkView(registryDir: string): WorkView {
-  return buildWorkView(loadPortItems(registryDir), loadQueueRecordForView(registryDir))
+  return buildWorkView(loadPortItems(registryDir), loadQueueRecordForView(registryDir), registryDir)
 }

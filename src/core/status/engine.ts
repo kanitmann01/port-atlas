@@ -95,12 +95,19 @@ function sameCanonical(left: unknown, right: unknown): boolean {
 function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): string[] {
   const evidence = proof.independentAcceptance
   if (evidence === undefined) {
-    if (proof.authoritativeValidation !== undefined) {
-      return ['independent acceptance evidence is missing']
+    const blockers: string[] = []
+    if (proof.requiresBothEvidence === true && proof.authoritativeValidation === undefined) {
+      blockers.push('implementation validation binding is missing')
     }
-    return []
+    if (proof.requiresBothEvidence === true || proof.authoritativeValidation !== undefined) {
+      blockers.push('independent acceptance evidence is missing')
+    }
+    return blockers
   }
   const blockers: string[] = []
+  if (proof.requiresBothEvidence === true && proof.authoritativeValidation === undefined) {
+    blockers.push('implementation validation binding is missing')
+  }
   if (evidence.validationOnly === true) {
     blockers.push(
       'independent acceptance evidence is validation-only and is not production evidence',
@@ -222,6 +229,38 @@ function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): str
   ) {
     blockers.push('an inferred reference fixture claims independently observed source equivalence')
   }
+  const pinnedPointers = new Set(evidence.sourceEvidence.map((entry) => entry.pointer))
+  const sourceBoundReferences = [
+    ...evidence.referenceProvenance,
+    ...evidence.results.cases.flatMap((entry) =>
+      entry.reference === undefined
+        ? []
+        : [
+            {
+              id: entry.caseId,
+              provenance: entry.reference.provenance,
+              equivalenceClaim: entry.reference.equivalenceClaim,
+              sourceEvidence: entry.reference.sourceEvidence,
+            },
+          ],
+    ),
+  ]
+  for (const reference of sourceBoundReferences) {
+    if (reference.sourceEvidence !== undefined && !pinnedPointers.has(reference.sourceEvidence)) {
+      blockers.push(
+        `independent acceptance reference ${reference.id} names unbound source evidence ${reference.sourceEvidence}`,
+      )
+    }
+    if (
+      (reference.provenance === 'observed-from-source' ||
+        reference.equivalenceClaim === 'independently-observed-from-source') &&
+      (reference.sourceEvidence === undefined || !pinnedPointers.has(reference.sourceEvidence))
+    ) {
+      blockers.push(
+        `independent acceptance reference ${reference.id} claims observed source evidence without a verified pinned binding`,
+      )
+    }
+  }
 
   const configuredDigest = acceptanceSha256(evidence.validationConfig.config)
   if (configuredDigest !== evidence.validationConfig.digest) {
@@ -280,9 +319,18 @@ function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): str
       )
     }
     for (const caseId of coverage.caseIds) {
-      if (!resultCases.has(caseId)) {
+      const resultCase = resultCases.get(caseId)
+      if (resultCase === undefined) {
         blockers.push(
           `independent acceptance coverage for ${coverage.itemId}:${coverage.criterionId} names unexecuted case ${caseId}`,
+        )
+      } else if (
+        !resultCase.criterionRefs.some(
+          (ref) => ref.itemId === coverage.itemId && ref.criterionId === coverage.criterionId,
+        )
+      ) {
+        blockers.push(
+          `independent acceptance coverage for ${coverage.itemId}:${coverage.criterionId} names case ${caseId}, which does not trace that criterion`,
         )
       }
     }
