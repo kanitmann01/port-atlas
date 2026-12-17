@@ -9,7 +9,7 @@ import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
-import { loadPortItems } from '../../core/registry/items.ts'
+import { isValidationSimulationItem, loadPortItems } from '../../core/registry/items.ts'
 import { countStatuses, deriveStatus } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { statusReport } from '../../extract/status.ts'
@@ -52,19 +52,24 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // Proof records are decided before ticket rules, so their outcome (and the
   // not-done reason) does not depend on unsynced facts.
   const allItems = loadPortItems(workspace.registryDir)
-  const proofContext = registryProofContextForItems(workspace.registryDir, allItems)
+  const proofContext = registryProofContextForItems(workspace.registryDir, allItems, {
+    validationForItem: (item) => isValidationSimulationItem(workspace.registryDir, item),
+  })
   const trustOptionsFor = (item: (typeof allItems)[number]) => {
-    const assessment = registryProofAssessment(workspace.registryDir, item)
+    const validation = isValidationSimulationItem(workspace.registryDir, item)
+    const assessment = registryProofAssessment(workspace.registryDir, item, { validation })
     return {
       trustedLegacyQualification: assessment.trustedLegacyQualification,
       absorptionItems: allItems,
+      validation,
       registryProofBlockersById: proofContext.registryProofBlockersById,
       trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
       ownerIdentityId: proofContext.ownerIdentityId,
     }
   }
   const itemStatuses = allItems.map((item) => {
-    const assessment = registryProofAssessment(workspace.registryDir, item)
+    const validation = isValidationSimulationItem(workspace.registryDir, item)
+    const assessment = registryProofAssessment(workspace.registryDir, item, { validation })
     const options = trustOptionsFor(item)
     const derived = deriveStatus(item, [], assessment.blockers, options)
     const counted = proofDoneCountInput(item, assessment.blockers, options)
@@ -76,7 +81,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       reason: derived.reason,
       done,
       excepted: counted.excepted === true,
-      criteriaGatePassed: isCriteriaGatePassed(item),
+      criteriaGatePassed: isCriteriaGatePassed(item, { validation }),
     }
   })
   // Headline counts follow proof-verified done (board derivation), so a
@@ -84,7 +89,8 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // never counted done.
   const itemCounts = countStatuses(
     allItems.map((item) => {
-      const assessment = registryProofAssessment(workspace.registryDir, item)
+      const validation = isValidationSimulationItem(workspace.registryDir, item)
+      const assessment = registryProofAssessment(workspace.registryDir, item, { validation })
       return proofDoneCountInput(item, assessment.blockers, trustOptionsFor(item))
     }),
   )
@@ -120,7 +126,8 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         preserved: 'nothing was changed',
       })
     }
-    const assessment = registryProofAssessment(workspace.registryDir, item)
+    const validation = isValidationSimulationItem(workspace.registryDir, item)
+    const assessment = registryProofAssessment(workspace.registryDir, item, { validation })
     const derived = deriveStatus(item, [], assessment.blockers, trustOptionsFor(item))
     const row = workRows.find((candidate) => candidate.itemId === item.id)
     const facts = {
@@ -137,7 +144,9 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       decisionRefs: item.decisionRefs ?? [],
       legacyOverride: item.statusOverride ?? null,
       criteriaRevision: item.criteria?.revision ?? null,
-      criteriaGatePassed: isCriteriaGatePassed(item),
+      criteriaGatePassed: isCriteriaGatePassed(item, {
+        validation: isValidationSimulationItem(workspace.registryDir, item),
+      }),
       advisorNotes: (item.criteria?.advisorNotes ?? []).map((note) => ({
         id: note.id,
         disposition: note.disposition?.kind ?? 'pending',

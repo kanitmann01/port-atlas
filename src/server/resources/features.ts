@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { AtlasError } from '../../core/errors.ts'
+import { isValidationWorkspace } from '../../core/identity/store.ts'
 import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
 import { SERVER_CODES } from '../codes.ts'
@@ -22,7 +23,9 @@ export function featuresResource(app: Hono, context: ResourceContext): void {
   app.get('/api/features', (c) => {
     const registryDir = context.workspace.registryDir
     try {
-      const features = loadFeatures(registryDir)
+      const features = loadFeatures(registryDir, {
+        includeValidationOnly: isValidationWorkspace(registryDir),
+      })
       const coverageById = new Map(
         featureCoverage(features, loadPortItems(registryDir), registryDir).map((entry) => [
           entry.featureId,

@@ -643,6 +643,7 @@ export interface AcceptanceCriterionCoverageView {
 export interface IndependentAcceptanceView {
   contractVersion: number
   evidenceId: string
+  validationOnly?: boolean
   verifier: {
     identityId: string
     identityKind: 'verifier'
@@ -1628,6 +1629,7 @@ export interface DiscoveryRecordSummary {
   generatedAt: string
   tierOutcomes: DiscoveryTierStatus[]
   capabilityCount: number
+  validationOnly?: boolean
 }
 
 /** GET /api/discovery: the latest record plus every stored summary (ticket 212). */

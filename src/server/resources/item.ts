@@ -8,7 +8,7 @@ import {
 import { loadWorkView } from '../../core/board/view.ts'
 import { criteriaGate } from '../../core/criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
-import { isKnownProxyActor } from '../../core/identity/store.ts'
+import { gateRecordFor, isKnownProxyActor } from '../../core/identity/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { queueView } from '../../core/queue/store.ts'
 import { deriveMigrationUnit, loadSelectionGraph } from '../../core/registry/derive-units.ts'
@@ -18,7 +18,11 @@ import {
   setItemWho,
   whoRepositoryLabel,
 } from '../../core/registry/item-writes.ts'
-import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
+import {
+  findPortItem,
+  isValidationSimulationItem,
+  loadPortItems,
+} from '../../core/registry/items.ts'
 import { seedTier0Items } from '../../core/registry/seed.ts'
 import { deriveStatus } from '../../core/status/engine.ts'
 import { repositoryByRole } from '../../core/workspace/config.ts'
@@ -204,9 +208,15 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       })
     }
     try {
-      const { identity } = authorizeRequest(c, context, 'item.edit')
+      const { identity, authorization } = authorizeRequest(c, context, 'item.edit')
       const refused = refuseValidationIdentity(c, context, identity, 'select migration units')
       if (refused !== null) return refused
+      const validationGateRecord = authorization.validationOnly
+        ? gateRecordFor(authorization, {
+            at: new Date().toISOString(),
+            decision: 'migration unit derived',
+          })
+        : undefined
       const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
       const store = openGraphStore(context.workspace)
       let nodes: Node[]
@@ -239,6 +249,8 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         edges,
         selectedNodeIds: nodeIds,
         featureIds,
+        ...(authorization.validationOnly ? { validationOnly: true } : {}),
+        ...(validationGateRecord === undefined ? {} : { gateRecord: validationGateRecord }),
       })
       return c.json(result)
     } catch (error) {
@@ -254,9 +266,15 @@ export function itemResource(app: Hono, context: ResourceContext): void {
   // coded and writes nothing; already-covered capabilities are skipped.
   app.post('/api/items/seed-tier0', (c) => {
     try {
-      const { identity } = authorizeRequest(c, context, 'item.edit')
+      const { identity, authorization } = authorizeRequest(c, context, 'item.edit')
       const refused = refuseValidationIdentity(c, context, identity, 'seed port items')
       if (refused !== null) return refused
+      const validationGateRecord = authorization.validationOnly
+        ? gateRecordFor(authorization, {
+            at: new Date().toISOString(),
+            decision: 'tier0 items seeded',
+          })
+        : undefined
       const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
       const store = openGraphStore(context.workspace)
       let result: ReturnType<typeof seedTier0Items>
@@ -269,6 +287,8 @@ export function itemResource(app: Hono, context: ResourceContext): void {
             store === null || build === null
               ? null
               : store.listNodes({ repo: sourceRepo as NodeRepo, kind: 'Capability' }).nodes,
+          ...(authorization.validationOnly ? { validationOnly: true } : {}),
+          ...(validationGateRecord === undefined ? {} : { gateRecord: validationGateRecord }),
         })
       } finally {
         store?.close()
@@ -298,14 +318,18 @@ export function itemResource(app: Hono, context: ResourceContext): void {
       }
       const row = loadWorkView(registryDir).rows.find((candidate) => candidate.itemId === itemId)
       const entry = queueView(registryDir).entries.find((candidate) => candidate.itemId === itemId)
-      const gate = criteriaGate(item.criteria)
+      const validation = isValidationSimulationItem(registryDir, item)
+      const gate = criteriaGate(item.criteria, { validation })
       // No synced ticket facts are passed, matching every existing caller.
       const allItems = loadPortItems(registryDir)
-      const proofContext = registryProofContextForItems(registryDir, allItems)
-      const assessment = registryProofAssessment(registryDir, item)
+      const proofContext = registryProofContextForItems(registryDir, allItems, {
+        validationForItem: (entryItem) => isValidationSimulationItem(registryDir, entryItem),
+      })
+      const assessment = registryProofAssessment(registryDir, item, { validation })
       const lifecycle = deriveStatus(item, [], assessment.blockers, {
         trustedLegacyQualification: assessment.trustedLegacyQualification,
         absorptionItems: allItems,
+        validation,
         ...proofContext,
       })
       const column = row?.column ?? null

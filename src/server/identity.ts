@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import { ATLAS_CODES, AtlasError } from '../core/errors.ts'
+import { AtlasError } from '../core/errors.ts'
 import {
   type AuthorityScope,
   type Authorization,
@@ -94,8 +94,7 @@ export function sessionView(
         id: identity.id,
         kind: identity.kind,
         ...(identity.displayName === undefined ? {} : { displayName: identity.displayName }),
-        validationOnly:
-          identity.kind === 'validation' && store.workspaceClassification === 'validation',
+        validationOnly: store.workspaceClassification === 'validation',
         canRatify: identity.kind === 'owner',
       },
       workspaceClassification: store.workspaceClassification,
@@ -115,12 +114,16 @@ export function sessionView(
   }
 }
 
-/** Refuse a validation identity where the route has no validation-only overlay. */
+/**
+ * Refuse a validation identity outside a validation-classified workspace.
+ * Inside a validation-classified workspace the route runs in isolated
+ * simulation and writes validation-only records or overlays.
+ */
 export function refuseValidationIdentity(
   c: Context,
   context: ResourceContext,
   identity: ResolvedIdentity,
-  subject: string,
+  _subject: string,
 ): Response | null {
   if (identity.kind !== 'validation') return null
   try {
@@ -132,16 +135,10 @@ export function refuseValidationIdentity(
   } catch (error) {
     return failIdentity(c, error)
   }
-  return failWithCode(c, {
-    code: ATLAS_CODES.validationWriteUnsupported,
-    message: `Validation identity ${identity.id} cannot ${subject}`,
-    why: 'this route writes tracked production state without a validation-only overlay, so the simulation is refused instead of leaking after reclassification',
-    fix: 'Act with the owner identity for this route, or simulate through a route that stores validation-only provenance',
-    preserved: 'nothing was changed',
-  })
+  return null
 }
 
-/** Resolve the caller and refuse validation identities on routes without an overlay. */
+/** Resolve the caller and refuse validation identities in production workspaces. */
 export function refuseValidationWriter(
   c: Context,
   context: ResourceContext,
@@ -157,9 +154,9 @@ export function refuseValidationWriter(
 }
 
 /**
- * Refuse a validation identity from reading production job state. Job records
- * have no validation-only overlay, so a validation session or identity is
- * refused instead of letting production runs leak into a simulation.
+ * Refuse a validation identity from reading job state in a production
+ * workspace; inside a validation-classified workspace the JobRunner serves
+ * only validation-simulation job records.
  */
 export function refuseValidationReader(c: Context, context: ResourceContext): Response | null {
   let identity: ResolvedIdentity
@@ -178,13 +175,7 @@ export function refuseValidationReader(c: Context, context: ResourceContext): Re
   } catch (error) {
     return failIdentity(c, error)
   }
-  return failWithCode(c, {
-    code: ATLAS_CODES.validationReadUnsupported,
-    message: `Validation identity ${identity.id} cannot read production job state`,
-    why: 'job records are production state with no validation-only overlay, so a validation session is refused instead of reading production runs',
-    fix: 'Act with the owner identity to read jobs, or keep simulations in a separate validation workspace',
-    preserved: 'nothing was changed: the request was refused before any read',
-  })
+  return null
 }
 
 /** Convert an AtlasError into the server's coded refusal anatomy. */

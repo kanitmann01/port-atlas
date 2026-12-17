@@ -20,7 +20,7 @@ import { DB_FILE, repositoryByRole } from '../../core/workspace/config.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
-import { refuseValidationWriter, requestIdentity } from '../identity.ts'
+import { requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -264,8 +264,6 @@ export function scopePlansResource(app: Hono, context: ResourceContext): void {
   app.post('/api/scope-plans/amend', async (c) => {
     const parsed = amendBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const refused = refuseValidationWriter(c, context, 'amend a scope plan')
-    if (refused !== null) return refused
     try {
       const identity = requestIdentity(c, context)
       const scopeContext = loadScopeContext(context)
@@ -296,8 +294,6 @@ export function scopePlansResource(app: Hono, context: ResourceContext): void {
     const planId = c.req.param('planId')
     const parsed = actionBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const refused = refuseValidationWriter(c, context, 'approve a scope plan')
-    if (refused !== null) return refused
     try {
       const identity = requestIdentity(c, context)
       const result = approveScopePlan({
@@ -319,8 +315,6 @@ export function scopePlansResource(app: Hono, context: ResourceContext): void {
     const planId = c.req.param('planId')
     const parsed = actionBodySchema.safeParse(await parseJsonBody(c))
     if (!parsed.success) return badBody(c, parsed.error)
-    const refused = refuseValidationWriter(c, context, 'create scope from a plan')
-    if (refused !== null) return refused
     try {
       const identity = requestIdentity(c, context)
       const scopeContext = loadScopeContext(context)

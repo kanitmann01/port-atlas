@@ -133,7 +133,7 @@ function parseTimeout(raw: string | undefined): number | undefined {
 
 function planText(plan: VerificationPlan): string {
   const lines = [
-    `verify      dry-run ${plan.itemId} (criteria revision ${plan.criteriaRevision})`,
+    `verify      dry-run ${plan.itemId} (criteria revision ${plan.criteriaRevision})${plan.validationOnly === true ? ' validation-only simulation' : ''}`,
     `verifier    ${plan.verifierIdentityId}`,
     `suite       ${plan.suiteId} v${plan.suiteVersion} (${plan.suiteCaseCount} case(s)), manifest sha256:${plan.suiteManifestDigest}`,
     `spec        revision ${plan.specRevision}, digest sha256:${plan.specDigest}`,
@@ -154,9 +154,12 @@ function planJson(plan: VerificationPlan): string {
 
 function resultText(result: VerificationResult): string {
   const passedCases = result.cases.filter((entry) => entry.outcome === 'passed').length
+  const validationOnly = result.validationOnly === true
   const lines = [
-    `verify      ${result.verifyRunId}  ${result.itemId}`,
-    'evidence    independent acceptance, distinct from implementation tests',
+    `verify      ${result.verifyRunId}  ${result.itemId}${validationOnly ? '  validation-only simulation' : ''}`,
+    validationOnly
+      ? 'evidence    validation-only simulated independent acceptance, not production evidence or qualification'
+      : 'evidence    independent acceptance, distinct from implementation tests',
     `verifier    ${result.verifierIdentityId}`,
     `outcome     ${result.outcome} (${passedCases}/${result.cases.length} case(s) passed)`,
     `criteria    revision ${result.criteriaRevision}`,
@@ -179,7 +182,9 @@ function resultText(result: VerificationResult): string {
     lines.push(`failed      ${result.failReasons.join('; ')}`)
   }
   lines.push(
-    'next        both implementation evidence and independent acceptance must pass; owner gates remain: exception and breach approvals, then done confirmation',
+    validationOnly
+      ? 'next        simulation only: production Done and qualification stay blocked; rerun in a production-classified workspace as a verifier for production evidence'
+      : 'next        both implementation evidence and independent acceptance must pass; owner gates remain: exception and breach approvals, then done confirmation',
   )
   return lines.join('\n')
 }

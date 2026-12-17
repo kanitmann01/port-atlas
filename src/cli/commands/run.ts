@@ -2,6 +2,11 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
+import {
+  authorizeAction,
+  isValidationWorkspace,
+  type ResolvedIdentity,
+} from '../../core/identity/store.ts'
 import { JobStore } from '../../core/jobs/store.ts'
 import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { openWorkspaceStore } from '../../extract/build.ts'
@@ -22,6 +27,7 @@ import {
 } from '../../swarm/run.ts'
 import { newRunId } from '../../swarm/run-id.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
+import { authenticateCliIdentity, presentedCredential } from '../identity-credentials.ts'
 import { type CliIo, errorPayload, errorText } from '../render.ts'
 import { openReadOnlyStore, type PreparedRun, prepareRun } from './run-plan.ts'
 import { runPortCommand } from './run-port.ts'
@@ -55,11 +61,16 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
     'help',
     'only',
     'item',
+    'identity',
+    'identity-credential',
+    'credential',
+    'credential-file',
   ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run: --${name}`)
   }
   const workspace = loadWorkspace(io.cwd)
+  const validationOnly = runValidationOnly(parsed, io, workspace)
   const dryRun = parsed.flags.get('dry-run') === true
   // A dry run only reads: no migration, no run folder, no event log.
   const store = dryRun ? openReadOnlyStore(workspace) : openWorkspaceStore(workspace)
@@ -83,7 +94,7 @@ export async function runCommand(parsed: ParsedArgs, io: CliIo): Promise<number>
       return EXIT_OK
     }
     const model = stringFlag(parsed, 'model')
-    const result = await executeSwarm(parsed, io, prepared, entry.name, model)
+    const result = await executeSwarm(parsed, io, prepared, entry.name, model, validationOnly)
     return reportRun(parsed, io, prepared, result, model)
   } finally {
     store.close()
@@ -126,6 +137,10 @@ async function runRetryCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     'dry-run',
     'json',
     'help',
+    'identity',
+    'identity-credential',
+    'credential',
+    'credential-file',
   ])
   for (const name of parsed.flags.keys()) {
     if (!allowed.has(name)) throw new UsageError(`Unknown flag for run retry: --${name}`)
@@ -143,6 +158,7 @@ async function runRetryCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const runnerOverride = stringFlag(parsed, 'runner')
   const modelOverride = stringFlag(parsed, 'model')
   const workspace = loadWorkspace(io.cwd)
+  const validationOnly = runValidationOnly(parsed, io, workspace)
   const planned = planSwarmRetry({
     workspace,
     env: io.env,
@@ -172,6 +188,7 @@ async function runRetryCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   try {
     const handle = startSwarmRetryRun(planned, {
       startedBy: 'cli',
+      validationOnly,
       env: io.env,
       signal: controller.signal,
       onProgress: (progress) => {
@@ -213,12 +230,51 @@ const CANCEL_POLL_MS = 100
  * snapshot with the result, and is watched for a console cancel (or a server
  * restart interrupt) whose state this process turns into a cooperative stop.
  */
+function runIdentityOf(
+  parsed: ParsedArgs,
+  io: CliIo,
+  workspace: ReturnType<typeof loadWorkspace>,
+): {
+  identity: ResolvedIdentity
+  validationOnly: boolean
+} | null {
+  const requestedId = stringFlag(parsed, 'identity')
+  const hasInput = requestedId !== undefined || presentedCredential(parsed, io) !== undefined
+  if (!hasInput) {
+    return isValidationWorkspace(workspace.registryDir)
+      ? {
+          identity: { id: 'owner', kind: 'owner', workspaceClassification: 'validation' },
+          validationOnly: true,
+        }
+      : null
+  }
+  const identity = authenticateCliIdentity({ registryDir: workspace.registryDir, parsed, io })
+  if (identity.kind === 'validation' || identity.workspaceClassification === 'validation') {
+    const authorization = authorizeAction({
+      registryDir: workspace.registryDir,
+      identity: identity.id,
+      action: 'item.edit',
+    })
+    return { identity, validationOnly: authorization.validationOnly }
+  }
+  return { identity, validationOnly: false }
+}
+
+function runValidationOnly(
+  parsed: ParsedArgs,
+  io: CliIo,
+  workspace: ReturnType<typeof loadWorkspace>,
+): boolean {
+  return runIdentityOf(parsed, io, workspace)?.validationOnly === true
+}
+
 async function executeSwarm(
   parsed: ParsedArgs,
   io: CliIo,
   prepared: PreparedRun,
   runnerName: string,
   model: string | undefined,
+  validationOnly: boolean,
 ): Promise<RunResult> {
   const runId = newRunId()
   const eventLog = new EventLog(join(prepared.workspace.registryDir, 'events.jsonl'))
@@ -235,6 +291,7 @@ async function executeSwarm(
       runnerName,
       model,
       advisor: prepared.advisorScope,
+      validationOnly,
     })
     const printed = new Set<string>()
     let handle: RunHandle
@@ -259,6 +316,7 @@ async function executeSwarm(
         excludedMappingEntries: prepared.excludedMappingEntries,
         cacheBustDigests: prepared.cacheBustDigests,
         advisor: prepared.advisorScope,
+        validationOnly,
         onProgress: (progress) => {
           live.progress(progress)
           printProgress(parsed, io, progress, printed)

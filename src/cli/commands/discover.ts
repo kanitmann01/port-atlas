@@ -6,6 +6,7 @@ import { selectCapability } from '../../core/discovery/select.ts'
 import { appendDiscoveryRecord } from '../../core/discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { authorizeAction, gateRecordFor } from '../../core/identity/store.ts'
 import { DB_FILE, loadWorkspace, repositoryByRole } from '../../core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../extract/build.ts'
 import { extractStructuralCandidates } from '../../extract/discovery/structural.ts'
@@ -56,7 +57,7 @@ function loadSourceNodes(
 
 function printRecord(record: DiscoveryRecord, io: CliIo): void {
   io.stdout(
-    `discovery ${record.runId} ${record.method} ${record.sourceRepo}@${record.sourceCommit.slice(0, 7)} digest ${record.inputDigest.slice(0, 12)}`,
+    `discovery ${record.runId} ${record.method} ${record.sourceRepo}@${record.sourceCommit.slice(0, 7)} digest ${record.inputDigest.slice(0, 12)}${record.validationOnly === true ? ' (validation-only simulation)' : ''}`,
   )
   for (const tier of record.tierOutcomes) {
     const rationale = tier.rationale === undefined ? '' : ` (${tier.rationale})`
@@ -142,27 +143,25 @@ export async function discoverCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
     // Deterministic structural-only pass; no runner is started.
   }
 
-  // Tracked production write identity binding (D38): the owner or an
-  // authenticated non-validation identity may write discovery state.
-  // Validation identities have no validation-only discovery overlay here.
+  // Tracked write identity binding (D38, D42). A validation-classified
+  // workspace records validation-only discovery provenance; validation
+  // identities remain refused in production-classified workspaces.
   const identity = authenticateCliIdentity({ registryDir: workspace.registryDir, parsed, io })
-  if (identity.kind === 'validation') {
-    if (identity.workspaceClassification !== 'validation') {
-      throw new AtlasError({
-        code: ATLAS_CODES.validationWorkspaceRequired,
-        message: `Validation identity ${identity.id} cannot run capability discovery in a production workspace`,
-        why: `this workspace is classified ${identity.workspaceClassification}; validation identities run only in a validation-classified workspace`,
-        fix: 'Classify the workspace validation with atlas identity classify --workspace validation for simulated workflows, or act with an owner identity',
-        preserved: 'nothing was changed: no discovery record was written',
+  let validationOnly = false
+  let discoveryGateRecord: ReturnType<typeof gateRecordFor> | undefined
+  if (identity.kind === 'validation' || identity.workspaceClassification === 'validation') {
+    const authorization = authorizeAction({
+      registryDir: workspace.registryDir,
+      identity: identity.id,
+      action: 'item.edit',
+    })
+    validationOnly = authorization.validationOnly
+    if (validationOnly) {
+      discoveryGateRecord = gateRecordFor(authorization, {
+        at: new Date().toISOString(),
+        decision: 'capability discovery written',
       })
     }
-    throw new AtlasError({
-      code: ATLAS_CODES.validationWriteUnsupported,
-      message: `Validation identity ${identity.id} cannot run capability discovery`,
-      why: 'registry/discovery.json is tracked production state without a validation-only overlay, so simulation is refused instead of leaking after reclassification',
-      fix: 'Act with the owner identity for discovery writes, or simulate through a route that stores validation-only provenance',
-      preserved: 'nothing was changed: no discovery record was written',
-    })
   }
 
   const source = repositoryByRole(workspace.config, 'source')
@@ -244,6 +243,8 @@ export async function discoverCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
       ...(grouping === undefined ? {} : { grouping: grouping.answer }),
       runId,
       generatedAt: new Date().toISOString(),
+      ...(validationOnly ? { validationOnly: true } : {}),
+      ...(discoveryGateRecord === undefined ? {} : { gateRecord: discoveryGateRecord }),
     })
     appendDiscoveryRecord(workspace.registryDir, record)
   } finally {

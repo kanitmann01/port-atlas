@@ -9,7 +9,7 @@ import {
   waiveAdvisorNote,
 } from '../../core/criteria/store.ts'
 import { AtlasError } from '../../core/errors.ts'
-import { findPortItem } from '../../core/registry/items.ts'
+import { findPortItem, isValidationSimulationItem } from '../../core/registry/items.ts'
 import { advisorNoteSchema, criterionEntrySchema, type PortItem } from '../../shared/contracts.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
@@ -77,11 +77,13 @@ const attachBodySchema = z.object({
     .min(1),
 })
 
-function gateBody(item: PortItem) {
+function gateBody(item: PortItem, registryDir: string) {
   return {
     itemId: item.id,
     criteria: item.criteria ?? null,
-    gate: criteriaGate(item.criteria),
+    gate: criteriaGate(item.criteria, {
+      validation: isValidationSimulationItem(registryDir, item),
+    }),
   }
 }
 
@@ -140,7 +142,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
   app.get('/api/items/:id/criteria', (c) => {
     const item = knownItem(context, c, c.req.param('id'))
     if (item instanceof Response) return item
-    return c.json(gateBody(item))
+    return c.json(gateBody(item, registryDir))
   })
 
   app.put('/api/items/:id/criteria', async (c) => {
@@ -161,7 +163,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
           ? {}
           : { advisorNotes: parsed.data.advisorNotes }),
       })
-      return c.json(gateBody(saved))
+      return c.json(gateBody(saved, registryDir))
     } catch (error) {
       return failFromError(c, error)
     }
@@ -184,7 +186,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
         identity: identity.id,
         ...(parsed.data.reason === undefined ? {} : { reason: parsed.data.reason }),
       })
-      return c.json(gateBody(saved))
+      return c.json(gateBody(saved, registryDir))
     } catch (error) {
       return failFromError(c, error)
     }
@@ -205,7 +207,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
         notes: parsed.data.notes,
         identity: identity.id,
       })
-      return c.json(gateBody(saved))
+      return c.json(gateBody(saved, registryDir))
     } catch (error) {
       return failFromError(c, error)
     }
@@ -231,7 +233,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
           ? {}
           : { newCriterion: parsed.data.newCriterion }),
       })
-      return c.json(gateBody(saved))
+      return c.json(gateBody(saved, registryDir))
     } catch (error) {
       return failFromError(c, error)
     }
@@ -252,7 +254,7 @@ export function criteriaResource(app: Hono, context: ResourceContext): void {
         by: parsed.data.by,
         identity: identity.id,
       })
-      return c.json(gateBody(saved))
+      return c.json(gateBody(saved, registryDir))
     } catch (error) {
       return failFromError(c, error)
     }

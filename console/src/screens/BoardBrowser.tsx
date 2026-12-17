@@ -259,6 +259,11 @@ function BoardCardView({
         <span className="font-mono">{card.itemId}</span>
         <ParityBadge parity={card.parity as Parity} />
       </span>
+      {card.validationOnly === true ? (
+        <p className="text-caption text-bad" data-validation-only="true">
+          Validation-only simulation: this card and its evidence never qualify production Done.
+        </p>
+      ) : null}
       <p className="text-body-sm text-text-2">{card.columnReason}</p>
       <p className="text-caption text-muted">
         {card.assignee === null ? 'Not assigned' : `Assignee ${card.assignee}`}
@@ -272,6 +277,9 @@ function BoardCardView({
           {card.independentAcceptance.suite.suiteId} v{card.independentAcceptance.suite.version},
           verifier {card.independentAcceptance.verifier.identityId}, references{' '}
           {card.independentAcceptance.sourceEquivalence}
+          {card.independentAcceptance.validationOnly === true
+            ? ' (validation-only simulation)'
+            : ''}
         </p>
       )}
       {card.exceptionCount === 0 ? null : (

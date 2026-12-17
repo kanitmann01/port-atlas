@@ -8,6 +8,7 @@ import {
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
 import { GraphStore } from '../../core/graph/store.ts'
+import { isValidationWorkspace } from '../../core/identity/store.ts'
 import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
 import { loadFlows } from '../../core/registry/flows.ts'
 import { loadPortItems } from '../../core/registry/items.ts'
@@ -676,7 +677,9 @@ function featuresByNode(
 ): Map<string, { features: FeatureRef[]; total: number }> {
   const result = new Map<string, { features: FeatureRef[]; total: number }>()
   if (nodes.length === 0) return result
-  const features = loadFeatures(registryDir)
+  const features = loadFeatures(registryDir, {
+    includeValidationOnly: isValidationWorkspace(registryDir),
+  })
   if (features.length === 0) return result
   const coverageById = new Map(
     featureCoverage(features, items, registryDir).map((entry) => [entry.featureId, entry]),
@@ -1196,7 +1199,9 @@ function registryFlowStepNode(
  * incoming step_of edges, which is all the Flows screen reads.
  */
 function registryFlowDetail(registryDir: string, id: string): Record<string, unknown> | null {
-  const flows = loadFlows(registryDir)
+  const flows = loadFlows(registryDir, {
+    includeValidationOnly: isValidationWorkspace(registryDir),
+  })
   const flow = flows.find((candidate) => candidate.id === id)
   if (flow !== undefined) {
     const edges = flow.steps.map((step) => ({
@@ -1419,7 +1424,9 @@ export function mapResource(app: Hono, context: ResourceContext): void {
       let total = page.total
       if (filters.kind === 'Flow' && offset === 0) {
         const present = new Set(nodes.map((node) => node.id as string))
-        const synthetic = loadFlows(context.workspace.registryDir)
+        const synthetic = loadFlows(context.workspace.registryDir, {
+          includeValidationOnly: isValidationWorkspace(context.workspace.registryDir),
+        })
           .filter((flow) => flowMatchesFilters(flow, filters))
           .filter((flow) => !present.has(flow.id))
           .map((flow) => ({

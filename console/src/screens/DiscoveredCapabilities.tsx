@@ -189,6 +189,9 @@ export function DiscoveredCapabilities({
             {METHOD_LABELS[latest.method]} over {latest.sourceRepo}@
             {latest.sourceCommit.slice(0, 7)}, record {latest.runId}, {view.records.length} stored
             record{view.records.length === 1 ? '' : 's'}.
+            {latest.validationOnly === true
+              ? ' Validation-only simulation record: production views ignore it.'
+              : ''}
           </p>
           {stale ? (
             <p role="note" className="text-body-sm text-muted">

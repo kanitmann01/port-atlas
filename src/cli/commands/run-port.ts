@@ -1,4 +1,4 @@
-import { loadIdentityStore } from '../../core/identity/store.ts'
+import { identityCredentialMatches, loadIdentityStore } from '../../core/identity/store.ts'
 import {
   type PortingPlan,
   type PortingResult,
@@ -9,7 +9,7 @@ import { loadWorkspace } from '../../core/workspace/config.ts'
 import { createRunner } from '../../swarm/adapters.ts'
 import { selectRunner } from '../../swarm/detect.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
-import { verifyHolderCredential } from '../identity-credentials.ts'
+import { presentedCredential, verifyHolderCredential } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_FAILURE, EXIT_OK } from './shared.ts'
 
@@ -57,6 +57,12 @@ export async function runPortCommand(parsed: ParsedArgs, io: CliIo): Promise<num
   })
   const model = stringFlag(parsed, 'model')
   const agentId = stringFlag(parsed, 'agent')
+  const store = loadIdentityStore(workspace.registryDir)
+  const credential = presentedCredential(parsed, io)
+  const credentialIdentity =
+    credential === undefined
+      ? undefined
+      : store.identities.find((identity) => identityCredentialMatches(identity, credential))?.id
   // The plan resolves the holder and validates queue concurrency before
   // anything is created; the holder credential is checked when the holder
   // is a configured identity (decision D38, ticket #206).
@@ -64,10 +70,10 @@ export async function runPortCommand(parsed: ParsedArgs, io: CliIo): Promise<num
     workspace,
     itemId,
     ...(agentId === undefined ? {} : { agentId }),
+    ...(credentialIdentity === undefined ? {} : { identity: credentialIdentity }),
     runnerName: entry.name,
     ...(model === undefined ? {} : { model }),
   })
-  const store = loadIdentityStore(workspace.registryDir)
   if (store.identities.some((identity) => identity.id === plan.agentId)) {
     verifyHolderCredential({
       registryDir: workspace.registryDir,
@@ -94,6 +100,7 @@ export async function runPortCommand(parsed: ParsedArgs, io: CliIo): Promise<num
       workspace,
       itemId,
       ...(agentId === undefined ? {} : { agentId }),
+      ...(credentialIdentity === undefined ? {} : { identity: credentialIdentity }),
       runner,
       runnerName: entry.name,
       ...(model === undefined ? {} : { model }),
@@ -118,7 +125,7 @@ function parseTimeout(raw: string | undefined): number | undefined {
 
 function planText(plan: PortingPlan): string {
   const lines = [
-    `port        dry-run ${plan.itemId} (job sheet revision ${plan.jobSheetRevision})`,
+    `port        dry-run ${plan.itemId} (job sheet revision ${plan.jobSheetRevision})${plan.validationOnly === true ? ' validation-only simulation' : ''}`,
     `agent       ${plan.agentId}`,
     `runner      ${plan.runnerName}${plan.model === null ? '' : ` (${plan.model})`}`,
     `worktree    ${plan.worktreePath}`,
@@ -138,7 +145,7 @@ function planJson(plan: PortingPlan): string {
 
 function resultText(result: PortingResult): string {
   const lines = [
-    `port        ${result.runId}  ${result.itemId}`,
+    `port        ${result.runId}  ${result.itemId}${result.validationOnly === true ? '  validation-only simulation' : ''}`,
     `agent       ${result.agentId}`,
     `runner      ${result.runnerName}${result.model === null ? '' : ` (${result.model})`}`,
     `outcome     ${result.outcome}`,

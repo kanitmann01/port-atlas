@@ -9,6 +9,7 @@ import {
 } from '../../core/board/store.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { isValidationWorkspace } from '../../core/identity/store.ts'
 import { proofDigest } from '../../core/proof/digest.ts'
 import { featureCoverage, loadFeatures } from '../../core/registry/features.ts'
 import { findPortItem, loadPortItems } from '../../core/registry/items.ts'
@@ -144,7 +145,9 @@ export function boardResource(app: Hono, context: ResourceContext): void {
 
   app.get('/api/items', (c) => {
     try {
-      const features = loadFeatures(registryDir)
+      const features = loadFeatures(registryDir, {
+        includeValidationOnly: isValidationWorkspace(registryDir),
+      })
       const coverage = featureCoverage(features, loadPortItems(registryDir), registryDir)
       return c.json({
         items: loadWorkView(registryDir).rows,

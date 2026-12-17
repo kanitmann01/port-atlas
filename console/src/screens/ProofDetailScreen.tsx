@@ -1881,6 +1881,13 @@ function IndependentAcceptanceDetails({
           independent acceptance, not implementation tests
         </span>
       </p>
+      {acceptance.validationOnly === true ? (
+        <p className="text-body-sm text-bad" data-validation-only="true">
+          Validation-only simulation acceptance: this evidence never qualifies production Done,
+          acceptance or qualification; rerun verification in a production-classified workspace for
+          production evidence.
+        </p>
+      ) : null}
       <p className="text-body-sm text-text-2">
         Suite {acceptance.suite.suiteId} v{acceptance.suite.version} (manifest{' '}
         <span className="font-mono">{acceptance.suite.manifestDigest}</span>,{' '}

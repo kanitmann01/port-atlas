@@ -502,6 +502,18 @@ export function ScopePlanPanel({
           ) : null}
           {detail === null ? null : (
             <div className="flex flex-col gap-1">
+              {detail.revisions.some(
+                (revision) =>
+                  revision.provenance.author.validationOnly === true ||
+                  revision.provenance.author.identityKind === 'validation',
+              ) ||
+              detail.approvals.some((approval) => approval.validationOnly === true) ||
+              detail.creations.some((creation) => creation.createdBy.validationOnly === true) ? (
+                <p className="text-body-sm text-bad" data-validation-only="true">
+                  Validation-only simulation scope plan: its revisions, approvals and created items
+                  never qualify production scope, Done or owner authorization.
+                </p>
+              ) : null}
               <p className="text-body-sm text-text-2">
                 Approval {detail.status.approvalState}
                 {detail.status.approvedRevision === null

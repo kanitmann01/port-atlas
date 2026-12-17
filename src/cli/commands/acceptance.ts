@@ -128,6 +128,7 @@ export async function acceptanceCommand(parsed: ParsedArgs, io: CliIo): Promise<
               revision: entry.revision,
               criteriaRevision: entry.spec?.criteriaRevision ?? null,
               approved: entry.spec?.approval !== undefined,
+              validationOnly: entry.spec?.validationOnly === true,
               escalationCount: entry.spec?.escalations.length ?? 0,
               openEscalations:
                 entry.spec?.escalations.filter((candidate) => candidate.status !== 'resolved')
@@ -145,21 +146,21 @@ export async function acceptanceCommand(parsed: ParsedArgs, io: CliIo): Promise<
       } else {
         for (const suite of suites) {
           io.stdout(
-            `suite      ${suite.suiteId} v${suite.version} "${suite.title}" cases ${suite.caseCount} files ${suite.fileCount} manifest sha256:${suite.manifestDigest} scope ${suite.scope.items.map((entry) => `${entry.itemId}@r${entry.criteriaRevision}`).join(',')} authored by ${suite.authoredBy.identityId}`,
+            `suite      ${suite.suiteId} v${suite.version} "${suite.title}" cases ${suite.caseCount} files ${suite.fileCount} manifest sha256:${suite.manifestDigest} scope ${suite.scope.items.map((entry) => `${entry.itemId}@r${entry.criteriaRevision}`).join(',')} authored by ${suite.authoredBy.identityId}${suite.validationOnly === true ? ' (validation-only simulation)' : ''}`,
           )
         }
       }
       if (itemId !== undefined) {
         for (const revision of output.specRevisions ?? []) {
           io.stdout(
-            `spec       ${itemId} v${revision.revision} criteria r${revision.criteriaRevision ?? '?'} ${revision.approved ? 'approved' : 'unapproved'} escalations ${revision.escalationCount}${revision.openEscalations === 0 ? '' : ` (${revision.openEscalations} unresolved)`}`,
+            `spec       ${itemId} v${revision.revision} criteria r${revision.criteriaRevision ?? '?'} ${revision.approved ? 'approved' : 'unapproved'} escalations ${revision.escalationCount}${revision.openEscalations === 0 ? '' : ` (${revision.openEscalations} unresolved)`}${revision.validationOnly === true ? ' (validation-only simulation)' : ''}`,
           )
         }
         if (frozen === null) {
           io.stdout(`frozen     ${itemId} no frozen behavioural specification`)
         } else {
           io.stdout(
-            `frozen     ${itemId} spec v${frozen.freeze.specRevision} criteria r${frozen.freeze.criteriaRevision} sha256:${frozen.freeze.specDigest} frozen at ${frozen.freeze.frozenAt} by ${frozen.freeze.frozenBy.identityId}`,
+            `frozen     ${itemId} spec v${frozen.freeze.specRevision} criteria r${frozen.freeze.criteriaRevision} sha256:${frozen.freeze.specDigest} frozen at ${frozen.freeze.frozenAt} by ${frozen.freeze.frozenBy.identityId}${frozen.freeze.validationOnly === true ? ' (validation-only simulation)' : ''}`,
           )
         }
         const acceptance = item?.proof?.independentAcceptance
@@ -167,7 +168,7 @@ export async function acceptanceCommand(parsed: ParsedArgs, io: CliIo): Promise<
           io.stdout(`acceptance ${itemId} no independent acceptance evidence recorded`)
         } else {
           io.stdout(
-            `acceptance ${itemId} ${acceptance.results.outcome} suite ${acceptance.suite.suiteId} v${acceptance.suite.version} verifier ${acceptance.verifier.identityId} source equivalence ${acceptance.sourceEquivalence} (distinct from implementation tests)`,
+            `acceptance ${itemId} ${acceptance.results.outcome} suite ${acceptance.suite.suiteId} v${acceptance.suite.version} verifier ${acceptance.verifier.identityId} source equivalence ${acceptance.sourceEquivalence}${acceptance.validationOnly === true ? ' (validation-only simulation, not production evidence)' : ''} (distinct from implementation tests)`,
           )
         }
       }

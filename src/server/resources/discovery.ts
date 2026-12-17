@@ -6,13 +6,14 @@ import { combineDiscovery } from '../../core/discovery/combine.ts'
 import { selectCapability } from '../../core/discovery/select.ts'
 import { appendDiscoveryRecord, loadDiscoveryRecords } from '../../core/discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
+import { authorizeAction, gateRecordFor } from '../../core/identity/store.ts'
 import { repositoryByRole } from '../../core/workspace/config.ts'
 import type { NodeRepo } from '../../shared/contracts.ts'
 import type { DiscoveryRecord } from '../../shared/discovery.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
-import { refuseValidationWriter } from '../identity.ts'
+import { failIdentity, requestIdentity } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -107,6 +108,7 @@ export function discoveryResource(app: Hono, context: ResourceContext): void {
           generatedAt: record.generatedAt,
           tierOutcomes: record.tierOutcomes,
           capabilityCount: record.capabilities.length,
+          validationOnly: record.validationOnly === true,
         })),
       })
     } catch (error) {
@@ -115,8 +117,32 @@ export function discoveryResource(app: Hono, context: ResourceContext): void {
   })
 
   app.post('/api/discovery/run', async (c) => {
-    const refused = refuseValidationWriter(c, context, 'run capability discovery')
-    if (refused !== null) return refused
+    let identity: ReturnType<typeof requestIdentity>
+    try {
+      identity = requestIdentity(c, context)
+    } catch (error) {
+      return failIdentity(c, error)
+    }
+    let validationOnly = false
+    let discoveryGateRecord: ReturnType<typeof gateRecordFor> | undefined
+    if (identity.kind === 'validation' || identity.workspaceClassification === 'validation') {
+      try {
+        const authorization = authorizeAction({
+          registryDir,
+          identity: identity.id,
+          action: 'item.edit',
+        })
+        validationOnly = authorization.validationOnly
+        if (validationOnly) {
+          discoveryGateRecord = gateRecordFor(authorization, {
+            at: new Date().toISOString(),
+            decision: 'capability discovery written',
+          })
+        }
+      } catch (error) {
+        return failIdentity(c, error)
+      }
+    }
     const parsedRun = runBodySchema.safeParse(await parseJsonBody(c))
     if (!parsedRun.success) {
       return failWithCode(c, {
@@ -185,6 +211,8 @@ export function discoveryResource(app: Hono, context: ResourceContext): void {
           structural,
           runId: serverRunId(),
           generatedAt: new Date().toISOString(),
+          ...(validationOnly ? { validationOnly: true } : {}),
+          ...(discoveryGateRecord === undefined ? {} : { gateRecord: discoveryGateRecord }),
         })
         appendDiscoveryRecord(registryDir, record)
         return c.json({ record })

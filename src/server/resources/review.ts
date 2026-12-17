@@ -3,6 +3,7 @@ import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { AtlasError } from '../../core/errors.ts'
 import { EventLog } from '../../core/events/log.ts'
+import { isValidationWorkspace } from '../../core/identity/store.ts'
 import {
   completeProposal,
   decideProposal,
@@ -114,10 +115,15 @@ export function loadReviewQueueCounts(cacheDir: string, registryDir: string) {
     registryDir,
     eventLog: new EventLog(join(registryDir, 'events.jsonl')),
   }
+  const validationWorkspace = isValidationWorkspace(registryDir)
   const queue = reviewQueue(options)
-  const decisions = recordedDecisions(options.eventLog)
-  const decided = loadProposals(cacheDir).filter((stored) =>
-    decisions.has(proposalKey(stored.proposal.runId, stored.proposal.id)),
+  const decisions = recordedDecisions(options.eventLog, {
+    includeValidationOnly: validationWorkspace,
+  })
+  const decided = loadProposals(cacheDir).filter(
+    (stored) =>
+      (stored.proposal.validationOnly === true) === validationWorkspace &&
+      decisions.has(proposalKey(stored.proposal.runId, stored.proposal.id)),
   ).length
   return { queue, pending: queue.total, incomplete: queue.incomplete.length, decided }
 }

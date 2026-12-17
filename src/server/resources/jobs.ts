@@ -189,8 +189,10 @@ export function jobsResource(app: Hono, context: ResourceContext): void {
   app.post('/api/jobs/:id/cancel', (c) => {
     const refused = refuseValidationWriter(c, context, 'cancel jobs')
     if (refused !== null) return refused
-    const job = context.jobs.cancel(c.req.param('id'))
-    if (job === null) return jobNotFound(c, c.req.param('id'))
+    const id = c.req.param('id')
+    if (context.jobs.get(id) === null) return jobNotFound(c, id)
+    const job = context.jobs.cancel(id)
+    if (job === null) return jobNotFound(c, id)
     return c.json({ job })
   })
   app.get('/api/jobs/:id/result', (c) => {
