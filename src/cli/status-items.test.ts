@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { REGISTRY_DIR } from '../core/workspace/config.ts'
+import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createSeam, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const ISO = '2026-12-10T09:30:00.000Z'
@@ -238,5 +239,38 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
     const report = parseJson<StatusWithItemsJson>(json)
     expect(report.items).toEqual([])
     expect(report.itemCounts).toEqual({ total: 0, done: 0, excepted: 0, notDone: 0 })
+  })
+  it('prints normalized leanness lines for a new proof and marks a historical one', async () => {
+    const s = seam()
+    const init = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(init.code, init.stderr).toBe(0)
+    writeItem(s, 'F-020', {
+      ...completeProof(),
+      leanness: {
+        singleUseHelpers: [],
+        productionLoc: 10,
+        testLoc: 2,
+        normalized: normalizedLeannessFixture(),
+      },
+    })
+    writeItem(s, 'F-021', completeProof())
+    const normalizedText = await runInProcess(s, ['status', '--item', 'F-020'])
+    expect(normalizedText.code, normalizedText.stderr).toBe(0)
+    expect(normalizedText.stdout).toContain('normalized authored 2 file(s)/10 line(s)')
+    expect(normalizedText.stdout).toContain('compat     required public API 1, unnecessary 1')
+    const historicalText = await runInProcess(s, ['status', '--item', 'F-021'])
+    expect(historicalText.code, historicalText.stderr).toBe(0)
+    expect(historicalText.stdout).toContain(
+      'leanness   normalized measures not recorded (historical proof)',
+    )
   })
 })

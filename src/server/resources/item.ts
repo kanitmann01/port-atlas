@@ -286,6 +286,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         proof: item.proof ?? null,
         proofPresent: item.proof !== undefined,
         proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
+        leanness: item.proof?.leanness ?? null,
         authoritativeValidation: item.proof?.authoritativeValidation ?? null,
         criteria: item.criteria ?? null,
         criteriaRevision: item.criteria?.revision ?? null,

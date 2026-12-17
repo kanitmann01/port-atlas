@@ -433,10 +433,86 @@ export interface BoardException {
   approver?: string
 }
 
+export interface LeannessFileMeasure {
+  files: number
+  lines: number
+}
+
+export interface LeannessDiffMeasure {
+  added: number
+  deleted: number
+}
+
+export interface LeannessDuplicateImplementation {
+  path: string
+  duplicateOf: string
+  reason: 'runtime-twin' | 'identical-content'
+  lines: number
+}
+
+export interface LeannessDuplicateName {
+  name: string
+  paths: string[]
+}
+
+export interface LeannessCompatibilityEntry {
+  kind: 'alias' | 'wrapper' | 'duplicated-constructor' | 'unused-placeholder'
+  name: string
+  file: string
+  target?: string
+  required: boolean
+  declaration?: string
+}
+
+export interface LeannessCompatibilitySurface {
+  requiredPublicApi: LeannessCompatibilityEntry[]
+  unnecessary: LeannessCompatibilityEntry[]
+  aliases: LeannessCompatibilityEntry[]
+  wrappers: LeannessCompatibilityEntry[]
+  duplicatedConstructors: LeannessCompatibilityEntry[]
+  unusedPlaceholders: LeannessCompatibilityEntry[]
+}
+
+export interface LeannessNormalized {
+  version: 1
+  snapshot: { baseCommit: string; headCommit: string; treeHash: string }
+  finalTree: {
+    authoredImplementation: LeannessFileMeasure
+    generatedArtifacts: LeannessFileMeasure
+    tests: LeannessFileMeasure
+    documentation: LeannessFileMeasure
+    configuration: LeannessFileMeasure
+    duplicateImplementations: LeannessFileMeasure
+    other: LeannessFileMeasure
+  }
+  diffChurn: {
+    authoredImplementation: LeannessDiffMeasure
+    generatedArtifacts: LeannessDiffMeasure
+    tests: LeannessDiffMeasure
+    documentation: LeannessDiffMeasure
+    configuration: LeannessDiffMeasure
+    duplicateImplementations: LeannessDiffMeasure
+    other: LeannessDiffMeasure
+    total: LeannessDiffMeasure
+  }
+  productionOverhead: {
+    duplicateImplementations: LeannessDuplicateImplementation[]
+    duplicateImplementationLines: number
+  }
+  helpers: {
+    singleUse: string[]
+    unused: string[]
+    duplicateDeclarations: LeannessDuplicateName[]
+    duplicateExports: LeannessDuplicateName[]
+  }
+  compatibilitySurface: LeannessCompatibilitySurface
+}
+
 export interface BoardLeanness {
   singleUseHelpers: string[]
   productionLoc: number
   testLoc: number
+  normalized?: LeannessNormalized
   breachApprover?: string
 }
 

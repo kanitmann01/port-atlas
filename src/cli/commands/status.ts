@@ -154,6 +154,32 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         )
       }
       lines.push(`exceptions ${item.proof?.exceptions.length ?? 0} recorded`)
+      if (item.proof?.leanness !== undefined) {
+        const leanness = item.proof.leanness
+        lines.push(
+          `leanness   production ${leanness.productionLoc} lines, test ${leanness.testLoc} lines, ${leanness.singleUseHelpers.length} single-use helper(s)${leanness.breachApprover === undefined ? '' : `, breach approved by ${leanness.breachApprover}`}`,
+        )
+        if (leanness.normalized === undefined) {
+          lines.push('leanness   normalized measures not recorded (historical proof)')
+        } else {
+          const normalized = leanness.normalized
+          const tree = normalized.finalTree
+          const churn = normalized.diffChurn
+          const surface = normalized.compatibilitySurface
+          lines.push(
+            `normalized authored ${tree.authoredImplementation.files} file(s)/${tree.authoredImplementation.lines} line(s); generated ${tree.generatedArtifacts.files}/${tree.generatedArtifacts.lines} (excluded); tests ${tree.tests.files}/${tree.tests.lines}; docs ${tree.documentation.files}/${tree.documentation.lines}; config ${tree.configuration.files}/${tree.configuration.lines}; duplicates ${tree.duplicateImplementations.files}/${tree.duplicateImplementations.lines} overhead`,
+          )
+          lines.push(
+            `churn      total +${churn.total.added}/-${churn.total.deleted}; authored +${churn.authoredImplementation.added}/-${churn.authoredImplementation.deleted}; generated +${churn.generatedArtifacts.added}/-${churn.generatedArtifacts.deleted}; tests +${churn.tests.added}/-${churn.tests.deleted}; docs +${churn.documentation.added}/-${churn.documentation.deleted}; config +${churn.configuration.added}/-${churn.configuration.deleted}; duplicates +${churn.duplicateImplementations.added}/-${churn.duplicateImplementations.deleted}`,
+          )
+          lines.push(
+            `overhead   ${normalized.productionOverhead.duplicateImplementations.length} duplicate implementation(s), ${normalized.productionOverhead.duplicateImplementationLines} line(s) counted as production overhead`,
+          )
+          lines.push(
+            `compat     required public API ${surface.requiredPublicApi.length}, unnecessary ${surface.unnecessary.length}; aliases ${surface.aliases.length}, wrappers ${surface.wrappers.length}, duplicated constructors ${surface.duplicatedConstructors.length}, unused placeholders ${surface.unusedPlaceholders.length}`,
+          )
+        }
+      }
       lines.push(
         `owner      confirmation ${item.proof?.ownerConfirmation === undefined ? 'missing' : `by ${item.proof.ownerConfirmation.by} at ${item.proof.ownerConfirmation.at}`}`,
       )

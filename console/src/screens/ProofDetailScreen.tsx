@@ -11,6 +11,7 @@ import type {
   AdvisorNote,
   CriterionEntry,
   ItemReadView,
+  LeannessNormalized,
   LifecycleStatus,
 } from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
@@ -839,6 +840,14 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
                     ? 'Leanness breach not approved by the owner yet.'
                     : `Leanness breach approved by ${proof.leanness.breachApprover}.`}
               </p>
+              {proof.leanness.normalized === undefined ? (
+                <p className="text-caption text-muted">
+                  Normalized measures not recorded for this historical proof; the figures above
+                  stand as recorded.
+                </p>
+              ) : (
+                <NormalizedLeannessDetails normalized={proof.leanness.normalized} />
+              )}
             </div>
           )}
         </section>
@@ -1427,6 +1436,84 @@ export function ProofDetailScreen({ api, itemId, onBack }: ProofDetailScreenProp
           sections above, not shown as an empty result.
         </p>
       </div>
+    </div>
+  )
+}
+
+function NormalizedLeannessDetails({ normalized }: { normalized: LeannessNormalized }) {
+  const tree = normalized.finalTree
+  const churn = normalized.diffChurn
+  const surface = normalized.compatibilitySurface
+  const helpers = normalized.helpers
+  const entries = [
+    ...surface.requiredPublicApi.map((entry) => ({ ...entry, listed: 'required' })),
+    ...surface.unnecessary.map((entry) => ({ ...entry, listed: 'unnecessary' })),
+  ]
+  const duplicateNameList = (items: Array<{ name: string; paths: string[] }>): string =>
+    items.length === 0
+      ? 'none'
+      : items.map((item) => `${item.name} (${item.paths.join(', ')})`).join('; ')
+  const finalTreeText =
+    `Normalized final tree: authored implementation ${tree.authoredImplementation.files} file(s), ${tree.authoredImplementation.lines} line(s); ` +
+    `generated artifacts ${tree.generatedArtifacts.files} file(s), ${tree.generatedArtifacts.lines} line(s) reported separately and excluded from authored code; ` +
+    `tests ${tree.tests.files}/${tree.tests.lines}; documentation ${tree.documentation.files}/${tree.documentation.lines}; ` +
+    `configuration ${tree.configuration.files}/${tree.configuration.lines}; duplicate implementations ${tree.duplicateImplementations.files}/${tree.duplicateImplementations.lines} counted as production overhead; ` +
+    `other ${tree.other.files}/${tree.other.lines}.`
+  const churnText =
+    `Cumulative diff churn: total +${churn.total.added} added, -${churn.total.deleted} deleted; ` +
+    `authored +${churn.authoredImplementation.added}/-${churn.authoredImplementation.deleted}; ` +
+    `generated +${churn.generatedArtifacts.added}/-${churn.generatedArtifacts.deleted}; ` +
+    `tests +${churn.tests.added}/-${churn.tests.deleted}; ` +
+    `documentation +${churn.documentation.added}/-${churn.documentation.deleted}; ` +
+    `configuration +${churn.configuration.added}/-${churn.configuration.deleted}; ` +
+    `duplicate implementations +${churn.duplicateImplementations.added}/-${churn.duplicateImplementations.deleted}.`
+  const duplicatesText = `Hand-maintained duplicate implementations counted as production overhead: ${
+    normalized.productionOverhead.duplicateImplementations.length === 0
+      ? 'none'
+      : normalized.productionOverhead.duplicateImplementations
+          .map(
+            (entry) =>
+              `${entry.path} duplicates ${entry.duplicateOf} (${entry.reason}, ${entry.lines} line(s))`,
+          )
+          .join('; ')
+  } (${normalized.productionOverhead.duplicateImplementationLines} line(s) total).`
+  const helpersText =
+    `Helpers: single-use ${helpers.singleUse.length === 0 ? 'none' : helpers.singleUse.join(', ')}; ` +
+    `unused ${helpers.unused.length === 0 ? 'none' : helpers.unused.join(', ')}; ` +
+    `duplicate declarations ${duplicateNameList(helpers.duplicateDeclarations)}; ` +
+    `duplicate exports ${duplicateNameList(helpers.duplicateExports)}.`
+  const compatibilityText =
+    `Compatibility surface: required public API ${surface.requiredPublicApi.length}, unnecessary ${surface.unnecessary.length}; ` +
+    `aliases ${surface.aliases.length}, wrappers ${surface.wrappers.length}, duplicated constructors ${surface.duplicatedConstructors.length}, unused placeholders ${surface.unusedPlaceholders.length}.`
+  return (
+    <div className="mt-1 flex flex-col gap-1 border-t border-rule pt-1">
+      <p className="text-caption text-muted">
+        Normalized snapshot base {normalized.snapshot.baseCommit} head{' '}
+        {normalized.snapshot.headCommit} tree {normalized.snapshot.treeHash}
+      </p>
+      <p className="text-body-sm text-text-2">{finalTreeText}</p>
+      <p className="text-body-sm text-text-2">{churnText}</p>
+      <p className="text-body-sm text-text">{duplicatesText}</p>
+      <p className="text-body-sm text-text-2">{helpersText}</p>
+      <p className="text-body-sm text-text-2">{compatibilityText}</p>
+      {entries.length === 0 ? null : (
+        <ul className="flex list-none flex-col gap-0.5 p-0">
+          {entries.map((entry) => (
+            <li
+              key={`${entry.kind}:${entry.file}:${entry.name}:${entry.listed}`}
+              className="text-caption break-all text-muted"
+            >
+              {entry.listed} {entry.kind} {entry.name}
+              {entry.target === undefined ? '' : ` -> ${entry.target}`} in {entry.file}
+              {entry.declaration === undefined ? '' : ` (declared by ${entry.declaration})`}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-caption text-muted">
+        No universal size threshold applies: these figures are recorded measures, and breach
+        approval remains an owner gate.
+      </p>
     </div>
   )
 }

@@ -16,6 +16,7 @@ import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
 import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
+import { normalizedLeannessFixture } from '../../../src/testing/leanness-fixture.ts'
 import { type BootOptions, bootConsole, type ConsoleFixture } from '../test/harness.tsx'
 import { ProofDetailScreen } from './ProofDetailScreen.tsx'
 
@@ -305,6 +306,9 @@ describe('the proof detail screen (real in-process handler)', () => {
       // Leanness recording.
       expect(screen_.getByText(/Single-use helpers: zoom-helper/)).toBeVisible()
       expect(screen_.getByText(/Production 10 lines, test 5 lines/)).toBeVisible()
+      expect(
+        screen_.getByText(/Normalized measures not recorded for this historical proof/),
+      ).toBeVisible()
 
       // Queue state, criteria revision and gate, both vocabularies labelled.
       expect(bodyText()).toContain('Queue state: assigned')
@@ -357,6 +361,41 @@ describe('the proof detail screen (real in-process handler)', () => {
       // The failed manual check still blocks confirmation with its next step.
       fireEvent.click(screen_.getByRole('button', { name: 'Confirm done' }))
       expect(await screen_.findAllByText(/behaviour check "zoom feels right" failed/)).toBeTruthy()
+    } finally {
+      fixture.cleanup()
+    }
+  }, 60000)
+
+  it('renders normalized leanness categories, duplicates and compatibility surfaces honestly', async () => {
+    const fixture = await boot()
+    try {
+      const normalized = normalizedLeannessFixture()
+      savePortItem(
+        fixture.workspace.registryDir,
+        item({
+          id: 'F-010',
+          proof: proof({
+            leanness: {
+              singleUseHelpers: ['zoom-helper'],
+              productionLoc: 10,
+              testLoc: 5,
+              normalized,
+            },
+          }),
+        }),
+      )
+      renderProof(fixture, 'F-010')
+      expect(
+        await screen.findByText(/Normalized final tree: authored implementation 2 file\(s\)/),
+      ).toBeVisible()
+      expect(bodyText()).toContain('generated artifacts 1 file(s), 4 line(s) reported separately')
+      expect(bodyText()).toContain('Cumulative diff churn: total +20 added, -1 deleted')
+      expect(bodyText()).toContain('src/twin.js duplicates src/twin.ts (runtime-twin, 3 line(s))')
+      expect(bodyText()).toContain('required public API 1, unnecessary 1')
+      expect(bodyText()).toContain('required alias keepAlias -> greet in src/surface.ts')
+      expect(
+        screen.queryByText(/Normalized measures not recorded for this historical proof/),
+      ).toBeNull()
     } finally {
       fixture.cleanup()
     }

@@ -139,6 +139,22 @@ function planJson(plan: ProvingPlan): string {
   return JSON.stringify({ dryRun: true, ...plan }, null, 2)
 }
 
+function leannessLines(result: ProvingResult): string[] {
+  const normalized = result.leanness.normalized
+  if (normalized === undefined) return []
+  const tree = normalized.finalTree
+  const churn = normalized.diffChurn
+  const surface = normalized.compatibilitySurface
+  const helpers = normalized.helpers
+  return [
+    `normalized  authored ${tree.authoredImplementation.files} file(s)/${tree.authoredImplementation.lines} line(s); generated ${tree.generatedArtifacts.files} file(s)/${tree.generatedArtifacts.lines} line(s) (excluded from authored); tests ${tree.tests.files}/${tree.tests.lines}; docs ${tree.documentation.files}/${tree.documentation.lines}; config ${tree.configuration.files}/${tree.configuration.lines}; duplicates ${tree.duplicateImplementations.files}/${tree.duplicateImplementations.lines} overhead`,
+    `churn       total +${churn.total.added}/-${churn.total.deleted}; authored +${churn.authoredImplementation.added}/-${churn.authoredImplementation.deleted}; generated +${churn.generatedArtifacts.added}/-${churn.generatedArtifacts.deleted}; tests +${churn.tests.added}/-${churn.tests.deleted}; docs +${churn.documentation.added}/-${churn.documentation.deleted}; config +${churn.configuration.added}/-${churn.configuration.deleted}; duplicates +${churn.duplicateImplementations.added}/-${churn.duplicateImplementations.deleted}`,
+    `overhead    ${normalized.productionOverhead.duplicateImplementations.length} duplicate implementation(s), ${normalized.productionOverhead.duplicateImplementationLines} line(s) counted as production overhead`,
+    `helpers     single-use ${helpers.singleUse.length}, unused ${helpers.unused.length}, duplicate declarations ${helpers.duplicateDeclarations.length}, duplicate exports ${helpers.duplicateExports.length}`,
+    `compat      required public API ${surface.requiredPublicApi.length}, unnecessary ${surface.unnecessary.length}; aliases ${surface.aliases.length}, wrappers ${surface.wrappers.length}, duplicated constructors ${surface.duplicatedConstructors.length}, unused placeholders ${surface.unusedPlaceholders.length}`,
+  ]
+}
+
 function resultText(result: ProvingResult): string {
   const lines = [
     `prove       ${result.proveRunId}  ${result.itemId}`,
@@ -163,6 +179,7 @@ function resultText(result: ProvingResult): string {
     `evidence    sha256:${result.evidenceDigest}`,
     `log         ${result.logRelativePath}`,
     `leanness    production ${result.leanness.productionLoc} lines, test ${result.leanness.testLoc} lines, ${result.leanness.singleUseHelpers.length} single-use helper(s)`,
+    ...leannessLines(result),
     `card        ${result.card.column}: ${result.card.reason}`,
   ]
   if (result.failReasons.length > 0) {

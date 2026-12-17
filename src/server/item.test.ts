@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
+import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const roots: string[] = []
@@ -202,6 +203,7 @@ interface ItemReadBody {
   proof: Record<string, unknown> | null
   proofPresent: boolean
   proofDigest: string | null
+  leanness: Record<string, unknown> | null
   authoritativeValidation: Record<string, unknown> | null
   criteria: Record<string, unknown> | null
   criteriaRevision: number | null
@@ -314,6 +316,36 @@ describe('the item read route (real builder, real handler)', () => {
       .json as unknown as ItemReadBody
     expect(afterApproval.proofDigest).toBe(read.proofDigest)
     expect(afterApproval.authoritativeValidation).toEqual(binding)
+  })
+
+  it('exposes normalized leanness on the item read while keeping historical proofs readable', async () => {
+    const { workspace, server, cookie } = await boot()
+    const historical = (await call(server, cookie, '/api/items/F-001'))
+      .json as unknown as ItemReadBody
+    expect(historical.leanness).toEqual({
+      singleUseHelpers: ['zoom-helper'],
+      productionLoc: 10,
+      testLoc: 5,
+    })
+    expect(historical.proof?.leanness).not.toHaveProperty('normalized')
+
+    const normalized = normalizedLeannessFixture()
+    writeItem(workspace.root, 'F-001', {
+      proof: {
+        ...returnedProof(),
+        leanness: {
+          singleUseHelpers: ['zoom-helper'],
+          productionLoc: 10,
+          testLoc: 5,
+          normalized,
+        },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.leanness).toMatchObject({ normalized })
+    expect(read.proof?.leanness).toMatchObject({ normalized })
+    expect(read.proofDigest).not.toBe(historical.proofDigest)
+    expect(read.proofDigest).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('is the sole issuer of the digest: the digest is stable across reads, survives owner approvals, and a client-supplied value is ignored', async () => {

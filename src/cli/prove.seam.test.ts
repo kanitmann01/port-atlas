@@ -220,7 +220,16 @@ describe('atlas run prove (seam)', () => {
         validationResults: unknown[]
         implementationRevision: { headCommit: string; treeHash: string }
       }
-      leanness: { singleUseHelpers: string[]; productionLoc: number; testLoc: number }
+      leanness: {
+        singleUseHelpers: string[]
+        productionLoc: number
+        testLoc: number
+        normalized?: {
+          finalTree: { authoredImplementation: { files: number; lines: number } }
+          diffChurn: { total: { added: number; deleted: number } }
+          snapshot: { baseCommit: string; headCommit: string; treeHash: string }
+        }
+      }
       card: { column: string }
     }>(result)
     expect(parsed.outcome).toBe('passed')
@@ -238,7 +247,19 @@ describe('atlas run prove (seam)', () => {
     expect(parsed.authoritativeValidation.configDigest).toBe(parsed.validationConfigDigest)
     expect(parsed.authoritativeValidation.validationResults).toHaveLength(1)
     expect(parsed.authoritativeValidation.implementationRevision.treeHash).toMatch(/^[0-9a-f]{64}$/)
-    expect(parsed.leanness).toEqual({ singleUseHelpers: [], productionLoc: 4, testLoc: 0 })
+    expect(parsed.leanness).toMatchObject({
+      singleUseHelpers: [],
+      productionLoc: 4,
+      testLoc: 0,
+    })
+    expect(parsed.leanness.normalized?.finalTree.authoredImplementation).toEqual({
+      files: 1,
+      lines: 4,
+    })
+    expect(parsed.leanness.normalized?.diffChurn.total).toEqual({ added: 4, deleted: 0 })
+    expect(parsed.leanness.normalized?.snapshot.headCommit).toBe(
+      parsed.authoritativeValidation.implementationRevision.headCommit,
+    )
     expect(parsed.card.column).toBe('being-checked')
     expect(existsSync(join(seam.workspace, parsed.logRelativePath))).toBe(true)
     expect(parsed.logRelativePath.startsWith('.atlas/runs/')).toBe(true)
@@ -253,6 +274,27 @@ describe('atlas run prove (seam)', () => {
     )
     expect(item.proof?.tiers).toHaveLength(4)
     expect(item.proof?.authoritativeValidation?.validationResults[0]?.id).toBe('validate')
+  })
+
+  it('prints normalized leanness categories in text output', async () => {
+    const { seam, passScript } = await setupProveSeam()
+    const result = await runInProcess(seam, [
+      'run',
+      'prove',
+      '--item',
+      'F-001',
+      '--test-command',
+      process.execPath,
+      '--test-command',
+      passScript,
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain(
+      'normalized  authored 1 file(s)/4 line(s); generated 0 file(s)/0 line(s) (excluded from authored)',
+    )
+    expect(result.stdout).toContain('churn       total +4/-0')
+    expect(result.stdout).toContain('overhead    0 duplicate implementation(s), 0 line(s)')
+    expect(result.stdout).toContain('compat      required public API 0, unnecessary 0')
   })
 
   it('uses the contract tests.command when no --test-command flag is given', async () => {
