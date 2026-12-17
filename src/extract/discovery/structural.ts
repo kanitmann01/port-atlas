@@ -544,66 +544,6 @@ const LAYER_DIRS = new Set([
   'cli',
 ])
 
-/** Generic plumbing names that are wiring/support, not a business capability on their own. */
-const PLUMBING_NAMES = new Set([
-  'handler',
-  'handlers',
-  'controller',
-  'controllers',
-  'form',
-  'forms',
-  'rules',
-  'useCase',
-  'usecase',
-  'usecases',
-  'service',
-  'services',
-  'repository',
-  'repositories',
-  'repo',
-  'model',
-  'models',
-  'store',
-  'stores',
-  'dto',
-  'dtos',
-  'interface',
-  'interfaces',
-  'middleware',
-  'mocks',
-  'home',
-  'index',
-  'month',
-  'htmx',
-  'main',
-  'app',
-  'server',
-  'common',
-  'connection',
-  'uow',
-  'database',
-  'db',
-  'views',
-  'view',
-  'pages',
-  'page',
-  'screens',
-  'screen',
-  'components',
-  'component',
-  'routes',
-  'route',
-  'errors',
-  'error',
-  'helper',
-  'helpers',
-  'util',
-  'utils',
-  'types',
-  'config',
-  'configs',
-])
-
 /** File-name tokens that name a role or plumbing rather than a domain. */
 const ROLE_TOKENS = new Set([
   'test',
@@ -957,11 +897,149 @@ function parseNavSignals(file: string, text: string): NavSignal[] {
   return signals
 }
 
-function importSpecsOf(file: SourceFile): Array<{ spec: string; line: number; raw: string }> {
-  const specs: Array<{ spec: string; line: number; raw: string }> = []
-  const add = (spec: string, line: number, raw: string) => {
+interface ImportSpecEntry {
+  spec: string
+  line: number
+  raw: string
+  /** Go explicit import alias (`_`, `.` or identifier); null for an unaliased Go import. */
+  alias?: string | null
+}
+
+/** Replace Go comments with spaces while preserving length and newlines for line numbering. */
+function stripGoComments(text: string): string {
+  const chars = text.split('')
+  let index = 0
+  let state: 'code' | 'string' | 'raw' | 'rune' = 'code'
+  let quote = ''
+  while (index < text.length) {
+    const character = text[index] as string
+    if (state === 'string' || state === 'rune') {
+      if (character === '\\') {
+        index += 2
+        continue
+      }
+      if (character === quote) state = 'code'
+      index += 1
+      continue
+    }
+    if (state === 'raw') {
+      if (character === '`') state = 'code'
+      index += 1
+      continue
+    }
+    if (character === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') {
+        chars[index] = ' '
+        index += 1
+      }
+      continue
+    }
+    if (character === '/' && text[index + 1] === '*') {
+      chars[index] = ' '
+      chars[index + 1] = ' '
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] !== '\n') chars[index] = ' '
+        index += 1
+      }
+      if (index < text.length) {
+        chars[index] = ' '
+        chars[index + 1] = ' '
+        index += 2
+      }
+      continue
+    }
+    if (character === '"') {
+      state = 'string'
+      quote = '"'
+      index += 1
+      continue
+    }
+    if (character === '`') {
+      state = 'raw'
+      index += 1
+      continue
+    }
+    if (character === "'") {
+      state = 'rune'
+      quote = "'"
+      index += 1
+      continue
+    }
+    index += 1
+  }
+  return chars.join('')
+}
+
+/** Blank Go comments and literal contents while preserving length and line numbers. */
+function maskGoCode(text: string): string {
+  const chars = text.split('')
+  let index = 0
+  let quote: '"' | "'" | '`' | null = null
+  while (index < text.length) {
+    const character = text[index] as string
+    if (quote !== null) {
+      if (quote !== '`' && character === '\\') {
+        chars[index] = ' '
+        if (index + 1 < text.length && text[index + 1] !== '\n') chars[index + 1] = ' '
+        index += 2
+        continue
+      }
+      if (character === quote) {
+        chars[index] = ' '
+        quote = null
+        index += 1
+        continue
+      }
+      if (character !== '\n') chars[index] = ' '
+      index += 1
+      continue
+    }
+    if (character === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') {
+        chars[index] = ' '
+        index += 1
+      }
+      continue
+    }
+    if (character === '/' && text[index + 1] === '*') {
+      chars[index] = ' '
+      chars[index + 1] = ' '
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] !== '\n') chars[index] = ' '
+        index += 1
+      }
+      if (index < text.length) {
+        chars[index] = ' '
+        chars[index + 1] = ' '
+        index += 2
+      }
+      continue
+    }
+    if (character === '"' || character === "'" || character === '`') {
+      chars[index] = ' '
+      quote = character
+      index += 1
+      continue
+    }
+    index += 1
+  }
+  return chars.join('')
+}
+
+function importSpecsOf(file: SourceFile): ImportSpecEntry[] {
+  const specs: ImportSpecEntry[] = []
+  const add = (spec: string, line: number, raw: string, alias?: string | null) => {
     const trimmed = spec.trim()
-    if (trimmed !== '') specs.push({ spec: trimmed, line, raw: raw.trim() })
+    if (trimmed !== '') {
+      specs.push({
+        spec: trimmed,
+        line,
+        raw: raw.trim(),
+        ...(alias === undefined ? {} : { alias }),
+      })
+    }
   }
   const source = file.text
   if (file.language === 'js' || file.language === 'vue' || file.language === 'svelte') {
@@ -988,23 +1066,33 @@ function importSpecsOf(file: SourceFile): Array<{ spec: string; line: number; ra
     }
   }
   if (file.language === 'go') {
-    const block = /import\s*\(([\s\S]*?)\)/g
-    let match = block.exec(source)
+    const cleaned = stripGoComments(source)
+    const block = /\bimport\s*\(([\s\S]*?)\)/g
+    let match = block.exec(cleaned)
     while (match !== null) {
       const inner = match[1] ?? ''
-      const specPattern = /"([^"]+)"/g
+      const innerStart = match.index + match[0].indexOf('(') + 1
+      const specPattern = /(?:^|[;\n])\s*(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"/g
       let spec = specPattern.exec(inner)
       while (spec !== null) {
-        add(spec[1] ?? '', lineOf(source, match.index + (spec.index ?? 0)), spec[0])
+        const quoteOffset = spec[0].indexOf('"')
+        const absolute = innerStart + spec.index + quoteOffset
+        add(spec[2] ?? '', lineOf(source, absolute), spec[0].trim(), spec[1] ?? null)
         spec = specPattern.exec(inner)
       }
-      match = block.exec(source)
+      match = block.exec(cleaned)
     }
-    const single = /import\s+(?:\w+\s+)?"([^"]+)"/g
-    match = single.exec(source)
+    const single = /\bimport\s+(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"/g
+    match = single.exec(cleaned)
     while (match !== null) {
-      add(match[1] ?? '', lineOf(source, match.index), match[0])
-      match = single.exec(source)
+      const quoteOffset = match[0].indexOf('"')
+      add(
+        match[2] ?? '',
+        lineOf(source, match.index + quoteOffset),
+        match[0].trim(),
+        match[1] ?? null,
+      )
+      match = single.exec(cleaned)
     }
   }
   return specs
@@ -1059,31 +1147,95 @@ function goPackageSelection(
     const text = first === undefined ? '' : (go.textsByPath.get(first) ?? '')
     packageName = /^\s*package\s+([A-Za-z_]\w*)/m.exec(text)?.[1] ?? null
   }
-  if (packageName === null) return [...candidates].sort()
+  if (packageName === null) return []
   const referenced = new Set<string>()
   const referencePattern = new RegExp(`\\b${packageName}\\.([A-Za-z_]\\w*)`, 'g')
-  let match = referencePattern.exec(file.text)
+  const code = maskGoCode(file.text)
+  let match = referencePattern.exec(code)
   while (match !== null) {
     if (match[1] !== undefined) referenced.add(match[1])
-    match = referencePattern.exec(file.text)
+    match = referencePattern.exec(code)
   }
-  if (referenced.size === 0) return [...candidates].sort()
-  const selected = candidates.filter((candidate) =>
-    (go.symbolsByPath.get(candidate) ?? []).some((symbol) => referenced.has(symbol.name)),
-  )
-  return (selected.length === 0 ? [...candidates] : selected).sort()
+  if (referenced.size === 0) return []
+  return candidates
+    .filter((candidate) =>
+      (go.symbolsByPath.get(candidate) ?? []).some((symbol) => referenced.has(symbol.name)),
+    )
+    .sort()
+}
+
+/**
+ * Generic wiring fan-out bound for Go files. A file whose unqualified code
+ * references declarations in four or more sibling files in the same package
+ * is treated as wiring/aggregation only when it either both references
+ * declarations in at least four sibling files and imports at least two local
+ * module packages, or is the only file in a package directly under a layer
+ * directory (an aggregate contract or entry module such as a unit-of-work or
+ * router package) and imports at least two local module packages. Local
+ * traversal then stops at that file so a capability does not inherit every
+ * vertical the wiring assembles; ordinary support helpers, including a module
+ * with several sibling references but one local import, keep their transitive
+ * local dependencies. This is structural usage, not a hardcoded file-name
+ * list.
+ */
+const GO_WIRING_SAME_PACKAGE_FILES = 4
+const GO_WIRING_LOCAL_IMPORTS = 2
+
+function goSamePackageDependencies(file: SourceFile, go: GoImportContext): string[] {
+  const dir = posix.dirname(file.path)
+  const siblings = (go.filesByDir.get(dir) ?? []).filter((candidate) => candidate !== file.path)
+  if (siblings.length === 0) return []
+  const tokens = new Set<string>()
+  // Unqualified identifiers only: a selector such as errors.New or
+  // usecase.ExpenseUseCase is not a same-package reference, and the blank
+  // identifier never names a declaration.
+  const tokenPattern = /(?<![.\w])([A-Za-z_]\w*)/g
+  const code = maskGoCode(file.text)
+  let match = tokenPattern.exec(code)
+  while (match !== null) {
+    if (match[1] !== undefined && match[1] !== '_') tokens.add(match[1])
+    match = tokenPattern.exec(code)
+  }
+  const matched: string[] = []
+  for (const sibling of siblings) {
+    const shared = (go.symbolsByPath.get(sibling) ?? []).some(
+      (symbol) => symbol.name !== '_' && tokens.has(symbol.name),
+    )
+    if (shared) matched.push(sibling)
+  }
+  return matched.sort()
 }
 
 function resolveImports(
   file: SourceFile,
   available: ReadonlySet<string>,
   go?: GoImportContext | undefined,
-  traverseLocalDependencies = true,
 ): ResolvedImports {
   const local = new Map<string, string[]>()
   const unresolved: ResolvedImports['unresolved'] = []
   const dir = posix.dirname(file.path)
-  for (const entry of importSpecsOf(file)) {
+  const specs = importSpecsOf(file)
+  const goSiblings =
+    file.language === 'go' && go !== undefined ? goSamePackageDependencies(file, go) : []
+  const goModulePath = go?.modulePath ?? null
+  const goLocalImportCount =
+    file.language === 'go' && goModulePath !== null
+      ? new Set(
+          specs
+            .map((entry) => entry.spec)
+            .filter((spec) => spec === goModulePath || spec.startsWith(`${goModulePath}/`)),
+        ).size
+      : 0
+  const stem = stripExtension(posix.basename(file.path)).toLowerCase()
+  const parentDirName = posix.basename(dir).toLowerCase()
+  const singleFileLayerAggregate =
+    (go?.filesByDir.get(dir)?.length ?? 0) === 1 &&
+    LAYER_DIRS.has(parentDirName) &&
+    (ROLE_TOKENS.has(stem) || stem === parentDirName)
+  const goWiring =
+    goLocalImportCount >= GO_WIRING_LOCAL_IMPORTS &&
+    (goSiblings.length >= GO_WIRING_SAME_PACKAGE_FILES || singleFileLayerAggregate)
+  for (const entry of specs) {
     const { spec, line, raw } = entry
     const evidence = pointerOf(file.path, line)
     if (file.language === 'py') {
@@ -1159,12 +1311,11 @@ function resolveImports(
               evidence: [evidence],
             },
           })
-        } else if (traverseLocalDependencies) {
-          const aliasMatch = /^\s*([A-Za-z_]\w*)\s+"/.exec(raw)
+        } else if (!goWiring) {
           const selected =
             go === undefined
               ? [...candidates].sort()
-              : goPackageSelection(file, aliasMatch?.[1] ?? null, candidates, go)
+              : goPackageSelection(file, entry.alias ?? null, candidates, go)
           local.set(spec, selected)
         }
         continue
@@ -1226,29 +1377,11 @@ function resolveImports(
   }
   // Go files in one directory share a package, so symbols declared in a
   // sibling file are implicit dependencies (no import statement exists).
-  // This is only followed from a capability's own units: support modules are
-  // pulled for their external dependencies only, not for every local import
-  // or sibling that names a shared helper (which would otherwise drag whole
-  // wiring packages and unrelated verticals into scope).
-  if (file.language === 'go' && go !== undefined && traverseLocalDependencies) {
-    const siblings = (go.filesByDir.get(dir) ?? []).filter((candidate) => candidate !== file.path)
-    if (siblings.length > 0) {
-      const tokens = new Set<string>()
-      // Unqualified identifiers only: a selector such as errors.New or
-      // usecase.ExpenseUseCase is not a same-package reference, and the blank
-      // identifier never names a declaration.
-      const tokenPattern = /(?<![.\w])([A-Za-z_]\w*)/g
-      let match = tokenPattern.exec(file.text)
-      while (match !== null) {
-        if (match[1] !== undefined && match[1] !== '_') tokens.add(match[1])
-        match = tokenPattern.exec(file.text)
-      }
-      for (const sibling of siblings) {
-        const shared = (go.symbolsByPath.get(sibling) ?? []).some(
-          (symbol) => symbol.name !== '_' && tokens.has(symbol.name),
-        )
-        if (shared) local.set(`same-package:${sibling}`, [sibling])
-      }
+  // Wiring/aggregation files stop local traversal; ordinary initial and
+  // support modules keep their local dependency edges.
+  if (file.language === 'go' && go !== undefined && !goWiring) {
+    for (const sibling of goSiblings) {
+      local.set(`same-package:${sibling}`, [sibling])
     }
   }
   return { local, unresolved }
@@ -1685,33 +1818,30 @@ export function extractStructuralCandidates(
     if (routeAnchors.size === 0 && commandAnchors.size === 0) {
       if (role !== null) {
         const anchor = anchorOfPath(file.path)
-        const stem = stripExtension(basename(file.path)).toLowerCase()
-        if (!(PLUMBING_NAMES.has(anchor.toLowerCase()) && PLUMBING_NAMES.has(stem))) {
-          addFileAnchor(file.path, anchor)
-          const evidence: DiscoveryEvidence[] = [
-            baseEvidence(
-              roleEvidenceKind(role),
-              file.path,
-              entry.symbols[0]?.line,
-              entry.symbols[0]?.name,
-            ),
-          ]
-          for (const symbol of entry.symbols.slice(1, 6)) {
-            evidence.push(baseEvidence('module', file.path, symbol.line, symbol.name))
-          }
-          seedFor(
+        addFileAnchor(file.path, anchor)
+        const evidence: DiscoveryEvidence[] = [
+          baseEvidence(
+            roleEvidenceKind(role),
             file.path,
-            anchor,
-            role,
-            basename(file.path),
-            evidence,
-            role === 'screen' ? [`screen:${file.path}`] : [],
             entry.symbols[0]?.line,
-            entry.symbols.slice(0, 8).map((symbol) => symbol.name),
-            roleConfidence(role),
-            role === 'module' ? ['role inferred from file path'] : [],
-          )
+            entry.symbols[0]?.name,
+          ),
+        ]
+        for (const symbol of entry.symbols.slice(1, 6)) {
+          evidence.push(baseEvidence('module', file.path, symbol.line, symbol.name))
         }
+        seedFor(
+          file.path,
+          anchor,
+          role,
+          basename(file.path),
+          evidence,
+          role === 'screen' ? [`screen:${file.path}`] : [],
+          entry.symbols[0]?.line,
+          entry.symbols.slice(0, 8).map((symbol) => symbol.name),
+          roleConfidence(role),
+          role === 'module' ? ['role inferred from file path'] : [],
+        )
       } else if (entryFile) {
         const anchor = discoverySlug(stripExtension(basename(file.path)))
         addFileAnchor(file.path, anchor)
@@ -1817,8 +1947,7 @@ export function extractStructuralCandidates(
     resolvedFiles.add(filePath)
     const file = parsedFiles.get(filePath)
     if (file === undefined || file.isTest) continue
-    const includeSamePackage = fileUnitAnchors.has(filePath)
-    const imports = resolveImports(file, availableFiles, goContext, includeSamePackage)
+    const imports = resolveImports(file, availableFiles, goContext)
     const unresolved = imports.unresolved.map((entry) => entry.dep)
     fileUnresolved.set(
       filePath,
@@ -1870,7 +1999,7 @@ export function extractStructuralCandidates(
   const applyDeps = (filePath: string, targetModels: UnitModel[]): void => {
     const file = parsedFiles.get(filePath)
     if (file === undefined) return
-    const imports = resolveImports(file, availableFiles, goContext, fileUnitAnchors.has(filePath))
+    const imports = resolveImports(file, availableFiles, goContext)
     const targets = new Set<string>()
     for (const targetFiles of imports.local.values()) {
       for (const targetFile of targetFiles) targets.add(targetFile)
