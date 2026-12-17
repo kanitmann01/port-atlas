@@ -88,6 +88,7 @@ export const ATLAS_CODES = {
   provingSymlinkEscape: 'ATLAS_PROVING_SYMLINK_ESCAPE',
   provingSymlinkUnsupported: 'ATLAS_PROVING_SYMLINK_UNSUPPORTED',
   provingNoTestCommand: 'ATLAS_PROVING_NO_TEST_COMMAND',
+  provingValidationHolderRequired: 'ATLAS_PROVING_VALIDATION_HOLDER_REQUIRED',
   provingNoPortingOutcome: 'ATLAS_PROVING_NO_PORTING_OUTCOME',
   provingWorktreeMismatch: 'ATLAS_PROVING_WORKTREE_MISMATCH',
   provingTestBinaryMissing: 'ATLAS_PROVING_TEST_BINARY_MISSING',

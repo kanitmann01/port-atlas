@@ -692,6 +692,17 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
       overlayEntry.assignment !== undefined &&
       overlayEntry.validationOnly === true
     ) {
+      const overlayHolder = overlayEntry.assignment.agentId
+      const overlayIdentity = store.identities.find((identity) => identity.id === overlayHolder)
+      if (overlayIdentity?.kind !== 'validation') {
+        throw new AtlasError({
+          code: ATLAS_CODES.provingValidationHolderRequired,
+          message: `Validation overlay assignment for item ${input.itemId} is held by ${overlayHolder}, which is not a configured validation identity`,
+          why: 'an uncredentialed prove in a validation workspace may select only an overlay assignment held by a configured validation identity; proving for an unconfigured or non-validation holder would return non-validation authorization and fail after the test run',
+          fix: 'Assign the item to a configured validation identity in the validation workspace, then prove as that identity with its credential',
+          preserved: 'nothing was changed: no proof was recorded and no test ran',
+        })
+      }
       entry = overlayEntry
     }
   }
