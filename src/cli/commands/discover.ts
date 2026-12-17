@@ -15,10 +15,20 @@ import { createRunner } from '../../swarm/adapters.ts'
 import { selectRunner } from '../../swarm/detect.ts'
 import { runDiscoveryGrouping } from '../../swarm/discovery.ts'
 import { type ParsedArgs, stringFlag, UsageError } from '../args.ts'
+import { authenticateCliIdentity } from '../identity-credentials.ts'
 import type { CliIo } from '../render.ts'
 import { EXIT_OK } from './shared.ts'
 
-const ALLOWED_FLAGS = ['runner', 'model', 'no-ai', 'select'] as const
+const ALLOWED_FLAGS = [
+  'runner',
+  'model',
+  'no-ai',
+  'select',
+  'identity',
+  'identity-credential',
+  'credential',
+  'credential-file',
+] as const
 
 function newDiscoveryRunId(): string {
   const stamp = new Date()
@@ -52,6 +62,12 @@ function printRecord(record: DiscoveryRecord, io: CliIo): void {
     const rationale = tier.rationale === undefined ? '' : ` (${tier.rationale})`
     io.stdout(`tier ${tier.tier} ${tier.outcome}${rationale}`)
   }
+  for (const contradiction of record.contradictions ?? []) {
+    io.stdout(`record contradiction ${contradiction.id}: ${contradiction.summary} (unresolved)`)
+  }
+  for (const gap of record.extractionGaps ?? []) {
+    io.stdout(`extraction gap ${gap.ref}: ${gap.reason}`)
+  }
   for (const capability of record.capabilities) {
     io.stdout(
       `capability ${capability.id} "${capability.name}" confidence ${capability.confidence} units ${capability.units.length} entry points ${capability.entryPoints.length}`,
@@ -68,7 +84,7 @@ function printRecord(record: DiscoveryRecord, io: CliIo): void {
 
 function printSelection(selection: ReturnType<typeof selectCapability>, io: CliIo): void {
   io.stdout(
-    `selection ${selection.capabilityId} "${selection.capabilityName}" units ${selection.units.length} files ${selection.requiredFiles.length}`,
+    `selection ${selection.capabilityId} "${selection.capabilityName}" record ${selection.runId} ${selection.sourceRepo}@${selection.sourceCommit.slice(0, 7)} units ${selection.units.length} files ${selection.requiredFiles.length}`,
   )
   for (const file of selection.requiredFiles) io.stdout(`  required ${file}`)
   for (const dependency of selection.directDependencies) io.stdout(`  depends ${dependency}`)
@@ -98,9 +114,24 @@ export async function discoverCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
         fix: 'Run atlas discover first, then pass --select <capability id>',
       })
     }
+    const sourceRepo = repositoryByRole(workspace.config, 'source').name
+    const dbPath = join(workspace.cacheDir, DB_FILE)
+    let pinnedSourceCommit: string | undefined
+    if (existsSync(dbPath)) {
+      const reader = new GraphStore(dbPath, { readonly: true })
+      try {
+        const build = reader.currentBuild()
+        const commit = build === null ? null : pinnedCommit(build.metadata, sourceRepo)
+        if (commit !== null) pinnedSourceCommit = commit
+      } finally {
+        reader.close()
+      }
+    }
     const selection = selectCapability({
       registryDir: workspace.registryDir,
       capabilityId: selectId,
+      sourceRepo,
+      ...(pinnedSourceCommit === undefined ? {} : { pinnedSourceCommit }),
     })
     if (parsed.json) io.stdout(JSON.stringify(selection, null, 2))
     else printSelection(selection, io)
@@ -109,6 +140,29 @@ export async function discoverCommand(parsed: ParsedArgs, io: CliIo): Promise<nu
 
   if (parsed.flags.get('no-ai') === true) {
     // Deterministic structural-only pass; no runner is started.
+  }
+
+  // Tracked production write identity binding (D38): the owner or an
+  // authenticated non-validation identity may write discovery state.
+  // Validation identities have no validation-only discovery overlay here.
+  const identity = authenticateCliIdentity({ registryDir: workspace.registryDir, parsed, io })
+  if (identity.kind === 'validation') {
+    if (identity.workspaceClassification !== 'validation') {
+      throw new AtlasError({
+        code: ATLAS_CODES.validationWorkspaceRequired,
+        message: `Validation identity ${identity.id} cannot run capability discovery in a production workspace`,
+        why: `this workspace is classified ${identity.workspaceClassification}; validation identities run only in a validation-classified workspace`,
+        fix: 'Classify the workspace validation with atlas identity classify --workspace validation for simulated workflows, or act with an owner identity',
+        preserved: 'nothing was changed: no discovery record was written',
+      })
+    }
+    throw new AtlasError({
+      code: ATLAS_CODES.validationWriteUnsupported,
+      message: `Validation identity ${identity.id} cannot run capability discovery`,
+      why: 'registry/discovery.json is tracked production state without a validation-only overlay, so simulation is refused instead of leaking after reclassification',
+      fix: 'Act with the owner identity for discovery writes, or simulate through a route that stores validation-only provenance',
+      preserved: 'nothing was changed: no discovery record was written',
+    })
   }
 
   const source = repositoryByRole(workspace.config, 'source')

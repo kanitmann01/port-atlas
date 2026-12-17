@@ -93,6 +93,11 @@ discover options:
   --model <name>        Model passed to the grouping runner, when one is named
   --no-ai               Run deterministic structural discovery only, without starting a runner
   --select <capability id>  Return the selection (required units, dependencies, exclusions) for one discovered capability, read-only
+  --identity <id>       Configured identity bound to the discovery write (default: the workspace owner)
+  --identity-credential <token>
+                        Credential of the bound identity (also ATLAS_IDENTITY_CREDENTIAL or ATLAS_IDENTITY_CREDENTIAL_FILE)
+  --credential-file <path>
+                        File holding the bound identity credential
 
 serve options:
   --port <n>             Bind this port instead of an ephemeral one

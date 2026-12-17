@@ -12,6 +12,7 @@ import type { DiscoveryRecord } from '../../shared/discovery.ts'
 import { SERVER_CODES } from '../codes.ts'
 import type { ResourceContext } from '../context.ts'
 import { openGraphStore } from '../graph-facts.ts'
+import { refuseValidationWriter } from '../identity.ts'
 import { failWithCode } from '../security.ts'
 
 /**
@@ -34,6 +35,7 @@ import { failWithCode } from '../security.ts'
  */
 
 const selectBodySchema = z.strictObject({ capabilityId: z.string().min(1) })
+const runBodySchema = z.strictObject({})
 
 async function parseJsonBody(c: Context): Promise<unknown> {
   const text = await c.req.text()
@@ -113,6 +115,19 @@ export function discoveryResource(app: Hono, context: ResourceContext): void {
   })
 
   app.post('/api/discovery/run', async (c) => {
+    const refused = refuseValidationWriter(c, context, 'run capability discovery')
+    if (refused !== null) return refused
+    const parsedRun = runBodySchema.safeParse(await parseJsonBody(c))
+    if (!parsedRun.success) {
+      return failWithCode(c, {
+        code: SERVER_CODES.badRequest,
+        message: 'The discovery run body is not valid',
+        why: parsedRun.error.issues
+          .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+          .join('; '),
+        fix: 'Send an empty JSON object {} with no extra fields',
+      })
+    }
     try {
       const [{ extractStructuralCandidates }, { exportDirOf, pinnedCommit }] = await Promise.all([
         import('../../extract/discovery/structural.ts'),
@@ -194,10 +209,22 @@ export function discoveryResource(app: Hono, context: ResourceContext): void {
       })
     }
     try {
+      const sourceRepo = repositoryByRole(context.workspace.config, 'source').name
+      const store = openGraphStore(context.workspace)
+      let pinnedSourceCommit: string | undefined
+      try {
+        const build = store?.currentBuild() ?? null
+        const commit = build?.metadata.repos[sourceRepo]?.commit
+        if (commit !== undefined) pinnedSourceCommit = commit
+      } finally {
+        store?.close()
+      }
       return c.json(
         selectCapability({
           registryDir,
           capabilityId: parsed.data.capabilityId,
+          sourceRepo,
+          ...(pinnedSourceCommit === undefined ? {} : { pinnedSourceCommit }),
         }),
       )
     } catch (error) {
