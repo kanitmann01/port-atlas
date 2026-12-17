@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { type JobSlice, JobStore } from '../../src/core/jobs/store.ts'
 import { DB_FILE } from '../../src/core/workspace/config.ts'
 import { createRunnerStub } from '../../src/swarm/stub.test-utils.ts'
-import type { StatusReport } from './api/types.ts'
+import type { Job, StatusReport } from './api/types.ts'
 import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
 import { DESTINATION_IDS } from './shell/destination-ids.ts'
@@ -556,7 +556,164 @@ describe('the console shell', () => {
       own.cleanup()
     }
   }, 90000)
+
+  it('keeps a newer tracked retry when a delayed status response reports an older active job', async () => {
+    const stub = createRunnerStub({ behaviour: 'setInterval(() => {}, 1000)' })
+    let originalId = ''
+    const own = await bootConsole({
+      build: true,
+      sourceFiles: {
+        'src/alpha/a.py': 'def alpha():\n    return 1\n',
+        'src/beta/b.py': 'def beta():\n    return 2\n',
+      },
+      runnerStubDir: stub.dir,
+      afterBuild: (workspace) => {
+        originalId = seedPartialSwarmJob(workspace)
+      },
+    })
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    const realStatus = own.api.status.bind(own.api)
+    let intercept = false
+    let markCaptured = (): void => {}
+    const captured = new Promise<void>((resolve) => {
+      markCaptured = resolve
+    })
+    let releaseStatus = (): void => {}
+    const release = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    vi.spyOn(own.api, 'status').mockImplementation(async () => {
+      const report = await realStatus()
+      if (!intercept) return report
+      intercept = false
+      markCaptured()
+      await release
+      return report
+    })
+    let view: ReturnType<typeof renderConsole> | undefined
+    try {
+      view = renderConsole(own, {}, `?view=runs&focus=${encodeURIComponent(originalId)}`)
+      const detail = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      seedRunningJob(own.workspace, new Date(realNow() - 40_000))
+      intercept = true
+      window.dispatchEvent(new Event('focus'))
+      await captured
+      fireEvent.click(within(detail).getByRole('button', { name: 'Retry run' }))
+      const childId = await waitForRetryChild(own, originalId)
+      offset = 31_000
+      expect(
+        await screen.findByRole('button', { name: /Ontology run: .+ \(/ }, { timeout: 5000 }),
+      ).toBeVisible()
+      releaseStatus()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(screen.getByRole('button', { name: /Ontology run: .+ \(/ })).toBeVisible()
+      expect(screen.queryByRole('button', { name: /Build graph:/ })).toBeNull()
+      await own.api.cancelJob(childId)
+      await own.server.jobs.waitFor(childId)
+    } finally {
+      view?.unmount()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      clock.mockRestore()
+      own.cleanup()
+    }
+  }, 90000)
+
+  it('keeps a newer active retry when a delayed status response reports a finished job', async () => {
+    const stub = createRunnerStub({ behaviour: 'setInterval(() => {}, 1000)' })
+    let originalId = ''
+    let finishedJob: Job | null = null
+    const own = await bootConsole({
+      build: true,
+      sourceFiles: {
+        'src/alpha/a.py': 'def alpha():\n    return 1\n',
+        'src/beta/b.py': 'def beta():\n    return 2\n',
+      },
+      runnerStubDir: stub.dir,
+      afterBuild: (workspace) => {
+        originalId = seedPartialSwarmJob(workspace)
+      },
+    })
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    const realStatus = own.api.status.bind(own.api)
+    let intercept = false
+    let markCaptured = (): void => {}
+    const captured = new Promise<void>((resolve) => {
+      markCaptured = resolve
+    })
+    let releaseStatus = (): void => {}
+    const release = new Promise<void>((resolve) => {
+      releaseStatus = resolve
+    })
+    vi.spyOn(own.api, 'status').mockImplementation(async () => {
+      const report = await realStatus()
+      if (!intercept) return report
+      intercept = false
+      markCaptured()
+      await release
+      return { ...report, job: finishedJob }
+    })
+    let view: ReturnType<typeof renderConsole> | undefined
+    try {
+      const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+      try {
+        const record = store.get(originalId)
+        if (record === null) throw new Error('seeded partial job missing')
+        finishedJob = record
+      } finally {
+        store.close()
+      }
+      view = renderConsole(own, {}, `?view=runs&focus=${encodeURIComponent(originalId)}`)
+      const detail = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      intercept = true
+      window.dispatchEvent(new Event('focus'))
+      await captured
+      fireEvent.click(within(detail).getByRole('button', { name: 'Retry run' }))
+      const childId = await waitForRetryChild(own, originalId)
+      offset = 31_000
+      expect(
+        await screen.findByRole('button', { name: /Ontology run: .+ \(/ }, { timeout: 5000 }),
+      ).toBeVisible()
+      releaseStatus()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(screen.getByRole('button', { name: /Ontology run: .+ \(/ })).toBeVisible()
+      await own.api.cancelJob(childId)
+      await own.server.jobs.waitFor(childId)
+    } finally {
+      view?.unmount()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      clock.mockRestore()
+      own.cleanup()
+    }
+  }, 90000)
 })
+
+async function waitForRetryChild(own: ConsoleFixture, originalId: string): Promise<string> {
+  let childId = ''
+  await waitFor(
+    () => {
+      const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+      try {
+        const child = store
+          .list()
+          .find((job) => job.parentJobId === originalId && job.state === 'running')
+        expect(child).toBeDefined()
+        childId = child?.id ?? ''
+      } finally {
+        store.close()
+      }
+    },
+    { timeout: 15_000 },
+  )
+  return childId
+}
 
 function seedPartialSwarmJob(workspace: Parameters<typeof seedRunningJob>[0]): string {
   const startedAt = new Date('2026-12-16T00:00:00.000Z')

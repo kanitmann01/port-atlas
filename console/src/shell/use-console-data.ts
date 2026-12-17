@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiClient, ApiError } from '../api/client.ts'
 import { isTerminal, type Job, type StatusReport } from '../api/types.ts'
 
@@ -20,6 +20,30 @@ export interface ConsoleData extends ConsoleStatus {
   startSync(): void
   /** Adopt a job started by a screen (a swarm retry) into the shared shell slot. */
   trackJob(job: Job): void
+}
+
+/** The shared job slot and its monotonic selection sequence, readable by async work. */
+interface JobSlotState {
+  sequence: number
+  job: Job | null
+}
+
+interface JobSlotRef {
+  current: JobSlotState
+}
+
+interface ConsoleStatusInternal extends ConsoleStatus {
+  /**
+   * The job selection sequence in force when the current status response was
+   * requested. A status response whose sequence is older than the current
+   * slot cannot replace a job tracked or started after its request began.
+   */
+  statusJobSequence: number
+}
+
+interface StatusSnapshot {
+  report: StatusReport
+  jobSequence: number
 }
 
 /** A short age in words: 42s, 3m, 5h, 2d, as the status lines read it. */
@@ -79,19 +103,25 @@ function failedStartJob(error: ApiError, kind: 'build' | 'sync' = 'build'): Job 
 }
 
 /** The workspace status and the rail counts, read on load and when the window regains focus. */
-function useConsoleStatus(api: ApiClient): ConsoleStatus {
-  const [status, setStatus] = useState<StatusReport | null>(null)
+function useConsoleStatus(api: ApiClient, jobState: JobSlotRef): ConsoleStatusInternal {
+  const [snapshot, setSnapshot] = useState<StatusSnapshot | null>(null)
   const [statusError, setStatusError] = useState<ApiError | null>(null)
   const [counts, setCounts] = useState<Record<string, number | null>>({})
   const [syncLabel, setSyncLabel] = useState('No sync yet')
+  const requestSequence = useRef(0)
   const refreshStatus = useCallback(async () => {
+    const request = ++requestSequence.current
+    const jobSequence = jobState.current.sequence
     try {
-      setStatus(await api.status())
+      const report = await api.status()
+      if (request !== requestSequence.current) return
+      setSnapshot({ report, jobSequence })
       setStatusError(null)
     } catch (error) {
+      if (request !== requestSequence.current) return
       setStatusError(error as ApiError)
     }
-  }, [api])
+  }, [api, jobState])
   const refreshCounts = useCallback(async () => {
     try {
       const body = await api.counts()
@@ -112,44 +142,84 @@ function useConsoleStatus(api: ApiClient): ConsoleStatus {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshStatus])
-  return { status, statusError, counts, syncLabel, refreshStatus, refreshCounts }
+  return {
+    status: snapshot?.report ?? null,
+    statusError,
+    counts,
+    syncLabel,
+    refreshStatus,
+    refreshCounts,
+    statusJobSequence: snapshot?.jobSequence ?? -1,
+  }
 }
 
 /** The shared build job: reattached from the server, polled while it runs, with a clock for its tray. */
 function useBuildJob(
   api: ApiClient,
   jobPollMs: number,
-  workspace: ConsoleStatus,
+  workspace: ConsoleStatusInternal,
+  jobState: JobSlotRef,
 ): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild' | 'startSync' | 'trackJob'> {
-  const { status, refreshStatus, refreshCounts } = workspace
+  const { status, statusJobSequence, refreshStatus, refreshCounts } = workspace
   const [job, setJob] = useState<Job | null>(null)
   const [graphVersion, setGraphVersion] = useState(0)
   const now = useTrayClock(job)
-  const startBuild = useStartBuild(api, setJob)
-  const startSync = useStartSync(api, setJob)
-  const trackJob = useCallback((next: Job): void => {
-    setJob(next)
-  }, [])
+  /** Select a new job: bump the sequence so earlier async responses are stale. */
+  const applyJob = useCallback(
+    (next: Job | null): void => {
+      jobState.current = { sequence: jobState.current.sequence + 1, job: next }
+      setJob(next)
+    },
+    [jobState],
+  )
+  const trackJob = useCallback(
+    (next: Job): void => {
+      applyJob(next)
+    },
+    [applyJob],
+  )
+  const startBuild = useStartBuild(api, jobState, applyJob)
+  const startSync = useStartSync(api, jobState, applyJob)
+
   // Adopt the server's active job on load and on focus when no job is held,
   // when the held job is terminal, or when a different active job is reported.
+  // A status response requested before a newer tracked or started job is
+  // stale and cannot replace it, and a same-id report never resurrects or
+  // regresses a terminal job.
   useEffect(() => {
+    if (statusJobSequence !== jobState.current.sequence) return
+    const current = jobState.current.job
     const reported = status?.job
-    if (reported === null || reported === undefined) return
-    setJob((current) => {
-      if (current === null) return reported
-      if (isTerminal(current.state)) return reported
-      if (current.id !== reported.id) return reported
-      return current
-    })
-  }, [status])
+    if (reported === null || reported === undefined) {
+      if (current !== null && isTerminal(current.state)) applyJob(null)
+      return
+    }
+    if (current === null) {
+      applyJob(reported)
+      return
+    }
+    if (current.id === reported.id) return
+    if (isTerminal(current.state)) {
+      applyJob(reported)
+      return
+    }
+    applyJob(reported)
+  }, [status, statusJobSequence, applyJob, jobState])
+
   // Poll the running job; the last answer is the result everywhere on screen.
+  // A poll that started before a newer job selection is stale and ignored.
   useEffect(() => {
     if (job === null || isTerminal(job.state)) return
     let cancelled = false
+    const pollSequence = jobState.current.sequence
+    const pollJobId = job.id
     const timer = setTimeout(async () => {
       try {
-        const next = await api.job(job.id)
+        const next = await api.job(pollJobId)
         if (cancelled) return
+        if (jobState.current.sequence !== pollSequence) return
+        if (jobState.current.job?.id !== pollJobId) return
+        jobState.current.job = next
         setJob(next)
         if (isTerminal(next.state)) {
           setGraphVersion((version) => version + 1)
@@ -164,7 +234,7 @@ function useBuildJob(
       cancelled = true
       clearTimeout(timer)
     }
-  }, [job, api, jobPollMs, refreshStatus, refreshCounts])
+  }, [job, api, jobPollMs, refreshStatus, refreshCounts, jobState])
   return { job, graphVersion, now, startBuild, startSync, trackJob }
 }
 
@@ -187,35 +257,58 @@ function useTrayClock(job: Job | null): number {
   return now
 }
 
-/** Starts the shared build job, and turns a refused start into a failed job to show. */
-function useStartBuild(api: ApiClient, setJob: Dispatch<SetStateAction<Job | null>>): () => void {
+/**
+ * Starts the shared build job, and turns a refused start into a failed job to
+ * show. Starting bumps the selection sequence immediately so a status or poll
+ * response started before the click cannot land ahead of the job request.
+ */
+function useStartBuild(
+  api: ApiClient,
+  jobState: JobSlotRef,
+  applyJob: (job: Job) => void,
+): () => void {
   return useCallback(() => {
+    jobState.current.sequence += 1
+    const sequence = jobState.current.sequence
     void (async () => {
       try {
-        setJob(await api.startBuild())
+        const next = await api.startBuild()
+        if (jobState.current.sequence !== sequence) return
+        applyJob(next)
       } catch (error) {
-        setJob(failedStartJob(error as ApiError))
+        if (jobState.current.sequence !== sequence) return
+        applyJob(failedStartJob(error as ApiError))
       }
     })()
-  }, [api, setJob])
+  }, [api, applyJob, jobState])
 }
 
 /** Starts the shared sync job, and turns a refused start into a failed job to show. */
-function useStartSync(api: ApiClient, setJob: Dispatch<SetStateAction<Job | null>>): () => void {
+function useStartSync(
+  api: ApiClient,
+  jobState: JobSlotRef,
+  applyJob: (job: Job) => void,
+): () => void {
   return useCallback(() => {
+    jobState.current.sequence += 1
+    const sequence = jobState.current.sequence
     void (async () => {
       try {
-        setJob(await api.startSync())
+        const next = await api.startSync()
+        if (jobState.current.sequence !== sequence) return
+        applyJob(next)
       } catch (error) {
-        setJob(failedStartJob(error as ApiError, 'sync'))
+        if (jobState.current.sequence !== sequence) return
+        applyJob(failedStartJob(error as ApiError, 'sync'))
       }
     })()
-  }, [api, setJob])
+  }, [api, applyJob, jobState])
 }
 
 /** Everything the shell reads from the server, in one place. */
 export function useConsoleData(api: ApiClient, jobPollMs: number): ConsoleData {
-  const workspace = useConsoleStatus(api)
-  const build = useBuildJob(api, jobPollMs, workspace)
+  const jobState = useRef<JobSlotState>({ sequence: 0, job: null })
+  const workspace = useConsoleStatus(api, jobState)
+  const build = useBuildJob(api, jobPollMs, workspace, jobState)
   return { ...workspace, ...build }
 }
