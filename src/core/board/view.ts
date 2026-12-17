@@ -144,6 +144,7 @@ export function buildWorkView(
           : {
               registryProofBlockersById: absorptionContext.registryProofBlockersById,
               trustedLegacyQualificationById: absorptionContext.trustedLegacyQualificationById,
+              ownerIdentityId: absorptionContext.ownerIdentityId,
             }),
         ...(registryDir === undefined && trustOptions?.trustedLegacyQualificationById !== undefined
           ? { trustedLegacyQualificationById: trustOptions.trustedLegacyQualificationById }

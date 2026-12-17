@@ -125,7 +125,8 @@ function absorptionContextFor(registryDir: string, items: readonly PortItem[]): 
     }
     if (assessment.trustedLegacyQualification) trustedLegacyQualificationById.add(item.id)
   }
-  return { items, registryProofBlockersById, trustedLegacyQualificationById }
+  const ownerIdentityId = loadIdentityStore(registryDir).ownerIdentityId
+  return { items, registryProofBlockersById, trustedLegacyQualificationById, ownerIdentityId }
 }
 
 function cycleInChain(
@@ -535,7 +536,9 @@ export function disposeAbsorbedItem(input: DisposeAbsorbedItemInput): PortItem {
       'nothing was changed: no disposal was recorded',
     )
   }
-  if (record.disposition !== undefined) {
+  const context = absorptionContextFor(input.registryDir, items)
+  const assessment = assessAbsorption(item, context)
+  if (record.disposition !== undefined && assessment.dispositionValid && assessment.complete) {
     fail(
       ATLAS_CODES.absorptionAlreadyDisposed,
       `Item ${input.itemId} is already disposed under absorption by ${record.itemId}`,
@@ -544,8 +547,6 @@ export function disposeAbsorbedItem(input: DisposeAbsorbedItemInput): PortItem {
       'nothing was changed: the recorded disposition stands',
     )
   }
-  const context = absorptionContextFor(input.registryDir, items)
-  const assessment = assessAbsorption(item, context)
   if (!assessment.complete || assessment.recordBlockers.length > 0) {
     const blockers = assessment.recordBlockers
     const stale = blockers.some((blocker) =>

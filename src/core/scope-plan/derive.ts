@@ -18,6 +18,7 @@ import {
   type ScopePlanUnit,
   scopePlanContentSchema,
 } from '../../shared/scope-plan.ts'
+import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { selectCapability } from '../discovery/select.ts'
 import { loadDiscoveryRecords } from '../discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -681,8 +682,9 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
 
   // Existing target functionality: exact existing port items (reused on
   // creation) and exact target file paths in the pinned target build.
+  const absorptionOptions = absorptionOptionsForRegistry(input.registryDir, input.existingItems)
   const nonSkippedItems = input.existingItems.filter(
-    (item) => !isSkippedByEngineRules(item, [], { absorptionItems: input.existingItems }),
+    (item) => !isSkippedByEngineRules(item, [], absorptionOptions),
   )
   const targetFileSet = new Set(input.targetFiles.map((file) => file.replace(/\\/g, '/')))
   const existingTargetFunctionality: ExistingTargetFunctionality[] = []

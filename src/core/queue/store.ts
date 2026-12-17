@@ -353,6 +353,7 @@ function assertNoSourceOverlap(
     absorptionItems: allItems,
     registryProofBlockersById: proofContext.registryProofBlockersById,
     trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
+    ownerIdentityId: proofContext.ownerIdentityId,
   }
   if (isSkippedByEngineRules(candidate, [], skipOptions)) return
   const queuedIds = new Set(recordValue.entries.map((entry) => entry.itemId))

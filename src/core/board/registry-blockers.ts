@@ -1,5 +1,6 @@
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { suiteOnDiskBlockers } from '../acceptance/suites.ts'
+import { loadIdentityStore } from '../identity/store.ts'
 import { proofQualificationBlockers } from './qualification.ts'
 
 export interface RegistryProofAssessment {
@@ -44,6 +45,7 @@ export function registryProofContextForItems(
 ): {
   registryProofBlockersById: Map<string, string[]>
   trustedLegacyQualificationById: Set<string>
+  ownerIdentityId: string
 } {
   const registryProofBlockersById = new Map<string, string[]>()
   const trustedLegacyQualificationById = new Set<string>()
@@ -55,5 +57,22 @@ export function registryProofContextForItems(
     }
     if (assessment.trustedLegacyQualification) trustedLegacyQualificationById.add(item.id)
   }
-  return { registryProofBlockersById, trustedLegacyQualificationById }
+  const ownerIdentityId = loadIdentityStore(registryDir).ownerIdentityId
+  return { registryProofBlockersById, trustedLegacyQualificationById, ownerIdentityId }
+}
+
+/** Full registry-backed absorption revalidation context for every derive/skip/coverage surface. */
+export function absorptionOptionsForRegistry(
+  registryDir: string,
+  items: readonly PortItem[],
+): {
+  absorptionItems: readonly PortItem[]
+  registryProofBlockersById: Map<string, string[]>
+  trustedLegacyQualificationById: Set<string>
+  ownerIdentityId: string
+} {
+  return {
+    absorptionItems: items,
+    ...registryProofContextForItems(registryDir, items),
+  }
 }

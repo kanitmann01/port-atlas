@@ -25,7 +25,10 @@ import type {
 import { asJson } from '../../shared/json.ts'
 import type { BehaviourCheckKind } from '../../shared/vocab.ts'
 import { deriveBoardState } from '../board/derive.ts'
-import { registryProofAssessment } from '../board/registry-blockers.ts'
+import {
+  absorptionOptionsForRegistry,
+  registryProofAssessment,
+} from '../board/registry-blockers.ts'
 import { recordAgentReturn } from '../board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { type EventLog, EventLog as EventLogCtor, tokenUsageSchema } from '../events/log.ts'
@@ -41,7 +44,7 @@ import {
 import { JobStore } from '../jobs/store.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord, loadQueueRecordForActor } from '../queue/store.ts'
-import { requirePortItem } from '../registry/items.ts'
+import { loadPortItems, requirePortItem } from '../registry/items.ts'
 import {
   type AuthoritativeImplementationConfig,
   DB_FILE,
@@ -2381,8 +2384,10 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
   }
 
   const savedAssessment = registryProofAssessment(registryDir, saved)
+  const allItems = loadPortItems(registryDir)
   const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
     trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
+    ...absorptionOptionsForRegistry(registryDir, allItems),
   })
   return {
     proveRunId: plan.proveRunId,

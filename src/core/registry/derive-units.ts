@@ -1,5 +1,6 @@
 import type { Edge, Node, NodeRepo, PortItem } from '../../shared/contracts.ts'
 import { moduleArea } from '../../shared/module-area.ts'
+import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import type { EdgeDirection, NodePage } from '../graph/store.ts'
 import { loadQueueRecord } from '../queue/store.ts'
@@ -521,6 +522,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   }
 
   const existing = loadPortItems(input.registryDir)
+  const absorptionOptions = absorptionOptionsForRegistry(input.registryDir, existing)
   // An exact unitKey match returns idempotently, but only a non-skipped
   // item counts: a skipped item carrying the key released its unit, so a
   // fresh item is derived with the same key and later lookups prefer the
@@ -528,8 +530,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   const byUnitKey = existing
     .filter(
       (item) =>
-        item.unitKey === group.unitKey &&
-        !isSkippedByEngineRules(item, [], { absorptionItems: existing }),
+        item.unitKey === group.unitKey && !isSkippedByEngineRules(item, [], absorptionOptions),
     )
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0]
   if (byUnitKey !== undefined) {
@@ -545,7 +546,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   const queuedIds = new Set(loadQueueRecord(input.registryDir).entries.map((entry) => entry.itemId))
   const lockedOverlaps = existing.filter(
     (item) =>
-      !isSkippedByEngineRules(item, [], { absorptionItems: existing }) &&
+      !isSkippedByEngineRules(item, [], absorptionOptions) &&
       isLocked(item, queuedIds) &&
       item.sourceNodeIds.some((nodeId) => ownedSet.has(nodeId)),
   )
@@ -562,7 +563,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
   }
   const partialOverlaps = existing.filter(
     (item) =>
-      !isSkippedByEngineRules(item, [], { absorptionItems: existing }) &&
+      !isSkippedByEngineRules(item, [], absorptionOptions) &&
       item.sourceNodeIds.some((nodeId) => ownedSet.has(nodeId)),
   )
   if (partialOverlaps.length > 0) {
@@ -607,7 +608,7 @@ export function deriveMigrationUnit(input: DeriveMigrationUnitInput): DeriveMigr
           item.sourceNodeIds.length === 1 &&
           item.sourceNodeIds[0] === ancestor.id &&
           item.unitKey === undefined &&
-          !isSkippedByEngineRules(item, [], { absorptionItems: existing }),
+          !isSkippedByEngineRules(item, [], absorptionOptions),
       )
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     parentId = parents[0]?.id

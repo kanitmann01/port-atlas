@@ -735,6 +735,11 @@ export function confirmItemDone(input: ConfirmItemDoneInput): PortItem {
       ),
       ...assessment.blockers,
       ...(absorption.present ? absorption.blockers : []),
+      ...(absorption.present && absorption.disposed
+        ? [
+            `item ${item.id} is absorbed by ${absorption.absorbingItemId} and disposed under owner decision ${absorption.disposition?.decisionRef ?? '(recorded)'}; owner confirmation does not apply`,
+          ]
+        : []),
       ...criteriaGate(item.criteria).blockers,
     ]),
   ]

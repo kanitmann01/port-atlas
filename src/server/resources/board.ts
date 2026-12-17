@@ -145,7 +145,7 @@ export function boardResource(app: Hono, context: ResourceContext): void {
   app.get('/api/items', (c) => {
     try {
       const features = loadFeatures(registryDir)
-      const coverage = featureCoverage(features, loadPortItems(registryDir))
+      const coverage = featureCoverage(features, loadPortItems(registryDir), registryDir)
       return c.json({
         items: loadWorkView(registryDir).rows,
         features: {

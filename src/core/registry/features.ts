@@ -7,6 +7,7 @@ import {
   type FeaturesRecord,
   featuresRecordSchema,
 } from '../../shared/proposal.ts'
+import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { writeJsonAtomic } from './write.ts'
@@ -126,10 +127,16 @@ export interface FeatureCoverage {
 export function featureCoverage(
   features: readonly DiscoveredFeature[],
   items: readonly PortItem[],
+  registryDir?: string,
 ): FeatureCoverage[] {
+  const skipOptions =
+    registryDir === undefined
+      ? { absorptionItems: items }
+      : absorptionOptionsForRegistry(registryDir, items)
   const covered = new Set<string>()
   for (const item of items) {
-    if (isSkippedByEngineRules(item, [], { absorptionItems: items })) continue
+    if (item.absorbedBy !== undefined && registryDir === undefined) continue
+    if (isSkippedByEngineRules(item, [], skipOptions)) continue
     for (const nodeId of item.sourceNodeIds) covered.add(nodeId)
   }
   return features

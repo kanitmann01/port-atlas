@@ -57,6 +57,8 @@ export interface AbsorptionContext {
   registryProofBlockersById?: ReadonlyMap<string, readonly string[]> | undefined
   /** Item ids whose legacy-trusted-migration qualification was authenticated. */
   trustedLegacyQualificationById?: ReadonlySet<string> | undefined
+  /** Current owner identity id from the registry identity store when available. */
+  ownerIdentityId?: string | undefined
 }
 
 const OWNER_CONFIRMATION_BLOCKER = 'owner confirmation is missing'
@@ -171,6 +173,14 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
     'absorption record',
   )
   if (gateRefusal !== undefined) recordBlockers.push(gateRefusal)
+  if (
+    context.ownerIdentityId !== undefined &&
+    record.gateRecord.identityId !== context.ownerIdentityId
+  ) {
+    recordBlockers.push(
+      `absorption record identity ${record.gateRecord.identityId} does not match the current owner identity ${context.ownerIdentityId}`,
+    )
+  }
   if (record.recordedBy !== record.gateRecord.identityId) {
     recordBlockers.push(
       `absorption recordedBy ${record.recordedBy} does not match the bound identity ${record.gateRecord.identityId}`,
@@ -371,6 +381,14 @@ export function assessAbsorption(item: PortItem, context: AbsorptionContext): Ab
       'absorption disposal',
     )
     if (disposalRefusal !== undefined) dispositionBlockers.push(disposalRefusal)
+    if (
+      context.ownerIdentityId !== undefined &&
+      disposition.gateRecord.identityId !== context.ownerIdentityId
+    ) {
+      dispositionBlockers.push(
+        `absorption disposal identity ${disposition.gateRecord.identityId} does not match the current owner identity ${context.ownerIdentityId}`,
+      )
+    }
     if (disposition.by !== disposition.gateRecord.identityId) {
       dispositionBlockers.push(
         `absorption disposal by ${disposition.by} does not match the bound identity ${disposition.gateRecord.identityId}`,
@@ -428,6 +446,7 @@ export function absorptionBlockersFor(
     items,
     registryProofBlockersById: options?.registryProofBlockersById,
     trustedLegacyQualificationById: options?.trustedLegacyQualificationById,
+    ownerIdentityId: options?.ownerIdentityId,
   }).blockers
 }
 

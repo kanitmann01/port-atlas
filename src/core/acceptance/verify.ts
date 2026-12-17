@@ -41,7 +41,10 @@ import {
 import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
 import { deriveBoardState } from '../board/derive.ts'
-import { registryProofAssessment } from '../board/registry-blockers.ts'
+import {
+  absorptionOptionsForRegistry,
+  registryProofAssessment,
+} from '../board/registry-blockers.ts'
 import { recordIndependentAcceptance } from '../board/store.ts'
 import { criteriaGate } from '../criteria/gate.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -1845,8 +1848,10 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       ...(input.eventLog === undefined ? {} : { eventLog: input.eventLog }),
     })
     const savedAssessment = registryProofAssessment(registryDir, saved)
+    const allItems = loadPortItems(registryDir)
     const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {
       trustedLegacyQualification: savedAssessment.trustedLegacyQualification,
+      ...absorptionOptionsForRegistry(registryDir, allItems),
     })
     keepRunFolder = true
     return {

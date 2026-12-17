@@ -108,6 +108,8 @@ export interface ProofTrustOptions {
   registryProofBlockersById?: ReadonlyMap<string, readonly string[]> | undefined
   /** Item ids whose signed legacy migration qualification was authenticated. */
   trustedLegacyQualificationById?: ReadonlySet<string> | undefined
+  /** Current owner identity id, cross-checked against stored absorption gate records. */
+  ownerIdentityId?: string | undefined
 }
 
 function independentAcceptanceBlockers(

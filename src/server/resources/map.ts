@@ -632,6 +632,7 @@ function linkedItemsFromItems(
         absorptionItems: items,
         registryProofBlockersById: proofContext.registryProofBlockersById,
         trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
+        ownerIdentityId: proofContext.ownerIdentityId,
       }).status,
     }
     for (const nodeId of item.sourceNodeIds) {
@@ -678,7 +679,7 @@ function featuresByNode(
   const features = loadFeatures(registryDir)
   if (features.length === 0) return result
   const coverageById = new Map(
-    featureCoverage(features, items).map((entry) => [entry.featureId, entry]),
+    featureCoverage(features, items, registryDir).map((entry) => [entry.featureId, entry]),
   )
   const filesByNodeId = new Map<string, string>()
   const featureNodeIds = [...new Set(features.flatMap((feature) => feature.sourceNodeIds))]

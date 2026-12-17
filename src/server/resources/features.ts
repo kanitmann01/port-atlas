@@ -24,7 +24,7 @@ export function featuresResource(app: Hono, context: ResourceContext): void {
     try {
       const features = loadFeatures(registryDir)
       const coverageById = new Map(
-        featureCoverage(features, loadPortItems(registryDir)).map((entry) => [
+        featureCoverage(features, loadPortItems(registryDir), registryDir).map((entry) => [
           entry.featureId,
           entry,
         ]),

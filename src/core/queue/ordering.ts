@@ -79,6 +79,7 @@ function absorptionOptions(
   absorptionItems: readonly PortItem[]
   registryProofBlockersById?: Map<string, string[]>
   trustedLegacyQualificationById?: Set<string>
+  ownerIdentityId?: string
 } {
   if (registryDir === undefined) return { absorptionItems: items }
   const context = registryProofContextForItems(registryDir, items)
@@ -86,6 +87,7 @@ function absorptionOptions(
     absorptionItems: items,
     registryProofBlockersById: context.registryProofBlockersById,
     trustedLegacyQualificationById: context.trustedLegacyQualificationById,
+    ownerIdentityId: context.ownerIdentityId,
   }
 }
 

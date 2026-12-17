@@ -19,6 +19,7 @@ import {
   scopePlanRequestSchema,
   scopePlanRevisionSchema,
 } from '../../shared/scope-plan.ts'
+import { absorptionOptionsForRegistry } from '../board/registry-blockers.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
 import {
@@ -946,6 +947,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
   const content: ScopePlanContent = target
   const currentUnits = derived.content.units
   const existingById = new Map(input.existingItems.map((item) => [item.id, item]))
+  const absorptionOptions = absorptionOptionsForRegistry(input.registryDir, input.existingItems)
   const existingUnitById = new Map(
     currentUnits.map((unit) => [unit.id, unit.existingItemId] as const),
   )
@@ -955,7 +957,7 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
     const existingItemId = existingUnitById.get(unitId)
     if (existingItemId !== undefined) {
       const existing = existingById.get(existingItemId)
-      if (existing !== undefined && !isSkippedByEngineRules(existing, [])) {
+      if (existing !== undefined && !isSkippedByEngineRules(existing, [], absorptionOptions)) {
         itemIdsByUnit[unitId] = existingItemId
         continue
       }

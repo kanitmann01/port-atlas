@@ -54,6 +54,7 @@ export function isProofVerifiedDone(item: PortItem, registryDir?: string): boole
             absorptionItems: items,
             registryProofBlockersById: context.registryProofBlockersById,
             trustedLegacyQualificationById: context.trustedLegacyQualificationById,
+            ownerIdentityId: context.ownerIdentityId,
           }
         })()
   return (

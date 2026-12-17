@@ -60,6 +60,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       absorptionItems: allItems,
       registryProofBlockersById: proofContext.registryProofBlockersById,
       trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
+      ownerIdentityId: proofContext.ownerIdentityId,
     }
   }
   const itemStatuses = allItems.map((item) => {
