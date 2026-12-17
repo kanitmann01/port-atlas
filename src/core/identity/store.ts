@@ -43,6 +43,8 @@ export const AUTHORITY_SCOPES = [
   'leanness.approve',
   'scope.reduce',
   'done.confirm',
+  'scope.prepare',
+  'scope.approve',
 ] as const
 export const authorityScopeSchema = z.enum(AUTHORITY_SCOPES)
 export type AuthorityScope = z.infer<typeof authorityScopeSchema>
@@ -54,6 +56,7 @@ export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityS
   'leanness.approve',
   'scope.reduce',
   'done.confirm',
+  'scope.approve',
 ])
 
 /** Scopes a delegated operator may receive in a grant. */
@@ -520,7 +523,7 @@ export function grantDelegation(input: GrantDelegationInput): DelegationGrant {
       code: ATLAS_CODES.identityInvalid,
       message: `Owner-only scope(s) cannot be delegated: ${ownerOnly.join(', ')}`,
       why: 'final owner gates (criteria approval, business exceptions, leanness waiver, scope reduction and completion) cannot be granted to a delegated operator',
-      fix: 'Grant only preparative scopes such as criteria.prepare, criteria.disposition, item.edit, board.return or proposal.review',
+      fix: 'Grant only preparative scopes such as criteria.prepare, criteria.disposition, item.edit, board.return, proposal.review or scope.prepare',
       preserved: 'the identity store is unchanged',
     })
   }
@@ -795,7 +798,7 @@ export function authorizeAction(input: {
     throw refusal(
       ATLAS_CODES.identityDenied,
       `Agent identity ${identity.id} cannot ${input.action}`,
-      `agents may return proof held under a job sheet; approvals, criteria gates and review decisions belong to the owner or an explicitly delegated operator`,
+      `agents may return proof held under a job sheet; approvals, preparation scopes, criteria gates and review decisions belong to the owner or an explicitly delegated operator`,
       'Act with the owner identity for owner gates, or grant a delegated-operator identity the needed preparation scope',
     )
   }

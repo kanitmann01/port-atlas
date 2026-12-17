@@ -726,6 +726,14 @@ export const portItemSchema = z.object({
    * items written before derivation existed (seeded and hand-written ones).
    */
   unitKey: z.string().min(1).optional(),
+  /** Scope plan revision that created this item (ticket #213). */
+  scopePlan: z
+    .object({
+      planId: z.string().min(1),
+      revision: z.number().int().positive(),
+      unitId: z.string().min(1),
+    })
+    .optional(),
 })
 export type PortItem = z.infer<typeof portItemSchema>
 
