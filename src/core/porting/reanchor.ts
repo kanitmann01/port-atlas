@@ -98,15 +98,17 @@ export function reanchorValidationProof(
   const identityId = typeof input.identity === 'string' ? input.identity : input.identity.id
   const identityEntry = store.identities.find((entry) => entry.id === identityId)
   if (
-    identityEntry !== undefined &&
-    identityEntry.kind !== 'validation' &&
-    identityEntry.kind !== 'owner'
+    identityEntry === undefined ||
+    (identityEntry.kind !== 'validation' && identityEntry.kind !== 'owner')
   ) {
     throw new AtlasError({
       code: ATLAS_CODES.identityDenied,
       message: `Identity ${identityId} cannot re-anchor validation proofs`,
-      why: 'proof re-anchoring is a validation-simulation migration reserved for a validation identity or the owner',
-      fix: 'Act with a validation identity or the owner identity',
+      why:
+        identityEntry === undefined
+          ? `identity ${identityId} is not configured in this workspace; proof re-anchoring requires a configured validation identity or the owner`
+          : `identity ${identityId} is ${identityEntry.kind}; proof re-anchoring is a validation-simulation migration reserved for a validation identity or the owner`,
+      fix: 'Act with a configured validation identity or the owner identity and its credential',
       preserved: 'nothing was changed: no proof was updated',
     })
   }
@@ -124,7 +126,7 @@ export function reanchorValidationProof(
     )
   }
   const revision = proof.authoritativeValidation.implementationRevision
-  const candidate = scanPortingOutcomes(cacheDir, input.itemId)
+  const candidate = scanPortingOutcomes(cacheDir, input.itemId, { validationOnly: true })
   if (candidate === null) {
     throw refusal(
       `Item ${input.itemId} has no successful porting outcome to read`,
@@ -134,12 +136,20 @@ export function reanchorValidationProof(
   }
   if (
     candidate.folder !== revision.portingRunId ||
-    candidate.record.runId !== revision.portingRunId
+    candidate.record.runId !== revision.portingRunId ||
+    candidate.record.validationOnly !== true
   ) {
     throw refusal(
-      `Item ${input.itemId} latest outcome ${candidate.folder} is not the proof-bound run ${revision.portingRunId}`,
-      'only the exact outcome recorded in the proof may supply its worktree',
-      'Re-prove the current implementation before re-anchoring',
+      `Item ${input.itemId} latest validation outcome ${candidate.folder} is not the proof-bound validation run ${revision.portingRunId}`,
+      'only the exact validation-only outcome recorded in the proof may supply its worktree',
+      'Re-prove the current implementation in validation before re-anchoring',
+    )
+  }
+  if (candidate.record.baseCommit !== revision.baseCommit) {
+    throw refusal(
+      `The outcome base commit ${candidate.record.baseCommit} does not match the proof-bound base ${revision.baseCommit}`,
+      'proof re-anchoring requires the outcome and proof to bind the same base commit',
+      'Inspect the proof and outcome base commits before retrying',
     )
   }
   const worktreePath = resolve(candidate.record.worktreePath)
@@ -218,6 +228,9 @@ export function reanchorValidationProof(
       after.runId === revision.portingRunId &&
       after.commit === head &&
       after.baseCommit === revision.headCommit &&
+      after.branch === revision.branch &&
+      typeof after.worktreePath === 'string' &&
+      samePath(after.worktreePath, worktreePath) &&
       after.simulated === true
     )
   })
@@ -260,7 +273,7 @@ export function reanchorValidationProof(
       subjectId: input.itemId,
       actor: identityId,
       identityId,
-      ...(identityEntry === undefined ? {} : { identityKind: identityEntry.kind }),
+      identityKind: identityEntry.kind,
       validationOnly: true,
       workspaceClassification: 'validation',
       decision: 'validation proof re-anchored to promoted commit',
