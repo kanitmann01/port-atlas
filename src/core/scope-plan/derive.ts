@@ -1,11 +1,10 @@
 import type { PortItem } from '../../shared/contracts.ts'
-import {
-  type Contradiction,
-  type DiscoveryEvidence,
-  type DiscoveryRecord,
-  type DiscoveryUnit,
-  discoveryConformanceBlockers,
-  type UnresolvedDependency,
+import type {
+  Contradiction,
+  DiscoveryEvidence,
+  DiscoveryRecord,
+  DiscoveryUnit,
+  UnresolvedDependency,
 } from '../../shared/discovery.ts'
 import { fileNodeId } from '../../shared/ids.ts'
 import { moduleArea } from '../../shared/module-area.ts'
@@ -605,23 +604,40 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
     (a, b) => a.ref.localeCompare(b.ref) || a.reason.localeCompare(b.reason),
   )
 
-  // Errors and conflicts: every unresolved dependency and contradiction stays
-  // visible and blocks approval and creation.
+  // Errors and conflicts: unresolved internal dependencies and contradictions
+  // block approval and creation. External package dependencies (a package
+  // outside the source export, such as a standard library or third-party
+  // module) stay listed in unresolvedDependencies for the target-equivalent
+  // work but are not a scope conflict: no scope edit can include them.
+  // Unsupported-language package imports (for example a Go package generated
+  // from .templ files the extractor cannot parse) are the same case and stay
+  // visible as extraction gaps on the discovery record. Extraction gaps block
+  // complete conformance and Done, not scope approval.
   const unresolvedDependencies = uniqueDependencies([
     ...(selection?.unresolvedDependencies ?? []),
     ...closure.unresolved,
   ])
+  const blocksScopeApproval = (dependency: UnresolvedDependency): boolean => {
+    if (dependency.kind === 'package') return false
+    if (
+      dependency.kind === 'module' &&
+      dependency.reason.includes('resolves to no source file in the pinned source export')
+    ) {
+      return false
+    }
+    return true
+  }
   const contradictions = uniqueContradictions([
     ...(record.contradictions ?? []),
     ...(capabilityRecord?.contradictions ?? []),
     ...[...closure.unitIds].flatMap((id) => allUnits.get(id)?.contradictions ?? []),
   ])
-  const conformanceBlockers = discoveryConformanceBlockers(record)
   const conflictsById = new Map<string, ScopePlanConflict>()
   const addConflict = (conflict: ScopePlanConflict): void => {
     if (!conflictsById.has(conflict.id)) conflictsById.set(conflict.id, conflict)
   }
   for (const dependency of unresolvedDependencies) {
+    if (!blocksScopeApproval(dependency)) continue
     addConflict({
       id: `unresolved:${dependency.kind}:${dependency.ref}`,
       kind: 'unresolved-dependency',
@@ -637,14 +653,6 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
       refs: uniqueStrings(contradiction.claims.flatMap((claim) => claim.evidence)),
     })
   }
-  conformanceBlockers.forEach((blocker, index) => {
-    addConflict({
-      id: `discovery-blocker:${index}`,
-      kind: 'discovery-blocker',
-      summary: blocker,
-      refs: [],
-    })
-  })
   const excludedDependencyGroups = new Map<string, Set<string>>()
   for (const pair of closure.excludedConflicts) {
     const dependents = excludedDependencyGroups.get(pair.excludedId) ?? new Set<string>()

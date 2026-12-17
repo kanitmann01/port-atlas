@@ -83,6 +83,22 @@ const SUPPORT_UNRESOLVED_SOURCE: Record<string, string> = {
     "import { missingMoney } from 'missing-package'\nexport function addMoney(a: number, b: number) { return missingMoney(a, b) }\n",
 }
 
+const GO_SOURCE: Record<string, string> = {
+  'go.mod': 'module example.com/gocost\n\ngo 1.24\n',
+  'internal/domain/expense/entity.go':
+    'package expense\n\nimport "example.com/gocost/internal/platform/money"\n\nfunc New() int { return money.New() }\n',
+  'internal/domain/expense/entity_test.go':
+    'package expense\n\nimport "testing"\n\nfunc TestNew(t *testing.T) {}\n',
+  'internal/platform/money/money.go': 'package money\n\nfunc New() int { return 1 }\n',
+  'internal/usecase/expense_usecase.go':
+    'package usecase\n\nimport "example.com/gocost/internal/domain/expense"\n\nfunc Create() int { return expense.New() }\n',
+  'internal/infrastructure/storage/sqlite/expense_repository.go':
+    'package sqlite\n\nimport "example.com/gocost/internal/domain/expense"\n\nfunc Save() int { return expense.New() }\n',
+  'internal/interfaces/web/form/expense.go': 'package form\n\nfunc Validate() int { return 1 }\n',
+  'internal/interfaces/web/handler/expense.go':
+    'package handler\n\nimport (\n\t"example.com/gocost/internal/interfaces/web/form"\n\t"example.com/gocost/internal/usecase"\n)\n\nfunc Handle() int { return usecase.Create() + form.Validate() }\n',
+}
+
 const MIXED_SOURCE: Record<string, string> = {
   'src/expenses/routes.ts':
     "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
@@ -465,6 +481,58 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
       first.capabilities.map((entry) => entry.id),
     )
     expect(second.inputDigest).toBe(first.inputDigest)
+  })
+
+  it('groups a Go app across layers, resolves module imports and excludes _test.go files', async () => {
+    const s = seam({ sourceFiles: GO_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record.extractionGaps).toEqual([])
+    const expense = record.capabilities.find((entry) => entry.structuralKeys.includes('expense'))
+    expect(expense).toBeDefined()
+    const files = expense?.units.map((unit) => unit.file) ?? []
+    expect(files).toEqual(
+      expect.arrayContaining([
+        'internal/domain/expense/entity.go',
+        'internal/usecase/expense_usecase.go',
+        'internal/infrastructure/storage/sqlite/expense_repository.go',
+        'internal/interfaces/web/form/expense.go',
+        'internal/interfaces/web/handler/expense.go',
+      ]),
+    )
+    expect(files).not.toContain('internal/domain/expense/entity_test.go')
+    const selection = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expense?.id ?? '', '--json']),
+    )
+    expect(selection.requiredFiles).toEqual(
+      expect.arrayContaining([
+        'internal/domain/expense/entity.go',
+        'internal/interfaces/web/handler/expense.go',
+      ]),
+    )
+    expect(selection.requiredFiles).not.toContain('internal/domain/expense/entity_test.go')
+    expect(selection.exclusions).toContainEqual(
+      expect.objectContaining({
+        ref: 'internal/domain/expense/entity_test.go',
+        reason: 'test file excluded from capability units',
+      }),
+    )
+    expect(selection.transitiveDependencies).toContain(
+      'unit:agent-desk:file:internal/platform/money/money.go',
+    )
+    expect(
+      selection.unresolvedDependencies.filter((dependency) =>
+        dependency.ref.startsWith('example.com/gocost/internal/'),
+      ),
+    ).toEqual([])
+    const moneyIndex = selection.executionOrder.indexOf(
+      'unit:agent-desk:file:internal/platform/money/money.go',
+    )
+    const handlerIndex = selection.executionOrder.indexOf(
+      'unit:agent-desk:file:internal/interfaces/web/handler/expense.go',
+    )
+    expect(moneyIndex).toBeGreaterThanOrEqual(0)
+    expect(handlerIndex).toBeGreaterThan(moneyIndex)
   })
 
   it('reports genuinely-not-applicable tiers for a plain library with no fabrication', async () => {

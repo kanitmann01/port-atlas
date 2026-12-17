@@ -94,6 +94,8 @@ const DOC_CONFIG_EXTENSIONS = new Set([
   '.yml',
   '.toml',
   '.lock',
+  '.mod',
+  '.sum',
   '.ini',
   '.cfg',
   '.xml',
@@ -294,13 +296,19 @@ function languageOfFile(file: string): Language | null {
 }
 
 function isTestPath(path: string): boolean {
-  const lower = path.toLowerCase()
+  const lower = path.replace(/\\/g, '/').toLowerCase()
+  const segments = lower.split('/').filter((segment) => segment !== '')
+  const filename = segments[segments.length - 1] ?? ''
+  const dirs = segments.slice(0, -1)
+  if (dirs.some((segment) => ['test', 'tests', '__tests__', 'spec', 'e2e'].includes(segment))) {
+    return true
+  }
   return (
-    lower.includes('/__tests__/') ||
-    lower.startsWith('__tests__/') ||
-    /\.(test|spec)\.[a-z0-9]+$/.test(lower) ||
-    lower.startsWith('tests/') ||
-    lower.includes('/tests/')
+    /\.(test|spec)\.[a-z0-9]+$/.test(filename) ||
+    filename.endsWith('_test.go') ||
+    filename.endsWith('_test.py') ||
+    filename.endsWith('_spec.rb') ||
+    /^test_.*\.py$/.test(filename)
   )
 }
 
@@ -357,6 +365,46 @@ function lineContaining(lines: readonly string[], snippet: string): number {
   return 1
 }
 
+/** Package-level Go declarations (no receivers): funcs, types, vars and consts. */
+function goPackageSymbols(text: string): SymbolInfo[] {
+  const symbols: SymbolInfo[] = []
+  const lines = text.split('\n')
+  let block: 'const' | 'var' | 'type' | null = null
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    if (block !== null) {
+      if (/^\)/.test(line)) {
+        block = null
+        continue
+      }
+      const entry = /^\s*([A-Za-z_]\w*)\b/.exec(line)
+      if (entry?.[1] !== undefined) {
+        symbols.push({ name: entry[1], line: index + 1 })
+      }
+      continue
+    }
+    const startBlock = /^(const|var|type)\s*\(\s*$/.exec(line)
+    if (startBlock !== null) {
+      block = startBlock[1] as 'const' | 'var' | 'type'
+      continue
+    }
+    // Package-level declarations start at column 0; local declarations are indented.
+    const patterns = [
+      /^func\s+([A-Za-z_]\w*)\s*\(/,
+      /^type\s+([A-Za-z_]\w*)\b/,
+      /^(?:const|var)\s+([A-Za-z_]\w*)\b/,
+    ]
+    for (const pattern of patterns) {
+      const match = pattern.exec(line)
+      if (match?.[1] !== undefined) {
+        symbols.push({ name: match[1], line: index + 1 })
+        break
+      }
+    }
+  }
+  return symbols
+}
+
 function extractSymbols(file: SourceFile): SymbolInfo[] {
   const symbols: SymbolInfo[] = []
   const patterns: RegExp[] =
@@ -366,6 +414,7 @@ function extractSymbols(file: SourceFile): SymbolInfo[] {
         ? [
             /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/,
             /^\s*type\s+([A-Za-z_]\w*)\s+struct\b/,
+            /^\s*(?:const|var)\s+([A-Za-z_]\w*)\b/,
           ]
         : file.language === 'rb'
           ? [/^\s*def\s+([A-Za-z_]\w*[!?=]?)/, /^\s*class\s+([A-Za-z_]\w*)\b/]
@@ -401,10 +450,14 @@ const ROLE_DIRS: Record<string, DiscoveryUnitRole> = {
   screens: 'screen',
   routes: 'route',
   controllers: 'handler',
+  handler: 'handler',
   handlers: 'handler',
+  form: 'handler',
+  forms: 'handler',
   services: 'service',
   service: 'service',
   usecases: 'service',
+  usecase: 'service',
   'use-cases': 'service',
   domain: 'service',
   logic: 'service',
@@ -439,6 +492,175 @@ const GENERIC_ROOTS = new Set([
   'sources',
 ])
 
+/**
+ * Structural layer and plumbing directory names: they name where a piece
+ * lives in the architecture, not the business domain it serves. Anchor
+ * derivation looks past them for a domain directory or a domain token in
+ * the file name, so files for one business capability group together across
+ * layers while generic layer names do not become false capabilities.
+ */
+const LAYER_DIRS = new Set([
+  ...GENERIC_ROOTS,
+  'platform',
+  'infrastructure',
+  'storage',
+  'sqlite',
+  'postgres',
+  'mysql',
+  'database',
+  'interfaces',
+  'interface',
+  'http',
+  'middleware',
+  'handler',
+  'handlers',
+  'form',
+  'forms',
+  'views',
+  'view',
+  'components',
+  'component',
+  'domain',
+  'usecase',
+  'usecases',
+  'services',
+  'service',
+  'repositories',
+  'repository',
+  'models',
+  'model',
+  'controllers',
+  'controller',
+  'router',
+  'routers',
+  'util',
+  'utils',
+  'common',
+  'shared',
+  'config',
+  'configs',
+  'commands',
+  'command',
+  'cli',
+])
+
+/** Generic plumbing names that are wiring/support, not a business capability on their own. */
+const PLUMBING_NAMES = new Set([
+  'handler',
+  'handlers',
+  'controller',
+  'controllers',
+  'form',
+  'forms',
+  'rules',
+  'useCase',
+  'usecase',
+  'usecases',
+  'service',
+  'services',
+  'repository',
+  'repositories',
+  'repo',
+  'model',
+  'models',
+  'store',
+  'stores',
+  'dto',
+  'dtos',
+  'interface',
+  'interfaces',
+  'middleware',
+  'mocks',
+  'home',
+  'index',
+  'month',
+  'htmx',
+  'main',
+  'app',
+  'server',
+  'common',
+  'connection',
+  'uow',
+  'database',
+  'db',
+  'views',
+  'view',
+  'pages',
+  'page',
+  'screens',
+  'screen',
+  'components',
+  'component',
+  'routes',
+  'route',
+  'errors',
+  'error',
+  'helper',
+  'helpers',
+  'util',
+  'utils',
+  'types',
+  'config',
+  'configs',
+])
+
+/** File-name tokens that name a role or plumbing rather than a domain. */
+const ROLE_TOKENS = new Set([
+  'test',
+  'tests',
+  'spec',
+  'specs',
+  'route',
+  'routes',
+  'service',
+  'services',
+  'usecase',
+  'usecases',
+  'repository',
+  'repositories',
+  'repo',
+  'handler',
+  'handlers',
+  'controller',
+  'controllers',
+  'entity',
+  'entities',
+  'error',
+  'errors',
+  'valueobject',
+  'valueobjects',
+  'form',
+  'forms',
+  'rules',
+  'rule',
+  'dto',
+  'dtos',
+  'common',
+  'connection',
+  'uow',
+  'main',
+  'index',
+  'app',
+  'server',
+  'presenter',
+  'presenters',
+  'middleware',
+  'query',
+  'session',
+  'template',
+  'templates',
+  'interface',
+  'interfaces',
+  'model',
+  'models',
+  'store',
+  'stores',
+  'db',
+  'database',
+  'table',
+  'dao',
+])
+
 function segmentsOf(file: string): string[] {
   return file
     .replace(/\\/g, '/')
@@ -465,18 +687,25 @@ function anchorOfPath(file: string): string {
       if (
         following !== undefined &&
         !GENERIC_ROOTS.has(following) &&
+        !LAYER_DIRS.has(following) &&
         ROLE_DIRS[following] === undefined
       ) {
         return discoverySlug(following)
       }
     }
   }
-  const meaningful = dirs.filter(
-    (segment) => !GENERIC_ROOTS.has(segment) && ROLE_DIRS[segment] === undefined,
+  const domainDirs = dirs.filter(
+    (segment) =>
+      !GENERIC_ROOTS.has(segment) && !LAYER_DIRS.has(segment) && ROLE_DIRS[segment] === undefined,
   )
-  const domain = meaningful[0]
-  if (domain !== undefined) return discoverySlug(domain)
-  if (dirs.length > 0) return discoverySlug(stem)
+  const domainDir = domainDirs[0]
+  if (domainDir !== undefined) return discoverySlug(domainDir)
+  const tokens = stem
+    .split(/[^A-Za-z0-9]+/)
+    .map((token) => token.toLowerCase())
+    .filter((token) => token !== '')
+  const domainToken = tokens.find((token) => token.length >= 3 && !ROLE_TOKENS.has(token))
+  if (domainToken !== undefined) return discoverySlug(domainToken)
   return discoverySlug(stem)
 }
 
@@ -781,8 +1010,15 @@ function importSpecsOf(file: SourceFile): Array<{ spec: string; line: number; ra
   return specs
 }
 
+interface GoImportContext {
+  modulePath: string | null
+  filesByDir: ReadonlyMap<string, readonly string[]>
+  symbolsByPath: ReadonlyMap<string, readonly SymbolInfo[]>
+  textsByPath: ReadonlyMap<string, string>
+}
+
 interface ResolvedImports {
-  local: Map<string, string>
+  local: Map<string, string[]>
   unresolved: Array<{ dep: UnresolvedDependency; line: number }>
 }
 
@@ -810,8 +1046,41 @@ function resolveLocalFile(
   return candidates.find((candidate) => available.has(candidate)) ?? null
 }
 
-function resolveImports(file: SourceFile, available: ReadonlySet<string>): ResolvedImports {
-  const local = new Map<string, string>()
+function goPackageSelection(
+  file: SourceFile,
+  alias: string | null,
+  candidates: readonly string[],
+  go: GoImportContext,
+): string[] {
+  if (alias === '_' || alias === '.') return [...candidates].sort()
+  let packageName = alias
+  if (packageName === null) {
+    const first = candidates[0]
+    const text = first === undefined ? '' : (go.textsByPath.get(first) ?? '')
+    packageName = /^\s*package\s+([A-Za-z_]\w*)/m.exec(text)?.[1] ?? null
+  }
+  if (packageName === null) return [...candidates].sort()
+  const referenced = new Set<string>()
+  const referencePattern = new RegExp(`\\b${packageName}\\.([A-Za-z_]\\w*)`, 'g')
+  let match = referencePattern.exec(file.text)
+  while (match !== null) {
+    if (match[1] !== undefined) referenced.add(match[1])
+    match = referencePattern.exec(file.text)
+  }
+  if (referenced.size === 0) return [...candidates].sort()
+  const selected = candidates.filter((candidate) =>
+    (go.symbolsByPath.get(candidate) ?? []).some((symbol) => referenced.has(symbol.name)),
+  )
+  return (selected.length === 0 ? [...candidates] : selected).sort()
+}
+
+function resolveImports(
+  file: SourceFile,
+  available: ReadonlySet<string>,
+  go?: GoImportContext | undefined,
+  includeSamePackage = true,
+): ResolvedImports {
+  const local = new Map<string, string[]>()
   const unresolved: ResolvedImports['unresolved'] = []
   const dir = posix.dirname(file.path)
   for (const entry of importSpecsOf(file)) {
@@ -826,7 +1095,7 @@ function resolveImports(file: SourceFile, available: ReadonlySet<string>): Resol
         const base = baseSegments.slice(0, Math.max(0, baseSegments.length - climb)).join('/')
         const target = [base, rest].filter((part) => part !== '').join('/')
         const resolved = resolveLocalFile(target, available, 'py')
-        if (resolved !== null) local.set(spec, resolved)
+        if (resolved !== null) local.set(spec, [resolved])
         else {
           unresolved.push({
             line,
@@ -843,7 +1112,7 @@ function resolveImports(file: SourceFile, available: ReadonlySet<string>): Resol
       const asPath = spec.replace(/\./g, '/')
       const resolvedLocal = resolveLocalFile(asPath, available, 'py')
       if (resolvedLocal !== null) {
-        local.set(spec, resolvedLocal)
+        local.set(spec, [resolvedLocal])
         continue
       }
       const first = segmentsOf(asPath)[0] ?? ''
@@ -872,10 +1141,49 @@ function resolveImports(file: SourceFile, available: ReadonlySet<string>): Resol
       }
       continue
     }
+    if (file.language === 'go') {
+      const modulePath = go?.modulePath ?? null
+      const localSpec =
+        modulePath !== null && (spec === modulePath || spec.startsWith(`${modulePath}/`))
+      if (localSpec) {
+        const targetDir =
+          spec === modulePath ? '' : spec.slice(modulePath.length + 1).replace(/^\/+|\/+$/g, '')
+        const candidates = go?.filesByDir.get(targetDir) ?? []
+        if (candidates.length === 0) {
+          unresolved.push({
+            line,
+            dep: {
+              ref: spec,
+              kind: 'module',
+              reason: `Go package import ${spec} resolves to no source file in the pinned source export`,
+              evidence: [evidence],
+            },
+          })
+        } else {
+          const aliasMatch = /^\s*([A-Za-z_]\w*)\s+"/.exec(raw)
+          const selected =
+            go === undefined
+              ? [...candidates].sort()
+              : goPackageSelection(file, aliasMatch?.[1] ?? null, candidates, go)
+          local.set(spec, selected)
+        }
+        continue
+      }
+      unresolved.push({
+        line,
+        dep: {
+          ref: spec,
+          kind: 'package',
+          reason: `external dependency ${spec} is not part of the pinned source export`,
+          evidence: [evidence],
+        },
+      })
+      continue
+    }
     if (spec.startsWith('.') || spec.startsWith('/')) {
       const target = spec.startsWith('/') ? spec.slice(1) : posix.join(dir === '.' ? '' : dir, spec)
       const resolved = resolveLocalFile(target, available, file.language)
-      if (resolved !== null) local.set(spec, resolved)
+      if (resolved !== null) local.set(spec, [resolved])
       else {
         unresolved.push({
           line,
@@ -893,7 +1201,7 @@ function resolveImports(file: SourceFile, available: ReadonlySet<string>): Resol
     const firstSegment = spec.split('/')[0] ?? ''
     const localCandidate = resolveLocalFile(spec, available, file.language)
     if (localCandidate !== null) {
-      local.set(spec, localCandidate)
+      local.set(spec, [localCandidate])
     } else if (firstSegment !== '' && available.has(firstSegment)) {
       unresolved.push({
         line,
@@ -914,6 +1222,32 @@ function resolveImports(file: SourceFile, available: ReadonlySet<string>): Resol
           evidence: [evidence],
         },
       })
+    }
+  }
+  // Go files in one directory share a package, so symbols declared in a
+  // sibling file are implicit dependencies (no import statement exists).
+  // This is only followed from a capability's own units: support modules are
+  // pulled for what they import, not for every sibling that names a shared
+  // helper (which would otherwise drag whole wiring packages into scope).
+  if (file.language === 'go' && go !== undefined && includeSamePackage) {
+    const siblings = (go.filesByDir.get(dir) ?? []).filter((candidate) => candidate !== file.path)
+    if (siblings.length > 0) {
+      const tokens = new Set<string>()
+      // Unqualified identifiers only: a selector such as errors.New or
+      // usecase.ExpenseUseCase is not a same-package reference, and the blank
+      // identifier never names a declaration.
+      const tokenPattern = /(?<![.\w])([A-Za-z_]\w*)/g
+      let match = tokenPattern.exec(file.text)
+      while (match !== null) {
+        if (match[1] !== undefined && match[1] !== '_') tokens.add(match[1])
+        match = tokenPattern.exec(file.text)
+      }
+      for (const sibling of siblings) {
+        const shared = (go.symbolsByPath.get(sibling) ?? []).some(
+          (symbol) => symbol.name !== '_' && tokens.has(symbol.name),
+        )
+        if (shared) local.set(`same-package:${sibling}`, [sibling])
+      }
     }
   }
   return { local, unresolved }
@@ -1216,6 +1550,27 @@ export function extractStructuralCandidates(
   }
 
   const availableFiles = new Set(parsed.map((entry) => entry.source.path))
+  const parsedByPath = new Map(parsed.map((entry) => [entry.source.path, entry]))
+  const goFilesByDir = new Map<string, string[]>()
+  const goSymbolsByPath = new Map<string, readonly SymbolInfo[]>()
+  const goTextsByPath = new Map<string, string>()
+  for (const entry of parsed) {
+    if (entry.source.language !== 'go') continue
+    const dir = posix.dirname(entry.source.path)
+    goFilesByDir.set(dir, [...(goFilesByDir.get(dir) ?? []), entry.source.path])
+    goSymbolsByPath.set(entry.source.path, goPackageSymbols(entry.source.text))
+    goTextsByPath.set(entry.source.path, entry.source.text)
+  }
+  const goModText = readTextFile(input.exportDir, 'go.mod')
+  const goModulePath =
+    goModText === null ? null : (/^\s*module\s+(\S+)\s*$/m.exec(goModText)?.[1] ?? null)
+  const goContext: GoImportContext = {
+    modulePath: goModulePath,
+    filesByDir: goFilesByDir,
+    symbolsByPath: goSymbolsByPath,
+    textsByPath: goTextsByPath,
+  }
+  for (const files of goFilesByDir.values()) files.sort()
   const seedsByAnchor = new Map<string, UnitSeed[]>()
   const seedFor = (
     file: string,
@@ -1319,30 +1674,33 @@ export function extractStructuralCandidates(
     if (routeAnchors.size === 0 && commandAnchors.size === 0) {
       if (role !== null) {
         const anchor = anchorOfPath(file.path)
-        addFileAnchor(file.path, anchor)
-        const evidence: DiscoveryEvidence[] = [
-          baseEvidence(
-            roleEvidenceKind(role),
+        const stem = stripExtension(basename(file.path)).toLowerCase()
+        if (!(PLUMBING_NAMES.has(anchor.toLowerCase()) && PLUMBING_NAMES.has(stem))) {
+          addFileAnchor(file.path, anchor)
+          const evidence: DiscoveryEvidence[] = [
+            baseEvidence(
+              roleEvidenceKind(role),
+              file.path,
+              entry.symbols[0]?.line,
+              entry.symbols[0]?.name,
+            ),
+          ]
+          for (const symbol of entry.symbols.slice(1, 6)) {
+            evidence.push(baseEvidence('module', file.path, symbol.line, symbol.name))
+          }
+          seedFor(
             file.path,
+            anchor,
+            role,
+            basename(file.path),
+            evidence,
+            role === 'screen' ? [`screen:${file.path}`] : [],
             entry.symbols[0]?.line,
-            entry.symbols[0]?.name,
-          ),
-        ]
-        for (const symbol of entry.symbols.slice(1, 6)) {
-          evidence.push(baseEvidence('module', file.path, symbol.line, symbol.name))
+            entry.symbols.slice(0, 8).map((symbol) => symbol.name),
+            roleConfidence(role),
+            role === 'module' ? ['role inferred from file path'] : [],
+          )
         }
-        seedFor(
-          file.path,
-          anchor,
-          role,
-          basename(file.path),
-          evidence,
-          role === 'screen' ? [`screen:${file.path}`] : [],
-          entry.symbols[0]?.line,
-          entry.symbols.slice(0, 8).map((symbol) => symbol.name),
-          roleConfidence(role),
-          role === 'module' ? ['role inferred from file path'] : [],
-        )
       } else if (entryFile) {
         const anchor = discoverySlug(stripExtension(basename(file.path)))
         addFileAnchor(file.path, anchor)
@@ -1438,7 +1796,6 @@ export function extractStructuralCandidates(
   }
 
   // Resolve imports and pull in reachable support modules.
-  const parsedByPath = new Map(parsed.map((entry) => [entry.source.path, entry]))
   const supportByPath = new Map<string, UnitModel>()
   const fileUnresolved = new Map<string, UnresolvedDependency[]>()
   const resolveQueue = [...fileUnitAnchors.keys()]
@@ -1449,48 +1806,51 @@ export function extractStructuralCandidates(
     resolvedFiles.add(filePath)
     const file = parsedFiles.get(filePath)
     if (file === undefined || file.isTest) continue
-    const imports = resolveImports(file, availableFiles)
+    const includeSamePackage = fileUnitAnchors.has(filePath)
+    const imports = resolveImports(file, availableFiles, goContext, includeSamePackage)
     const unresolved = imports.unresolved.map((entry) => entry.dep)
     fileUnresolved.set(
       filePath,
       uniqueDeps([...(fileUnresolved.get(filePath) ?? []), ...unresolved]),
     )
-    for (const targetFile of imports.local.values()) {
-      const targetIsInitial = fileUnitAnchors.has(targetFile)
-      if (targetIsInitial) continue
-      if (!supportByPath.has(targetFile)) {
-        const parsedTarget = parsedByPath.get(targetFile)
-        const role = roleOfPath(targetFile) ?? 'module'
-        const anchor = discoverySlug('support')
-        const symbols = parsedTarget?.symbols.slice(0, 8).map((symbol) => symbol.name) ?? []
-        const evidence: DiscoveryEvidence[] = [
-          baseEvidence('module', targetFile, parsedTarget?.symbols[0]?.line, symbols[0]),
-        ]
-        const id = discoveryUnitId(input.sourceRepo, targetFile)
-        const model: UnitModel = {
-          seed: {
-            file: targetFile,
-            anchor,
-            role,
-            title: basename(targetFile),
-            ...(parsedTarget?.symbols[0]?.line === undefined
-              ? {}
-              : { line: parsedTarget.symbols[0].line }),
-            symbols,
-            evidence,
-            entryPoints: [],
-            confidence: 0.55,
-            uncertainty: [
-              'supporting module reached through imports rather than a direct capability signal',
-            ],
-          },
-          id,
-          dependsOn: [],
-          unresolved: [],
-          contradictions: [],
+    for (const targets of imports.local.values()) {
+      for (const targetFile of targets) {
+        const targetIsInitial = fileUnitAnchors.has(targetFile)
+        if (targetIsInitial) continue
+        if (!supportByPath.has(targetFile)) {
+          const parsedTarget = parsedByPath.get(targetFile)
+          const role = roleOfPath(targetFile) ?? 'module'
+          const anchor = discoverySlug('support')
+          const symbols = parsedTarget?.symbols.slice(0, 8).map((symbol) => symbol.name) ?? []
+          const evidence: DiscoveryEvidence[] = [
+            baseEvidence('module', targetFile, parsedTarget?.symbols[0]?.line, symbols[0]),
+          ]
+          const id = discoveryUnitId(input.sourceRepo, targetFile)
+          const model: UnitModel = {
+            seed: {
+              file: targetFile,
+              anchor,
+              role,
+              title: basename(targetFile),
+              ...(parsedTarget?.symbols[0]?.line === undefined
+                ? {}
+                : { line: parsedTarget.symbols[0].line }),
+              symbols,
+              evidence,
+              entryPoints: [],
+              confidence: 0.55,
+              uncertainty: [
+                'supporting module reached through imports rather than a direct capability signal',
+              ],
+            },
+            id,
+            dependsOn: [],
+            unresolved: [],
+            contradictions: [],
+          }
+          supportByPath.set(targetFile, model)
+          resolveQueue.push(targetFile)
         }
-        supportByPath.set(targetFile, model)
-        resolveQueue.push(targetFile)
       }
     }
   }
@@ -1499,9 +1859,11 @@ export function extractStructuralCandidates(
   const applyDeps = (filePath: string, targetModels: UnitModel[]): void => {
     const file = parsedFiles.get(filePath)
     if (file === undefined) return
-    const imports = resolveImports(file, availableFiles)
+    const imports = resolveImports(file, availableFiles, goContext, fileUnitAnchors.has(filePath))
     const targets = new Set<string>()
-    for (const targetFile of imports.local.values()) targets.add(targetFile)
+    for (const targetFiles of imports.local.values()) {
+      for (const targetFile of targetFiles) targets.add(targetFile)
+    }
     for (const targetFile of targets) {
       const targetModelsForFile: UnitModel[] = [
         ...(modelByFile.get(targetFile) ?? []),

@@ -157,6 +157,98 @@ describe('scope plan derivation conflicts (ticket #213)', () => {
     expect(detail.approvals).toHaveLength(0)
     expect(detail.status.blockers.some((entry) => entry.includes('src/dup.ts'))).toBe(true)
   })
+
+  it('keeps external package dependencies and extraction gaps visible without blocking approval', () => {
+    const registryDir = tempRegistry()
+    const dependency = {
+      ref: 'node:fs',
+      kind: 'package' as const,
+      reason: 'external dependency node:fs is not part of the pinned source export',
+      evidence: ['src/expenses/routes.ts:1'],
+    }
+    const expenseUnit = {
+      ...unit('unit:agent-desk:file:src/expenses/routes.ts', 'src/expenses/routes.ts'),
+      unresolvedDependencies: [dependency],
+    }
+    const record = discoveryRecordSchema.parse({
+      schemaVersion: 1,
+      runId: 'discovery-external',
+      method: 'structural',
+      sourceRepo: 'agent-desk',
+      sourceCommit: 'aaaaaaa',
+      inputDigest: 'c'.repeat(64),
+      generatedAt: '2026-12-16T00:00:00.000Z',
+      builderVersion: 1,
+      tierOutcomes: [
+        { tier: 'tier0', outcome: 'discovered', evidence: [] },
+        { tier: 'tier1', outcome: 'discovered', evidence: [] },
+      ],
+      capabilities: [
+        {
+          id: 'cap:agent-desk:expenses',
+          sourceRepo: 'agent-desk',
+          name: 'Expenses',
+          description: 'Expense routes',
+          structuralKeys: ['expenses'],
+          entryPoints: [],
+          provenance: {
+            methods: ['structural'],
+            structuralKeys: ['expenses'],
+            evidence: [
+              {
+                kind: 'route',
+                file: 'src/expenses/routes.ts',
+                line: 1,
+                pointer: 'src/expenses/routes.ts:1',
+              },
+            ],
+          },
+          confidence: 0.8,
+          uncertainty: [],
+          unresolvedDependencies: [dependency],
+          contradictions: [],
+          units: [expenseUnit],
+          exclusions: [],
+        },
+      ],
+      supportUnits: [],
+      unassignedFiles: [],
+      contradictions: [],
+      extractionGaps: [
+        {
+          ref: 'src/templates/view.templ',
+          reason:
+            'unsupported source format .templ; the structural extractor cannot parse this file (extraction-unavailable)',
+        },
+      ],
+    })
+    saveDiscoveryRecords(registryDir, [record])
+    const derived = deriveScopePlan({
+      registryDir,
+      ...CONTEXT,
+      request: scopePlanRequestSchema.parse({
+        ...REQUEST,
+        capabilityId: 'cap:agent-desk:expenses',
+      }),
+    })
+    expect(derived.content.conflicts).toEqual([])
+    expect(derived.content.blockers).toEqual([])
+    expect(derived.content.unresolvedDependencies).toContainEqual(dependency)
+    const revision = amendScopePlan({
+      registryDir,
+      ...CONTEXT,
+      identity: 'owner',
+      capabilityId: 'cap:agent-desk:expenses',
+    })
+    expect(revision.conflicts).toEqual([])
+    const approved = approveScopePlan({
+      registryDir,
+      planId: revision.planId,
+      revision: 1,
+      identity: 'owner',
+    })
+    expect(approved.approval.decision).toBe('approved')
+  })
 })
 
 describe('scope plan derivation node-key existing items (ticket #213 finding 2)', () => {
