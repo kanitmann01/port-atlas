@@ -356,13 +356,13 @@ export function groundLivePointer(
 
 export type MappingEvidenceShow = Omit<MappingEvidenceRecord, 'digest' | 'side'>
 
-/** Match a stored record to the live file/node facts when real sources exist. */
+/** Match a stored record to live file/node facts; fail closed when no live source is available. */
 export function verifyMappingEvidenceRecordLive(
   record: MappingEvidenceRecord,
   context: GroundingContext,
 ): boolean {
   if (!verifyMappingEvidenceRecord(record)) return false
-  if (!context.hasRealRoots && !context.hasGraph) return true
+  if (!context.hasRealRoots && !context.hasGraph) return false
   const live = groundLivePointer(record.pointer, context, record.repository)
   if (live === undefined) return false
   if (live.kind !== record.kind) return false
@@ -397,12 +397,11 @@ export function mappingEvidenceIntegrityIssue(
     if (!verifyMappingEvidenceRecord(entry)) {
       return `mapping evidence record for ${entry.pointer} has an invalid digest`
     }
-    if (
-      entry.path !== undefined &&
-      (context.hasRealRoots || context.hasGraph) &&
-      !verifyMappingEvidenceRecordLive(entry, context)
-    ) {
-      return `mapping evidence record for ${entry.pointer} does not match live source or target files`
+    if (!context.hasRealRoots && !context.hasGraph) {
+      return `mapping evidence record for ${entry.pointer} cannot be verified because live source/target repository files and graph are unavailable`
+    }
+    if (!verifyMappingEvidenceRecordLive(entry, context)) {
+      return `mapping evidence record for ${entry.pointer} does not match live source or target files or graph nodes`
     }
   }
   return undefined

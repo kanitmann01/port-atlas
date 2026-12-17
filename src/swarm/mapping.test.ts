@@ -612,6 +612,117 @@ describe('the mapping answer schema', () => {
     expect(issues).toContain('src/ghost.py:42')
   })
 
+  it('refuses ungrounded source and target pointers instead of storing ghost pointers', () => {
+    for (const { sourcePointer, targetPointer, droppedPointers } of [
+      {
+        sourcePointer: 'src/ghost.py:42',
+        targetPointer: 'src/ghost.ts:4',
+        droppedPointers: [
+          { tier: 'tier1' as const, side: 'source' as const, pointer: 'src/ghost.py:42' },
+          { tier: 'tier1' as const, side: 'target' as const, pointer: 'src/ghost.ts:4' },
+        ],
+      },
+      {
+        sourcePointer: 'alpha:src/ghost.py:42',
+        targetPointer: 'beta:src/ghost.ts:4',
+        droppedPointers: [
+          { tier: 'tier1' as const, side: 'source' as const, pointer: 'alpha:src/ghost.py:42' },
+          { tier: 'tier1' as const, side: 'target' as const, pointer: 'beta:src/ghost.ts:4' },
+        ],
+      },
+      {
+        sourcePointer: 'src/ask.py:999',
+        targetPointer: 'src/ask.ts:1',
+        droppedPointers: [
+          { tier: 'tier1' as const, side: 'source' as const, pointer: 'src/ask.py:999' },
+        ],
+      },
+      {
+        sourcePointer: 'src/ask.py:1',
+        targetPointer: 'src/ask.ts:999',
+        droppedPointers: [
+          { tier: 'tier1' as const, side: 'target' as const, pointer: 'src/ask.ts:999' },
+        ],
+      },
+      {
+        sourcePointer: 'made-up:src/ask.py:1',
+        targetPointer: 'made-up:src/ask.ts:1',
+        droppedPointers: [
+          { tier: 'tier1' as const, side: 'source' as const, pointer: 'made-up:src/ask.py:1' },
+          { tier: 'tier1' as const, side: 'target' as const, pointer: 'made-up:src/ask.ts:1' },
+        ],
+      },
+    ]) {
+      const built = buildMappingProposal({
+        id: 'P-001',
+        runId: 'run-1',
+        slice: SLICE,
+        answer: {
+          ...ANSWER,
+          conformance: completeConformance({
+            tier1: {
+              tier: 'tier1',
+              outcome: 'matched',
+              sourcePointer,
+              targetPointer,
+              evidence: ['src/ask.py:1'],
+            },
+          }),
+        },
+        createdAt: '2026-12-13T10:00:00.000Z',
+      })
+      expect(built.proposal, `${sourcePointer} -> ${targetPointer}`).toBeNull()
+      const issues = built.answerRefusal?.issues.join(' ') ?? ''
+      for (const dropped of droppedPointers) {
+        expect(issues, dropped.pointer).toContain(dropped.pointer)
+      }
+      expect(built.answerRefusal?.missingTiers).toEqual(['tier1'])
+      expect(built.droppedPointers).toEqual(droppedPointers)
+    }
+  })
+
+  it('accepts source and target file pointers grounded with repository identity and line bounds', () => {
+    for (const [sourcePointer, targetPointer] of [
+      ['src/ask.py:1', 'src/ask.ts:4'],
+      ['alpha:src/ask.py:2', 'beta:src/ask.ts:3'],
+      ['alpha:File/src/ask.py', 'beta:File/src/ask.ts'],
+    ] as const) {
+      const built = buildMappingProposal({
+        id: 'P-001',
+        runId: 'run-1',
+        slice: SLICE,
+        answer: {
+          ...ANSWER,
+          conformance: completeConformance({
+            tier1: {
+              tier: 'tier1',
+              outcome: 'matched',
+              sourcePointer,
+              targetPointer,
+              evidence: ['src/ask.py:1'],
+            },
+          }),
+        },
+        createdAt: '2026-12-13T10:00:00.000Z',
+      })
+      if (built.proposal === null) {
+        throw new Error(built.answerRefusal?.issues.join('; '))
+      }
+      const content = mappingContentSchema.parse(built.proposal.content)
+      const tier1 = content.conformance.find((entry) => entry.tier === 'tier1')
+      expect(tier1?.sourcePointer).toBe(sourcePointer)
+      expect(tier1?.targetPointer).toBe(targetPointer)
+      const sourceRecord = content.evidenceGrounding?.find(
+        (record) => record.pointer === sourcePointer,
+      )
+      const targetRecord = content.evidenceGrounding?.find(
+        (record) => record.pointer === targetPointer,
+      )
+      expect(sourceRecord).toMatchObject({ repository: 'alpha', side: 'source' })
+      expect(targetRecord).toMatchObject({ repository: 'beta', side: 'target' })
+    }
+  })
+
   it('refuses an invented repository token or out-of-range line pointer in inapplicability evidence', () => {
     const entry = (evidence: string) => ({
       tier: 'tier0' as const,

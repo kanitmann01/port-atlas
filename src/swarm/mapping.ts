@@ -519,14 +519,11 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     if (!availability.source.includes(tier)) return true
     return availability.target !== undefined && !availability.target.includes(tier)
   }
-  // Pointer validation (ticket #158, extending ticket #148): a pointer
-  // is fabricated when it parses as a node id but its side's (complete)
-  // slice index and node cover do not contain it. This judges every tier,
-  // including entries in every outcome on unavailable tiers. Pointers that
-  // are not node ids, and indexes the cap truncated (omitted > 0), are not
-  // judged here: absence from a partial index proves nothing.
+  // Every conformance pointer is grounded against this slice: a pointer that
+  // names no real source/target file with valid repository identity and line
+  // bounds, and no slice node, drops the whole entry and is reported as
+  // fabricated in droppedPointers, never kept as a stored pointer.
   const targetIndex = input.slice.targetNodeIndex
-  const sourceIndex = input.slice.nodeIndex
   // An empty target side (ticket #177): the slice names the absence
   // itself, or its complete target index is empty. Claims recorded against
   // it prove nothing about the tier (no target node was ever offered to
@@ -537,12 +534,6 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
     (targetIndex !== undefined && targetIndex.ids.length === 0 && targetIndex.omitted === 0
       ? TARGET_EVIDENCE_UNAVAILABLE_REASON
       : undefined)
-  const pointerFabricated = (pointer: string | undefined, index: typeof targetIndex): boolean => {
-    if (pointer === undefined || index === undefined || index.omitted > 0) return false
-    const parsed = parseNodeId(pointer)
-    if (parsed === null || parsed.repo === 'item') return false
-    return !index.ids.includes(pointer) && !input.slice.nodeIds.includes(pointer)
-  }
   let excluded = 0
   const excludedConformanceTiers: ProofTier[] = []
   const conformance: MappingConformanceEntry[] = []
@@ -556,12 +547,14 @@ export function buildMappingProposal(input: BuildMappingProposalInput): BuiltMap
       excludedConformanceTiers.push(entry.tier)
       continue
     }
-    // Pointer validation on every tier (ticket #158): a fabricated source
+    // Pointer validation on every tier (ticket #158): an ungrounded source
     // or target pointer drops the whole entry, reported in droppedPointers
     // (and the legacy fabricated arrays), never silently kept as evidence.
     // On an unavailable tier the drop is also an unavailableTiers note.
-    const absentSource = pointerFabricated(entry.sourcePointer, sourceIndex)
-    const absentTarget = pointerFabricated(entry.targetPointer, targetIndex)
+    const absentSource = groundSlicePointer(entry.sourcePointer, grounding, 'source') === null
+    const absentTarget =
+      entry.targetPointer !== undefined &&
+      groundSlicePointer(entry.targetPointer, grounding, 'target') === null
     if (absentSource || absentTarget) {
       if (absentSource) {
         droppedPointers.push({ tier: entry.tier, side: 'source', pointer: entry.sourcePointer })

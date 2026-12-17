@@ -677,8 +677,8 @@ const calls = fs.readFileSync(logPath, 'utf8').trim().split('\\n').length
 const entry = (tier) => ({
   tier,
   outcome: 'matched',
-  sourcePointer: 'src/app.py?call-' + calls + '-' + tier,
-  targetPointer: 'src/app.ts?call-' + calls + '-' + tier,
+  sourcePointer: 'src/app.py:' + (((calls - 1) % 2) + 1),
+  targetPointer: 'src/app.ts:' + (((calls - 1) % 3) + 1),
   evidence: ['src/app.py:1'],
 })
 const answer = JSON.stringify({ itemId: 'F-001', conformance: [entry('tier0'), entry('tier1'), entry('tier2'), entry('tier3')] })
@@ -923,8 +923,8 @@ const itemId = /:Item\\/(.+)$/.exec(bundle.slice)?.[1] ?? 'F-001'
 const entry = (tier) => ({
   tier,
   outcome: 'matched',
-  sourcePointer: 'src/app.py?call-' + calls + '-' + tier,
-  targetPointer: 'src/app.ts?call-' + calls + '-' + tier,
+  sourcePointer: 'src/app.py:' + (((calls - 1) % 2) + 1),
+  targetPointer: 'src/app.ts:' + (((calls - 1) % 3) + 1),
   evidence: ['src/app.py:1'],
 })
 const answer = JSON.stringify({ itemId, conformance: [entry('tier0'), entry('tier1'), entry('tier2'), entry('tier3')] })

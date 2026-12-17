@@ -640,21 +640,15 @@ describe('owner gate actions', () => {
       const slice: PlannedSlice = {
         key: 'mapping:agent-desk:Item/F-001',
         title: 'Ask panel',
-        nodeIds: ['agent-desk:File/src/ask.py', 'agent-desk:Screen/main', 'nexuus-bot:Screen/main'],
+        nodeIds: ['agent-desk:File/src/ask.py', 'nexuus-bot:File/src/ask.ts'],
         files: [{ path: 'src/ask.py', text: `${sourceText}\n` }],
         targetFiles: [{ path: 'src/ask.ts', text: `${targetText}\n` }],
         sourceRepository: 'agent-desk',
         targetRepository: 'nexuus-bot',
         sourceFileLineCounts: { 'src/ask.py': 10 },
         targetFileLineCounts: { 'src/ask.ts': 10 },
-        nodeIndex: {
-          ids: ['agent-desk:File/src/ask.py', 'agent-desk:Screen/main'],
-          omitted: 0,
-        },
-        targetNodeIndex: {
-          ids: ['nexuus-bot:File/src/ask.ts', 'nexuus-bot:Screen/main'],
-          omitted: 0,
-        },
+        nodeIndex: { ids: ['agent-desk:File/src/ask.py'], omitted: 0 },
+        targetNodeIndex: { ids: ['nexuus-bot:File/src/ask.ts'], omitted: 0 },
         report: {
           filesIncluded: 2,
           filesCut: 0,
@@ -687,8 +681,8 @@ describe('owner gate actions', () => {
             ...(['tier1', 'tier2', 'tier3'] as const).map((tier) => ({
               tier,
               outcome: 'matched' as const,
-              sourcePointer: 'agent-desk:Screen/main',
-              targetPointer: 'nexuus-bot:Screen/main',
+              sourcePointer: 'agent-desk:File/src/ask.py',
+              targetPointer: 'nexuus-bot:File/src/ask.ts',
               evidence: ['src/ask.py:1'],
             })),
           ],
@@ -791,6 +785,108 @@ describe('owner gate actions', () => {
         tier: 'tier0',
       }),
     ).toThrow(/unverified mapping evidence/)
+  })
+
+  it('fails closed for forged digest-valid mapping evidence when no live roots or graph exist', () => {
+    const ghostProof = {
+      behaviourChecks: [],
+      tiers: [
+        {
+          tier: 'tier0' as const,
+          outcome: 'genuinely-not-applicable' as const,
+          sourcePointer: 'agent-desk:File/src/ask.py',
+          inapplicability: {
+            basis: 'no-capability-layer' as const,
+            evidence: ['src/ghost.py:42'],
+          },
+        },
+      ],
+      exceptions: [],
+    }
+    const forgedRecord = makeMappingEvidenceRecord({
+      pointer: 'src/ghost.py:42',
+      repository: 'nexuus-bot',
+      kind: 'file',
+      path: 'src/ghost.py',
+      startLine: 42,
+      endLine: 42,
+      lineCount: 100,
+      side: 'target',
+    })
+    for (const withMissingRootsConfig of [false, true]) {
+      const root = mkdtempSync(join(tmpdir(), 'atlas-board-nolive-'))
+      dirs.push(root)
+      const registry = join(root, 'registry')
+      mkdirSync(join(registry, 'items'), { recursive: true })
+      if (withMissingRootsConfig) {
+        writeFileSync(
+          join(root, 'atlas.config.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            repositories: [
+              {
+                path: 'source',
+                github: { owner: 'kanitmann01', name: 'agent-desk' },
+                role: 'source',
+                name: 'agent-desk',
+              },
+              {
+                path: 'target',
+                github: { owner: 'kanitmann01', name: 'nexuus-bot' },
+                role: 'target',
+                name: 'nexuus-bot',
+              },
+            ],
+            adapters: { substrate: 'graphify' },
+            runner: 'hermes',
+          }),
+          'utf8',
+        )
+      }
+      savePortItem(registry, {
+        ...item({ id: 'F-001' }),
+        mappingEvidence: [forgedRecord],
+        proof: ghostProof,
+      })
+      expect(() =>
+        approveProofInapplicability({
+          registryDir: registry,
+          itemId: 'F-001',
+          by: 'Dana',
+          tier: 'tier0',
+        }),
+      ).toThrow(
+        /cannot be verified because live source\/target repository files and graph are unavailable/,
+      )
+      const unchanged = findPortItem(registry, 'F-001') as PortItem
+      expect(
+        unchanged.proof?.tiers.find((entry) => entry.tier === 'tier0')?.approver,
+      ).toBeUndefined()
+      expect(
+        unchanged.proof?.tiers.find((entry) => entry.tier === 'tier0')?.gateRecord,
+      ).toBeUndefined()
+      expect(events(registry)).not.toContain('board.inapplicabilityApproved')
+    }
+
+    const nodeRegistry = tempRegistry()
+    const nodeRecord = makeMappingEvidenceRecord({
+      pointer: 'agent-desk:Screen/main',
+      repository: 'agent-desk',
+      kind: 'node',
+    })
+    savePortItem(nodeRegistry, {
+      ...item({ id: 'F-001' }),
+      mappingEvidence: [nodeRecord],
+      proof: ghostProof,
+    })
+    expect(() =>
+      approveProofInapplicability({
+        registryDir: nodeRegistry,
+        itemId: 'F-001',
+        by: 'Dana',
+        tier: 'tier0',
+      }),
+    ).toThrow(/does not match live source or target files or graph nodes/)
   })
 
   it('approves seeded item evidence grounded in pinned source files or derived file pointers and refuses absent files', () => {
