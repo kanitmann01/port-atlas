@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -243,7 +244,7 @@ describe('queue readiness rule table', () => {
     expect(queueBlockers(ready, all, registry)).toEqual([])
   })
 
-  it('accepts validation-only implementation proof as a validation dependency without relaxing production', () => {
+  it('requires a recorded validation promotion before validation proof satisfies a dependency', () => {
     const validationRegistry = tempRegistry()
     const ensured = ensureIdentityStore(validationRegistry)
     setWorkspaceClassification(validationRegistry, 'validation', ensured.ownerCredential)
@@ -267,6 +268,23 @@ describe('queue readiness rule table', () => {
       dependsOn: ['F-001'],
     })
     const all = byId([dependency, dependent])
+    // Proof alone is not enough: the dependency's code only exists in the
+    // accumulated validation tree after its validation promotion is recorded.
+    expect(queueBlockers(dependent, all, validationRegistry)).toEqual([
+      expect.objectContaining({ kind: 'dependency', dependencyId: 'F-001' }),
+    ])
+    appendFileSync(
+      join(validationRegistry, 'events.jsonl'),
+      `${JSON.stringify({
+        kind: 'porting.promoted',
+        subjectId: 'F-001',
+        validationOnly: true,
+        workspaceClassification: 'validation',
+        actor: 'agent-1',
+        time: ISO,
+        after: { itemId: 'F-001', simulated: true, commit: 'a'.repeat(40) },
+      })}\n`,
+    )
     expect(queueBlockers(dependent, all, validationRegistry)).toEqual([])
     expect(queueBlockers(dependent, all, productionRegistry)[0]).toMatchObject({
       kind: 'dependency',

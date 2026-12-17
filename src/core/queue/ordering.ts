@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { PortItem } from '../../shared/contracts.ts'
 import { isProofVerifiedDone } from '../board/derive.ts'
 import {
@@ -95,12 +97,49 @@ function absorptionOptions(
 }
 
 /**
+ * True when the validation simulation recorded a successful promotion for
+ * the item, meaning its promotion commit is in the accumulated validation
+ * tree pointer before any dependent item ports on top of it.
+ */
+function validationPromotionRecorded(registryDir: string, itemId: string): boolean {
+  const path = join(registryDir, 'events.jsonl')
+  if (!existsSync(path)) return false
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return false
+  }
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const parsed = JSON.parse(line) as {
+        kind?: unknown
+        subjectId?: unknown
+        validationOnly?: unknown
+      }
+      if (
+        parsed.kind === 'porting.promoted' &&
+        parsed.subjectId === itemId &&
+        parsed.validationOnly === true
+      ) {
+        return true
+      }
+    } catch {
+      // Ignore malformed history lines; the proof and event log remain authoritative.
+    }
+  }
+  return false
+}
+
+/**
  * Validation simulation dependency readiness (ticket #214): an isolated
  * validation workspace ports a capability's items one at a time while
- * independent acceptance evidence is authored later, so a dependency whose
- * validation-only machine proof already returned with every behaviour check
- * passed has its code in the accumulated validation tree and satisfies
- * queue dependency ordering for the next item. Production workspaces ignore
+ * independent acceptance evidence is authored later. A dependency is
+ * satisfied for queue ordering only when its validation-only machine proof
+ * passed every behaviour check and its validation promotion has been
+ * recorded, so the accumulated validation tree pointer includes its code
+ * before any dependent item ports. Production workspaces ignore
  * validation-only items and keep the full done-or-skipped rule unchanged.
  */
 function validationImplementationProved(item: PortItem, registryDir?: string): boolean {
@@ -109,7 +148,8 @@ function validationImplementationProved(item: PortItem, registryDir?: string): b
   return (
     proof?.validationOnly === true &&
     proof.behaviourChecks.length > 0 &&
-    proof.behaviourChecks.every((check) => check.result === 'passed')
+    proof.behaviourChecks.every((check) => check.result === 'passed') &&
+    validationPromotionRecorded(registryDir, item.id)
   )
 }
 
