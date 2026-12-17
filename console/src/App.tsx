@@ -107,6 +107,7 @@ function screenPropsFor(input: ScreenPropsInput): ScreenProps {
     job: input.data.job,
     startBuild: input.data.startBuild,
     startSync: input.data.startSync,
+    onTrackJob: input.data.trackJob,
     keyHandler: input.keyHandler,
     onPeek: input.peek.togglePeek,
     onOpen: input.peek.openFocused,

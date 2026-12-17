@@ -18,6 +18,8 @@ export interface ConsoleData extends ConsoleStatus {
   now: number
   startBuild(): void
   startSync(): void
+  /** Adopt a job started by a screen (a swarm retry) into the shared shell slot. */
+  trackJob(job: Job): void
 }
 
 /** A short age in words: 42s, 3m, 5h, 2d, as the status lines read it. */
@@ -118,13 +120,16 @@ function useBuildJob(
   api: ApiClient,
   jobPollMs: number,
   workspace: ConsoleStatus,
-): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild' | 'startSync'> {
+): Pick<ConsoleData, 'job' | 'graphVersion' | 'now' | 'startBuild' | 'startSync' | 'trackJob'> {
   const { status, refreshStatus, refreshCounts } = workspace
   const [job, setJob] = useState<Job | null>(null)
   const [graphVersion, setGraphVersion] = useState(0)
   const now = useTrayClock(job)
   const startBuild = useStartBuild(api, setJob)
   const startSync = useStartSync(api, setJob)
+  const trackJob = useCallback((next: Job): void => {
+    setJob(next)
+  }, [])
   // Adopt the server's active job on load and on focus when no job is held,
   // when the held job is terminal, or when a different active job is reported.
   useEffect(() => {
@@ -160,17 +165,25 @@ function useBuildJob(
       clearTimeout(timer)
     }
   }, [job, api, jobPollMs, refreshStatus, refreshCounts])
-  return { job, graphVersion, now, startBuild, startSync }
+  return { job, graphVersion, now, startBuild, startSync, trackJob }
 }
 
-/** The tray needs a clock only while a job is running. */
+/**
+ * The tray clock: ticks once a second while a job is queued or running, and
+ * refreshes `now` as soon as a job appears. Polls replace the job object
+ * every tick, so the effect keys on the job id and active flag only; an
+ * object-identity dependency would clear and restart the interval before it
+ * could ever fire.
+ */
 function useTrayClock(job: Job | null): number {
   const [now, setNow] = useState(() => Date.now())
+  const jobId = job !== null && !isTerminal(job.state) ? job.id : null
   useEffect(() => {
-    if (job === null || isTerminal(job.state)) return
+    if (jobId === null) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [job])
+  }, [jobId])
   return now
 }
 

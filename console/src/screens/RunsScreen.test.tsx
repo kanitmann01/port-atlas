@@ -908,7 +908,9 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
   }, 90000)
 
   it('shows a coded retry refusal in the detail when the retry precondition fails', async () => {
+    const stub = createRunnerStub()
     const own = await bootConsole({
+      runnerStubDir: stub.dir,
       afterBuild: (workspace) =>
         seedJobs(workspace, [
           {
@@ -958,7 +960,7 @@ console.log(JSON.stringify({ type: 'step_finish', timestamp: 2, sessionID: 's', 
       )
       expect(
         screen.getByRole('region', { name: /job detail for Ontology run/i }),
-      ).toHaveTextContent(/\(ATLAS_(NO_BUILD|RUNNER_UNAVAILABLE)\)/)
+      ).toHaveTextContent('(ATLAS_NO_BUILD)')
     } finally {
       own.cleanup()
     }

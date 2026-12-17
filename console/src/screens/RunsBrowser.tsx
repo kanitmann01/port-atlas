@@ -208,7 +208,8 @@ export function SliceStateTag({ state }: { state: JobSliceState }) {
  * shown without a manual reload.
  */
 export function RunsBrowser(props: ScreenProps) {
-  const { api, status, job, startBuild, onNavigate, onSummary, onChips, keyHandler } = props
+  const { api, status, job, startBuild, onTrackJob, onNavigate, onSummary, onChips, keyHandler } =
+    props
   const { graphVersion, urlParams, onUrlParams, onFocusRecord } = props
   const [page, setPage] = useState<JobListPage | null>(null)
   const [error, setError] = useState<ApiErrorClass | null>(null)
@@ -316,6 +317,7 @@ export function RunsBrowser(props: ScreenProps) {
       setRetryNotice(null)
       try {
         const created = await api.retryJob(id)
+        onTrackJob?.(created)
         setStateFilter('all')
         setOffset(0)
         setSelectedId(created.id)
@@ -331,7 +333,7 @@ export function RunsBrowser(props: ScreenProps) {
         setRetryingId(null)
       }
     },
-    [api],
+    [api, onTrackJob],
   )
 
   const rows = (page?.jobs ?? []).map((row) => (job !== null && row.id === job.id ? job : row))

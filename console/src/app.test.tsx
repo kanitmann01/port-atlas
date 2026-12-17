@@ -6,6 +6,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type JobSlice, JobStore } from '../../src/core/jobs/store.ts'
 import { DB_FILE } from '../../src/core/workspace/config.ts'
+import { createRunnerStub } from '../../src/swarm/stub.test-utils.ts'
 import type { StatusReport } from './api/types.ts'
 import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
@@ -385,7 +386,258 @@ describe('the console shell', () => {
       own.cleanup()
     }
   })
+
+  it('keeps the tray clock ticking across polls and crosses the 30-second threshold', async () => {
+    const own = await bootConsole()
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    let view: ReturnType<typeof renderConsole> | undefined
+    try {
+      seedLiveSwarmJob(own.workspace, new Date(realNow() - 29_000))
+      view = renderConsole(own)
+      await screen.findByRole('heading', { level: 1, name: 'Overview' })
+      // With jobPollMs 25 the job object is replaced many times before one
+      // second passes; the tray clock must still tick once and cross 30s.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(screen.queryByRole('button', { name: /Ontology run:/ })).toBeNull()
+      offset = 2_000
+      const tray = await screen.findByRole(
+        'button',
+        { name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/ },
+        { timeout: 3000 },
+      )
+      expect(tray).toBeVisible()
+
+      // Reloading the console reattaches to the same live job with its tray.
+      view.unmount()
+      view = renderConsole(own)
+      expect(
+        await screen.findByRole(
+          'button',
+          { name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/ },
+          { timeout: 3000 },
+        ),
+      ).toBeVisible()
+    } finally {
+      clock.mockRestore()
+      view?.unmount()
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('ticks the tray clock for a swarm job that starts after the console mounted', async () => {
+    const own = await bootConsole()
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    try {
+      const view = renderConsole(own)
+      await screen.findByRole('heading', { level: 1, name: 'Overview' })
+      // Started after mount, so the mount-time clock is before startedAt.
+      seedLiveSwarmJob(own.workspace, new Date(realNow()))
+      window.dispatchEvent(new Event('focus'))
+      await waitFor(
+        () => {
+          expect(screen.queryByRole('button', { name: /Ontology run:/ })).toBeNull()
+        },
+        { timeout: 3000 },
+      )
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      offset = 31_000
+      const tray = await screen.findByRole(
+        'button',
+        { name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/ },
+        { timeout: 3000 },
+      )
+      expect(tray).toBeVisible()
+      view.unmount()
+    } finally {
+      clock.mockRestore()
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('adopts a retry started from the Runs detail into the shared job and tray immediately', async () => {
+    const realNow = Date.now.bind(Date)
+    let offset = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset)
+    const stub = createRunnerStub({ behaviour: 'setInterval(() => {}, 1000)' })
+    let originalId = ''
+    const own = await bootConsole({
+      build: true,
+      sourceFiles: {
+        'src/alpha/a.py': 'def alpha():\n    return 1\n',
+        'src/beta/b.py': 'def beta():\n    return 2\n',
+      },
+      runnerStubDir: stub.dir,
+      afterBuild: (workspace) => {
+        originalId = seedPartialSwarmJob(workspace)
+      },
+    })
+    try {
+      renderConsole(own, {}, `?view=runs&focus=${encodeURIComponent(originalId)}`)
+      const detail = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      fireEvent.click(within(detail).getByRole('button', { name: 'Retry run' }))
+
+      let firstChildId = ''
+      await waitFor(
+        () => {
+          const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+          try {
+            const child = store
+              .list()
+              .find((job) => job.parentJobId === originalId && job.state === 'running')
+            expect(child).toBeDefined()
+            firstChildId = child?.id ?? ''
+          } finally {
+            store.close()
+          }
+        },
+        { timeout: 15_000 },
+      )
+      offset = 31_000
+      const tray = await screen.findByRole(
+        'button',
+        { name: /Ontology run: .+ \(/ },
+        { timeout: 5000 },
+      )
+      expect(tray).toBeVisible()
+
+      await own.api.cancelJob(firstChildId)
+      await own.server.jobs.waitFor(firstChildId)
+      await waitFor(
+        () => {
+          expect(screen.queryByRole('button', { name: /Ontology run:/ })).toBeNull()
+        },
+        { timeout: 5000 },
+      )
+
+      fireEvent.click(await screen.findByRole('row', { name: /Ontology run, Partial,/ }))
+      const originalDetail = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      fireEvent.click(within(originalDetail).getByRole('button', { name: 'Retry run' }))
+
+      let secondChildId = ''
+      await waitFor(
+        () => {
+          const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+          try {
+            const child = store
+              .list()
+              .find(
+                (job) =>
+                  job.parentJobId === originalId &&
+                  job.id !== firstChildId &&
+                  job.state === 'running',
+              )
+            expect(child).toBeDefined()
+            secondChildId = child?.id ?? ''
+          } finally {
+            store.close()
+          }
+        },
+        { timeout: 15_000 },
+      )
+      const secondTray = await screen.findByRole(
+        'button',
+        { name: /Ontology run: .+ \(/ },
+        { timeout: 5000 },
+      )
+      expect(secondTray).toBeVisible()
+
+      await own.api.cancelJob(secondChildId)
+      await own.server.jobs.waitFor(secondChildId)
+    } finally {
+      clock.mockRestore()
+      own.cleanup()
+    }
+  }, 90000)
 })
+
+function seedPartialSwarmJob(workspace: Parameters<typeof seedRunningJob>[0]): string {
+  const startedAt = new Date('2026-12-16T00:00:00.000Z')
+  const slices: JobSlice[] = [
+    {
+      key: 'ontology:agent-desk:Area/src/alpha',
+      index: 0,
+      title: 'alpha',
+      phase: 'Succeeded',
+      state: 'succeeded',
+      itemId: null,
+      module: null,
+      targetFiles: [],
+      attempts: 1,
+      startedAt: '2026-12-16T00:00:01.000Z',
+      finishedAt: '2026-12-16T00:00:03.000Z',
+      durationMs: 2000,
+      errorCode: null,
+      reason: null,
+      proposalId: 'P-001',
+      originRunId: null,
+    },
+    {
+      key: 'ontology:agent-desk:Area/src/beta',
+      index: 1,
+      title: 'beta',
+      phase: 'Failed',
+      state: 'failed',
+      itemId: null,
+      module: null,
+      targetFiles: [],
+      attempts: 2,
+      startedAt: '2026-12-16T00:00:03.000Z',
+      finishedAt: '2026-12-16T00:00:09.000Z',
+      durationMs: 6000,
+      errorCode: 'ATLAS_RUNNER_FAILED',
+      reason: 'ATLAS_RUNNER_FAILED: the runner exited without a valid answer',
+      proposalId: null,
+      originRunId: null,
+    },
+  ]
+  const store = new JobStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const job = store.createSwarmJob(
+      {
+        name: 'Ontology run',
+        type: 'swarm',
+        startedBy: 'cli',
+        runner: 'opencode',
+        model: 'test-model',
+        task: 'ontology',
+        runId: 'run-partial-original',
+      },
+      {
+        phase: 'Starting 2 slices',
+        total: 2,
+        startedAt: startedAt.toISOString(),
+        slices,
+      },
+    )
+    store.finishSwarmJob(job.id, {
+      state: 'partial',
+      done: 1,
+      total: 2,
+      phase: 'Run partial',
+      endedAt: '2026-12-16T00:00:09.000Z',
+      error: {
+        code: 'ATLAS_RUN_PARTIAL',
+        message: 'The run finished with 1 failed slice',
+        why: `Failed slices: ${slices[1]?.key ?? ''}; see each slice error code for the category`,
+        fix: 'Fix what the slice error codes name, then run again',
+        preserved: `the slice cache keeps 1 finished slice; a retry resumes ${slices[1]?.key ?? ''}`,
+      },
+      preserved: `the slice cache keeps 1 finished slice; a retry resumes ${slices[1]?.key ?? ''}`,
+      slices,
+    })
+    return job.id
+  } finally {
+    store.close()
+  }
+}
 
 function seedLiveSwarmJob(
   workspace: Parameters<typeof seedRunningJob>[0],
