@@ -7,6 +7,8 @@ import {
   acceptanceSuiteManifestSchema,
   type IndependentAcceptance,
   independentAcceptanceSchema,
+  type PortItem,
+  type ProofRecord,
 } from '../shared/contracts.ts'
 import { canonicalJson, type Json } from '../shared/json.ts'
 import { sha256Hex } from '../shared/sha256.ts'
@@ -305,4 +307,46 @@ export function writeAcceptanceSuiteFixture(
     `${sha256Hex(canonicalJson(manifest as unknown as Json))}\n`,
     'utf8',
   )
+}
+
+export function legacyProofQualification() {
+  return {
+    schemaVersion: 2 as const,
+    writtenBy: 'migration' as const,
+    policy: 'legacy-trusted-migration' as const,
+  }
+}
+
+export function productProofQualification() {
+  return {
+    schemaVersion: 2 as const,
+    writtenBy: 'atlas' as const,
+    policy: 'both-evidence-required' as const,
+  }
+}
+
+/** Attach product qualification plus both evidence gates to a proof fixture. */
+export function verifiedProofFixture(
+  registryDir: string,
+  item: Pick<PortItem, 'id' | 'criteria'>,
+  proof: ProofRecord,
+  options: { criteriaRevision?: number | undefined; criteria?: string[] | undefined } = {},
+): ProofRecord {
+  const itemCriteria = item.criteria?.entries.map((entry) => entry.id) ?? []
+  const criteria = options.criteria ?? (itemCriteria.length > 0 ? itemCriteria : ['criterion'])
+  const evidence = acceptanceEvidenceFixture({
+    itemId: item.id,
+    criteriaRevision: options.criteriaRevision ?? item.criteria?.revision ?? 0,
+    criteria,
+  })
+  writeAcceptanceSuiteFixture(registryDir, evidence)
+  return {
+    ...proof,
+    qualification: productProofQualification(),
+    authoritativeValidation: authoritativeValidationFixture(
+      evidence.target,
+      evidence.validationConfig.digest,
+    ),
+    independentAcceptance: evidence,
+  }
 }

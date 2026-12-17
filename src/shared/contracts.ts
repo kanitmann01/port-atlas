@@ -1292,6 +1292,45 @@ export const independentAcceptanceSchema = z
   })
 export type IndependentAcceptance = z.infer<typeof independentAcceptanceSchema>
 
+export const PROOF_QUALIFICATION_POLICIES = [
+  'both-evidence-required',
+  'legacy-trusted-migration',
+] as const
+export const proofQualificationPolicySchema = z.enum(PROOF_QUALIFICATION_POLICIES)
+export type ProofQualificationPolicy = z.infer<typeof proofQualificationPolicySchema>
+
+/**
+ * Positive qualification provenance for a proof record. `atlas` writes the
+ * both-evidence policy for current proofs; `migration` marks explicitly
+ * trusted historical records. Absence is never treated as historical trust.
+ */
+export const proofQualificationSchema = z
+  .strictObject({
+    schemaVersion: z.literal(2),
+    writtenBy: z.enum(['atlas', 'migration']),
+    policy: proofQualificationPolicySchema,
+  })
+  .superRefine((qualification, ctx) => {
+    if (qualification.policy === 'both-evidence-required' && qualification.writtenBy !== 'atlas') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The both-evidence-required policy is written only by atlas',
+        path: ['writtenBy'],
+      })
+    }
+    if (
+      qualification.policy === 'legacy-trusted-migration' &&
+      qualification.writtenBy !== 'migration'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The legacy-trusted-migration policy is written only by explicit migration',
+        path: ['writtenBy'],
+      })
+    }
+  })
+export type ProofQualification = z.infer<typeof proofQualificationSchema>
+
 /**
  * The typed proof record for an item. It replaces free-text verification:
  * behaviour checks, per-tier graph conformance, exceptions, leanness, and
@@ -1343,11 +1382,12 @@ export const proofRecordSchema = z
     /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
     independentAcceptance: independentAcceptanceSchema.optional(),
     /**
-     * Marks a proof written by a current write path: both the authoritative
-     * implementation validation binding and independent acceptance evidence
-     * are required (D46). Historical stored proofs lack this marker.
+     * Positive proof qualification boundary: product-written proofs carry a
+     * qualification marker bound to the registry qualification journal.
+     * Legacy trusted migration records use the explicit migration policy.
+     * Unmarked hand-written records are readable but never qualify for Done.
      */
-    requiresBothEvidence: z.literal(true).optional(),
+    qualification: proofQualificationSchema.optional(),
     /** Marks a machine proof returned under a validation identity simulation (D42). */
     validationOnly: z.boolean().optional(),
     ownerConfirmation: ownerConfirmationSchema.optional(),

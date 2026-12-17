@@ -12,6 +12,7 @@ import { proofDigest } from '../core/proof/digest.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
 import { findPortItem, savePortItem } from '../core/registry/items.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
 const roots: string[] = []
@@ -144,6 +145,7 @@ function proof() {
       },
     ],
     leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    qualification: legacyProofQualification(),
   }
 }
 

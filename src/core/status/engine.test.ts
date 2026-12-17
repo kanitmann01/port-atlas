@@ -89,6 +89,11 @@ function validProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 120, testLoc: 80 },
     ownerConfirmation: { by: 'Dana', at: ISO },
+    qualification: {
+      schemaVersion: 2,
+      writtenBy: 'migration',
+      policy: 'legacy-trusted-migration',
+    },
     ...overrides,
   }
 }
@@ -887,5 +892,14 @@ describe('countStatuses', () => {
     ])
     expect(counts).toEqual({ total: 2, done: 2, excepted: 1, notDone: 0 })
     expect(rollUpStatus(['verified', 'verified'])).toBe('verified')
+  })
+
+  it('blocks an unmarked proof record and accepts explicit trusted migration provenance', () => {
+    const unmarked = validProof({ qualification: undefined, ownerConfirmation: undefined })
+    expect(proofBlockers(unmarked).join(' ')).toContain(
+      'proof record has no product-written qualification',
+    )
+    const trusted = validProof()
+    expect(proofBlockers(trusted)).toEqual([])
   })
 })

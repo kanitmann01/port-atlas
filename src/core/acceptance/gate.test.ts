@@ -58,6 +58,11 @@ function baseProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+    qualification: {
+      schemaVersion: 2,
+      writtenBy: 'atlas',
+      policy: 'both-evidence-required',
+    },
     authoritativeValidation: authoritativeValidationFixture(target),
     independentAcceptance: acceptanceEvidenceFixture({ target }),
     ownerConfirmation: { by: 'owner', at: ISO },
@@ -84,9 +89,30 @@ describe('independent acceptance rule table (D46)', () => {
       authoritativeValidation: undefined,
       independentAcceptance: undefined,
     })
-    expect(proofBlockers(historical, item())).toEqual([])
-    expect(deriveStatus(item({ proof: historical }), []).status).toBe('verified')
-    expect(deriveBoardState(item({ proof: historical }), undefined).column).toBe('done')
+    expect(proofBlockers(historical, item())).toContain(
+      'implementation validation binding is missing',
+    )
+    expect(proofBlockers(historical, item())).toContain(
+      'independent acceptance evidence is missing',
+    )
+    expect(deriveStatus(item({ proof: historical }), []).status).toBe('inreview')
+    expect(deriveBoardState(item({ proof: historical }), undefined).column).toBe('blocked')
+    const unmarked = baseProof({ qualification: undefined })
+    expect(proofBlockers(unmarked, item()).join(' ')).toContain(
+      'proof record has no product-written qualification',
+    )
+    const trustedLegacy = baseProof({
+      qualification: {
+        schemaVersion: 2,
+        writtenBy: 'migration',
+        policy: 'legacy-trusted-migration',
+      },
+      authoritativeValidation: undefined,
+      independentAcceptance: undefined,
+    })
+    expect(proofBlockers(trustedLegacy, item())).toEqual([])
+    expect(deriveStatus(item({ proof: trustedLegacy }), []).status).toBe('verified')
+    expect(deriveBoardState(item({ proof: trustedLegacy }), undefined).column).toBe('done')
   })
 
   it('blocks failed acceptance cases and a failed overall outcome', () => {
@@ -274,7 +300,6 @@ describe('independent acceptance rule table (D46)', () => {
     const missing = baseProof({
       authoritativeValidation: undefined,
       independentAcceptance: undefined,
-      requiresBothEvidence: true,
     })
     const blockers = proofBlockers(missing, item())
     expect(blockers).toContain('implementation validation binding is missing')
@@ -284,7 +309,10 @@ describe('independent acceptance rule table (D46)', () => {
       authoritativeValidation: undefined,
       independentAcceptance: undefined,
     })
-    expect(proofBlockers(historical, item())).toEqual([])
+    expect(proofBlockers(historical, item())).toEqual([
+      'implementation validation binding is missing',
+      'independent acceptance evidence is missing',
+    ])
   })
 
   it('blocks coverage entries whose caseIds do not trace the covered criterion', () => {
@@ -333,5 +361,21 @@ describe('independent acceptance rule table (D46)', () => {
     expect(blockers.join(' ')).toContain(
       'claims observed source evidence without a verified pinned binding',
     )
+  })
+
+  it('blocks coverage whose executed case criterion refs omit the covered criterion', () => {
+    const evidence = acceptanceEvidenceFixture()
+    const mismatched = {
+      ...evidence,
+      results: {
+        ...evidence.results,
+        cases: evidence.results.cases.map((entry) => ({
+          ...entry,
+          criterionRefs: [{ itemId: 'F-001', criterionId: 'other-criterion' }],
+        })),
+      },
+    } as unknown as ProofRecord['independentAcceptance']
+    const blockers = proofBlockers(baseProof({ independentAcceptance: mismatched }), item())
+    expect(blockers.join(' ')).toContain('which does not trace that criterion')
   })
 })

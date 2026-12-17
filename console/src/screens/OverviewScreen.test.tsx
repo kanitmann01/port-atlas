@@ -20,6 +20,7 @@ import { savePortItem } from '../../../src/core/registry/items.ts'
 import { writeProposalFixture } from '../../../src/core/review/fixture.test-utils.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
 import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
+import { legacyProofQualification } from '../../../src/testing/acceptance-fixture.ts'
 import { githubIssuesPageSchema, mapGithubIssue } from '../../../src/tracker/gh.ts'
 import { repositoryKey } from '../../../src/tracker/sync.ts'
 import { TrackerStore } from '../../../src/tracker/tickets.ts'
@@ -69,6 +70,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }

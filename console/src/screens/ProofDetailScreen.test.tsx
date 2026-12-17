@@ -17,6 +17,7 @@ import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
 import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
 import { ownerInapplicabilityGateRecord } from '../../../src/testing/inapplicability-fixture.ts'
+import { legacyProofQualification } from '../../../src/testing/acceptance-fixture.ts'
 import { normalizedLeannessFixture } from '../../../src/testing/leanness-fixture.ts'
 import { type BootOptions, bootConsole, type ConsoleFixture } from '../test/harness.tsx'
 import { ProofDetailScreen } from './ProofDetailScreen.tsx'
@@ -78,6 +79,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
       },
     ],
     leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
+import { verifiedProofFixture } from '../../testing/acceptance-fixture.ts'
 import {
   approveLeannessBreach,
   approveProofException,
@@ -142,6 +143,11 @@ function item(registry: string, withProof = false): void {
               },
             ],
             leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+            qualification: {
+              schemaVersion: 2,
+              writtenBy: 'migration',
+              policy: 'legacy-trusted-migration',
+            },
           } satisfies ProofRecord,
         }
       : {}),
@@ -184,12 +190,14 @@ function assigned(registry: string): void {
     expectedCriteriaRevision: 1,
     now: () => new Date(ISO),
   })
-  // These identity tests exercise gate attribution on a historical stored
-  // proof record (no both-evidence marker), which remains readable.
+  // These identity tests exercise gate attribution on a product-written
+  // proof carrying both evidence gates and the qualification record.
   const stored = findPortItem(registry, 'F-001') as PortItem
-  if (stored.proof !== undefined) {
-    const { requiresBothEvidence: _drop, ...historical } = stored.proof
-    savePortItem(registry, { ...stored, proof: historical })
+  if (stored.proof !== undefined && stored.criteria !== undefined) {
+    savePortItem(registry, {
+      ...stored,
+      proof: verifiedProofFixture(registry, stored, stored.proof),
+    })
   }
 }
 

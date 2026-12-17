@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
 
@@ -53,6 +54,7 @@ function returnedProof() {
       productionLoc: 10,
       testLoc: 5,
     },
+    qualification: legacyProofQualification(),
   }
 }
 

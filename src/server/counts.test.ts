@@ -12,6 +12,7 @@ import { DB_FILE, initWorkspace, loadWorkspace, type Workspace } from '../core/w
 import { buildGraph } from '../extract/build.ts'
 import { statusReport } from '../extract/status.ts'
 import type { PortItem, ProofRecord } from '../shared/contracts.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { githubIssuesPageSchema, mapGithubIssue } from '../tracker/gh.ts'
 import { repositoryKey } from '../tracker/sync.ts'
 import { TrackerStore } from '../tracker/tickets.ts'
@@ -61,6 +62,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }

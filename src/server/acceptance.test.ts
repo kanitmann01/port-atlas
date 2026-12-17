@@ -8,6 +8,8 @@ import type { ProofRecord } from '../shared/contracts.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  legacyProofQualification,
+  productProofQualification,
   writeAcceptanceSuiteFixture,
 } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
@@ -52,6 +54,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+    qualification: productProofQualification(),
     authoritativeValidation: authoritativeValidationFixture(),
     independentAcceptance: acceptanceEvidenceFixture(),
     ownerConfirmation: { by: 'owner', at: ISO },
@@ -117,7 +120,11 @@ function boot(): { workspace: Workspace; server: ServerApp; cookie: string } {
     links: [],
     tickets: [],
     criteria: criteria(),
-    proof: proof({ authoritativeValidation: undefined, independentAcceptance: undefined }),
+    proof: proof({
+      qualification: legacyProofQualification(),
+      authoritativeValidation: undefined,
+      independentAcceptance: undefined,
+    }),
   })
   const server = createServerApp({
     workspace,

@@ -1,4 +1,5 @@
 import { proofDoneCountInput } from '../../core/board/derive.ts'
+import { registryProofBlockers } from '../../core/board/registry-blockers.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
@@ -49,8 +50,9 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // not-done reason) does not depend on unsynced facts.
   const allItems = loadPortItems(workspace.registryDir)
   const itemStatuses = allItems.map((item) => {
-    const derived = deriveStatus(item, [])
-    const counted = proofDoneCountInput(item)
+    const extraProofBlockers = registryProofBlockers(workspace.registryDir, item)
+    const derived = deriveStatus(item, [], extraProofBlockers)
+    const counted = proofDoneCountInput(item, extraProofBlockers)
     const done = counted.status === 'verified'
     return {
       id: item.id,
@@ -65,7 +67,11 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // Headline counts follow proof-verified done (board derivation), so a
   // bare verified override is listed with its lifecycle status but is
   // never counted done.
-  const itemCounts = countStatuses(allItems.map((item) => proofDoneCountInput(item)))
+  const itemCounts = countStatuses(
+    allItems.map((item) =>
+      proofDoneCountInput(item, registryProofBlockers(workspace.registryDir, item)),
+    ),
+  )
   const queue = queueView(workspace.registryDir)
   const checklist = loadChecklistView(workspace.registryDir).progress
   // Ticket #16 counts: by lifecycle status, board column, queue state and
@@ -98,7 +104,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         preserved: 'nothing was changed',
       })
     }
-    const derived = deriveStatus(item, [])
+    const derived = deriveStatus(item, [], registryProofBlockers(workspace.registryDir, item))
     const row = workRows.find((candidate) => candidate.itemId === item.id)
     const facts = {
       itemId: item.id,

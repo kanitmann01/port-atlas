@@ -12,11 +12,11 @@ import type {
   TierPointer,
 } from '../../shared/contracts.ts'
 import type { Status } from '../../shared/vocab.ts'
-import { suiteOnDiskBlockers } from '../acceptance/suites.ts'
 import { orderQueuedItems, type QueueBlocker, queueBlockers } from '../queue/ordering.ts'
 import { loadQueueRecordForView } from '../queue/store.ts'
 import { loadPortItems } from '../registry/items.ts'
 import { BOARD_COLUMN_LABELS, BOARD_COLUMNS, type BoardColumn, deriveBoardState } from './derive.ts'
+import { registryProofBlockers } from './registry-blockers.ts'
 
 /**
  * The one work view behind the board and the items list (ticket #72). Both
@@ -117,9 +117,7 @@ export function buildWorkView(
       const entry = entriesById.get(item.id)
       const ready = entry === undefined ? [] : queueBlockers(item, byId)
       const extraProofBlockers =
-        registryDir === undefined || item.proof?.independentAcceptance === undefined
-          ? []
-          : suiteOnDiskBlockers(registryDir, item.proof.independentAcceptance)
+        registryDir === undefined ? [] : registryProofBlockers(registryDir, item)
       const derived = deriveBoardState(
         item,
         entry,

@@ -7,6 +7,7 @@ import { assignQueuedItem, enqueueItem } from '../../../src/core/queue/store.ts'
 import { savePortItem } from '../../../src/core/registry/items.ts'
 import type { Workspace } from '../../../src/core/workspace/config.ts'
 import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
+import { legacyProofQualification } from '../../../src/testing/acceptance-fixture.ts'
 import type { StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, type ConsoleFixture, installDomStubs } from '../test/harness.tsx'
@@ -58,6 +59,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
       },
     ],
     leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+    qualification: legacyProofQualification(),
     ...overrides,
   }
 }

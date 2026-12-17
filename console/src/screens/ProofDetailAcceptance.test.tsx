@@ -8,6 +8,7 @@ import type { PortItem, ProofRecord } from '../../../src/shared/contracts.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  productProofQualification,
   writeAcceptanceSuiteFixture,
 } from '../../../src/testing/acceptance-fixture.ts'
 import { bootConsole } from '../test/harness.tsx'
@@ -48,6 +49,7 @@ function proof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+    qualification: productProofQualification(),
     authoritativeValidation: authoritativeValidationFixture(),
     independentAcceptance: acceptanceEvidenceFixture({
       itemId: 'F-010',

@@ -14,7 +14,7 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
  * Identity and delegation store (decision D38, issue #198).
  *
  * `registry/identities.json` is tracked registry state. It names the four
- * identity kinds (owner, delegated-operator, agent, validation, verifier), the
+ * five identity kinds (owner, delegated-operator, agent, validation, verifier), the
  * workspace classification (production or validation), and explicit
  * delegation grants from the owner to a delegated operator with a scope,
  * validity window and evidence revision. A workspace with no store keeps the

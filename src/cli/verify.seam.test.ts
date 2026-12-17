@@ -6,6 +6,7 @@ import { addIdentity, loadIdentityStore } from '../core/identity/store.ts'
 import { assignQueuedItem, enqueueItem } from '../core/queue/store.ts'
 import { requirePortItem, savePortItem } from '../core/registry/items.ts'
 import type { IndependentAcceptance } from '../shared/contracts.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { createSeam, git, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const ISO = '2026-12-13T00:00:00.000Z'
@@ -37,7 +38,7 @@ async function setupVerification(
   options: {
     itemId?: string
     extraItem?: boolean
-    suiteCases?: 'pass' | 'fail' | 'missing-coverage' | 'mutates-real-tree'
+    suiteCases?: 'pass' | 'fail' | 'missing-coverage' | 'mutates-real-tree' | 'log-conflict'
     suiteItems?: string[]
     referenceMode?: 'inferred' | 'observed' | 'unbound'
     mutationTargets?: Array<
@@ -372,7 +373,7 @@ async function setupVerification(
   // Suite draft folder.
   const suiteDir = join(seam.root, `suite-${itemId}`)
   mkdirSync(suiteDir, { recursive: true })
-  const checkScript = `const { readFileSync, writeFileSync } = require('node:fs')
+  const checkScript = `const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const mode = process.argv[2] || 'positive'
 const source = readFileSync('src/ported.ts', 'utf8')
@@ -386,6 +387,19 @@ if (mode === 'fail') {
 }
 if (mode === 'mutate-real') {
   writeFileSync(process.argv[3], 'mutated by suite\\n')
+  const root = join(process.argv[3], '..', '..')
+  mkdirSync(join(root, 'node_modules'), { recursive: true })
+  writeFileSync(join(root, 'node_modules', 'evil-ignored.txt'), 'ignored mutation\\n')
+  process.exit(0)
+}
+if (mode === 'precreate-log') {
+  const runFolder = join(process.env.ATLAS_TARGET_PATH, '..')
+  const logPath = join(runFolder, 'case-log-conflict.log')
+  try {
+    symlinkSync(process.argv[3], logPath)
+  } catch {
+    writeFileSync(logPath, 'occupied')
+  }
   process.exit(0)
 }
 if (mode === 'mutate-paths') {
@@ -493,74 +507,83 @@ process.stdout.write('checked ' + mode + '\\n')
               command: [process.execPath, '{suiteFiles}/check.cjs', 'mutate-real', portedPath],
             },
           ]
-        : [
-            {
-              id: 'positive-both',
-              kind: 'positive',
-              criterionRefs: allRefs,
-              command: ['node', '{suiteFiles}/check.cjs', 'positive'],
-            },
-            {
-              id: 'negative-empty',
-              kind: 'negative',
-              criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'negative'],
-            },
-            {
-              id: 'boundary-reference',
-              kind: 'boundary',
-              criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
-              reference: referenceCase,
-            },
-            {
-              id: 'state-transition',
-              kind: 'state-transition',
-              criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'state'],
-            },
-            {
-              id: 'error-contract',
-              kind: 'error-contract',
-              criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'error'],
-            },
-            {
-              id: 'cross-module',
-              kind: 'cross-module',
-              criterionRefs: allRefs,
-              command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
-            },
-            {
-              id: 'capability-both',
-              kind: 'capability',
-              criterionRefs: allRefs,
-              command: ['node', '{suiteFiles}/check.cjs', 'capability'],
-            },
-            {
-              id: 'suite-snapshot-write',
-              kind: 'integration',
-              criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
-            },
-            {
-              id: 'env-isolation',
-              kind: 'integration',
-              criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
-              command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
-            },
-            ...mutationCase,
-            ...(mode === 'fail'
-              ? [
-                  {
-                    id: 'explodes',
-                    kind: 'integration',
-                    criterionRefs: [{ itemId, criterionId: 'greets-name' }],
-                    command: ['node', '{suiteFiles}/check.cjs', 'fail'],
-                  },
-                ]
-              : []),
-          ]
+        : mode === 'log-conflict'
+          ? [
+              {
+                id: 'log-conflict',
+                kind: 'error-contract',
+                criterionRefs: allRefs,
+                command: [process.execPath, '{suiteFiles}/check.cjs', 'precreate-log', sourceFile],
+              },
+            ]
+          : [
+              {
+                id: 'positive-both',
+                kind: 'positive',
+                criterionRefs: allRefs,
+                command: ['node', '{suiteFiles}/check.cjs', 'positive'],
+              },
+              {
+                id: 'negative-empty',
+                kind: 'negative',
+                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'negative'],
+              },
+              {
+                id: 'boundary-reference',
+                kind: 'boundary',
+                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
+                reference: referenceCase,
+              },
+              {
+                id: 'state-transition',
+                kind: 'state-transition',
+                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'state'],
+              },
+              {
+                id: 'error-contract',
+                kind: 'error-contract',
+                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'error'],
+              },
+              {
+                id: 'cross-module',
+                kind: 'cross-module',
+                criterionRefs: allRefs,
+                command: ['node', '{suiteFiles}/check.cjs', 'write-sandbox'],
+              },
+              {
+                id: 'capability-both',
+                kind: 'capability',
+                criterionRefs: allRefs,
+                command: ['node', '{suiteFiles}/check.cjs', 'capability'],
+              },
+              {
+                id: 'suite-snapshot-write',
+                kind: 'integration',
+                criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
+              },
+              {
+                id: 'env-isolation',
+                kind: 'integration',
+                criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+                command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
+              },
+              ...mutationCase,
+              ...(mode === 'fail'
+                ? [
+                    {
+                      id: 'explodes',
+                      kind: 'integration',
+                      criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+                      command: ['node', '{suiteFiles}/check.cjs', 'fail'],
+                    },
+                  ]
+                : []),
+            ]
   writeFileSync(
     join(suiteDir, 'suite.json'),
     `${JSON.stringify(
@@ -790,17 +813,6 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(
       existsSync(
         join(
-          setup.seam.workspace,
-          '.atlas',
-          'acceptance',
-          verified.evidence.evidenceId,
-          'target-pristine',
-        ),
-      ),
-    ).toBe(true)
-    expect(
-      existsSync(
-        join(
           setup.worktreePath,
           '..',
           '..',
@@ -1021,15 +1033,30 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(result.stderr).toContain('ATLAS_VERIFICATION_TREE_CHANGED')
     const item = requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId)
     expect(item.proof?.independentAcceptance).toBeUndefined()
-    // The production worktree was restored to its proof-bound content and
-    // the evidence was refused.
+    // The production worktree was restored byte-for-byte, including removing
+    // newly created ignored paths, and the evidence was refused.
     expect(readFileSync(setup.portedPath, 'utf8')).toBe(before)
+    expect(existsSync(join(setup.worktreePath, 'node_modules', 'evil-ignored.txt'))).toBe(false)
+    expect(existsSync(join(setup.worktreePath, 'node_modules'))).toBe(false)
   }, 120000)
 
   it('refuses mutations to protected workspace, suite, specification, pinned export and live source inputs', async () => {
     const setup = await setupVerification({
-      mutationTargets: ['config', 'spec', 'freeze', 'suite-file', 'live-source', 'export'],
+      mutationTargets: ['config', 'item', 'spec', 'freeze', 'suite-file', 'live-source', 'export'],
     })
+    const registryDir = join(setup.seam.workspace, 'registry')
+    const configPath = join(setup.seam.workspace, 'atlas.config.json')
+    const protectedPaths = [
+      configPath,
+      join(registryDir, 'items', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'specs', setup.itemId, 'v1.json'),
+      join(registryDir, 'acceptance', 'freezes', `${setup.itemId}.json`),
+      join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'check.cjs'),
+      join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'suite.json'),
+      setup.sourceFile,
+      setup.sourceExportFile,
+    ]
+    const bytesBefore = new Map(protectedPaths.map((path) => [path, readFileSync(path)]))
     const result = await runInProcess(setup.seam, [
       'run',
       'verify',
@@ -1041,10 +1068,36 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
     const why = result.stderr
     expect(why).toContain('workspace configuration')
+    expect(why).toContain('registry item')
     expect(why).toContain('pinned source')
     expect(why).toContain('live source')
     expect(why).toContain('acceptance suite')
     expect(why).toContain('frozen specification')
+    for (const [path, before] of bytesBefore) {
+      expect(readFileSync(path), path).toEqual(before)
+    }
+    expect(result.stderr).toContain('restored byte-for-byte')
+    expect(
+      requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
+        ?.independentAcceptance,
+    ).toBeUndefined()
+  }, 120000)
+
+  it('refuses a pre-created log path or symlink without writing through it and preserves target files', async () => {
+    const setup = await setupVerification({ suiteCases: 'log-conflict' })
+    const sourceBefore = readFileSync(setup.sourceFile)
+    const portedBefore = readFileSync(setup.portedPath)
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_LOG_CONFLICT')
+    expect(readFileSync(setup.sourceFile)).toEqual(sourceBefore)
+    expect(readFileSync(setup.portedPath)).toEqual(portedBefore)
     expect(
       requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
         ?.independentAcceptance,
@@ -1149,8 +1202,14 @@ describe('atlas run verify and independent acceptance (seam)', () => {
           exceptions: [],
           leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
           ownerConfirmation: { by: 'owner', at: ISO },
+          qualification: legacyProofQualification(),
         },
-      })}\n`,
+      })}
+`,
+    )
+    savePortItem(
+      join(setup.seam.workspace, 'registry'),
+      JSON.parse(readFileSync(historicalPath, 'utf8')) as never,
     )
     const historicalBefore = readFileSync(historicalPath, 'utf8')
     const read = await runInProcess(setup.seam, ['status', '--item', 'F-900', '--json'])

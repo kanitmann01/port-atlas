@@ -47,8 +47,11 @@ export function isProofVerifiedDone(item: PortItem): boolean {
  * board does not call Done counts as in-progress work, never as done. A
  * stored legacy status override (ticket #16) changes neither count.
  */
-export function proofDoneCountInput(item: PortItem): StatusCountInput {
-  const derived = deriveBoardState(item, undefined)
+export function proofDoneCountInput(
+  item: PortItem,
+  extraProofBlockers: readonly string[] = [],
+): StatusCountInput {
+  const derived = deriveBoardState(item, undefined, [], extraProofBlockers)
   const done = derived.column === 'done'
   return {
     status: done ? 'verified' : derived.status === 'verified' ? 'inreview' : derived.status,
@@ -91,11 +94,13 @@ export function deriveBoardState(
   readyBlockers: readonly string[] = [],
   extraProofBlockers: readonly string[] = [],
 ): BoardDerivation {
-  const derived = deriveStatus(item, [])
+  const derived = deriveStatus(item, [], extraProofBlockers)
   const gate = criteriaGate(item.criteria)
   const allProofBlockers = [
-    ...(item.proof === undefined ? [] : proofBlockers(item.proof, item)),
-    ...extraProofBlockers,
+    ...new Set([
+      ...(item.proof === undefined ? [] : proofBlockers(item.proof, item)),
+      ...extraProofBlockers,
+    ]),
   ]
   const substantive = allProofBlockers.filter((blocker) => blocker !== OWNER_CONFIRMATION_BLOCKER)
   const proofComplete = item.proof !== undefined && allProofBlockers.length === 0

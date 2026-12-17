@@ -1,6 +1,20 @@
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import {
   type AcceptanceCaseResult,
@@ -62,11 +76,7 @@ import {
   specFilePath,
   verifyPinnedSourceEvidence,
 } from './specification.ts'
-import {
-  findAcceptanceSuiteForItem,
-  type LoadedAcceptanceSuite,
-  loadAcceptanceSuite,
-} from './suites.ts'
+import { findAcceptanceSuiteForItem, type LoadedAcceptanceSuite } from './suites.ts'
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 const EVIDENCE_DIR = 'evidence'
@@ -178,7 +188,7 @@ function newVerificationRunId(now: Date): string {
 
 function assertRunIdValid(runId: string | undefined): void {
   if (runId === undefined) return
-  if (runId.trim() === '' || !RUN_ID_PATTERN.test(runId)) {
+  if (runId.trim() === '' || !RUN_ID_PATTERN.test(runId) || runId.includes('..')) {
     throw new AtlasError({
       code: ATLAS_CODES.usage,
       message: `Invalid verification run id: ${runId}`,
@@ -341,6 +351,14 @@ function snapshotTree(root: string): TreeSnapshot {
   return { exists: true, hashes: record }
 }
 
+function snapshotTreeSafe(root: string): TreeSnapshot {
+  try {
+    return snapshotTree(root)
+  } catch {
+    return { exists: existsSync(root), hashes: {} }
+  }
+}
+
 function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
   if (left.exists !== right.exists) return false
   const leftKeys = Object.keys(left.hashes).sort()
@@ -353,6 +371,71 @@ function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
 
 function fileDigestOrNull(path: string): string | null {
   return existsSync(path) ? sha256Hex(readFileSync(path)) : null
+}
+
+function listDirectories(root: string, prefix = ''): string[] {
+  if (!existsSync(root)) return []
+  const out: string[] = []
+  const dir = prefix === '' ? root : join(root, ...prefix.split('/'))
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.git') continue
+    const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+    if (entry.isDirectory()) {
+      out.push(rel)
+      out.push(...listDirectories(root, rel))
+    }
+  }
+  return out
+}
+
+function copyTreeBackup(root: string, backup: string): boolean {
+  rmSync(backup, { recursive: true, force: true })
+  if (!existsSync(root)) return false
+  cpSync(root, backup, {
+    recursive: true,
+    filter: (source) => basename(source) !== '.git',
+  })
+  return true
+}
+
+function restoreTreeFromBackup(root: string, backup: string, existedBefore: boolean): boolean {
+  try {
+    if (!existedBefore) {
+      rmSync(root, { recursive: true, force: true })
+      return !existsSync(root)
+    }
+    if (!existsSync(backup)) return false
+    if (!existsSync(root)) mkdirSync(root, { recursive: true })
+    const backupFiles = new Set(listWorktreeFiles(backup))
+    const currentFiles = existsSync(root) ? listWorktreeFiles(root) : []
+    for (const file of currentFiles) {
+      if (!backupFiles.has(file)) {
+        rmSync(join(root, ...file.split('/')), { force: true })
+      }
+    }
+    const backupDirs = new Set(listDirectories(backup))
+    const currentDirs = listDirectories(root).sort((a, b) => b.length - a.length)
+    for (const directory of currentDirs) {
+      if (!backupDirs.has(directory)) {
+        rmSync(join(root, ...directory.split('/')), { recursive: true, force: true })
+      }
+    }
+    cpSync(backup, root, { recursive: true, force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function restoreConfigFile(path: string, bytes: Buffer): boolean {
+  try {
+    const temporary = `${path}.atlas-restore.${randomBytes(4).toString('hex')}`
+    writeFileSync(temporary, bytes)
+    renameSync(temporary, path)
+    return true
+  } catch {
+    return false
+  }
 }
 
 const ALLOWED_CASE_ENV = new Set([
@@ -387,20 +470,60 @@ function sanitizedCaseEnv(
   return sanitized
 }
 
-function restoreWorktreeFromSnapshot(worktreePath: string, snapshotPath: string): boolean {
+function secureWriteLog(runFolder: string, logPath: string, bytes: Buffer): void {
+  let folderStat: ReturnType<typeof lstatSync>
   try {
-    const current = listWorktreeFiles(worktreePath)
-    const original = listWorktreeFiles(snapshotPath)
-    const originalSet = new Set(original)
-    for (const file of current) {
-      if (!originalSet.has(file)) {
-        rmSync(join(worktreePath, ...file.split('/')), { force: true })
-      }
-    }
-    cpSync(snapshotPath, worktreePath, { recursive: true, force: true })
-    return true
-  } catch {
-    return false
+    folderStat = lstatSync(runFolder)
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceLogConflict,
+      message: 'The verification run folder could not be trusted for log writing',
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Retry verification; do not alter the run folder during a case',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  if (!folderStat.isDirectory() || folderStat.isSymbolicLink()) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceLogConflict,
+      message: 'The verification run folder was replaced during verification',
+      why: `${runFolder} is not a plain directory owned by the verifier`,
+      fix: 'Retry verification without tampering with the run folder',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  let existing = true
+  try {
+    lstatSync(logPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') existing = false
+    else throw error
+  }
+  if (existing) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceLogConflict,
+      message: 'An acceptance case log path already exists or is a symlink',
+      why: `${logPath} exists before the verifier writes the case log; refusing to follow a pre-created path or symlink`,
+      fix: 'Do not pre-create verifier log paths or symlinks; retry verification',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  let fd: number
+  try {
+    fd = openSync(logPath, 'wx')
+  } catch (error) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceLogConflict,
+      message: 'The acceptance case log could not be created exclusively',
+      why: error instanceof Error ? error.message : String(error),
+      fix: 'Do not pre-create verifier log paths or symlinks; retry verification',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  try {
+    writeSync(fd, bytes)
+  } finally {
+    closeSync(fd)
   }
 }
 
@@ -465,6 +588,19 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
           ? 'no proof record is recorded; independent acceptance binds to an existing implementation revision'
           : 'the proof carries no authoritativeValidation binding, so there is no target implementation revision or validation configuration to bind acceptance evidence to',
       fix: 'Run atlas run prove as the assignment holder first, then run atlas run verify as a verifier identity',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  if (
+    proof.qualification === undefined ||
+    proof.qualification.policy !== 'both-evidence-required' ||
+    proof.qualification.writtenBy !== 'atlas'
+  ) {
+    throw new AtlasError({
+      code: ATLAS_CODES.verificationImplementationEvidenceMissing,
+      message: `Item ${input.itemId} has no product-qualified implementation proof to verify`,
+      why: 'independent acceptance binds only to a product-written proof carrying the both-evidence qualification; unmarked or legacy-trusted records cannot be verified under current policy',
+      fix: 'Run atlas run prove as the assignment holder to produce a product-written implementation proof, then verify',
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
@@ -944,235 +1080,229 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
   const manifest = suite.manifest
   const runFolder = join(cacheDir, 'acceptance', plan.verifyRunId)
   const sandboxPath = join(runFolder, 'target-snapshot')
-  const pristinePath = join(runFolder, 'target-pristine')
   const suiteSnapshotRoot = join(runFolder, 'suite-snapshots')
   const specSnapshotPath = join(runFolder, 'spec-snapshot.json')
   const freezeSnapshotPath = join(runFolder, 'freeze-snapshot.json')
-  const preflightExpanded = expandCommand(
-    manifest.cases[0]?.command ?? [],
-    join(suiteSnapshotRoot, 'preflight'),
-    join(suiteSnapshotRoot, 'preflight', 'files'),
-  )
-  if (
-    preflightExpanded.length > 0 &&
-    resolveExecutable(preflightExpanded[0] as string, { path: env.PATH ?? env.Path }) === null
-  ) {
-    for (const testCase of manifest.cases) {
-      const expanded = expandCommand(
-        testCase.command,
-        join(suiteSnapshotRoot, testCase.id),
-        join(suiteSnapshotRoot, testCase.id, 'files'),
-      )
-      if (resolveExecutable(expanded[0] as string, { path: env.PATH ?? env.Path }) === null) {
-        throw new AtlasError({
-          code: ATLAS_CODES.acceptanceCommandMissing,
-          message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
-          why: 'acceptance cases run argv directly with no shell, and a missing binary produces no exit code or output to record',
-          fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
-          preserved: 'nothing was changed: no acceptance evidence was recorded',
-        })
-      }
+  // Preflight every case binary before creating any run folder or log.
+  for (const testCase of manifest.cases) {
+    const expanded = expandCommand(
+      testCase.command,
+      join(suiteSnapshotRoot, testCase.id),
+      join(suiteSnapshotRoot, testCase.id, 'files'),
+    )
+    if (resolveExecutable(expanded[0] as string, { path: env.PATH ?? env.Path }) === null) {
+      throw new AtlasError({
+        code: ATLAS_CODES.acceptanceCommandMissing,
+        message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
+        why: 'acceptance cases run argv directly with no shell, and a missing binary produces no exit code or output to record',
+        fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
     }
   }
+  mkdirSync(cacheDir, { recursive: true })
+  const backupRoot = mkdtempSync(join(cacheDir, '.verify-protect-'))
+  const pristinePath = join(backupRoot, 'target-pristine')
+  const registryBackup = join(backupRoot, 'registry')
+  const sourceExportBackup = join(backupRoot, 'source-export')
+  const liveSourceBackup = join(backupRoot, 'live-source')
   const itemFile = join(registryDir, 'items', `${plan.itemId}.json`)
   const liveSourcePath = repositoryPath(workspace, repositoryByRole(workspace.config, 'source'))
+  const specFile = specFilePath(registryDir, plan.itemId, spec.revision)
+  const freezeFile = freezesFilePath(registryDir, plan.itemId)
+  const configBytesBefore = existsSync(workspace.configPath)
+    ? readFileSync(workspace.configPath)
+    : null
   const protectedBefore = {
     config: fileDigestOrNull(workspace.configPath),
     item: fileDigestOrNull(itemFile),
-    spec: fileDigestOrNull(specFilePath(registryDir, plan.itemId, spec.revision)),
-    freeze: fileDigestOrNull(freezesFilePath(registryDir, plan.itemId)),
-    suiteManifestDigest: suite.manifestDigest,
+    spec: fileDigestOrNull(specFile),
+    freeze: fileDigestOrNull(freezeFile),
+    registry: snapshotTreeSafe(registryDir),
+    suiteVersion: snapshotTreeSafe(suite.versionDir),
     exportSnapshot:
-      sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTree(sourceExportDir),
-    liveSourceSnapshot: snapshotTree(liveSourcePath),
+      sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTreeSafe(sourceExportDir),
+    liveSourceSnapshot: snapshotTreeSafe(liveSourcePath),
+    worktreeSnapshot: snapshotTreeSafe(worktreePath),
+  }
+  copyTreeBackup(worktreePath, pristinePath)
+  if (protectedBefore.registry.exists) copyTreeBackup(registryDir, registryBackup)
+  if (sourceExportDir !== null && protectedBefore.exportSnapshot.exists) {
+    copyTreeBackup(sourceExportDir, sourceExportBackup)
+  }
+  if (protectedBefore.liveSourceSnapshot.exists) {
+    copyTreeBackup(liveSourcePath, liveSourceBackup)
   }
   mkdirSync(runFolder, { recursive: true })
-  rmSync(pristinePath, { recursive: true, force: true })
-  cpSync(worktreePath, pristinePath, {
-    recursive: true,
-    filter: (source) => basename(source) !== '.git',
-  })
   rmSync(sandboxPath, { recursive: true, force: true })
   cpSync(pristinePath, sandboxPath, { recursive: true })
   rmSync(suiteSnapshotRoot, { recursive: true, force: true })
   mkdirSync(suiteSnapshotRoot, { recursive: true })
-  writeFileSync(
-    specSnapshotPath,
-    `${JSON.stringify(spec, null, 2)}
-`,
-    'utf8',
-  )
-  writeFileSync(
-    freezeSnapshotPath,
-    `${JSON.stringify(freeze, null, 2)}
-`,
-    'utf8',
-  )
+  writeFileSync(specSnapshotPath, `${JSON.stringify(spec, null, 2)}\n`, 'utf8')
+  writeFileSync(freezeSnapshotPath, `${JSON.stringify(freeze, null, 2)}\n`, 'utf8')
   const startedAt = now().toISOString()
   const cases: VerificationCaseResult[] = []
   const failureReasons: string[] = []
-  for (const testCase of manifest.cases) {
-    const caseSuiteSnapshotDir = join(suiteSnapshotRoot, testCase.id)
-    const caseSuiteSnapshotFilesDir = join(caseSuiteSnapshotDir, 'files')
-    rmSync(caseSuiteSnapshotDir, { recursive: true, force: true })
-    cpSync(suite.versionDir, caseSuiteSnapshotDir, { recursive: true })
-    const expanded = expandCommand(
-      testCase.command,
-      caseSuiteSnapshotDir,
-      caseSuiteSnapshotFilesDir,
-    )
-    if (input.signal?.aborted === true) {
-      throw new AtlasError({
-        code: ATLAS_CODES.runCancelled,
-        message: `Verifying item ${plan.itemId} was cancelled before every case ran`,
-        why: 'the abort signal was set',
-        fix: 'Retry without cancelling',
-        preserved: 'nothing was changed: no acceptance evidence was recorded',
-      })
-    }
-    const caseStartedAt = now().toISOString()
-    const caseStartMs = Date.now()
-    const timeoutMs = input.timeoutMs ?? testCase.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
-    const commandEnv = sanitizedCaseEnv(env, {
-      ATLAS_TARGET_PATH: sandboxPath,
-      ATLAS_SUITE_PATH: caseSuiteSnapshotDir,
-      ATLAS_SUITE_FILES: caseSuiteSnapshotFilesDir,
-      ATLAS_SPEC_PATH: specSnapshotPath,
-    })
-    let exitCode: number
-    let stdout = ''
-    let stderr = ''
-    try {
-      const ran = await runCommand(expanded[0] as string, expanded.slice(1), {
-        cwd: sandboxPath,
-        env: commandEnv,
-        timeoutMs,
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      })
-      exitCode = ran.code
-      stdout = ran.stdout
-      stderr = ran.stderr
-    } catch (error) {
-      if (error instanceof ExecutableNotFoundError) {
+  let executionError: unknown = null
+  try {
+    for (const testCase of manifest.cases) {
+      const caseSuiteSnapshotDir = join(suiteSnapshotRoot, testCase.id)
+      const caseSuiteSnapshotFilesDir = join(caseSuiteSnapshotDir, 'files')
+      rmSync(caseSuiteSnapshotDir, { recursive: true, force: true })
+      cpSync(suite.versionDir, caseSuiteSnapshotDir, { recursive: true })
+      const expanded = expandCommand(
+        testCase.command,
+        caseSuiteSnapshotDir,
+        caseSuiteSnapshotFilesDir,
+      )
+      if (input.signal?.aborted === true) {
         throw new AtlasError({
-          code: ATLAS_CODES.acceptanceCommandMissing,
-          message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
-          why: error.message,
-          fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
+          code: ATLAS_CODES.runCancelled,
+          message: `Verifying item ${plan.itemId} was cancelled before every case ran`,
+          why: 'the abort signal was set',
+          fix: 'Retry without cancelling',
           preserved: 'nothing was changed: no acceptance evidence was recorded',
         })
       }
-      if (
-        error instanceof AtlasError &&
-        (error.code === ATLAS_CODES.runCancelled ||
-          error.code === ATLAS_CODES.toolTimeout ||
-          error.code === ATLAS_CODES.outputLimit)
-      ) {
+      const caseStartedAt = now().toISOString()
+      const caseStartMs = Date.now()
+      const timeoutMs = input.timeoutMs ?? testCase.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
+      const commandEnv = sanitizedCaseEnv(env, {
+        ATLAS_TARGET_PATH: sandboxPath,
+        ATLAS_SUITE_PATH: caseSuiteSnapshotDir,
+        ATLAS_SUITE_FILES: caseSuiteSnapshotFilesDir,
+        ATLAS_SPEC_PATH: specSnapshotPath,
+      })
+      let exitCode: number
+      let stdout = ''
+      let stderr = ''
+      try {
+        const ran = await runCommand(expanded[0] as string, expanded.slice(1), {
+          cwd: sandboxPath,
+          env: commandEnv,
+          timeoutMs,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        })
+        exitCode = ran.code
+        stdout = ran.stdout
+        stderr = ran.stderr
+      } catch (error) {
+        if (error instanceof ExecutableNotFoundError) {
+          throw new AtlasError({
+            code: ATLAS_CODES.acceptanceCommandMissing,
+            message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
+            why: error.message,
+            fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
+            preserved: 'nothing was changed: no acceptance evidence was recorded',
+          })
+        }
+        if (
+          error instanceof AtlasError &&
+          (error.code === ATLAS_CODES.runCancelled ||
+            error.code === ATLAS_CODES.toolTimeout ||
+            error.code === ATLAS_CODES.outputLimit)
+        ) {
+          throw new AtlasError({
+            code: ATLAS_CODES.acceptanceRunStopped,
+            message: `Acceptance case ${testCase.id} did not finish cleanly`,
+            why: error.message,
+            fix: 'Fix the timeout, abort or output limit, then run verification again',
+            preserved: 'nothing was changed: no acceptance evidence was recorded',
+          })
+        }
         throw new AtlasError({
-          code: ATLAS_CODES.acceptanceRunStopped,
-          message: `Acceptance case ${testCase.id} did not finish cleanly`,
-          why: error.message,
-          fix: 'Fix the timeout, abort or output limit, then run verification again',
+          code: ATLAS_CODES.acceptanceRunUnavailable,
+          message: `Acceptance case ${testCase.id} could not be spawned`,
+          why: error instanceof Error ? error.message : String(error),
+          fix: 'Check the suite case command argv and its binary on PATH, then retry',
           preserved: 'nothing was changed: no acceptance evidence was recorded',
         })
       }
-      throw new AtlasError({
-        code: ATLAS_CODES.acceptanceRunUnavailable,
-        message: `Acceptance case ${testCase.id} could not be spawned`,
-        why: error instanceof Error ? error.message : String(error),
-        fix: 'Check the suite case command argv and its binary on PATH, then retry',
-        preserved: 'nothing was changed: no acceptance evidence was recorded',
-      })
-    }
-    const caseEndedAt = now().toISOString()
-    const durationMs = Math.max(0, Date.now() - caseStartMs)
-    const combinedOutput = `${stdout}${stderr}`
-    const outputDigest = sha256Hex(Buffer.from(combinedOutput, 'utf8'))
-    let outputMatchedReference: boolean | null = null
-    const failReasons: string[] = []
-    if (testCase.expectedExitCode !== undefined && exitCode !== testCase.expectedExitCode) {
-      failReasons.push(`expected exit ${testCase.expectedExitCode}, got ${exitCode}`)
-    }
-    if (testCase.reference !== undefined) {
-      outputMatchedReference =
-        normalizeReferenceText(stdout) === normalizeReferenceText(testCase.reference.output)
-      if (!outputMatchedReference) {
-        failReasons.push(`output did not match the recorded reference fixture for ${testCase.id}`)
+      const caseEndedAt = now().toISOString()
+      const durationMs = Math.max(0, Date.now() - caseStartMs)
+      const combinedOutput = `${stdout}${stderr}`
+      const outputDigest = sha256Hex(Buffer.from(combinedOutput, 'utf8'))
+      let outputMatchedReference: boolean | null = null
+      const failReasons: string[] = []
+      if (testCase.expectedExitCode !== undefined && exitCode !== testCase.expectedExitCode) {
+        failReasons.push(`expected exit ${testCase.expectedExitCode}, got ${exitCode}`)
+      }
+      if (testCase.reference !== undefined) {
+        outputMatchedReference =
+          normalizeReferenceText(stdout) === normalizeReferenceText(testCase.reference.output)
+        if (!outputMatchedReference) {
+          failReasons.push(`output did not match the recorded reference fixture for ${testCase.id}`)
+        }
+      }
+      const casePassed = failReasons.length === 0
+      const logText = [
+        `$ ${expanded.join(' ')}`,
+        `exit      ${exitCode}`,
+        `case      ${testCase.id} (${testCase.kind})`,
+        `criteria  ${testCase.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(', ')}`,
+        `worktree  ${worktreePath}`,
+        `sandbox   ${sandboxPath}`,
+        `started   ${caseStartedAt}`,
+        `ended     ${caseEndedAt}`,
+        `reference ${testCase.reference === undefined ? 'none' : `${testCase.reference.provenance}${outputMatchedReference === true ? ', matched' : ', did not match'}`}`,
+        '--- stdout ---',
+        stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
+        '--- stderr ---',
+        stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
+      ].join('\n')
+      const logBytes = Buffer.from(logText, 'utf8')
+      const logAbsolute = join(runFolder, caseLogName(testCase.id))
+      secureWriteLog(runFolder, logAbsolute, logBytes)
+      const logDigest = sha256Hex(logBytes)
+      const logPath = workspaceRelativePath(workspaceRoot, logAbsolute)
+      const result: VerificationCaseResult = {
+        caseId: testCase.id,
+        ...(testCase.title === undefined ? {} : { title: testCase.title }),
+        kind: testCase.kind,
+        criterionRefs: testCase.criterionRefs.map((ref) => ({ ...ref })),
+        command: [...testCase.command],
+        expandedCommand: [...expanded],
+        expectedExitCode: testCase.expectedExitCode ?? 0,
+        exitCode,
+        outcome: casePassed ? 'passed' : 'failed',
+        failReasons,
+        outputDigest,
+        outputMatchedReference,
+        ...(testCase.reference === undefined ? {} : { reference: { ...testCase.reference } }),
+        startedAt: caseStartedAt,
+        endedAt: caseEndedAt,
+        durationMs,
+        logPath,
+        logDigest,
+      }
+      cases.push(result)
+      if (!casePassed) {
+        failureReasons.push(`case ${testCase.id} failed: ${failReasons.join('; ')}`)
       }
     }
-    const casePassed = failReasons.length === 0
-    const logText = [
-      `$ ${expanded.join(' ')}`,
-      `exit      ${exitCode}`,
-      `case      ${testCase.id} (${testCase.kind})`,
-      `criteria  ${testCase.criterionRefs.map((ref) => `${ref.itemId}:${ref.criterionId}`).join(', ')}`,
-      `worktree  ${worktreePath}`,
-      `sandbox   ${sandboxPath}`,
-      `started   ${caseStartedAt}`,
-      `ended     ${caseEndedAt}`,
-      `reference ${testCase.reference === undefined ? 'none' : `${testCase.reference.provenance}${outputMatchedReference === true ? ', matched' : ', did not match'}`}`,
-      '--- stdout ---',
-      stdout === '' || stdout.endsWith('\n') ? stdout : `${stdout}\n`,
-      '--- stderr ---',
-      stderr === '' || stderr.endsWith('\n') ? stderr : `${stderr}\n`,
-    ].join('\n')
-    const logBytes = Buffer.from(logText, 'utf8')
-    const logAbsolute = join(runFolder, caseLogName(testCase.id))
-    writeFileSync(logAbsolute, logBytes)
-    const logDigest = sha256Hex(logBytes)
-    const logPath = workspaceRelativePath(workspaceRoot, logAbsolute)
-    const result: VerificationCaseResult = {
-      caseId: testCase.id,
-      ...(testCase.title === undefined ? {} : { title: testCase.title }),
-      kind: testCase.kind,
-      criterionRefs: testCase.criterionRefs.map((ref) => ({ ...ref })),
-      command: [...testCase.command],
-      expandedCommand: [...expanded],
-      expectedExitCode: testCase.expectedExitCode ?? 0,
-      exitCode,
-      outcome: casePassed ? 'passed' : 'failed',
-      failReasons,
-      outputDigest,
-      outputMatchedReference,
-      ...(testCase.reference === undefined ? {} : { reference: { ...testCase.reference } }),
-      startedAt: caseStartedAt,
-      endedAt: caseEndedAt,
-      durationMs,
-      logPath,
-      logDigest,
-    }
-    cases.push(result)
-    if (!casePassed) {
-      failureReasons.push(`case ${testCase.id} failed: ${failReasons.join('; ')}`)
-    }
+  } catch (error) {
+    executionError = error
   }
 
-  // The production worktree must remain byte-identical: verifier commands
-  // run in the sandbox copy, and any change is restored and refuses evidence.
+  // The production worktree must remain byte-identical, including ignored
+  // files and new paths: any change is restored from the pristine snapshot
+  // and refuses evidence.
+  const productionAfter = snapshotTreeSafe(worktreePath)
   const afterHead = git(worktreePath, ['rev-parse', 'HEAD'])
-  const afterTree = computeTreeHash(
-    worktreePath,
-    authoritative.implementationRevision.baseCommit,
-    new Map(),
-  )
   if (
+    !sameTreeSnapshot(protectedBefore.worktreeSnapshot, productionAfter) ||
     !afterHead.ok ||
-    afterHead.stdout !== authoritative.implementationRevision.headCommit ||
-    afterTree !== authoritative.implementationRevision.treeHash
+    afterHead.stdout !== authoritative.implementationRevision.headCommit
   ) {
-    const beforeRestore = `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} tree ${afterTree}`
-    const restored = restoreWorktreeFromSnapshot(worktreePath, pristinePath)
+    const beforeRestore = `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} with changed or missing production files`
+    const restored = restoreTreeFromBackup(worktreePath, pristinePath, true)
+    const restoredSnapshot = snapshotTreeSafe(worktreePath)
     const restoredHead = git(worktreePath, ['rev-parse', 'HEAD'])
-    const restoredTree = computeTreeHash(
-      worktreePath,
-      authoritative.implementationRevision.baseCommit,
-      new Map(),
-    )
     const restoredClean =
       restored &&
+      sameTreeSnapshot(protectedBefore.worktreeSnapshot, restoredSnapshot) &&
       restoredHead.ok &&
-      restoredHead.stdout === authoritative.implementationRevision.headCommit &&
-      restoredTree === authoritative.implementationRevision.treeHash
+      restoredHead.stdout === authoritative.implementationRevision.headCommit
     if (!restoredClean) {
       throw new AtlasError({
         code: ATLAS_CODES.verificationTreeChanged,
@@ -1191,66 +1321,121 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
       why: beforeRestore,
       fix: 'Do not edit the production implementation during verification; re-prove and verify again',
       preserved:
-        'the production worktree was restored to its proof-bound content; no acceptance evidence was recorded',
+        'the production worktree was restored byte-for-byte to its proof-bound content; no acceptance evidence was recorded',
     })
   }
 
-  // Every protected input must remain unchanged after the sandboxed execution.
+  // Every protected input must remain unchanged; any mutation is detected,
+  // restored byte-for-byte from its backup, and refuses evidence.
   const changedInputs: string[] = []
-  const compareFile = (label: string, path: string, before: string | null): void => {
-    if (fileDigestOrNull(path) !== before) changedInputs.push(label)
+  const configBytesAfter = existsSync(workspace.configPath)
+    ? readFileSync(workspace.configPath)
+    : null
+  const configChanged =
+    (configBytesBefore === null) !== (configBytesAfter === null) ||
+    (configBytesBefore !== null &&
+      configBytesAfter !== null &&
+      !configBytesBefore.equals(configBytesAfter))
+  if (configChanged) changedInputs.push('workspace configuration')
+  if (fileDigestOrNull(itemFile) !== protectedBefore.item) changedInputs.push('registry item')
+  if (fileDigestOrNull(specFile) !== protectedBefore.spec) {
+    changedInputs.push('frozen specification')
   }
-  compareFile('workspace configuration', workspace.configPath, protectedBefore.config)
-  compareFile('registry item', itemFile, protectedBefore.item)
-  compareFile(
-    'frozen specification',
-    specFilePath(registryDir, plan.itemId, spec.revision),
-    protectedBefore.spec,
-  )
-  compareFile('freeze record', freezesFilePath(registryDir, plan.itemId), protectedBefore.freeze)
-  try {
-    const reloadedSuite = loadAcceptanceSuite(registryDir, manifest.suiteId, manifest.version)
-    if (reloadedSuite.manifestDigest !== protectedBefore.suiteManifestDigest) {
-      changedInputs.push('acceptance suite manifest digest')
-    }
-  } catch {
+  if (fileDigestOrNull(freezeFile) !== protectedBefore.freeze) {
+    changedInputs.push('freeze record')
+  }
+  if (!sameTreeSnapshot(snapshotTreeSafe(suite.versionDir), protectedBefore.suiteVersion)) {
     changedInputs.push('acceptance suite files or manifest')
   }
+  const registryAfter = snapshotTreeSafe(registryDir)
+  const registryChanged = !sameTreeSnapshot(registryAfter, protectedBefore.registry)
+  if (registryChanged) changedInputs.push('workspace registry tree')
+  const exportAfter =
+    sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTreeSafe(sourceExportDir)
+  const exportChanged = !sameTreeSnapshot(exportAfter, protectedBefore.exportSnapshot)
+  if (sourceExportDir !== null && exportChanged) changedInputs.push('pinned source export tree')
   try {
     verifyPinnedSourceEvidence({ workspace, entries: spec.sourceEvidence })
   } catch {
     changedInputs.push('pinned source evidence entries')
   }
-  if (
-    sourceExportDir !== null &&
-    !sameTreeSnapshot(snapshotTree(sourceExportDir), protectedBefore.exportSnapshot)
-  ) {
-    changedInputs.push('pinned source export tree')
-  }
-  if (!sameTreeSnapshot(snapshotTree(liveSourcePath), protectedBefore.liveSourceSnapshot)) {
-    changedInputs.push('live source repository tree')
-  }
-  try {
-    const currentFrozen = loadFrozenSpec(registryDir, plan.itemId, plan.criteriaRevision)
-    if (
-      currentFrozen === null ||
-      currentFrozen.freeze.specDigest !== freeze.specDigest ||
-      currentFrozen.spec.revision !== spec.revision
-    ) {
-      changedInputs.push('frozen specification record')
-    }
-  } catch {
-    changedInputs.push('frozen specification record')
-  }
+  const liveAfter = snapshotTreeSafe(liveSourcePath)
+  const liveChanged = !sameTreeSnapshot(liveAfter, protectedBefore.liveSourceSnapshot)
+  if (liveChanged) changedInputs.push('live source repository tree')
+
   if (changedInputs.length > 0) {
+    const restoreErrors: string[] = []
+    if (configChanged && configBytesBefore !== null) {
+      if (!restoreConfigFile(workspace.configPath, configBytesBefore)) {
+        restoreErrors.push('workspace configuration')
+      }
+    }
+    if (registryChanged && protectedBefore.registry.exists) {
+      if (!restoreTreeFromBackup(registryDir, registryBackup, true)) {
+        restoreErrors.push('workspace registry')
+      }
+    }
+    if (sourceExportDir !== null && exportChanged) {
+      if (
+        !restoreTreeFromBackup(
+          sourceExportDir,
+          sourceExportBackup,
+          protectedBefore.exportSnapshot.exists,
+        )
+      ) {
+        restoreErrors.push('pinned source export')
+      }
+    }
+    if (liveChanged) {
+      if (
+        !restoreTreeFromBackup(
+          liveSourcePath,
+          liveSourceBackup,
+          protectedBefore.liveSourceSnapshot.exists,
+        )
+      ) {
+        restoreErrors.push('live source repository')
+      }
+    }
+    if (
+      configBytesBefore !== null &&
+      fileDigestOrNull(workspace.configPath) !== sha256Hex(configBytesBefore)
+    ) {
+      restoreErrors.push('workspace configuration')
+    }
+    if (
+      protectedBefore.registry.exists &&
+      !sameTreeSnapshot(snapshotTreeSafe(registryDir), protectedBefore.registry)
+    ) {
+      restoreErrors.push('workspace registry')
+    }
+    if (
+      sourceExportDir !== null &&
+      !sameTreeSnapshot(snapshotTreeSafe(sourceExportDir), protectedBefore.exportSnapshot)
+    ) {
+      restoreErrors.push('pinned source export')
+    }
+    if (!sameTreeSnapshot(snapshotTreeSafe(liveSourcePath), protectedBefore.liveSourceSnapshot)) {
+      restoreErrors.push('live source repository')
+    }
+    const restoredClean = restoreErrors.length === 0
     throw new AtlasError({
       code: ATLAS_CODES.acceptanceInputChanged,
-      message: 'Protected workspace, source or acceptance inputs changed while verification ran',
-      why: `changed during the verification execution: ${[...new Set(changedInputs)].join('; ')}`,
-      fix: 'Do not edit the acceptance suite, specification, workspace config, source export, live source or target implementation during verification; restore the inputs and run verification again',
-      preserved: 'nothing was changed: no acceptance evidence was recorded',
+      message: restoredClean
+        ? 'Protected workspace, source or acceptance inputs changed while verification ran and were restored'
+        : 'Protected workspace, source or acceptance inputs changed while verification ran and could not be fully restored',
+      why: `changed during the verification execution: ${[...new Set(changedInputs)].join('; ')}${restoreErrors.length === 0 ? '' : `; restore failed for: ${[...new Set(restoreErrors)].join('; ')}`}`,
+      fix: 'Do not edit the acceptance suite, specification, workspace config, registry store, source export, live source or target implementation during verification; restore the inputs and run verification again',
+      preserved: restoredClean
+        ? 'the changed protected inputs were restored byte-for-byte; no acceptance evidence was recorded'
+        : `no acceptance evidence was recorded; restore failed for: ${[...new Set(restoreErrors)].join('; ')}`,
     })
   }
+  if (executionError !== null) {
+    rmSync(backupRoot, { recursive: true, force: true })
+    throw executionError
+  }
+  rmSync(backupRoot, { recursive: true, force: true })
   const endedAt = now().toISOString()
   const outcome: 'passed' | 'failed' = failureReasons.length === 0 ? 'passed' : 'failed'
   const verifierGateRecord = gateRecordFor(authorization, {

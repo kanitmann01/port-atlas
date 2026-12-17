@@ -31,6 +31,7 @@ import {
   buildAdvisorProposal,
   planAdvisorSlice,
 } from '../swarm/advisor.ts'
+import { verifiedProofFixture } from '../testing/acceptance-fixture.ts'
 import {
   createSeam,
   git,
@@ -709,11 +710,14 @@ async function runJourneyToReturn(
     expect(returned.proof?.ownerConfirmation).toBeUndefined()
     expect(returned.proof?.exceptions[0]?.approver).toBeUndefined()
     expect(returned.proof?.leanness?.breachApprover).toBeUndefined()
-    // The journey models a historical stored proof record for the owner gate
-    // loop; new proofs require both evidence gates (covered by ticket #199 tests).
-    if (returned.proof !== undefined) {
-      const { requiresBothEvidence: _drop, ...historical } = returned.proof
-      savePortItem(registryDir, { ...returned, proof: historical })
+    // The journey runs the owner gate loop on a product-written proof
+    // carrying both evidence gates and the qualification record.
+    const stored = findPortItem(registryDir, ITEM_ID)
+    if (stored !== null && stored.proof !== undefined && stored.criteria !== undefined) {
+      savePortItem(registryDir, {
+        ...stored,
+        proof: verifiedProofFixture(registryDir, stored, stored.proof),
+      })
     }
   })
 

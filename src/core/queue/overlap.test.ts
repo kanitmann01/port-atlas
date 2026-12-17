@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
+import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { savePortItem } from '../registry/items.ts'
 import { assignQueuedItem, enqueueItem, loadQueueRecord } from './store.ts'
@@ -54,6 +55,7 @@ function completeProof() {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
     ownerConfirmation: { by: 'owner', at: ISO },
+    qualification: legacyProofQualification(),
   }
 }
 

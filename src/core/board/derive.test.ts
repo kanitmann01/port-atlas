@@ -37,6 +37,11 @@ function completeProof(overrides: Partial<ProofRecord> = {}): ProofRecord {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
     ownerConfirmation: { by: 'owner', at: ISO },
+    qualification: {
+      schemaVersion: 2,
+      writtenBy: 'migration',
+      policy: 'legacy-trusted-migration',
+    },
     ...overrides,
   }
 }

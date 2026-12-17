@@ -1,8 +1,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { savePortItem } from '../core/registry/items.ts'
 import { REGISTRY_DIR } from '../core/workspace/config.ts'
 import { ownerInapplicabilityGateRecord } from '../testing/inapplicability-fixture.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { normalizedLeannessFixture } from '../testing/leanness-fixture.ts'
 import { createSeam, parseJson, runInProcess, type Seam } from './seam.test-utils.ts'
 
@@ -59,6 +61,17 @@ function writeItem(s: Seam, id: string, proof: Record<string, unknown>): void {
       proof,
     }),
   )
+  savePortItem(join(s.workspace, REGISTRY_DIR), {
+    schemaVersion: 1,
+    id,
+    title: `Item ${id}`,
+    area: 'Ask',
+    parity: 'full',
+    sourceNodeIds: ['agent-desk:Route/api/ask'],
+    links: [],
+    tickets: [],
+    proof,
+  } as never)
 }
 
 function completeProof(): Record<string, unknown> {
@@ -78,6 +91,7 @@ function completeProof(): Record<string, unknown> {
     ],
     leanness: { singleUseHelpers: [], productionLoc: 120, testLoc: 80 },
     ownerConfirmation: { by: 'Dana', at: ISO },
+    qualification: legacyProofQualification(),
   }
 }
 

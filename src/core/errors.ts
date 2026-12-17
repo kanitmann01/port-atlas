@@ -218,4 +218,6 @@ export const ATLAS_CODES = {
   acceptanceReferenceUnbound: 'ATLAS_ACCEPTANCE_REFERENCE_UNBOUND',
   acceptanceInputChanged: 'ATLAS_ACCEPTANCE_INPUT_CHANGED',
   boardVerifiedEvidenceProtected: 'ATLAS_BOARD_VERIFIED_EVIDENCE_PROTECTED',
+  proofQualificationInvalid: 'ATLAS_PROOF_QUALIFICATION_INVALID',
+  acceptanceLogConflict: 'ATLAS_ACCEPTANCE_LOG_CONFLICT',
 } as const

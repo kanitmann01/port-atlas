@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { PortItem } from '../../shared/contracts.ts'
+import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { savePortItem } from '../registry/items.ts'
 import { assertExecutionTargetAllowed, buildJobSheet } from './job-sheet.ts'
 import { orderQueuedItems, queueBlockers } from './ordering.ts'
@@ -86,6 +87,7 @@ function completeProof() {
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
     ownerConfirmation: { by: 'owner', at: ISO },
+    qualification: legacyProofQualification(),
   }
 }
 

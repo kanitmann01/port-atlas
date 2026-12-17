@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { savePortItem } from '../core/registry/items.ts'
 import { REGISTRY_DIR } from '../core/workspace/config.ts'
+import { legacyProofQualification } from '../testing/acceptance-fixture.ts'
 import { createSeam, parseJson, runAsProcess, runInProcess, type Seam } from './seam.test-utils.ts'
 
 const ISO = '2026-12-13T09:30:00.000Z'
@@ -69,6 +71,7 @@ function completeProofWithoutConfirmation() {
     })),
     exceptions: [],
     leanness: { singleUseHelpers: [], productionLoc: 120, testLoc: 80 },
+    qualification: legacyProofQualification(),
   }
 }
 
@@ -76,6 +79,7 @@ function writeItem(s: Seam, body: Record<string, unknown>): void {
   const dir = join(s.workspace, REGISTRY_DIR, 'items')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, `${body.id}.json`), JSON.stringify(body))
+  savePortItem(join(s.workspace, REGISTRY_DIR), body as never)
 }
 
 function readItem(s: Seam, id: string): Record<string, unknown> {

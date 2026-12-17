@@ -2,10 +2,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { savePortItem } from '../core/registry/items.ts'
 import { CACHE_DIR, type Workspace, workspaceFrom } from '../core/workspace/config.ts'
 import {
   acceptanceEvidenceFixture,
   authoritativeValidationFixture,
+  legacyProofQualification,
+  productProofQualification,
   writeAcceptanceSuiteFixture,
 } from '../testing/acceptance-fixture.ts'
 import { createServerApp, type ServerApp } from './app.ts'
@@ -368,10 +371,17 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       ...cleanProof,
       exceptions: [],
       leanness: { singleUseHelpers: [], productionLoc: 4, testLoc: 0 },
+      qualification: productProofQualification(),
       authoritativeValidation: authoritativeValidationFixture(),
       independentAcceptance: evidence,
     }
     writeItem(workspace.root, 'F-004', { proof })
+    savePortItem(
+      workspace.registryDir,
+      JSON.parse(
+        readFileSync(join(workspace.root, 'registry', 'items', 'F-004.json'), 'utf8'),
+      ) as never,
+    )
     expect((await call(server, cookie, '/api/queue/F-004/enqueue', {})).status).toBe(200)
     expect(
       (await call(server, cookie, '/api/queue/F-004/assign', { agentId: 'agent-a' })).status,
@@ -388,45 +398,71 @@ describe('the board HTTP surface (real builder, real handler)', () => {
       proof: {
         authoritativeValidation?: unknown
         independentAcceptance?: unknown
-        requiresBothEvidence?: boolean
+        qualification?: unknown
       }
       board: { column: string }
     }
     expect(read.proof.authoritativeValidation).toBeTruthy()
     expect(read.proof.independentAcceptance).toBeTruthy()
-    expect(read.proof.requiresBothEvidence).toBeUndefined()
+    expect(read.proof.qualification).toMatchObject({ policy: 'both-evidence-required' })
     expect(read.board.column).toBe('being-checked')
   })
 
-  it('keeps historical stored proof records readable and confirmable while new proofs need both evidence gates', async () => {
+  it('blocks Done for a hand-written unmarked proof and accepts explicit trusted migration provenance', async () => {
     const { workspace, server, cookie } = await boot()
-    writeItem(workspace.root, 'F-005', {
-      proof: {
-        behaviourChecks: [
-          { kind: 'unit', name: 'historical check', result: 'passed', evidence: 'old log' },
-        ],
-        tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
-          tier,
-          outcome: 'matched',
-          sourcePointer: `agent-desk:${tier}`,
-          targetPointer: `nexuus-bot:${tier}`,
-        })),
-        exceptions: [],
-        leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
-      },
+    const historicalProof = {
+      behaviourChecks: [
+        { kind: 'unit', name: 'historical check', result: 'passed', evidence: 'old log' },
+      ],
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: 'matched',
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [],
+      leanness: { singleUseHelpers: [], productionLoc: 1, testLoc: 0 },
+    }
+    writeItem(workspace.root, 'F-005', { proof: historicalProof })
+    const unmarked = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+      proofDigest: string
+      board: { column: string; proofBlockers: string[] }
+    }
+    expect(unmarked.board.column).toBe('blocked')
+    expect(unmarked.board.proofBlockers.join(' ')).toContain(
+      'proof record has no product-written qualification',
+    )
+    const refused = await call(server, cookie, '/api/board/F-005/confirm-done', {
+      by: 'Dana',
+      expectedProofDigest: unmarked.proofDigest,
     })
-    const read = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+    expect(refused.status).toBe(409)
+    const afterRefusal = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+      board: { column: string }
+    }
+    expect(afterRefusal.board.column).toBe('blocked')
+
+    writeItem(workspace.root, 'F-006', {
+      proof: { ...historicalProof, qualification: legacyProofQualification() },
+    })
+    savePortItem(
+      workspace.registryDir,
+      JSON.parse(
+        readFileSync(join(workspace.root, 'registry', 'items', 'F-006.json'), 'utf8'),
+      ) as never,
+    )
+    const read = (await call(server, cookie, '/api/items/F-006')).json as unknown as {
       proofDigest: string
       board: { column: string; proofBlockers: string[] }
     }
     expect(read.board.column).toBe('being-checked')
     expect(read.board.proofBlockers).toEqual(['owner confirmation is missing'])
-    const confirmed = await call(server, cookie, '/api/board/F-005/confirm-done', {
+    const confirmed = await call(server, cookie, '/api/board/F-006/confirm-done', {
       by: 'Dana',
       expectedProofDigest: read.proofDigest,
     })
     expect(confirmed.status).toBe(200)
-    const after = (await call(server, cookie, '/api/items/F-005')).json as unknown as {
+    const after = (await call(server, cookie, '/api/items/F-006')).json as unknown as {
       board: { column: string }
     }
     expect(after.board.column).toBe('done')
@@ -578,7 +614,11 @@ describe('the board HTTP surface (real builder, real handler)', () => {
         },
       ],
       leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
-      requiresBothEvidence: true,
+      qualification: {
+        schemaVersion: 2,
+        writtenBy: 'atlas',
+        policy: 'both-evidence-required',
+      },
     })
 
     // Approvals with the fresh digest proceed; Done stays blocked because a

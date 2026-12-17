@@ -93,20 +93,25 @@ function sameCanonical(left: unknown, right: unknown): boolean {
  * disclose inferred reference provenance honestly.
  */
 function independentAcceptanceBlockers(proof: ProofRecord, item?: PortItem): string[] {
-  const evidence = proof.independentAcceptance
-  if (evidence === undefined) {
-    const blockers: string[] = []
-    if (proof.requiresBothEvidence === true && proof.authoritativeValidation === undefined) {
-      blockers.push('implementation validation binding is missing')
-    }
-    if (proof.requiresBothEvidence === true || proof.authoritativeValidation !== undefined) {
-      blockers.push('independent acceptance evidence is missing')
-    }
+  const blockers: string[] = []
+  const qualification = proof.qualification
+  if (qualification === undefined) {
+    blockers.push('proof record has no product-written qualification and cannot qualify for Done')
+  } else if (
+    qualification.policy === 'legacy-trusted-migration' &&
+    qualification.writtenBy === 'migration'
+  ) {
+    // Explicit trusted migration provenance: historical records remain
+    // readable and confirmable only through this positive marker.
     return blockers
   }
-  const blockers: string[] = []
-  if (proof.requiresBothEvidence === true && proof.authoritativeValidation === undefined) {
+  const evidence = proof.independentAcceptance
+  if (proof.authoritativeValidation === undefined) {
     blockers.push('implementation validation binding is missing')
+  }
+  if (evidence === undefined) {
+    blockers.push('independent acceptance evidence is missing')
+    return blockers
   }
   if (evidence.validationOnly === true) {
     blockers.push(
@@ -583,7 +588,11 @@ export function isSkippedByEngineRules(
  * tickets it references. Facts missing for a referenced ticket are treated as
  * open, so an incomplete sync never reports an item as ported.
  */
-export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): StatusResult {
+export function deriveStatus(
+  item: PortItem,
+  tickets: readonly TicketFacts[],
+  extraProofBlockers: readonly string[] = [],
+): StatusResult {
   const facts = new Map<number, TicketFacts>()
   for (const ticket of tickets) facts.set(ticket.number, ticket)
   const linked: LinkedTicket[] = productionTickets(item).map((ref) => {
@@ -626,7 +635,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
 
   // 2. The typed proof record: done only when nothing blocks it.
   if (item.proof !== undefined) {
-    const blockers = proofBlockers(item.proof, item)
+    const blockers = [...proofBlockers(item.proof, item), ...extraProofBlockers]
     if (blockers.length > 0) {
       return { status: 'inreview', reason: `Not done: ${blockers.join('; ')}.` }
     }

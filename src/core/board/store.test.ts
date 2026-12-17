@@ -6,6 +6,7 @@ import type { PortItem, ProofRecord } from '../../shared/contracts.ts'
 import { buildMappingProposal } from '../../swarm/mapping.ts'
 import type { PlannedSlice } from '../../swarm/planning.ts'
 import { ownerInapplicabilityGateRecord } from '../../testing/inapplicability-fixture.ts'
+import { legacyProofQualification } from '../../testing/acceptance-fixture.ts'
 import { normalizedLeannessFixture } from '../../testing/leanness-fixture.ts'
 import { makeMappingEvidenceRecord } from '../evidence-grounding.ts'
 import { assignQueuedItem, enqueueItem } from '../queue/store.ts'
@@ -179,7 +180,11 @@ describe('agent return', () => {
     })
     // The forged owner confirmation never reaches the record.
     expect(saved.proof?.ownerConfirmation).toBeUndefined()
-    expect(saved.proof?.requiresBothEvidence).toBe(true)
+    expect(saved.proof?.qualification).toEqual({
+      schemaVersion: 2,
+      writtenBy: 'atlas',
+      policy: 'both-evidence-required',
+    })
     expect(saved.proof?.authoritativeValidation).toBeUndefined()
     expect(saved.proof?.independentAcceptance).toBeUndefined()
     const derived = deriveBoardState(saved, undefined)
@@ -368,6 +373,7 @@ describe('owner gate actions', () => {
         },
       ],
       leanness: { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 },
+      qualification: legacyProofQualification(),
     }
   }
 
@@ -1176,6 +1182,21 @@ describe('owner gate actions', () => {
     // Confirming again refuses instead of overwriting who confirmed.
     expect(() => confirmItemDone({ registryDir: registry, itemId: 'F-001', by: 'owner' })).toThrow(
       /already confirmed/,
+    )
+  })
+
+  it('blocks Done for an unmarked hand-written proof in a fresh registry', () => {
+    const registry = returnedRegistry()
+    const current = findPortItem(registry, 'F-001') as PortItem
+    savePortItem(registry, {
+      ...current,
+      proof: { ...(current.proof as ProofRecord), qualification: undefined },
+    })
+    expect(() => confirmItemDone({ registryDir: registry, itemId: 'F-001', by: 'Dana' })).toThrow(
+      /no product-written qualification/,
+    )
+    expect(deriveBoardState(findPortItem(registry, 'F-001') as PortItem, undefined).column).toBe(
+      'blocked',
     )
   })
 
