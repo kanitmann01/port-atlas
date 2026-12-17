@@ -532,6 +532,7 @@ describe('the proof detail screen (real in-process handler)', () => {
         'Exceptions',
         'Leanness',
         'Queue state, criteria state and status vocabularies',
+        'Absorption provenance',
         'Criteria editor',
         'Gate actions',
       ])
