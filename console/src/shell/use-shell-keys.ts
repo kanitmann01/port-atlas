@@ -123,6 +123,12 @@ export function useShellKeys(props: ShellKeysProps): ShellKeys {
   const [helpOpen, setHelpOpen] = useState(false)
   const [chordPending, setChordPending] = useState(false)
   const chordTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (chordTimer.current !== null) clearTimeout(chordTimer.current)
+    },
+    [],
+  )
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target as HTMLElement | null
