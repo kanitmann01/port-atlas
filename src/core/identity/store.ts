@@ -14,7 +14,7 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
  * Identity and delegation store (decision D38, issue #198).
  *
  * `registry/identities.json` is tracked registry state. It names the four
- * identity kinds (owner, delegated-operator, agent, validation), the
+ * identity kinds (owner, delegated-operator, agent, validation, verifier), the
  * workspace classification (production or validation), and explicit
  * delegation grants from the owner to a delegated operator with a scope,
  * validity window and evidence revision. A workspace with no store keeps the
@@ -38,6 +38,9 @@ export const AUTHORITY_SCOPES = [
   'item.edit',
   'board.return',
   'proposal.review',
+  'acceptance.author',
+  'verification.run',
+  'specification.approve',
   'criteria.approve',
   'exception.approve',
   'inapplicability.approve',
@@ -52,6 +55,7 @@ export type AuthorityScope = z.infer<typeof authorityScopeSchema>
 
 /** Scopes only the human owner (or an isolated validation simulation) may exercise. */
 export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityScope>([
+  'specification.approve',
   'criteria.approve',
   'exception.approve',
   'inapplicability.approve',
@@ -61,9 +65,15 @@ export const OWNER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityS
   'scope.approve',
 ])
 
+/** Scopes reserved for the verifier identity kind; an implementation agent never holds them. */
+export const VERIFIER_ONLY_SCOPES: ReadonlySet<AuthorityScope> = new Set<AuthorityScope>([
+  'acceptance.author',
+  'verification.run',
+])
+
 /** Scopes a delegated operator may receive in a grant. */
 export const DELEGABLE_SCOPES: readonly AuthorityScope[] = AUTHORITY_SCOPES.filter(
-  (scope) => !OWNER_ONLY_SCOPES.has(scope),
+  (scope) => !OWNER_ONLY_SCOPES.has(scope) && !VERIFIER_ONLY_SCOPES.has(scope),
 )
 
 export const identityIdSchema = z
@@ -108,6 +118,13 @@ export const delegationGrantSchema = z
         ctx.addIssue({
           code: 'custom',
           message: `Owner-only scope ${scope} cannot be granted to a delegated operator`,
+          path: ['scopes'],
+        })
+      }
+      if (VERIFIER_ONLY_SCOPES.has(scope)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Verifier-only scope ${scope} cannot be granted to a delegated operator`,
           path: ['scopes'],
         })
       }
@@ -524,8 +541,18 @@ export function grantDelegation(input: GrantDelegationInput): DelegationGrant {
     throw new AtlasError({
       code: ATLAS_CODES.identityInvalid,
       message: `Owner-only scope(s) cannot be delegated: ${ownerOnly.join(', ')}`,
-      why: 'final owner gates (criteria approval, business exceptions, leanness waiver, scope reduction and completion) cannot be granted to a delegated operator',
+      why: 'final owner gates (criteria approval, specification approval, business exceptions, leanness waiver, scope reduction and completion) cannot be granted to a delegated operator',
       fix: 'Grant only preparative scopes such as criteria.prepare, criteria.disposition, item.edit, board.return, proposal.review or scope.prepare',
+      preserved: 'the identity store is unchanged',
+    })
+  }
+  const verifierOnly = input.scopes.filter((scope) => VERIFIER_ONLY_SCOPES.has(scope))
+  if (verifierOnly.length > 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.identityInvalid,
+      message: `Verifier-only scope(s) cannot be delegated: ${verifierOnly.join(', ')}`,
+      why: 'acceptance suite authoring and independent verification belong to a verifier identity, never to an implementation agent or delegated operator',
+      fix: 'Add a verifier identity with atlas identity add --kind verifier and act with that verifier credential',
       preserved: 'the identity store is unchanged',
     })
   }
@@ -755,6 +782,41 @@ export function authorizeAction(input: {
       'Bind the owner session or configured owner identity for owner actions; delegated and agent identities record their own id',
     )
   }
+  if (VERIFIER_ONLY_SCOPES.has(input.action)) {
+    if (identity.kind !== 'verifier') {
+      throw refusal(
+        ATLAS_CODES.verifierRequired,
+        `Action ${input.action} requires a verifier identity, not ${identity.id} (${identity.kind})`,
+        `the action ${input.action} belongs to the distinct verifier role; implementation agents, delegated operators and the owner cannot act as verifier or manufacture independent verification`,
+        'Add a verifier identity (atlas identity add --kind verifier) and act with its credential',
+      )
+    }
+    if (store.workspaceClassification === 'validation') {
+      throw refusal(
+        ATLAS_CODES.validationWorkspaceRequired,
+        `Verifier identity ${identity.id} cannot run production acceptance verification in a validation-classified workspace`,
+        `this workspace is classified ${store.workspaceClassification}; independent acceptance evidence is production evidence and validation simulation never qualifies`,
+        'Classify the workspace production, or use validation identities for simulated workflow checks only',
+      )
+    }
+    return {
+      identityId: identity.id,
+      identityKind: identity.kind,
+      delegatedAuthority: null,
+      evidenceRevision: null,
+      validationOnly: false,
+      workspaceClassification: store.workspaceClassification,
+      ...classificationFields(store),
+    }
+  }
+  if (identity.kind === 'verifier') {
+    throw refusal(
+      ATLAS_CODES.identityDenied,
+      `Verifier identity ${identity.id} cannot ${input.action}`,
+      'the verifier role owns acceptance authoring and independent verification only; it never edits implementation code, porting work, return proof or ratify gates',
+      'Act with the implementation agent identity for porting and proving, or the owner identity for owner gates',
+    )
+  }
   if (identity.kind === 'validation') {
     if (store.workspaceClassification !== 'validation') {
       throw refusal(
@@ -846,6 +908,27 @@ export function authorizeAction(input: {
     workspaceClassification: store.workspaceClassification,
     ...classificationFields(store),
   }
+}
+
+/**
+ * Refuse a configured verifier identity from acting as an implementation
+ * actor (porting assignment holder, prove holder, promote holder). An actor
+ * not present in the identity store keeps the legacy unnamed-agent path.
+ */
+export function assertNotVerifierIdentity(input: {
+  registryDir: string
+  identityId: string
+  subject: string
+}): void {
+  const store = loadIdentityStore(input.registryDir)
+  const entry = store.identities.find((identity) => identity.id === input.identityId)
+  if (entry?.kind !== 'verifier') return
+  throw refusal(
+    ATLAS_CODES.verifierCannotImplement,
+    `Verifier identity ${entry.id} cannot ${input.subject}`,
+    'the verifier role is separate from implementation-agent porting and proving; it must not edit or hold production implementation work',
+    'Assign and act with an implementation agent identity for porting and proving, and keep the verifier identity for acceptance suites and verification',
+  )
 }
 
 /** Build the stored gate attribution record from an authorization. */

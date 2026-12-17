@@ -22,6 +22,7 @@ import {
   type TokenUsage,
 } from '../events/log.ts'
 import { GraphStore } from '../graph/store.ts'
+import { assertNotVerifierIdentity } from '../identity/store.ts'
 import { JobStore } from '../jobs/store.ts'
 import { assertExecutionTargetAllowed, isPathInsideOrEqual } from '../queue/job-sheet.ts'
 import { loadQueueRecord, releaseQueuedItem } from '../queue/store.ts'
@@ -709,6 +710,11 @@ function resolvePorting(input: RunPortingInput): Resolved {
     })
   }
   const holder = entry.assignment.agentId
+  assertNotVerifierIdentity({
+    registryDir,
+    identityId: holder,
+    subject: `port item ${input.itemId}`,
+  })
 
   const targetPath = resolve(entry.assignment.targetPath)
   const sourcePath =

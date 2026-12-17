@@ -16,6 +16,7 @@ import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
 import {
   type Authorization,
+  assertNotVerifierIdentity,
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
@@ -654,6 +655,11 @@ function assertAssignable(
       preserved: 'nothing was assigned',
     })
   }
+  assertNotVerifierIdentity({
+    registryDir: input.registryDir,
+    identityId: agentId,
+    subject: `hold the porting assignment for ${input.itemId}`,
+  })
   const limit = assertLimit(input.concurrencyLimit)
   assertExecutionTargetAllowed(input.targetPath, input.sourcePath)
   const { recordValue, validationOnly } = queueEntriesForWrite(input, authorization)

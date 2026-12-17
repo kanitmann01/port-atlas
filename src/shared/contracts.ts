@@ -23,7 +23,13 @@ export const MAX_TIMEOUT_MS = 2_147_483_647
 export const timeoutMsSchema = z.number().int().positive().max(MAX_TIMEOUT_MS)
 
 /** The four identity kinds a gate action can originate from (decision D38). */
-export const IDENTITY_KINDS = ['owner', 'delegated-operator', 'agent', 'validation'] as const
+export const IDENTITY_KINDS = [
+  'owner',
+  'delegated-operator',
+  'agent',
+  'validation',
+  'verifier',
+] as const
 export const identityKindSchema = z.enum(IDENTITY_KINDS)
 export type IdentityKind = z.infer<typeof identityKindSchema>
 
@@ -500,7 +506,7 @@ export const ownerConfirmationSchema = z.object({
 })
 export type OwnerConfirmation = z.infer<typeof ownerConfirmationSchema>
 
-const sha256HexSchema = z
+export const sha256HexSchema = z
   .string()
   .regex(/^[0-9a-f]{64}$/, 'A SHA-256 is 64 lowercase hex characters')
 
@@ -616,6 +622,596 @@ export const authoritativeValidationSchema = z.object({
 })
 export type AuthoritativeValidation = z.infer<typeof authoritativeValidationSchema>
 
+/** Acceptance case kinds the independent verifier must cover where relevant (D46). */
+export const ACCEPTANCE_CASE_KINDS = [
+  'positive',
+  'negative',
+  'boundary',
+  'state-transition',
+  'error-contract',
+  'cross-module',
+  'integration',
+  'capability',
+] as const
+export const acceptanceCaseKindSchema = z.enum(ACCEPTANCE_CASE_KINDS)
+export type AcceptanceCaseKind = z.infer<typeof acceptanceCaseKindSchema>
+
+/**
+ * Where a reference output came from. A reference inferred from the approved
+ * behavioural specification is never an independently observed source
+ * observation, so inferred references can never carry an observed-equivalence
+ * claim (D46).
+ */
+export const ACCEPTANCE_REFERENCE_PROVENANCES = [
+  'inferred-from-specification',
+  'observed-from-source',
+] as const
+export const acceptanceReferenceProvenanceSchema = z.enum(ACCEPTANCE_REFERENCE_PROVENANCES)
+export type AcceptanceReferenceProvenance = z.infer<typeof acceptanceReferenceProvenanceSchema>
+
+export const ACCEPTANCE_EQUIVALENCE_CLAIMS = [
+  'inferred-from-specification',
+  'independently-observed-from-source',
+] as const
+export const acceptanceEquivalenceClaimSchema = z.enum(ACCEPTANCE_EQUIVALENCE_CLAIMS)
+export type AcceptanceEquivalenceClaim = z.infer<typeof acceptanceEquivalenceClaimSchema>
+
+function checkReferenceProvenance(
+  reference: {
+    provenance: AcceptanceReferenceProvenance
+    equivalenceClaim?: AcceptanceEquivalenceClaim | undefined
+    sourceEvidence?: string | undefined
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    reference.provenance === 'inferred-from-specification' &&
+    reference.equivalenceClaim === 'independently-observed-from-source'
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message:
+        'A reference inferred from the specification cannot claim independently observed source equivalence',
+      path: ['equivalenceClaim'],
+    })
+  }
+  if (reference.provenance === 'observed-from-source' && reference.sourceEvidence === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'An observed-from-source reference needs a pinned source evidence pointer',
+      path: ['sourceEvidence'],
+    })
+  }
+}
+
+/** One verifier reference output with its honest provenance. */
+export const acceptanceReferenceSchema = z
+  .object({
+    output: z.string(),
+    provenance: acceptanceReferenceProvenanceSchema,
+    deterministic: z.literal(true).default(true),
+    equivalenceClaim: acceptanceEquivalenceClaimSchema.optional(),
+    /** Pinned source pointer for an observed-from-source reference. */
+    sourceEvidence: z.string().min(1).optional(),
+  })
+  .superRefine((reference, ctx) => checkReferenceProvenance(reference, ctx))
+export type AcceptanceReference = z.infer<typeof acceptanceReferenceSchema>
+
+/** Explicit criterion-level traceability for one acceptance case. */
+export const acceptanceCriterionRefSchema = z.object({
+  itemId: itemIdSchema,
+  criterionId: z.string().min(1),
+})
+export type AcceptanceCriterionRef = z.infer<typeof acceptanceCriterionRefSchema>
+
+export const acceptanceCaseIdSchema = z
+  .string()
+  .min(1)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Acceptance case ids are safe tokens')
+
+/** One independently authored acceptance case, run in the verifier task. */
+export const acceptanceCaseSchema = z
+  .object({
+    id: acceptanceCaseIdSchema,
+    title: z.string().min(1).optional(),
+    kind: acceptanceCaseKindSchema,
+    /** Every criterion this case covers, explicitly, including across units. */
+    criterionRefs: z.array(acceptanceCriterionRefSchema).min(1),
+    /** Argv run directly, never through a shell; {suite} expands to the suite folder. */
+    command: z.array(z.string().min(1)).min(1),
+    timeoutMs: timeoutMsSchema.optional(),
+    expectedExitCode: z.number().int().default(0),
+    reference: acceptanceReferenceSchema.optional(),
+  })
+  .superRefine((entry, ctx) => {
+    const seen = new Set<string>()
+    entry.criterionRefs.forEach((ref, index) => {
+      const key = `${ref.itemId}:${ref.criterionId}`
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Criterion ${ref.criterionId} on ${ref.itemId} is listed twice`,
+          path: ['criterionRefs', index],
+        })
+      }
+      seen.add(key)
+    })
+  })
+export type AcceptanceCase = z.infer<typeof acceptanceCaseSchema>
+
+/** The approved migration units and criteria revisions one suite covers. */
+export const acceptanceScopeItemSchema = z.object({
+  itemId: itemIdSchema,
+  criteriaRevision: z.number().int().nonnegative(),
+})
+export type AcceptanceScopeItem = z.infer<typeof acceptanceScopeItemSchema>
+
+export const acceptanceSuiteScopeSchema = z
+  .object({
+    items: z.array(acceptanceScopeItemSchema).min(1),
+  })
+  .superRefine((scope, ctx) => {
+    const seen = new Set<string>()
+    scope.items.forEach((entry, index) => {
+      if (seen.has(entry.itemId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Suite scope lists ${entry.itemId} twice`,
+          path: ['items', index, 'itemId'],
+        })
+      }
+      seen.add(entry.itemId)
+    })
+  })
+export type AcceptanceSuiteScope = z.infer<typeof acceptanceSuiteScopeSchema>
+
+const suiteIdSchema = z
+  .string()
+  .min(1)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Suite ids are safe tokens')
+
+/**
+ * One verifier-owned acceptance suite version manifest (D46). The version
+ * lives beside its `files/` tree under `registry/acceptance/suites/<id>/v<n>/`;
+ * every file hash is recorded, later versions are independent and existing
+ * versions are immutable. Implementation agents cannot author, edit or delete
+ * suite versions.
+ */
+export const acceptanceSuiteManifestSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    suiteId: suiteIdSchema,
+    version: z.number().int().positive(),
+    title: z.string().min(1),
+    scope: acceptanceSuiteScopeSchema,
+    cases: z.array(acceptanceCaseSchema).min(1),
+    files: z.array(fileHashSchema),
+    authoredBy: gateRecordSchema,
+    createdAt: z.iso.datetime({ offset: true }),
+    validationOnly: z.boolean().optional(),
+  })
+  .superRefine((manifest, ctx) => {
+    const caseIds = new Set<string>()
+    manifest.cases.forEach((entry, index) => {
+      if (caseIds.has(entry.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate acceptance case id ${entry.id}`,
+          path: ['cases', index, 'id'],
+        })
+      }
+      caseIds.add(entry.id)
+      for (const ref of entry.criterionRefs) {
+        if (!manifest.scope.items.some((item) => item.itemId === ref.itemId)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Case ${entry.id} traces to ${ref.itemId}, which is not in the suite scope`,
+            path: ['cases', index, 'criterionRefs'],
+          })
+        }
+      }
+    })
+    const filePaths = new Set<string>()
+    manifest.files.forEach((file, index) => {
+      if (filePaths.has(file.path)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Suite file ${file.path} is listed twice`,
+          path: ['files', index, 'path'],
+        })
+      }
+      filePaths.add(file.path)
+    })
+  })
+export type AcceptanceSuiteManifest = z.infer<typeof acceptanceSuiteManifestSchema>
+
+/** A pinned source export path: relative, forward slashes, no traversal. */
+export const pinnedSourcePathSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) => !value.includes('\0') && !value.includes('\\'),
+    'Pinned source paths use forward slashes and no null bytes',
+  )
+  .refine(
+    (value) => !/^[A-Za-z]:/.test(value) && !value.startsWith('/'),
+    'Pinned source paths are repository-relative',
+  )
+  .refine(
+    (value) => !value.split('/').some((segment) => segment === '..' || segment === '.git'),
+    'Pinned source paths must not contain parent traversal or .git segments',
+  )
+
+/** One piece of pinned, read-only source evidence (never executed or written). */
+export const behaviourSpecSourceEvidenceSchema = z.object({
+  pointer: z.string().min(1),
+  path: pinnedSourcePathSchema,
+  sha256: sha256HexSchema,
+  commit: z.string().min(1).optional(),
+})
+export type BehaviourSpecSourceEvidence = z.infer<typeof behaviourSpecSourceEvidenceSchema>
+
+export const BEHAVIOUR_SPEC_ESCALATION_KINDS = [
+  'ambiguous-behaviour',
+  'conflicting-evidence',
+  'intentional-deviation',
+] as const
+export const behaviourSpecEscalationKindSchema = z.enum(BEHAVIOUR_SPEC_ESCALATION_KINDS)
+export type BehaviourSpecEscalationKind = z.infer<typeof behaviourSpecEscalationKindSchema>
+
+export const behaviourSpecEscalationSchema = z
+  .object({
+    id: z.string().min(1),
+    kind: behaviourSpecEscalationKindSchema,
+    description: z.string().min(1),
+    criterionIds: z.array(z.string().min(1)).optional(),
+    evidence: z.array(z.string().min(1)).optional(),
+    status: z.enum(['open', 'escalated', 'resolved']).default('open'),
+    resolution: z.string().min(1).optional(),
+    resolvedBy: gateRecordSchema.optional(),
+  })
+  .superRefine((entry, ctx) => {
+    if (
+      entry.status === 'resolved' &&
+      (entry.resolution === undefined || entry.resolvedBy === undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'A resolved escalation needs both a resolution and the owner decision that resolved it',
+        path: ['status'],
+      })
+    }
+    if (entry.status !== 'resolved' && entry.resolvedBy !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An open or escalated item cannot carry a resolvedBy owner decision',
+        path: ['resolvedBy'],
+      })
+    }
+  })
+export type BehaviourSpecEscalation = z.infer<typeof behaviourSpecEscalationSchema>
+
+export const acceptanceOwnerApprovalSchema = z.object({
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+  evidenceRevision: z.string().min(1),
+  gateRecord: gateRecordSchema.optional(),
+})
+export type AcceptanceOwnerApproval = z.infer<typeof acceptanceOwnerApprovalSchema>
+
+export const materialBusinessDecisionSchema = z.object({
+  id: z.string().min(1),
+  description: z.string().min(1),
+  rationale: z.string().min(1),
+  approval: acceptanceOwnerApprovalSchema.optional(),
+})
+export type MaterialBusinessDecision = z.infer<typeof materialBusinessDecisionSchema>
+
+export const behaviourSpecExpectedBehaviourSchema = z.object({
+  criterionId: z.string().min(1),
+  behaviour: z.string().min(1),
+  derivation: z.enum(['source-derived', 'criteria-derived']).default('source-derived'),
+  sourceEvidence: z.array(z.string().min(1)).default([]),
+})
+export type BehaviourSpecExpectedBehaviour = z.infer<typeof behaviourSpecExpectedBehaviourSchema>
+
+export const behaviourSpecReferenceFixtureSchema = z
+  .object({
+    id: z.string().min(1),
+    criterionIds: z.array(z.string().min(1)).min(1),
+    output: z.string(),
+    provenance: acceptanceReferenceProvenanceSchema,
+    deterministic: z.literal(true).default(true),
+    equivalenceClaim: acceptanceEquivalenceClaimSchema.optional(),
+    sourceEvidence: z.string().min(1).optional(),
+  })
+  .superRefine((fixture, ctx) => checkReferenceProvenance(fixture, ctx))
+export type BehaviourSpecReferenceFixture = z.infer<typeof behaviourSpecReferenceFixtureSchema>
+
+export const behaviourSpecApprovalSchema = z.object({
+  revision: z.number().int().positive(),
+  by: z.string().min(1),
+  at: z.iso.datetime({ offset: true }),
+  evidenceRevision: z.string().min(1),
+  gateRecord: gateRecordSchema.optional(),
+})
+export type BehaviourSpecApproval = z.infer<typeof behaviourSpecApprovalSchema>
+
+/**
+ * One source-derived behavioural specification revision (D46). Criteria are
+ * stated from pinned source evidence before implementation; deterministic
+ * reference fixtures carry provenance; material business decisions and the
+ * specification itself carry owner approval; ambiguous behaviour, conflicting
+ * evidence and intentional deviations are escalated to the owner. Revisions
+ * are immutable; a new revision supersedes the old.
+ */
+export const behaviourSpecSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    itemId: itemIdSchema,
+    revision: z.number().int().positive(),
+    criteriaRevision: z.number().int().nonnegative(),
+    summary: z.string().min(1),
+    sourceEvidence: z.array(behaviourSpecSourceEvidenceSchema).min(1),
+    expectedBehaviours: z.array(behaviourSpecExpectedBehaviourSchema).min(1),
+    referenceFixtures: z.array(behaviourSpecReferenceFixtureSchema).default([]),
+    materialDecisions: z.array(materialBusinessDecisionSchema).default([]),
+    escalations: z.array(behaviourSpecEscalationSchema).default([]),
+    approval: behaviourSpecApprovalSchema.optional(),
+    validationOnly: z.boolean().optional(),
+  })
+  .superRefine((spec, ctx) => {
+    const expectedIds = new Set<string>()
+    spec.expectedBehaviours.forEach((entry, index) => {
+      if (expectedIds.has(entry.criterionId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Expected behaviour for criterion ${entry.criterionId} is listed twice`,
+          path: ['expectedBehaviours', index, 'criterionId'],
+        })
+      }
+      expectedIds.add(entry.criterionId)
+    })
+    const unique = (values: readonly string[], label: string, pathPrefix: string): void => {
+      const seen = new Set<string>()
+      values.forEach((value, index) => {
+        if (seen.has(value)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Duplicate ${label} ${value}`,
+            path: [pathPrefix, index, 'id'],
+          })
+        }
+        seen.add(value)
+      })
+    }
+    unique(
+      spec.materialDecisions.map((entry) => entry.id),
+      'material decision id',
+      'materialDecisions',
+    )
+    unique(
+      spec.escalations.map((entry) => entry.id),
+      'escalation id',
+      'escalations',
+    )
+    unique(
+      spec.referenceFixtures.map((entry) => entry.id),
+      'reference fixture id',
+      'referenceFixtures',
+    )
+    for (const fixture of spec.referenceFixtures) {
+      for (const criterionId of fixture.criterionIds) {
+        if (!expectedIds.has(criterionId)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Reference fixture ${fixture.id} names criterion ${criterionId}, which has no expected behaviour`,
+            path: ['referenceFixtures'],
+          })
+        }
+      }
+    }
+  })
+export type BehaviourSpec = z.infer<typeof behaviourSpecSchema>
+
+/** One frozen behavioural specification record, append-only per item. */
+export const behaviourSpecFreezeRecordSchema = z.object({
+  schemaVersion: z.literal(1),
+  itemId: itemIdSchema,
+  specRevision: z.number().int().positive(),
+  criteriaRevision: z.number().int().nonnegative(),
+  specDigest: sha256HexSchema,
+  sourceEvidenceDigest: sha256HexSchema,
+  referenceProvenance: z.object({
+    inferredFromSpecification: z.number().int().nonnegative(),
+    observedFromSource: z.number().int().nonnegative(),
+  }),
+  frozenAt: z.iso.datetime({ offset: true }),
+  frozenBy: gateRecordSchema,
+})
+export type BehaviourSpecFreezeRecord = z.infer<typeof behaviourSpecFreezeRecordSchema>
+
+export const behaviourSpecFreezeFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  freezes: z.array(behaviourSpecFreezeRecordSchema),
+})
+export type BehaviourSpecFreezeFile = z.infer<typeof behaviourSpecFreezeFileSchema>
+
+/** One executed acceptance case result, bound into the evidence record. */
+export const acceptanceCaseResultSchema = z.object({
+  caseId: acceptanceCaseIdSchema,
+  title: z.string().min(1).optional(),
+  kind: acceptanceCaseKindSchema,
+  criterionRefs: z.array(acceptanceCriterionRefSchema).min(1),
+  command: z.array(z.string().min(1)).min(1),
+  expandedCommand: z.array(z.string().min(1)).min(1),
+  expectedExitCode: z.number().int(),
+  exitCode: z.number().int(),
+  outcome: z.enum(['passed', 'failed']),
+  failReasons: z.array(z.string()),
+  outputDigest: sha256HexSchema,
+  outputMatchedReference: z.boolean().nullable(),
+  reference: acceptanceReferenceSchema.optional(),
+  startedAt: z.iso.datetime({ offset: true }),
+  endedAt: z.iso.datetime({ offset: true }),
+  durationMs: z.number().int().nonnegative(),
+  logPath: z.string().min(1),
+  logDigest: sha256HexSchema,
+})
+export type AcceptanceCaseResult = z.infer<typeof acceptanceCaseResultSchema>
+
+/** Explicit criterion-level coverage in one independent acceptance record. */
+export const acceptanceCriterionCoverageSchema = z.object({
+  itemId: itemIdSchema,
+  criterionId: z.string().min(1),
+  criteriaRevision: z.number().int().nonnegative(),
+  caseIds: z.array(acceptanceCaseIdSchema).min(1),
+  covered: z.boolean(),
+})
+export type AcceptanceCriterionCoverage = z.infer<typeof acceptanceCriterionCoverageSchema>
+
+/**
+ * The independent acceptance evidence bound onto a proof record by the
+ * verifier task (D46). It is distinct from the implementation's behaviour
+ * checks and authoritative validation binding: it names the verifier identity
+ * and gate record, approved scope and criteria revisions, frozen
+ * specification, pinned source evidence, suite version and manifest hashes,
+ * target implementation revision, validation configuration, actual case
+ * results and criterion coverage. Deterministic references disclose whether
+ * they were inferred from the specification or observed from source.
+ */
+export const independentAcceptanceSchema = z
+  .object({
+    contractVersion: z.literal(1),
+    evidenceId: z.string().min(1),
+    verifier: z.object({
+      identityId: z.string().min(1),
+      identityKind: z.literal('verifier'),
+      gateRecord: gateRecordSchema,
+    }),
+    provenance: z.object({
+      tool: z.literal('atlas'),
+      task: z.literal('verify'),
+      verifyRunId: z.string().min(1),
+      recordedAt: z.iso.datetime({ offset: true }),
+    }),
+    scope: acceptanceSuiteScopeSchema,
+    criteriaRevision: z.number().int().nonnegative(),
+    specification: z.object({
+      revision: z.number().int().positive(),
+      criteriaRevision: z.number().int().nonnegative(),
+      specDigest: sha256HexSchema,
+      sourceEvidenceDigest: sha256HexSchema,
+      referenceProvenance: z.object({
+        inferredFromSpecification: z.number().int().nonnegative(),
+        observedFromSource: z.number().int().nonnegative(),
+      }),
+      frozenAt: z.iso.datetime({ offset: true }),
+      frozenBy: gateRecordSchema,
+      approvedBy: z.string().min(1),
+      approvedAt: z.iso.datetime({ offset: true }),
+      approvalGateRecord: gateRecordSchema.optional(),
+    }),
+    sourceEvidence: z.array(behaviourSpecSourceEvidenceSchema).min(1),
+    sourceEvidenceDigest: sha256HexSchema,
+    suite: z.object({
+      suiteId: suiteIdSchema,
+      version: z.number().int().positive(),
+      manifestDigest: sha256HexSchema,
+      manifest: acceptanceSuiteManifestSchema,
+    }),
+    target: z.object({
+      portingRunId: z.string().min(1),
+      branch: z.string().min(1),
+      baseCommit: z.string().min(1),
+      headCommit: z.string().min(1),
+      treeHash: sha256HexSchema,
+    }),
+    validationConfig: z.object({
+      digest: sha256HexSchema,
+      config: effectiveValidationConfigSchema,
+    }),
+    results: z.object({
+      outcome: z.enum(['passed', 'failed']),
+      cases: z.array(acceptanceCaseResultSchema).min(1),
+      failureReasons: z.array(z.string()),
+      startedAt: z.iso.datetime({ offset: true }),
+      endedAt: z.iso.datetime({ offset: true }),
+    }),
+    criterionCoverage: z.array(acceptanceCriterionCoverageSchema).min(1),
+    referenceProvenance: z.array(
+      z.object({
+        origin: z.enum(['specification', 'case']),
+        id: z.string().min(1),
+        provenance: acceptanceReferenceProvenanceSchema,
+        equivalenceClaim: acceptanceEquivalenceClaimSchema.optional(),
+      }),
+    ),
+    sourceEquivalence: z.enum([
+      'not-claimed',
+      'inferred-from-specification',
+      'observed-from-source',
+    ]),
+    validationOnly: z.boolean().optional(),
+  })
+  .superRefine((evidence, ctx) => {
+    if (evidence.suite.suiteId !== evidence.suite.manifest.suiteId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Suite id does not match its manifest',
+        path: ['suite', 'suiteId'],
+      })
+    }
+    if (evidence.suite.version !== evidence.suite.manifest.version) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Suite version does not match its manifest',
+        path: ['suite', 'version'],
+      })
+    }
+    const caseIds = new Set(evidence.results.cases.map((entry) => entry.caseId))
+    for (const coverage of evidence.criterionCoverage) {
+      if (coverage.covered && !coverage.caseIds.some((caseId) => caseIds.has(caseId))) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Coverage for ${coverage.itemId}:${coverage.criterionId} names no executed case`,
+          path: ['criterionCoverage'],
+        })
+      }
+    }
+    const inferred = [
+      ...evidence.referenceProvenance,
+      ...evidence.results.cases.flatMap((entry) =>
+        entry.reference === undefined
+          ? []
+          : [
+              {
+                id: entry.caseId,
+                provenance: entry.reference.provenance,
+                equivalenceClaim: entry.reference.equivalenceClaim,
+              },
+            ],
+      ),
+    ].filter((entry) => entry.provenance === 'inferred-from-specification')
+    if (inferred.length > 0 && evidence.sourceEquivalence === 'observed-from-source') {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'Independent acceptance cannot claim observed source equivalence when reference outputs were inferred from the specification',
+        path: ['sourceEquivalence'],
+      })
+    }
+    if (inferred.some((entry) => entry.equivalenceClaim === 'independently-observed-from-source')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An inferred reference cannot claim independently observed source equivalence',
+        path: ['referenceProvenance'],
+      })
+    }
+  })
+export type IndependentAcceptance = z.infer<typeof independentAcceptanceSchema>
+
 /**
  * The typed proof record for an item. It replaces free-text verification:
  * behaviour checks, per-tier graph conformance, exceptions, leanness, and
@@ -628,6 +1224,8 @@ const proofRecordFields = {
   exceptions: z.array(proofExceptionSchema),
   leanness: leannessSchema.optional(),
   authoritativeValidation: authoritativeValidationSchema.optional(),
+  /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
+  independentAcceptance: independentAcceptanceSchema.optional(),
   /** Marks a machine proof returned under a validation identity simulation (D42). */
   validationOnly: z.boolean().optional(),
   ownerConfirmation: ownerConfirmationSchema.optional(),
@@ -659,6 +1257,27 @@ export const proofRecordSchema = z
   .object({
     ...proofRecordFields,
     tiers: z.array(tierConformanceSchema),
+    exceptions: z.array(proofExceptionSchema),
+    leanness: leannessSchema.optional(),
+    authoritativeValidation: authoritativeValidationSchema.optional(),
+    /** Verifier-owned independent acceptance evidence (D46); distinct from implementation checks. */
+    independentAcceptance: independentAcceptanceSchema.optional(),
+    /** Marks a machine proof returned under a validation identity simulation (D42). */
+    validationOnly: z.boolean().optional(),
+    ownerConfirmation: ownerConfirmationSchema.optional(),
+  })
+  .superRefine((proof, ctx) => {
+    const seen = new Set<string>()
+    proof.tiers.forEach((entry, index) => {
+      if (seen.has(entry.tier)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Duplicate ${entry.tier} tier entry`,
+          path: ['tiers', index, 'tier'],
+        })
+      }
+      seen.add(entry.tier)
+    })
   })
   .superRefine(checkDistinctProofTiers)
 export type ProofRecord = z.infer<typeof proofRecordSchema>

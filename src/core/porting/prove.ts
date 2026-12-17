@@ -31,6 +31,7 @@ import { type EventLog, EventLog as EventLogCtor, tokenUsageSchema } from '../ev
 import { ExecutableNotFoundError, resolveExecutable, runCommand } from '../exec/exec.ts'
 import {
   type Authorization,
+  assertNotVerifierIdentity,
   authorizeAction,
   eventIdentityFields,
   loadIdentityStore,
@@ -500,7 +501,7 @@ function outcomeInvalid(path: string, why: string): AtlasError {
   })
 }
 
-interface OutcomeCandidate {
+export interface OutcomeCandidate {
   folder: string
   record: PortingOutcomeRecord
 }
@@ -511,7 +512,7 @@ interface OutcomeCandidate {
  * outcome anywhere refuses coded: run history that cannot be read cannot
  * be trusted to steer a test run into a worktree.
  */
-function scanOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null {
+export function scanPortingOutcomes(cacheDir: string, itemId: string): OutcomeCandidate | null {
   const runsDir = join(cacheDir, 'runs')
   if (!existsSync(runsDir)) return null
   const folders = readdirSync(runsDir, { withFileTypes: true })
@@ -653,6 +654,15 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     actingIdentityId === undefined
       ? undefined
       : store.identities.find((identity) => identity.id === actingIdentityId)
+  if (actingIdentity?.kind === 'verifier') {
+    throw new AtlasError({
+      code: ATLAS_CODES.verifierCannotImplement,
+      message: `Verifier identity ${actingIdentity.id} cannot run implementation proving`,
+      why: 'proving produces implementation-authored evidence and belongs to the porting agent, separate from the verifier role',
+      fix: 'Act with the assignment holder agent identity for machine proof, and reserve verifier identities for acceptance suites and verification',
+      preserved: 'nothing was changed: no proof was recorded and no test ran',
+    })
+  }
   const agentId = input.agentId?.trim() === '' ? undefined : input.agentId
   const agentIdentity =
     agentId === undefined ? undefined : store.identities.find((identity) => identity.id === agentId)
@@ -695,6 +705,11 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
   }
   const assignment = entry.assignment
   const holder = assignment.agentId
+  assertNotVerifierIdentity({
+    registryDir,
+    identityId: holder,
+    subject: `prove item ${input.itemId}`,
+  })
   if (agentId !== undefined && agentId !== holder) {
     throw new AtlasError({
       code: ATLAS_CODES.portingNotHolder,
@@ -719,7 +734,7 @@ function resolveProving(input: ProvePortedItemInput): Resolved {
     holder,
     input.now === undefined ? undefined : input.now(),
   )
-  const candidate = scanOutcomes(cacheDir, input.itemId)
+  const candidate = scanPortingOutcomes(cacheDir, input.itemId)
   if (candidate === null) {
     throw new AtlasError({
       code: ATLAS_CODES.provingNoPortingOutcome,
