@@ -9,6 +9,7 @@ import { loadPortItems } from '../../core/registry/items.ts'
 import { countStatuses, deriveStatus } from '../../core/status/engine.ts'
 import { loadWorkspace } from '../../core/workspace/config.ts'
 import { statusReport } from '../../extract/status.ts'
+import { isLegacyExtractionGapOutcome } from '../../shared/vocab.ts'
 import { formatAge, type SyncStatus, syncStatus } from '../../tracker/sync.ts'
 import { assertFlags, type ParsedArgs, stringFlag } from '../args.ts'
 import * as importCli from '../import.ts'
@@ -145,8 +146,11 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         )
       }
       for (const tier of item.proof?.tiers ?? []) {
+        const legacy =
+          item.proof !== undefined &&
+          isLegacyExtractionGapOutcome(tier.outcome, tier.tier, item.proof.exceptions)
         lines.push(
-          `tier       ${tier.tier}: ${tier.outcome} ${tier.sourcePointer}${tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}`,
+          `tier       ${tier.tier}: ${tier.outcome} ${tier.sourcePointer}${tier.targetPointer === undefined ? '' : ` -> ${tier.targetPointer}`}${legacy ? ' (legacy extraction gap, not reclassified)' : ''}${tier.rationale === undefined ? '' : ` (rationale: ${tier.rationale})`}`,
         )
       }
       lines.push(`exceptions ${item.proof?.exceptions.length ?? 0} recorded`)

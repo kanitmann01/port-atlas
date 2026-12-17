@@ -86,7 +86,7 @@ export function preflightText(prepared: PreparedRun): string {
     if (prepared.itemId !== undefined) lines.push(`item        ${prepared.itemId}`)
     lines.push(
       `rejected    ${prepared.excludedMappingEntries.size} mapping entr${prepared.excludedMappingEntries.size === 1 ? 'y' : 'ies'} excluded (already rejected in Review)`,
-      'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
+      'next        proposals land in Review; accepting one records per-tier conformance on its item (no parity, no Done); excepted tiers still need owner approval on the item proof detail, and extraction-unavailable tiers block Done until resolved',
     )
     for (const note of ambiguousCandidatesOf(prepared.slices)) {
       lines.push(

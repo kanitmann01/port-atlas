@@ -1,6 +1,12 @@
 import type { PortItem, ProofRecord, TicketFacts, TicketKind } from '../../shared/contracts.ts'
 import type { ProofTier, Status } from '../../shared/vocab.ts'
-import { PROOF_TIER_LABELS, PROOF_TIERS, STATUSES } from '../../shared/vocab.ts'
+import {
+  isGenuineInapplicabilityRationale,
+  isLegacyExtractionGapException,
+  PROOF_TIER_LABELS,
+  PROOF_TIERS,
+  STATUSES,
+} from '../../shared/vocab.ts'
 
 /*
  * Status rules, first match wins. Later agents should cite these numbers.
@@ -83,14 +89,35 @@ export function proofBlockers(proof: ProofRecord): string[] {
     const label = PROOF_TIER_LABELS[tier]
     if (entry === undefined) {
       blockers.push(`${label} has no conformance entry`)
-    } else if (entry.outcome === 'missing') {
-      blockers.push(`${label} is missing`)
-    } else if (entry.outcome === 'excepted') {
-      const approved = proof.exceptions.some(
-        (exception) => exception.tier === tier && exception.approver !== undefined,
+    } else if (entry.outcome === 'matched') {
+      // Conformance demonstrated: passes.
+    } else if (entry.outcome === 'mismatched') {
+      blockers.push(`${label} (${tier}) is mismatched: conformance contradicts the source`)
+    } else if (entry.outcome === 'genuinely-not-applicable') {
+      if (!isGenuineInapplicabilityRationale(entry.rationale)) {
+        blockers.push(
+          `${label} (${tier}) is genuinely-not-applicable without a supporting rationale that is not an extraction failure`,
+        )
+      }
+    } else if (entry.outcome === 'extraction-unavailable') {
+      const why = entry.rationale === undefined ? '' : `: ${entry.rationale}`
+      blockers.push(
+        `${label} (${tier}) is extraction-unavailable${why}; unresolved extraction gaps block complete capability conformance and Done`,
       )
-      if (!approved) {
-        blockers.push(`${label} (${tier}) is excepted without an approved exception for ${tier}`)
+    } else if (entry.outcome === 'missing') {
+      blockers.push(`${label} is missing expected functionality`)
+    } else if (entry.outcome === 'excepted') {
+      const tierExceptions = proof.exceptions.filter((exception) => exception.tier === tier)
+      const legacy = tierExceptions.find((exception) => isLegacyExtractionGapException(exception))
+      if (legacy !== undefined) {
+        blockers.push(
+          `${label} (${tier}) is legacy excepted for an extraction gap (${legacy.reason}); legacy extraction gaps block complete conformance and Done`,
+        )
+      } else {
+        const approved = tierExceptions.some((exception) => exception.approver !== undefined)
+        if (!approved) {
+          blockers.push(`${label} (${tier}) is excepted without an approved exception for ${tier}`)
+        }
       }
     }
   }
@@ -214,7 +241,7 @@ export function deriveStatus(item: PortItem, tickets: readonly TicketFacts[]): S
       : ''
     return {
       status: 'verified',
-      reason: `Verified by ${confirmation?.by}: behaviour checks passed, every tier matched or excepted${exceptedNote}, owner confirmed.`,
+      reason: `Verified by ${confirmation?.by}: behaviour checks passed, every tier matched, genuinely not applicable, or covered by an approved exception${exceptedNote}, owner confirmed.`,
     }
   }
 

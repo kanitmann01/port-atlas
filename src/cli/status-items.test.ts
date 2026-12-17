@@ -127,6 +127,99 @@ describe('atlas status with registry items', { timeout: 30_000 }, () => {
     expect(text.stdout).toContain('Not done:')
   })
 
+  it('counts the six D35 outcomes and labels a historical legacy excepted extraction gap', async () => {
+    const s = seam()
+    const init = await runInProcess(s, [
+      'init',
+      '--source',
+      s.source,
+      '--target',
+      s.target,
+      '--owner',
+      'acme',
+      '--json',
+    ])
+    expect(init.code, init.stderr).toBe(0)
+    writeItem(s, 'F-014', {
+      ...completeProof(),
+      exceptions: [],
+      tiers: [
+        {
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale: 'a library repository has no user-facing capability layer',
+        },
+        {
+          tier: 'tier1',
+          outcome: 'mismatched',
+          sourcePointer: 'agent-desk:Screen/main',
+          targetPointer: 'nexuus-bot:Screen/other',
+        },
+        {
+          tier: 'tier2',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'agent-desk:Symbol/parse',
+          rationale: 'tier not present in source/target extraction',
+        },
+        { tier: 'tier3', outcome: 'missing', sourcePointer: 'agent-desk:DataPoint/zoom' },
+      ],
+    })
+    writeItem(s, 'F-015', {
+      ...completeProof(),
+      tiers: [
+        {
+          tier: 'tier0',
+          outcome: 'excepted',
+          sourcePointer: 'agent-desk:File/parser.py',
+          targetPointer: 'nexuus-bot:File/parser.ts',
+        },
+        {
+          tier: 'tier1',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:tier1',
+          targetPointer: 'nexuus-bot:tier1',
+        },
+        {
+          tier: 'tier2',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:tier2',
+          targetPointer: 'nexuus-bot:tier2',
+        },
+        {
+          tier: 'tier3',
+          outcome: 'matched',
+          sourcePointer: 'agent-desk:tier3',
+          targetPointer: 'nexuus-bot:tier3',
+        },
+      ],
+      exceptions: [
+        {
+          tier: 'tier0',
+          sourceBehaviour: 'source tier not extracted',
+          targetDifference: 'target tier not extracted',
+          reason: 'tier not present in source/target extraction',
+          approver: 'Dana',
+        },
+      ],
+    })
+    const json = await runInProcess(s, ['status', '--json'])
+    expect(json.code, json.stderr).toBe(0)
+    const report = parseJson<
+      StatusWithItemsJson & { counts: { perTier: Record<string, Record<string, number>> } }
+    >(json)
+    expect(report.items.find((item) => item.id === 'F-014')?.done).toBe(false)
+    expect(report.items.find((item) => item.id === 'F-015')?.reason).toContain(
+      'legacy excepted for an extraction gap',
+    )
+    expect(report.counts.perTier.tier2?.['extraction-unavailable']).toBe(1)
+    expect(report.counts.perTier.tier0?.excepted).toBe(1)
+
+    const single = await runInProcess(s, ['status', '--item', 'F-015'])
+    expect(single.code, single.stderr).toBe(0)
+    expect(single.stdout).toContain('legacy extraction gap, not reclassified')
+  })
+
   it('shows no items when the registry holds none', async () => {
     const s = seam()
     const init = await runInProcess(s, [

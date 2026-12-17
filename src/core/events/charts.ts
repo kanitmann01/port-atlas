@@ -20,8 +20,10 @@ import type { EventRecord, TokenUsage } from './log.ts'
  *   the owner-confirmation gate after every proof blocker and criteria
  *   gate blocker has cleared, so it is the recorded form of the proof
  *   definition of Done: behaviour checks with no failures, Tier 0 to
- *   Tier 3 matched or excepted, approved exceptions and leanness
- *   breaches, and owner confirmation present. Linked, planned or
+ *   Tier 3 matched or genuinely-not-applicable with a rationale or
+ *   covered by an approved exception, no mismatched, missing expected
+ *   functionality or extraction-unavailable tier, approved exceptions and
+ *   leanness breaches, and owner confirmation present. Linked, planned or
  *   checklist-ticked items are never moved by those events: `review.*`,
  *   `checklist.*`, `item.edited` and `item.whoSet` are ignored here.
  * - `item.skipped` takes an item out of the board count, as the board

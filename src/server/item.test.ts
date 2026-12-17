@@ -484,4 +484,112 @@ describe('the item read route (real builder, real handler)', () => {
     expect(body.error.why ?? '').toContain('title')
     expect(body.error.fix).toBeTruthy()
   })
+
+  it('reads the six D35 outcomes with rationale and never counts extraction-unavailable as done', async () => {
+    const { workspace, server, cookie } = await boot()
+    writeItem(workspace.root, 'F-001', {
+      proof: {
+        ...returnedProof(),
+        tiers: [
+          {
+            tier: 'tier0',
+            outcome: 'genuinely-not-applicable',
+            sourcePointer: 'agent-desk:File/src/lib.py',
+            rationale: 'a library repository has no user-facing capability layer',
+          },
+          {
+            tier: 'tier1',
+            outcome: 'mismatched',
+            sourcePointer: 'agent-desk:Screen/main',
+            targetPointer: 'nexuus-bot:Screen/other',
+          },
+          {
+            tier: 'tier2',
+            outcome: 'extraction-unavailable',
+            sourcePointer: 'agent-desk:Symbol/parse',
+            rationale: 'tier not present in source/target extraction',
+          },
+          {
+            tier: 'tier3',
+            outcome: 'missing',
+            sourcePointer: 'agent-desk:DataPoint/zoom',
+          },
+        ],
+        exceptions: [],
+        ownerConfirmation: { by: 'Dana', at: ISO },
+      },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.proof?.tiers).toEqual([
+      {
+        tier: 'tier0',
+        outcome: 'genuinely-not-applicable',
+        sourcePointer: 'agent-desk:File/src/lib.py',
+        rationale: 'a library repository has no user-facing capability layer',
+      },
+      {
+        tier: 'tier1',
+        outcome: 'mismatched',
+        sourcePointer: 'agent-desk:Screen/main',
+        targetPointer: 'nexuus-bot:Screen/other',
+      },
+      {
+        tier: 'tier2',
+        outcome: 'extraction-unavailable',
+        sourcePointer: 'agent-desk:Symbol/parse',
+        rationale: 'tier not present in source/target extraction',
+      },
+      {
+        tier: 'tier3',
+        outcome: 'missing',
+        sourcePointer: 'agent-desk:DataPoint/zoom',
+      },
+    ])
+    expect(read.board.column).toBe('blocked')
+    expect(read.board.proofBlockers.join(' ')).toContain('is mismatched')
+    expect(read.board.proofBlockers.join(' ')).toContain('is extraction-unavailable')
+    expect(read.board.proofBlockers.join(' ')).toContain('is missing expected functionality')
+    expect(read.board.proofBlockers.join(' ')).not.toContain('Tier 0 capability')
+    const counts = (await call(server, cookie, '/api/counts')).json as unknown as {
+      itemCounts: { total: number; done: number; excepted: number; notDone: number }
+      overview: { needsYou: Array<{ itemId: string; detail: string }> }
+    }
+    expect(counts.itemCounts.done).toBe(0)
+    expect(counts.itemCounts.notDone).toBe(3)
+    expect(counts.overview.needsYou.find((entry) => entry.itemId === 'F-001')?.detail).toContain(
+      'extraction-unavailable',
+    )
+  })
+
+  it('keeps a historical legacy excepted proof readable and labels its legacy blocker', async () => {
+    const { workspace, server, cookie } = await boot()
+    const legacyProof = {
+      ...returnedProof(),
+      tiers: (['tier0', 'tier1', 'tier2', 'tier3'] as const).map((tier) => ({
+        tier,
+        outcome: tier === 'tier0' ? 'excepted' : 'matched',
+        sourcePointer: `agent-desk:${tier}`,
+        targetPointer: `nexuus-bot:${tier}`,
+      })),
+      exceptions: [
+        {
+          tier: 'tier0',
+          sourceBehaviour: 'source tier not extracted',
+          targetDifference: 'target tier not extracted',
+          reason: 'tier not present in source/target extraction',
+          approver: 'Dana',
+        },
+      ],
+      leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+      ownerConfirmation: { by: 'Dana', at: ISO },
+    }
+    writeItem(workspace.root, 'F-001', { proof: legacyProof })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.proof?.tiers).toEqual(legacyProof.tiers)
+    expect(read.board.column).toBe('blocked')
+    expect(read.board.proofBlockers.join(' ')).toContain(
+      'Tier 0 capability (tier0) is legacy excepted for an extraction gap',
+    )
+    expect(read.lifecycle.status).toBe('inreview')
+  })
 })

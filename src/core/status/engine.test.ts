@@ -174,6 +174,59 @@ const STATUS_ROWS: StatusRow[] = [
     reason: /except/i,
   },
   {
+    name: 'rule 2: genuinely-not-applicable with a structural rationale derives done',
+    item: item({
+      proof: validProof({
+        tiers: validProof().tiers.map((tier) =>
+          tier.tier === 'tier0'
+            ? {
+                tier: 'tier0' as const,
+                outcome: 'genuinely-not-applicable' as const,
+                sourcePointer: 'agent-desk:File/src/lib.py',
+                rationale: 'a library repository has no user-facing capability layer',
+              }
+            : tier,
+        ),
+      }),
+    }),
+    tickets: [],
+    status: 'verified',
+    reason: /Verified by Dana/,
+  },
+  {
+    name: 'rule 2: extraction-unavailable blocks Done even with all other proof present',
+    item: item({
+      proof: validProof({
+        tiers: validProof().tiers.map((tier) =>
+          tier.tier === 'tier2'
+            ? {
+                tier: 'tier2' as const,
+                outcome: 'extraction-unavailable' as const,
+                sourcePointer: 'agent-desk:Symbol/parse',
+                rationale: 'tier not present in source/target extraction',
+              }
+            : tier,
+        ),
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /extraction-unavailable.*block complete capability conformance and Done/,
+  },
+  {
+    name: 'rule 2: mismatched blocks Done',
+    item: item({
+      proof: validProof({
+        tiers: validProof().tiers.map((tier) =>
+          tier.tier === 'tier1' ? { ...tier, outcome: 'mismatched' as const } : tier,
+        ),
+      }),
+    }),
+    tickets: [],
+    status: 'inreview',
+    reason: /mismatched/,
+  },
+  {
     name: 'rule 2: a failing behaviour check stays not done',
     item: item({
       proof: validProof({
@@ -508,6 +561,117 @@ describe('proofBlockers excepted tiers', () => {
         ],
       }),
     ).toEqual([])
+  })
+})
+
+describe('proofBlockers distinct D35 outcomes', () => {
+  function withTier(tier: ProofRecord['tiers'][number]) {
+    const proof = validProof()
+    return {
+      ...proof,
+      tiers: proof.tiers.map((entry) => (entry.tier === tier.tier ? tier : entry)),
+    }
+  }
+
+  it('passes matched and genuinely-not-applicable with a structural rationale', () => {
+    expect(proofBlockers(withTier(validProof().tiers[0] as ProofRecord['tiers'][number]))).toEqual(
+      [],
+    )
+    expect(
+      proofBlockers(
+        withTier({
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale: 'a library repository has no user-facing capability layer',
+        }),
+      ),
+    ).toEqual([])
+  })
+
+  it('blocks mismatched and names the tier', () => {
+    const blockers = proofBlockers(
+      withTier({
+        tier: 'tier1',
+        outcome: 'mismatched',
+        sourcePointer: 'agent-desk:Screen/main',
+        targetPointer: 'nexuus-bot:Screen/other',
+      }),
+    )
+    expect(blockers.join('; ')).toContain('Tier 1 component (tier1) is mismatched')
+  })
+
+  it('blocks genuinely-not-applicable without a valid structural rationale, including extraction failure text', () => {
+    for (const rationale of [
+      undefined,
+      '   ',
+      'tier not present in source/target extraction',
+      'tier not extracted on the target side',
+    ]) {
+      const blockers = proofBlockers(
+        withTier({
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          ...(rationale === undefined ? {} : { rationale }),
+        }),
+      )
+      expect(blockers.join('; ')).toContain(
+        'Tier 0 capability (tier0) is genuinely-not-applicable without a supporting rationale',
+      )
+    }
+  })
+
+  it('blocks extraction-unavailable, naming the gap, and keeps it from passing as a match or exception', () => {
+    const proof = validProof({
+      tiers: validProof().tiers.map((entry) =>
+        entry.tier === 'tier2'
+          ? {
+              tier: 'tier2' as const,
+              outcome: 'extraction-unavailable' as const,
+              sourcePointer: 'agent-desk:Symbol/parse',
+              rationale: 'tier not present in source/target extraction',
+            }
+          : entry,
+      ),
+      exceptions: [approvedException],
+    })
+    const blockers = proofBlockers(proof)
+    expect(blockers.join('; ')).toContain(
+      'Tier 2 code connections (tier2) is extraction-unavailable: tier not present in source/target extraction',
+    )
+    expect(blockers.join('; ')).toContain('block complete capability conformance and Done')
+  })
+
+  it('blocks missing expected functionality and keeps the message clear', () => {
+    const blockers = proofBlockers(
+      withTier({
+        tier: 'tier3',
+        outcome: 'missing',
+        sourcePointer: 'agent-desk:DataPoint/zoom',
+      }),
+    )
+    expect(blockers.join('; ')).toContain('Tier 3 data points is missing expected functionality')
+  })
+
+  it('blocks a legacy excepted extraction gap even when an approver rides on it', () => {
+    const proof = validProof({
+      tiers: validProof().tiers.map((entry) =>
+        entry.tier === 'tier1' ? { ...entry, outcome: 'excepted' as const } : entry,
+      ),
+      exceptions: [
+        {
+          tier: 'tier1',
+          sourceBehaviour: 'source tier not extracted',
+          targetDifference: 'target tier not extracted',
+          reason: 'tier not present in source/target extraction',
+          approver: 'Dana',
+        },
+      ],
+    })
+    const blockers = proofBlockers(proof)
+    expect(blockers.join('; ')).toContain('Tier 1 component (tier1) is legacy excepted')
+    expect(blockers.join('; ')).toContain('legacy extraction gaps block complete conformance')
   })
 })
 

@@ -260,7 +260,7 @@ function runText(
   }
   if (prepared.task === 'mapping') {
     lines.push(
-      'next        review the mapping proposals in Review: accepting one records per-tier conformance on its item (no parity, no Done), and an excepted tier still needs owner approval on the item proof detail',
+      'next        review the mapping proposals in Review: accepting one records per-tier conformance on its item (no parity, no Done); excepted tiers still need owner approval on the item proof detail, and extraction-unavailable tiers block Done until resolved',
     )
   }
   if (prepared.task === 'advisor') {

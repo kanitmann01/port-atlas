@@ -602,4 +602,59 @@ describe('the board HTTP surface (real builder, real handler)', () => {
     expect(read.authoritativeValidation).toBeNull()
     expect(read.proofDigest).toMatch(/^[0-9a-f]{64}$/)
   })
+
+  it('accepts D35 outcomes on return and blocks Done for mismatched, extraction-unavailable and missing', async () => {
+    const { server, cookie } = await boot()
+    expect((await call(server, cookie, '/api/queue/F-001/enqueue', {})).status).toBe(200)
+    expect(
+      (await call(server, cookie, '/api/queue/F-001/assign', { agentId: 'agent-a' })).status,
+    ).toBe(200)
+    const proof = {
+      ...returnedProof(),
+      tiers: [
+        {
+          tier: 'tier0',
+          outcome: 'genuinely-not-applicable',
+          sourcePointer: 'agent-desk:File/src/lib.py',
+          rationale: 'a library repository has no user-facing capability layer',
+        },
+        {
+          tier: 'tier1',
+          outcome: 'mismatched',
+          sourcePointer: 'agent-desk:tier1',
+          targetPointer: 'nexuus-bot:tier1',
+        },
+        {
+          tier: 'tier2',
+          outcome: 'extraction-unavailable',
+          sourcePointer: 'agent-desk:tier2',
+          rationale: 'tier not present in source/target extraction',
+        },
+        {
+          tier: 'tier3',
+          outcome: 'missing',
+          sourcePointer: 'agent-desk:tier3',
+        },
+      ],
+      exceptions: [],
+      leanness: { singleUseHelpers: [], productionLoc: 10, testLoc: 5 },
+    }
+    const returned = await call(server, cookie, '/api/board/F-001/return', {
+      by: 'agent-a',
+      proof,
+      expectedCriteriaRevision: 1,
+    })
+    expect(returned.status).toBe(200)
+    const board = (await call(server, cookie, '/api/board')).json as unknown as BoardBody
+    const card = board.cards.find((candidate) => candidate.itemId === 'F-001')
+    expect(card?.column).toBe('blocked')
+    expect(card?.blockers.join(' ')).toContain('Tier 1 component (tier1) is mismatched')
+    expect(card?.blockers.join(' ')).toContain(
+      'Tier 2 code connections (tier2) is extraction-unavailable',
+    )
+    expect(card?.blockers.join(' ')).toContain(
+      'Tier 3 data points is missing expected functionality',
+    )
+    expect(card?.blockers.join(' ')).not.toContain('Tier 0 capability')
+  })
 })
