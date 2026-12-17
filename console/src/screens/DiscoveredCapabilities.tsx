@@ -11,6 +11,7 @@ import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { ScopePlanPanel } from './ScopePlanPanel.tsx'
 
 const TIER_OUTCOME_LABELS: Record<DiscoveryTierStatus['outcome'], string> = {
   discovered: 'Discovered',
@@ -293,7 +294,17 @@ export function DiscoveredCapabilities({
               {selectError.why === undefined ? '' : ` Why: ${selectError.why}`}
             </p>
           )}
-          {selection === null ? null : <SelectionPreview selection={selection} />}
+          {selection === null ? null : (
+            <>
+              <SelectionPreview selection={selection} />
+              <ScopePlanPanel
+                api={api}
+                capabilityId={selection.capabilityId}
+                graphVersion={graphVersion}
+                stale={stale}
+              />
+            </>
+          )}
         </>
       )}
     </section>

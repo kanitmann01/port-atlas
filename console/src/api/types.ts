@@ -8,6 +8,20 @@ import type {
   DiscoveryUnit,
   UnresolvedDependency,
 } from '../../../src/shared/discovery.ts'
+import type {
+  ExistingTargetFunctionality,
+  ScopePlanApproval,
+  ScopePlanConflict,
+  ScopePlanContent,
+  ScopePlanCreation,
+  ScopePlanCreationItem,
+  ScopePlanEffort,
+  ScopePlanExclusion,
+  ScopePlanPreview,
+  ScopePlanRequest,
+  ScopePlanRevision,
+  ScopePlanUnit,
+} from '../../../src/shared/scope-plan.ts'
 import type { ProofTier, Status, TierConformanceOutcome } from '../../../src/shared/vocab.ts'
 
 export type {
@@ -18,6 +32,18 @@ export type {
   DiscoveryRecord,
   DiscoveryTierStatus,
   DiscoveryUnit,
+  ExistingTargetFunctionality,
+  ScopePlanApproval,
+  ScopePlanConflict,
+  ScopePlanContent,
+  ScopePlanCreation,
+  ScopePlanCreationItem,
+  ScopePlanEffort,
+  ScopePlanExclusion,
+  ScopePlanPreview,
+  ScopePlanRequest,
+  ScopePlanRevision,
+  ScopePlanUnit,
   UnresolvedDependency,
 }
 
@@ -1348,4 +1374,80 @@ export interface DiscoveryRecordSummary {
 export interface DiscoveryView {
   latest: DiscoveryRecord | null
   records: DiscoveryRecordSummary[]
+}
+
+/** Amendment body for preview and amend (ticket 213). */
+export interface ScopePlanDraftInput {
+  planId?: string
+  capabilityId?: string | null
+  unitIds?: string[]
+  files?: string[]
+  includeUnitIds?: string[]
+  exclusions?: Array<{ unitId: string; reason: string }>
+  order?: string[] | null
+  estimatePoints?: number | null
+  estimateNote?: string | null
+  title?: string | null
+  notes?: string | null
+  nonMaterial?: boolean
+  summary?: string
+  by?: string
+}
+
+/** Approval / creation body for one stored revision. */
+export interface ScopePlanActionInput {
+  revision?: number
+  by?: string
+}
+
+/** The stored-status blockers for one scope plan (ticket 213). */
+export interface ScopePlanStatusView {
+  approvalState: 'none' | 'stale' | 'valid'
+  approvedRevision: number | null
+  created: boolean
+  createdItemIds: string[]
+  blockers: string[]
+}
+
+/** One plan's immutable revision history with approvals and creations. */
+export interface ScopePlanDetailView {
+  planId: string
+  revisions: ScopePlanRevision[]
+  approvals: ScopePlanApproval[]
+  creations: ScopePlanCreation[]
+  latest: ScopePlanRevision | null
+  status: ScopePlanStatusView
+}
+
+/** Current-state re-derivation result for material-change blockers. */
+export interface ScopePlanDriftView {
+  blocker: string | null
+  code: string | null
+  materialFingerprint: string | null
+}
+
+export interface ScopePlanPreviewResult {
+  preview: ScopePlanPreview
+  blockers: string[]
+}
+
+export interface ScopePlanMutationResult {
+  revision?: ScopePlanRevision
+  approval?: ScopePlanApproval
+  creation?: ScopePlanCreation
+  plan: ScopePlanDetailView
+  drift: ScopePlanDriftView
+}
+
+export interface ScopePlanSummaryView {
+  planId: string
+  latestRevision: number | null
+  title: string | null
+  approvalState: 'none' | 'stale' | 'valid'
+  approvedRevision: number | null
+  created: boolean
+  createdItemIds: string[]
+  blockers: string[]
+  latest: ScopePlanRevision | null
+  drift: ScopePlanDriftView
 }

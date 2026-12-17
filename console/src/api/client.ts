@@ -45,6 +45,13 @@ import type {
   ReviewProposalView,
   ReviewQueueView,
   SaveCriteriaDraftInput,
+  ScopePlanActionInput,
+  ScopePlanDetailView,
+  ScopePlanDraftInput,
+  ScopePlanDriftView,
+  ScopePlanMutationResult,
+  ScopePlanPreviewResult,
+  ScopePlanSummaryView,
   SeedTier0Result,
   SelectUnitResult,
   SessionView,
@@ -120,6 +127,18 @@ export interface ApiClient {
   runDiscovery(): Promise<{ record: DiscoveryRecord }>
   /** Read-only selection of one discovered capability (ticket 212). */
   selectCapability(capabilityId: string): Promise<CapabilitySelection>
+  /** Read-only preview scope plan for a capability or explicit scope (ticket 213). */
+  previewScopePlan(input: ScopePlanDraftInput): Promise<ScopePlanPreviewResult>
+  /** Append a new immutable scope plan draft revision (ticket 213). */
+  amendScopePlan(input: ScopePlanDraftInput): Promise<ScopePlanMutationResult>
+  /** List stored scope plan summaries (ticket 213). */
+  scopePlans(): Promise<{ plans: ScopePlanSummaryView[] }>
+  /** Read one scope plan's revision history, approvals, creations and blockers. */
+  scopePlan(planId: string): Promise<{ plan: ScopePlanDetailView; drift: ScopePlanDriftView }>
+  /** Record owner approval for one stored scope plan revision. */
+  approveScopePlan(planId: string, input: ScopePlanActionInput): Promise<ScopePlanMutationResult>
+  /** Atomically create items from an approved scope plan revision. */
+  createScopePlan(planId: string, input: ScopePlanActionInput): Promise<ScopePlanMutationResult>
   /** The newest event-log records (ticket 155). */
   events(limit?: number): Promise<EventsPage>
   /** Record a skip with its decision reference (ticket #16). */
@@ -324,6 +343,31 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
       request<CapabilitySelection>('/api/discovery/select', {
         method: 'POST',
         body: JSON.stringify({ capabilityId }),
+      }),
+    previewScopePlan: (input) =>
+      request<ScopePlanPreviewResult>('/api/scope-plans/preview', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    amendScopePlan: (input) =>
+      request<ScopePlanMutationResult>('/api/scope-plans/amend', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    scopePlans: () => request<{ plans: ScopePlanSummaryView[] }>('/api/scope-plans'),
+    scopePlan: (planId) =>
+      request<{ plan: ScopePlanDetailView; drift: ScopePlanDriftView }>(
+        `/api/scope-plans/${encodeURIComponent(planId)}`,
+      ),
+    approveScopePlan: (planId, input) =>
+      request<ScopePlanMutationResult>(`/api/scope-plans/${encodeURIComponent(planId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    createScopePlan: (planId, input) =>
+      request<ScopePlanMutationResult>(`/api/scope-plans/${encodeURIComponent(planId)}/create`, {
+        method: 'POST',
+        body: JSON.stringify(input),
       }),
     events: (limit = 25) => request<EventsPage>(`/api/events?limit=${limit}`),
     skipItem: async (itemId, input) =>
