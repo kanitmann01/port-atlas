@@ -1,6 +1,14 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError as ApiErrorClass } from '../api/client.ts'
-import type { EventsPage, Job, JobListPage, JobState } from '../api/types.ts'
+import {
+  type EventsPage,
+  isTerminal,
+  type Job,
+  type JobListPage,
+  type JobSlice,
+  type JobSliceState,
+  type JobState,
+} from '../api/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { ErrorPanel } from '../kit/ErrorPanel.tsx'
 import { GridBody } from '../kit/GridBody.tsx'
@@ -102,8 +110,70 @@ function progressText(job: Job): string {
   const phase = job.phase ?? 'No phase recorded'
   if (job.total === null) return phase
   const raw = job.total === 0 ? 100 : Math.round((job.done / job.total) * 100)
-  const percent = job.state === 'succeeded' ? raw : Math.min(95, raw)
+  const percent = isTerminal(job.state) ? raw : Math.min(95, raw)
   return `${phase}: ${job.done} of ${job.total} (${percent}%)`
+}
+
+/** How often the Runs screen refreshes while a queued or running job is on screen. */
+export const RUNS_POLL_MS = 1000
+
+/** One slice state in plain words, carrying its own shape beside the word. */
+export const SLICE_STATE_LABELS: Record<JobSliceState, string> = {
+  pending: 'Waiting',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  cached: 'Cached',
+  skipped: 'Skipped',
+}
+
+const SLICE_STATE_SHAPES: Record<JobSliceState, ReactNode> = {
+  pending: <circle cx="6" cy="6" r="4" strokeDasharray="1.5 1.5" />,
+  running: (
+    <>
+      <circle cx="6" cy="6" r="4" />
+      <path d="M6 2a4 4 0 0 0 0 8z" fill="currentColor" stroke="none" />
+    </>
+  ),
+  succeeded: (
+    <>
+      <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" />
+      <path d="M4 6l1.5 1.5L8.2 4.7" />
+    </>
+  ),
+  failed: <path d="M3.5 3.5l5 5M8.5 3.5l-5 5" />,
+  cached: (
+    <>
+      <circle cx="6" cy="6" r="4" />
+      <path d="M4.2 6l1.2 1.2 2.4-2.6" />
+    </>
+  ),
+  skipped: <path d="M2.5 6h7" />,
+}
+
+/** One slice state: its word plus its own shape, in the quiet tag tone. */
+export function SliceStateTag({ state }: { state: JobSliceState }) {
+  return (
+    <span
+      data-slice-state={state}
+      className="inline-flex min-h-5 flex-none items-center gap-1 rounded-pill border border-rule px-1.5 text-caption whitespace-nowrap text-text-2"
+    >
+      <svg
+        viewBox="0 0 12 12"
+        aria-hidden="true"
+        focusable="false"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3 w-3 flex-none"
+      >
+        {SLICE_STATE_SHAPES[state]}
+      </svg>
+      {SLICE_STATE_LABELS[state]}
+    </span>
+  )
 }
 
 /**
@@ -115,9 +185,12 @@ function progressText(job: Job): string {
  * preserved content. Other job types name, in plain words, the exact
  * command that reruns them (ticket 155). Below the job history, the
  * newest event-log records show what happened between jobs (ticket 155).
- * A swarm job's record carries
- * the runner and model that ran it, shown in the list and the detail; a job
- * with neither (a build) reads as not recorded, never guessed.
+ * A swarm job's record carries the runner and model that ran it, shown in the
+ * list and the detail, and its canonical per-slice state while live and after
+ * it settles (ticket 204); a job with neither runner nor model (a build)
+ * reads as not recorded, never guessed. While a queued or running job is on
+ * screen the list refreshes itself, so live swarm progress and cancels are
+ * shown without a manual reload.
  */
 export function RunsBrowser(props: ScreenProps) {
   const { api, status, job, startBuild, onNavigate, onSummary, onChips, keyHandler } = props
@@ -214,9 +287,27 @@ export function RunsBrowser(props: ScreenProps) {
     [api, load],
   )
 
-  const rows = page?.jobs ?? []
+  const rows = (page?.jobs ?? []).map((row) => (job !== null && row.id === job.id ? job : row))
   const selected = rows.find((row) => row.id === selectedId) ?? rows[0] ?? null
   const selectedRowId = selected?.id ?? null
+  const activeJob =
+    job !== null && (job.state === 'queued' || job.state === 'running')
+      ? job
+      : (rows.find((row) => row.state === 'queued' || row.state === 'running') ?? null)
+  const activeJobId = activeJob?.id ?? null
+
+  // While a queued or running job is on screen, refresh the page so live
+  // swarm slices, phase and progress move without a manual reload. The timer
+  // keeps running across a transient failed read and stops once every job on
+  // screen is terminal or the screen unmounts.
+  useEffect(() => {
+    if (activeJobId === null) return
+    const timer = setInterval(() => {
+      void load()
+      void loadEvents()
+    }, RUNS_POLL_MS)
+    return () => clearInterval(timer)
+  }, [activeJobId, load, loadEvents])
 
   // URL state (ticket 21): write state, page and focus back as they change,
   // report the focused record, and note a stale linked focus once settled.
@@ -263,10 +354,6 @@ export function RunsBrowser(props: ScreenProps) {
       )
     }
   }, [page, rows])
-  const activeJob =
-    job !== null && (job.state === 'queued' || job.state === 'running')
-      ? job
-      : (rows.find((row) => row.state === 'queued' || row.state === 'running') ?? null)
 
   useEffect(() => {
     if (page !== null) onSummary(`${offset + rows.length} of ${page.total} jobs`)
@@ -397,8 +484,11 @@ export function RunsBrowser(props: ScreenProps) {
         <p className="flex flex-wrap items-center gap-2 rounded-card border border-rule-strong bg-surface-2 px-3 py-2 text-body-sm text-text-2">
           <Icon name="clock" className="text-text" />
           Active job: {activeJob.name} is {JOB_STATE_LABELS[activeJob.state].toLowerCase()}
-          {activeJob.phase === null ? '' : ` (${activeJob.phase})`}, labelled from the last poll
-          {loadedAt === null ? '' : ` at ${loadedAt.toLocaleTimeString()}`}. Refresh to re-read it.
+          {activeJob.phase === null ? '' : ` (${activeJob.phase})`}
+          {activeJob.total === null ? '' : `, ${activeJob.done} of ${activeJob.total}`}, labelled
+          from the last poll
+          {loadedAt === null ? '' : ` at ${loadedAt.toLocaleTimeString()}`}. This refreshes while
+          the job runs.
           <Button onClick={refresh}>Refresh runs</Button>
         </p>
       ) : null}
@@ -681,6 +771,85 @@ function retryGuidance(job: Job): string {
   )
 }
 
+/** The canonical per-slice state of a swarm job, in plan order. */
+function JobSlices({ job }: { job: Job }) {
+  const slices = [...job.slices].sort((left, right) => left.index - right.index)
+  const counts = slices.reduce<Record<string, number>>((totals, slice) => {
+    totals[slice.state] = (totals[slice.state] ?? 0) + 1
+    return totals
+  }, {})
+  const summary = (Object.keys(SLICE_STATE_LABELS) as JobSliceState[])
+    .filter((state) => (counts[state] ?? 0) > 0)
+    .map((state) => `${counts[state]} ${SLICE_STATE_LABELS[state].toLowerCase()}`)
+    .join(', ')
+  return (
+    <section aria-label="Job slices" className="flex min-w-0 flex-col gap-1.5">
+      <h3 className="text-body-sm font-semibold text-text">Slices</h3>
+      <p className="text-caption break-words text-muted">
+        {slices.length} slice{slices.length === 1 ? '' : 's'} in plan order
+        {summary === '' ? '' : `: ${summary}`}.
+      </p>
+      <ul className="flex list-none flex-col gap-1.5 p-0">
+        {slices.map((slice) => (
+          <JobSliceRow key={`${slice.index}-${slice.key}`} slice={slice} />
+        ))}
+      </ul>
+      {job.failedSlices.length > 0 ? (
+        <p className="text-caption break-words text-text-2">
+          Failed slices: {job.failedSlices.join(', ')}.
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+function scopeLine(slice: JobSlice): string | null {
+  const parts: string[] = []
+  if (slice.itemId !== null) parts.push(`item ${slice.itemId}`)
+  if (slice.module !== null) parts.push(`module ${slice.module}`)
+  if (slice.targetFiles.length > 0) parts.push(`targets ${slice.targetFiles.join(', ')}`)
+  return parts.length === 0 ? null : parts.join('; ')
+}
+
+function JobSliceRow({ slice }: { slice: JobSlice }) {
+  const scope = scopeLine(slice)
+  const attempts =
+    slice.attempts > 0 ? `, ${slice.attempts} attempt${slice.attempts === 1 ? '' : 's'}` : ''
+  const error =
+    slice.errorCode === null && slice.reason === null
+      ? ''
+      : `: ${slice.errorCode ?? ''}${slice.errorCode !== null && slice.reason !== null ? ' ' : ''}${slice.reason ?? ''}`
+  return (
+    <li
+      data-slice-key={slice.key}
+      data-slice-state={slice.state}
+      className="flex min-w-0 flex-col gap-0.5 rounded-card border border-rule px-2 py-1.5 text-body-sm text-text-2"
+    >
+      <span className="flex flex-wrap items-center gap-1.5">
+        <SliceStateTag state={slice.state} />
+        <span className="min-w-0 break-words text-text">{slice.title ?? slice.key}</span>
+      </span>
+      <span className="font-mono text-caption break-all text-muted">{slice.key}</span>
+      <span className="text-caption break-words text-muted">
+        {slice.phase}
+        {attempts}
+        {error}
+      </span>
+      {slice.proposalId === null ? null : (
+        <span className="text-caption break-words text-muted">
+          Proposal:{' '}
+          {slice.originRunId === null
+            ? slice.proposalId
+            : `${slice.originRunId}/${slice.proposalId}`}
+        </span>
+      )}
+      {scope === null ? null : (
+        <span className="text-caption break-words text-muted">Scope: {scope}</span>
+      )}
+    </li>
+  )
+}
+
 function JobDetail({
   job,
   onRetryBuild,
@@ -721,6 +890,7 @@ function JobDetail({
         Duration: {duration ?? 'Not finished yet'}.
       </p>
       <p className="text-body-sm break-words text-text-2">Progress: {progressText(job)}.</p>
+      {job.slices.length > 0 ? <JobSlices job={job} /> : null}
       <p className="font-mono text-caption break-words text-muted">{job.id}</p>
       {job.error !== null ? (
         <section aria-label="Job error" className="flex flex-col gap-1">
@@ -746,8 +916,9 @@ function JobDetail({
             </Button>
           </div>
           <p className="text-caption text-muted">
-            Stop aborts the job now. A build stopped this way never becomes current; the previous
-            build stays current.
+            {job.type === 'swarm'
+              ? 'Stop signals the run to start no new slice; its running slice is marked cancelled, completed slices stay in the slice cache and unstarted slices are kept for retry.'
+              : 'Stop aborts the job now. A build stopped this way never becomes current; the previous build stays current.'}
           </p>
           {stopError === null ? null : (
             <p className="text-body-sm break-words text-bad">Could not stop the job: {stopError}</p>

@@ -15,7 +15,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { EventLog } from '../../../src/core/events/log.ts'
 import { JobStore } from '../../../src/core/jobs/store.ts'
 import { DB_FILE, type Workspace } from '../../../src/core/workspace/config.ts'
-import type { StatusReport } from '../api/types.ts'
+import type { JobSlice, StatusReport } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, type ConsoleFixture } from '../test/harness.tsx'
 import { RunsBrowser } from './RunsBrowser.tsx'
@@ -48,6 +48,7 @@ interface SeedJob {
   phase?: string
   error?: typeof FAILED_BUILD_ERROR
   preserved?: string
+  slices?: JobSlice[]
 }
 
 /** Seed history in creation order; the last created job is the newest row. */
@@ -71,6 +72,7 @@ function seedJobs(workspace: Workspace, jobs: SeedJob[]): void {
         ...(seed.phase === undefined ? {} : { phase: seed.phase }),
         ...(seed.error === undefined ? {} : { error: seed.error }),
         ...(seed.preserved === undefined ? {} : { preserved: seed.preserved }),
+        ...(seed.slices === undefined ? {} : { slices: seed.slices }),
       })
     }
   } finally {
@@ -542,4 +544,199 @@ describe('the runs screen (real in-process handler)', () => {
       own.cleanup()
     }
   }, 60000)
+
+  it('shows a live swarm job with per-slice state, progress and a working cancel', async () => {
+    const startedAt = new Date(Date.now() - 5_000).toISOString()
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            model: 'test-model',
+            state: 'running',
+            startedAt,
+            done: 1,
+            total: 3,
+            phase: 'Running ontology:agent-desk:Area/beta',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/alpha',
+                index: 0,
+                state: 'succeeded',
+                phase: 'Succeeded',
+                attempts: 1,
+                startedAt: '2026-12-16T00:00:01.000Z',
+                finishedAt: '2026-12-16T00:00:02.000Z',
+                durationMs: 1000,
+                proposalId: 'P-001',
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/beta',
+                index: 1,
+                state: 'running',
+                phase: 'Running attempt 1 of 2',
+                attempts: 1,
+                startedAt: '2026-12-16T00:00:02.000Z',
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/gamma',
+                index: 2,
+                itemId: 'F-001',
+                module: 'src/gamma',
+                targetFiles: ['src/gamma.ts'],
+                state: 'pending',
+                phase: 'Waiting',
+              }),
+            ],
+          },
+        ]),
+    })
+    try {
+      const { rowFor } = await renderRuns(own)
+      const row = rowFor(/Ontology run/)
+      expect(row.textContent).toContain('Running')
+      expect(row.textContent).toContain('Running ontology:agent-desk:Area/beta: 1 of 3 (33%)')
+      expect(row.textContent).toContain('opencode')
+      expect(row.textContent).toContain('test-model')
+
+      fireEvent.click(row)
+      const detail = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      const slices = within(detail).getByRole('region', { name: 'Job slices' })
+      expect(slices.textContent).toContain(
+        '3 slices in plan order: 1 waiting, 1 running, 1 succeeded',
+      )
+      expect(slices.textContent).toContain('ontology:agent-desk:Area/alpha')
+      expect(slices.textContent).toContain('ontology:agent-desk:Area/beta')
+      expect(slices.textContent).toContain('ontology:agent-desk:Area/gamma')
+      expect(slices.textContent).toContain('Running attempt 1 of 2, 1 attempt')
+      expect(slices.textContent).toContain(
+        'Scope: item F-001; module src/gamma; targets src/gamma.ts',
+      )
+      expect(slices.textContent).toContain('Proposal: P-001')
+      expect(screen.getByRole('button', { name: 'Stop job' })).toBeEnabled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Stop job' }))
+      await waitFor(() => expect(rowFor(/Ontology run/).textContent).toContain('Cancelled'))
+      const cancelled = await screen.findByRole('region', {
+        name: /job detail for Ontology run/i,
+      })
+      expect(cancelled.textContent).toContain('ATLAS_RUN_CANCELLED')
+      expect(cancelled.textContent).toContain('Failed slices: ontology:agent-desk:Area/beta.')
+      const cancelledSlices = within(cancelled).getByRole('region', { name: 'Job slices' })
+      expect(cancelledSlices.textContent).toContain(
+        '3 slices in plan order: 1 waiting, 1 succeeded, 1 failed',
+      )
+      expect(cancelledSlices.textContent).not.toContain('Running attempt')
+      expect(screen.queryByRole('button', { name: 'Stop job' })).toBeNull()
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
+
+  it('refreshes live swarm progress and slices on screen while the job runs', async () => {
+    const startedAt = new Date(Date.now() - 1_000).toISOString()
+    const own = await bootConsole({
+      afterBuild: (workspace) =>
+        seedJobs(workspace, [
+          {
+            name: 'Ontology run',
+            type: 'swarm',
+            startedBy: 'cli',
+            runner: 'opencode',
+            state: 'running',
+            startedAt,
+            done: 0,
+            total: 2,
+            phase: 'Starting 2 slices',
+            slices: [
+              liveSlice({
+                key: 'ontology:agent-desk:Area/alpha',
+                index: 0,
+                state: 'running',
+                phase: 'Running attempt 1 of 2',
+                attempts: 1,
+                startedAt: '2026-12-16T00:00:01.000Z',
+              }),
+              liveSlice({
+                key: 'ontology:agent-desk:Area/beta',
+                index: 1,
+                state: 'pending',
+                phase: 'Waiting',
+              }),
+            ],
+          },
+        ]),
+    })
+    try {
+      render(<RunsBrowser {...screenProps(own)} />)
+      const row = await screen.findByRole('row', { name: /Ontology run/ })
+      expect(row.textContent).toContain('Starting 2 slices: 0 of 2 (0%)')
+
+      const store = new JobStore(join(own.workspace.cacheDir, DB_FILE))
+      try {
+        const job = store.list().find((entry) => entry.name === 'Ontology run')
+        if (job === undefined) throw new Error('seeded job missing')
+        store.updateSwarmProgress(job.id, {
+          phase: 'Running ontology:agent-desk:Area/beta',
+          done: 1,
+          total: 2,
+          slices: [
+            {
+              ...(job.slices[0] as JobSlice),
+              state: 'succeeded',
+              phase: 'Succeeded',
+              finishedAt: '2026-12-16T00:00:02.000Z',
+              durationMs: 1000,
+              proposalId: 'P-001',
+            },
+            {
+              ...(job.slices[1] as JobSlice),
+              state: 'running',
+              phase: 'Running',
+              attempts: 1,
+              startedAt: '2026-12-16T00:00:02.000Z',
+            },
+          ],
+        })
+      } finally {
+        store.close()
+      }
+
+      await waitFor(
+        () => {
+          expect(screen.getByRole('row', { name: /Ontology run/ }).textContent).toContain(
+            'Running ontology:agent-desk:Area/beta: 1 of 2 (50%)',
+          )
+        },
+        { timeout: 10_000 },
+      )
+    } finally {
+      own.cleanup()
+    }
+  }, 60000)
 })
+
+function liveSlice(overrides: Partial<JobSlice> & { key: string; index: number }): JobSlice {
+  return {
+    title: overrides.key.split('/').at(-1) ?? overrides.key,
+    phase: 'Waiting',
+    state: 'pending',
+    itemId: null,
+    module: null,
+    targetFiles: [],
+    attempts: 0,
+    startedAt: null,
+    finishedAt: null,
+    durationMs: null,
+    errorCode: null,
+    reason: null,
+    proposalId: null,
+    originRunId: null,
+    ...overrides,
+  }
+}

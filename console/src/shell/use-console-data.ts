@@ -68,6 +68,8 @@ function failedStartJob(error: ApiError, kind: 'build' | 'sync' = 'build'): Job 
       ...(error.preserved === undefined ? {} : { preserved: error.preserved }),
     },
     preserved: error.preserved ?? null,
+    slices: [],
+    failedSlices: [],
   }
 }
 

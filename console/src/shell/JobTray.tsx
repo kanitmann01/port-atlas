@@ -31,6 +31,7 @@ export function JobTray({
       <PendingDot />
       <span className="max-w-[36ch] truncate">
         {tray.name}: {tray.phase ?? 'Waiting to start'}
+        {tray.total === null ? '' : ` (${tray.done} of ${tray.total})`}
       </span>
     </Button>
   )

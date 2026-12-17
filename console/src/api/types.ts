@@ -253,6 +253,33 @@ export interface JobError {
   preserved?: string
 }
 
+export type JobSliceState = 'pending' | 'running' | 'succeeded' | 'failed' | 'cached' | 'skipped'
+
+/**
+ * One slice of a live swarm run as the jobs routes return it (ticket 204):
+ * canonical plan position, scope metadata, state, attempts, timing, error
+ * code and reason, and the proposal pointer. No bundle, answer text,
+ * environment or credential is carried.
+ */
+export interface JobSlice {
+  key: string
+  index: number
+  title: string | null
+  phase: string
+  state: JobSliceState
+  itemId: string | null
+  module: string | null
+  targetFiles: string[]
+  attempts: number
+  startedAt: string | null
+  finishedAt: string | null
+  durationMs: number | null
+  errorCode: string | null
+  reason: string | null
+  proposalId: string | null
+  originRunId: string | null
+}
+
 export interface Job {
   id: string
   name: string
@@ -271,6 +298,10 @@ export interface Job {
   endedAt: string | null
   error: JobError | null
   preserved: string | null
+  /** Canonical ordered per-slice state of a swarm run; empty for other kinds. */
+  slices: JobSlice[]
+  /** Failed slice keys in canonical slice order. */
+  failedSlices: string[]
 }
 
 export interface Health {

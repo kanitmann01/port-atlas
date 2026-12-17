@@ -64,6 +64,8 @@ function job(overrides: Partial<Job> = {}): Job {
     endedAt: '2026-12-13T00:00:00.000Z',
     error: null,
     preserved: null,
+    slices: [],
+    failedSlices: [],
     ...overrides,
   }
 }

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { type JobSlice, JobStore } from '../../src/core/jobs/store.ts'
+import { DB_FILE } from '../../src/core/workspace/config.ts'
 import type { StatusReport } from './api/types.ts'
 import { buildSentence } from './screens/FirstRunScreen.tsx'
 import { BUILT_EMPTY, FIRST_RUN, NO_ACTION_EXCEPTION } from './screens/first-run-states.ts'
@@ -309,4 +311,107 @@ describe('the console shell', () => {
       own.cleanup()
     }
   })
+
+  it('shows a live swarm run in the tray and reattaches to it on reload', async () => {
+    const own = await bootConsole()
+    try {
+      seedLiveSwarmJob(own.workspace, new Date(Date.now() - 40_000))
+      const first = renderConsole(own)
+      const tray = await screen.findByRole('button', {
+        name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/,
+      })
+      expect(tray.textContent).toContain('(1 of 2)')
+      fireEvent.click(tray)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Runs' })).toBeVisible()
+      const main = screen.getByRole('main')
+      expect(main).toHaveTextContent('Active job: Ontology run is running')
+      expect(main).toHaveTextContent('1 of 2')
+      expect(await screen.findByRole('region', { name: 'Job slices' })).toHaveTextContent(
+        'ontology:agent-desk:Area/alpha',
+      )
+      expect(screen.getByRole('button', { name: 'Stop job' })).toBeEnabled()
+
+      // Reload the console: the active swarm job comes back from /api/status
+      // and the tray reattaches with its phase and progress.
+      first.unmount()
+      renderConsole(own)
+      const again = await screen.findByRole('button', {
+        name: /Ontology run: Running ontology:agent-desk:Area\/beta \(1 of 2\)/,
+      })
+      expect(again).toBeVisible()
+      fireEvent.click(again)
+      expect(await screen.findByRole('region', { name: 'Job slices' })).toHaveTextContent(
+        'ontology:agent-desk:Area/beta',
+      )
+    } finally {
+      own.cleanup()
+    }
+  })
 })
+
+function seedLiveSwarmJob(workspace: Parameters<typeof seedRunningJob>[0], startedAt: Date): void {
+  const slices: JobSlice[] = [
+    {
+      key: 'ontology:agent-desk:Area/alpha',
+      index: 0,
+      title: 'alpha',
+      phase: 'Succeeded',
+      state: 'succeeded',
+      itemId: null,
+      module: null,
+      targetFiles: [],
+      attempts: 1,
+      startedAt: new Date(startedAt.getTime() + 1_000).toISOString(),
+      finishedAt: new Date(startedAt.getTime() + 2_000).toISOString(),
+      durationMs: 1000,
+      errorCode: null,
+      reason: null,
+      proposalId: 'P-001',
+      originRunId: null,
+    },
+    {
+      key: 'ontology:agent-desk:Area/beta',
+      index: 1,
+      title: 'beta',
+      phase: 'Running',
+      state: 'running',
+      itemId: null,
+      module: null,
+      targetFiles: [],
+      attempts: 1,
+      startedAt: new Date(startedAt.getTime() + 2_000).toISOString(),
+      finishedAt: null,
+      durationMs: null,
+      errorCode: null,
+      reason: null,
+      proposalId: null,
+      originRunId: null,
+    },
+  ]
+  const store = new JobStore(join(workspace.cacheDir, DB_FILE))
+  try {
+    const job = store.createSwarmJob(
+      {
+        name: 'Ontology run',
+        type: 'swarm',
+        startedBy: 'cli',
+        runner: 'opencode',
+        model: 'test-model',
+      },
+      {
+        phase: 'Starting 2 slices',
+        total: 2,
+        startedAt: startedAt.toISOString(),
+        slices,
+      },
+    )
+    store.updateSwarmProgress(job.id, {
+      phase: 'Running ontology:agent-desk:Area/beta',
+      done: 1,
+      total: 2,
+      slices,
+    })
+  } finally {
+    store.close()
+  }
+}
