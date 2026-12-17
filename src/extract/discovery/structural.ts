@@ -1078,7 +1078,7 @@ function resolveImports(
   file: SourceFile,
   available: ReadonlySet<string>,
   go?: GoImportContext | undefined,
-  includeSamePackage = true,
+  traverseLocalDependencies = true,
 ): ResolvedImports {
   const local = new Map<string, string[]>()
   const unresolved: ResolvedImports['unresolved'] = []
@@ -1159,7 +1159,7 @@ function resolveImports(
               evidence: [evidence],
             },
           })
-        } else {
+        } else if (traverseLocalDependencies) {
           const aliasMatch = /^\s*([A-Za-z_]\w*)\s+"/.exec(raw)
           const selected =
             go === undefined
@@ -1227,9 +1227,10 @@ function resolveImports(
   // Go files in one directory share a package, so symbols declared in a
   // sibling file are implicit dependencies (no import statement exists).
   // This is only followed from a capability's own units: support modules are
-  // pulled for what they import, not for every sibling that names a shared
-  // helper (which would otherwise drag whole wiring packages into scope).
-  if (file.language === 'go' && go !== undefined && includeSamePackage) {
+  // pulled for their external dependencies only, not for every local import
+  // or sibling that names a shared helper (which would otherwise drag whole
+  // wiring packages and unrelated verticals into scope).
+  if (file.language === 'go' && go !== undefined && traverseLocalDependencies) {
     const siblings = (go.filesByDir.get(dir) ?? []).filter((candidate) => candidate !== file.path)
     if (siblings.length > 0) {
       const tokens = new Set<string>()
