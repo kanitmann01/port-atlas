@@ -29,6 +29,7 @@ export const VALUE_FLAGS = [
   'title',
   'area',
   'proof-digest',
+  'absorbing',
   'node',
   'feature',
   'agent',

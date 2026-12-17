@@ -1,5 +1,8 @@
 import { proofDoneCountInput } from '../../core/board/derive.ts'
-import { registryProofAssessment } from '../../core/board/registry-blockers.ts'
+import {
+  registryProofAssessment,
+  registryProofContextForItems,
+} from '../../core/board/registry-blockers.ts'
 import { loadWorkView } from '../../core/board/view.ts'
 import { loadChecklistView } from '../../core/checklist/store.ts'
 import { isCriteriaGatePassed } from '../../core/criteria/gate.ts'
@@ -49,9 +52,19 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   // Proof records are decided before ticket rules, so their outcome (and the
   // not-done reason) does not depend on unsynced facts.
   const allItems = loadPortItems(workspace.registryDir)
+  const proofContext = registryProofContextForItems(workspace.registryDir, allItems)
+  const trustOptionsFor = (item: (typeof allItems)[number]) => {
+    const assessment = registryProofAssessment(workspace.registryDir, item)
+    return {
+      trustedLegacyQualification: assessment.trustedLegacyQualification,
+      absorptionItems: allItems,
+      registryProofBlockersById: proofContext.registryProofBlockersById,
+      trustedLegacyQualificationById: proofContext.trustedLegacyQualificationById,
+    }
+  }
   const itemStatuses = allItems.map((item) => {
     const assessment = registryProofAssessment(workspace.registryDir, item)
-    const options = { trustedLegacyQualification: assessment.trustedLegacyQualification }
+    const options = trustOptionsFor(item)
     const derived = deriveStatus(item, [], assessment.blockers, options)
     const counted = proofDoneCountInput(item, assessment.blockers, options)
     const done = counted.status === 'verified'
@@ -71,9 +84,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
   const itemCounts = countStatuses(
     allItems.map((item) => {
       const assessment = registryProofAssessment(workspace.registryDir, item)
-      return proofDoneCountInput(item, assessment.blockers, {
-        trustedLegacyQualification: assessment.trustedLegacyQualification,
-      })
+      return proofDoneCountInput(item, assessment.blockers, trustOptionsFor(item))
     }),
   )
   const queue = queueView(workspace.registryDir)
@@ -109,9 +120,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
       })
     }
     const assessment = registryProofAssessment(workspace.registryDir, item)
-    const derived = deriveStatus(item, [], assessment.blockers, {
-      trustedLegacyQualification: assessment.trustedLegacyQualification,
-    })
+    const derived = deriveStatus(item, [], assessment.blockers, trustOptionsFor(item))
     const row = workRows.find((candidate) => candidate.itemId === item.id)
     const facts = {
       itemId: item.id,
@@ -133,6 +142,7 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         disposition: note.disposition?.kind ?? 'pending',
       })),
       proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
+      absorption: row?.absorption ?? null,
       proof: item.proof ?? null,
       independentAcceptance: item.proof?.independentAcceptance ?? null,
       tickets: item.tickets,
@@ -154,6 +164,20 @@ export async function statusCommand(parsed: ParsedArgs, io: CliIo): Promise<numb
         `criteria   revision ${facts.criteriaRevision ?? 'none'}, gate ${facts.criteriaGatePassed ? 'passed' : 'blocked'}`,
         `proof      digest ${facts.proofDigest ?? 'none (no proof recorded)'}`,
       ]
+      if (facts.absorption !== null) {
+        const absorption = facts.absorption
+        lines.push(
+          `absorbed   by ${absorption.absorbingItemId} (${absorption.coveredCount} covered, ${absorption.unresolvedCount} unresolved; ${absorption.complete ? 'coverage complete' : 'coverage incomplete'}${absorption.disposed ? `, disposed by decision ${absorption.disposition?.decisionRef ?? ''}` : ', not disposed'})`,
+          `absorbed   target ${absorption.targetRevision?.branch ?? ''}@${absorption.targetRevision?.headCommit ?? ''} tree ${absorption.targetRevision?.treeHash ?? ''}, proof digest ${absorption.proofDigest ?? ''}, recorded by ${absorption.recordedBy ?? ''} at ${absorption.recordedAt ?? ''} for decision ${absorption.decisionRef ?? ''}`,
+        )
+        for (const criterion of absorption.criteria) {
+          lines.push(
+            `  criterion  ${criterion.criterionId}: ${criterion.status}${criterion.coveredBy.length === 0 ? '' : ` via ${criterion.coveredBy.map((cover) => `${cover.criterionId} [checks ${cover.checkNames.join(', ')}; evidence ${cover.evidence.join(', ')}]`).join(', ')}`}`,
+          )
+          for (const blocker of criterion.blockers) lines.push(`    blocker  ${blocker}`)
+        }
+        for (const blocker of absorption.blockers) lines.push(`  blocker    ${blocker}`)
+      }
       for (const check of item.proof?.behaviourChecks ?? []) {
         lines.push(
           `check      ${check.name} (${check.kind}): ${check.result}, evidence ${check.evidence}`,

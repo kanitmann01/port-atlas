@@ -1,5 +1,11 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import {
+  absorptionDraftSchema,
+  assessRegistryAbsorption,
+  disposeAbsorbedItem,
+  recordAbsorption,
+} from '../../core/absorption/store.ts'
 import { confirmItemDone } from '../../core/board/store.ts'
 import { ATLAS_CODES, AtlasError } from '../../core/errors.ts'
 import { GraphStore } from '../../core/graph/store.ts'
@@ -107,10 +113,15 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
     action === undefined ||
     itemId === undefined ||
     parsed.positionals.length !== 2 ||
-    (action !== 'skip' && action !== 'who' && action !== 'edit' && action !== 'confirm-done')
+    (action !== 'skip' &&
+      action !== 'who' &&
+      action !== 'edit' &&
+      action !== 'confirm-done' &&
+      action !== 'absorb' &&
+      action !== 'dispose-absorbed')
   ) {
     throw new UsageError(
-      'Usage: atlas item skip|who|edit|confirm-done <item id> [options], or atlas item select --node <node id>',
+      'Usage: atlas item skip|who|edit|confirm-done|absorb|dispose-absorbed <item id> [options], or atlas item select --node <node id>',
       {
         why: 'the item command names one action and one item id',
         fix: 'Run atlas item skip F-001 --decision <ref> --by <actor>, or see atlas --help',
@@ -131,6 +142,9 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
         'title',
         'area',
         'proof-digest',
+        'absorbing',
+        'file',
+        'replace',
       ].includes(name)
     ) {
       throw new UsageError(`Unknown flag for item: --${name}`)
@@ -234,6 +248,104 @@ export async function itemCommand(parsed: ParsedArgs, io: CliIo): Promise<number
       )
     } else {
       io.stdout(`item ${itemId} edited: ${saved.title} (${saved.area})`)
+    }
+    return EXIT_OK
+  }
+  if (action === 'absorb') {
+    const absorbingItemId = stringFlag(parsed, 'absorbing')
+    const filePath = stringFlag(parsed, 'file')
+    if (absorbingItemId === undefined || filePath === undefined) {
+      throw new UsageError(
+        'Usage: atlas item absorb <item id> --absorbing <item id> --file <absorption json> --decision <ref> [--replace]',
+        {
+          why: 'recording absorption needs the absorbing item id and the criterion-level mapping file',
+          fix: 'Pass --absorbing <item id> --file <path> --decision <ref>, then retry',
+        },
+      )
+    }
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(resolve(io.cwd, filePath), 'utf8'))
+    } catch (error) {
+      throw new AtlasError({
+        code: ATLAS_CODES.absorptionInvalid,
+        message: `The absorption mapping file could not be read as JSON`,
+        why: `${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+        fix: 'Write a JSON file carrying targetRevision, proofDigest and criteria mappings, then retry',
+        preserved: 'nothing was changed: no absorption record was written',
+      })
+    }
+    const draft = absorptionDraftSchema.safeParse(raw)
+    if (!draft.success) {
+      throw new AtlasError({
+        code: ATLAS_CODES.absorptionInvalid,
+        message: `The absorption mapping file is not valid`,
+        why: draft.error.issues
+          .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+          .join('; '),
+        fix: 'The file must carry targetRevision, proofDigest and criteria mappings with checkNames and evidence',
+        preserved: 'nothing was changed: no absorption record was written',
+      })
+    }
+    const saved = recordAbsorption({
+      registryDir,
+      itemId,
+      absorbingItemId,
+      targetRevision: draft.data.targetRevision,
+      proofDigest: draft.data.proofDigest,
+      criteria: draft.data.criteria,
+      decisionRef: stringFlag(parsed, 'decision') ?? '',
+      ...(parsed.flags.get('replace') === true ? { replace: true } : {}),
+      by,
+      identity,
+    })
+    if (parsed.json) {
+      io.stdout(
+        JSON.stringify(
+          {
+            itemId,
+            action,
+            absorbedBy: saved.absorbedBy ?? null,
+            absorption: assessRegistryAbsorption(registryDir, itemId),
+          },
+          null,
+          2,
+        ),
+      )
+    } else {
+      const absorption = assessRegistryAbsorption(registryDir, itemId)
+      io.stdout(
+        `item ${itemId} absorbed by ${absorbingItemId}: ${absorption?.coveredCount ?? 0} criterion/criteria covered, ${absorption?.unresolvedCount ?? 0} unresolved${absorption?.complete ? ', coverage complete' : ', coverage incomplete'}`,
+      )
+    }
+    return EXIT_OK
+  }
+  if (action === 'dispose-absorbed') {
+    const saved = disposeAbsorbedItem({
+      registryDir,
+      itemId,
+      decisionRef: stringFlag(parsed, 'decision') ?? '',
+      by,
+      identity,
+    })
+    if (parsed.json) {
+      io.stdout(
+        JSON.stringify(
+          {
+            itemId,
+            action,
+            absorbedBy: saved.absorbedBy ?? null,
+            absorption: assessRegistryAbsorption(registryDir, itemId),
+          },
+          null,
+          2,
+        ),
+      )
+    } else {
+      const decision = saved.absorbedBy?.disposition?.decisionRef ?? ''
+      io.stdout(
+        `item ${itemId} disposed under absorption by ${saved.absorbedBy?.itemId ?? ''} by decision ${decision}`,
+      )
     }
     return EXIT_OK
   }

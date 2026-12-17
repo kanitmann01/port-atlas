@@ -9,7 +9,7 @@ Commands:
   init    Create the workspace: registry, cache, repositories and adapters
   build   Pin, export and extract both repositories, then load the graph
   status  Show pins, live heads, counts, staleness and the last sync (--item <id> shows one item)
-  item    Work-queue writes: atlas item skip|who|edit|confirm-done <item id> [options]; atlas item select derives a migration unit from a selection
+  item    Work-queue writes: atlas item skip|who|edit|confirm-done|absorb|dispose-absorbed <item id> [options]; atlas item select derives a migration unit from a selection
   identity  Configure identities, delegation grants and workspace classification (list|init|add|grant|revoke|classify)
   discover  Discover business capabilities from the pinned source (structural plus AI grouping) and preview a capability selection
   scope   Preview, amend, approve and create capability scope plans with immutable revisions (preview|amend|approve|create|show|list)
@@ -64,11 +64,14 @@ item options:
   --credential-file <path>
                           File holding the bound identity credential
   --by <actor>            Who acts, recorded in the event log (default: cli; claiming owner from another identity is refused)
-  --decision <ref>        Decision reference a skip rests on (required for skip)
+  --decision <ref>        Decision reference a skip, absorption record or disposal rests on (required for skip, absorb and dispose-absorbed)
   --who <owner|agent>     Who works the item
   --title <text>          New title (edit only, a non-gate field)
   --area <area>           New Tier 0 area (edit only, a non-gate field)
   --proof-digest <hex>    Current proof digest (required for confirm-done; a stale digest is refused)
+  --absorbing <item id>   Absorbing item id (required for absorb)
+  --file <path>           Absorption mapping JSON file with targetRevision, proofDigest and criteria (required for absorb)
+  --replace               Refresh an existing absorption mapping for the same absorbing item (absorb only)
   --node <id>             Source node id in the selection (select only, repeatable)
   --feature <id>          Discovered feature id in the selection (select only, repeatable)
 
