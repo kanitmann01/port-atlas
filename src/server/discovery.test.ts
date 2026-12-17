@@ -271,4 +271,25 @@ describe('capability discovery routes (ticket #212)', { timeout: 60_000 }, () =>
       'ATLAS_DISCOVERY_SOURCE_MISMATCH',
     )
   })
+  it('refuses selection from a stale stored record', async () => {
+    const { workspace, server, cookie } = await boot()
+    const run = await request(server, cookie, '/api/discovery/run', 'POST', {})
+    expect(run.status).toBe(200)
+    const record = (run.json as unknown as { record: DiscoveryRecord }).record
+    const expense = record.capabilities.find((entry) => entry.structuralKeys.includes('expenses'))
+    const path = join(workspace.registryDir, 'discovery.json')
+    const stored = JSON.parse(readFileSync(path, 'utf8')) as {
+      schemaVersion: number
+      records: DiscoveryRecord[]
+    }
+    stored.records[0] = { ...(stored.records[0] as DiscoveryRecord), sourceCommit: 'stale-commit' }
+    writeFileSync(path, JSON.stringify(stored))
+    const stale = await request(server, cookie, '/api/discovery/select', 'POST', {
+      capabilityId: expense?.id,
+    })
+    expect(stale.status).toBe(409)
+    expect((stale.json as unknown as { error: { code: string } }).error.code).toBe(
+      'ATLAS_DISCOVERY_STALE',
+    )
+  })
 })

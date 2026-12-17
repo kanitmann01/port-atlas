@@ -93,6 +93,26 @@ const ROUTE_ONLY_SOURCE: Record<string, string> = {
     "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
 }
 
+const NON_SOURCE_SOURCE: Record<string, string> = {
+  'src/expenses/routes.ts':
+    "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
+  README: 'Project readme\n',
+  LICENSE: 'MIT\n',
+  Makefile: 'all:\n\techo build\n',
+  'assets/logo.png': 'not really png',
+  'fonts/ui.woff2': 'not really a font',
+  'docs/deck.pptx': 'slides',
+  'mail/notice.eml': 'email',
+  'docs/manual.pdf': 'pdf',
+  'build.log': 'build log',
+  '.gitignore': 'node_modules/\n',
+}
+
+const MIXED_NO_CANDIDATE_SOURCE: Record<string, string> = {
+  'lib/math.js': 'export function add(a, b) {\n  return a + b\n}\n',
+  'src/billing/invoice.scala': 'object Invoice { val total = 10 }\n',
+}
+
 function textEventBehaviour(answer: unknown): string {
   return `const answer = ${JSON.stringify(answer)}
 console.log(JSON.stringify({ type: 'text', timestamp: 1, sessionID: 's', part: { id: 'p', type: 'text', text: JSON.stringify(answer) } }))
@@ -571,6 +591,9 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
     expect(record.tierOutcomes.find((tier) => tier.tier === 'tier0')?.rationale).toContain(
       'partial extraction',
     )
+    expect(record.tierOutcomes.find((tier) => tier.tier === 'tier1')?.outcome).toBe(
+      'extraction-unavailable',
+    )
     const blockers = discoveryConformanceBlockers(record)
     expect(blockers.join(' ')).toContain('src/billing/invoice.scala')
     expect(blockers.join(' ')).toContain('block complete capability conformance and Done')
@@ -760,5 +783,90 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
     })
     expect(ownerRun.code, ownerRun.stderr).toBe(0)
     expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(true)
+  })
+  it('ignores non-source assets, docs and build metadata without extraction gaps', async () => {
+    const s = seam({ sourceFiles: NON_SOURCE_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record.extractionGaps).toEqual([])
+    expect(record.unassignedFiles).toEqual([])
+    expect(record.capabilities.some((entry) => entry.structuralKeys.includes('expenses'))).toBe(
+      true,
+    )
+    expect(discoveryConformanceBlockers(record)).toEqual([])
+    const expenses = record.capabilities.find((entry) => entry.structuralKeys.includes('expenses'))
+    const selection = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expenses?.id ?? '', '--json']),
+    )
+    expect(selection.extractionGaps).toEqual([])
+    expect(selection.blocksCompleteConformance).toBe(false)
+    expect(
+      selection.exclusions.some((entry) =>
+        /(png|woff2|pptx|pdf|README|LICENSE|Makefile)/.test(entry.ref),
+      ),
+    ).toBe(false)
+  })
+
+  it('keeps unsupported source language and oversized source as honest extraction gaps', async () => {
+    const oversized = 'x'.repeat(540 * 1024)
+    const s = seam({
+      sourceFiles: {
+        'src/expenses/routes.ts':
+          "router.get('/expenses', listExpenses)\nexport function listExpenses() { return [] }\n",
+        'src/billing/invoice.scala': 'object Invoice { val total = 10 }\n',
+        'src/big/oversized.py': `def huge():\n    return "${oversized}"\n`,
+        README: 'Project readme\n',
+        'assets/logo.png': 'not really png',
+        Makefile: 'all:\n\techo build\n',
+      },
+    })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    const gapRefs = (record.extractionGaps ?? []).map((gap) => gap.ref).sort()
+    expect(gapRefs).toEqual(['src/big/oversized.py', 'src/billing/invoice.scala'])
+    expect(record.unassignedFiles.map((entry) => entry.ref).sort()).toEqual(gapRefs)
+    expect(
+      record.extractionGaps?.find((gap) => gap.ref === 'src/big/oversized.py')?.reason,
+    ).toContain('read limit')
+    expect(
+      record.extractionGaps?.find((gap) => gap.ref === 'src/billing/invoice.scala')?.reason,
+    ).toContain('unsupported source format .scala')
+    expect(gapRefs).not.toContain('README')
+    expect(gapRefs).not.toContain('Makefile')
+    expect(gapRefs).not.toContain('assets/logo.png')
+    const expenses = record.capabilities.find((entry) => entry.structuralKeys.includes('expenses'))
+    expect(expenses?.uncertainty.join(' ')).toContain('src/billing/invoice.scala')
+    expect(expenses?.uncertainty.join(' ')).toContain('src/big/oversized.py')
+    const blockers = discoveryConformanceBlockers(record)
+    expect(blockers.join(' ')).toContain('extraction gap')
+    expect(blockers.join(' ')).toContain('src/billing/invoice.scala')
+    expect(blockers.join(' ')).toContain('src/big/oversized.py')
+    const selection = parseJson<CapabilitySelection>(
+      await runInProcess(s, ['discover', '--select', expenses?.id ?? '', '--json']),
+    )
+    expect(selection.blocksCompleteScope).toBe(true)
+    expect(selection.blocksCompleteConformance).toBe(true)
+    expect(selection.conformanceBlockers.join(' ')).toContain('extraction gap')
+  }, 180_000)
+
+  it('does not claim genuine inapplicability when gaps remain and no candidates exist', async () => {
+    const s = seam({ sourceFiles: MIXED_NO_CANDIDATE_SOURCE })
+    await initAndBuild(s)
+    const record = parseDiscovery(await runInProcess(s, ['discover', '--no-ai', '--json']))
+    expect(record.capabilities).toEqual([])
+    expect(record.extractionGaps).toContainEqual(
+      expect.objectContaining({ ref: 'src/billing/invoice.scala' }),
+    )
+    for (const tier of record.tierOutcomes) {
+      expect(tier.outcome).toBe('extraction-unavailable')
+      expect(tier.rationale).toContain('src/billing/invoice.scala')
+      expect(tier.rationale).toContain('genuine inapplicability cannot be claimed')
+    }
+    const blockers = discoveryConformanceBlockers(record)
+    expect(blockers).toHaveLength(2)
+    expect(blockers.join(' ')).toContain('src/billing/invoice.scala')
+    expect(record.tierOutcomes.some((tier) => tier.outcome === 'genuinely-not-applicable')).toBe(
+      false,
+    )
   })
 })

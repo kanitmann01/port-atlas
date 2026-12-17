@@ -17,7 +17,14 @@ import { GraphStore } from '../../../src/core/graph/store.ts'
 import { DB_FILE, repositoryByRole, type Workspace } from '../../../src/core/workspace/config.ts'
 import { exportDirOf, pinnedCommit } from '../../../src/extract/build.ts'
 import { extractStructuralCandidates } from '../../../src/extract/discovery/structural.ts'
+import {
+  type CapabilitySelection,
+  capabilitySelectionSchema,
+  type DiscoveryRecord,
+  discoveryRecordSchema,
+} from '../../../src/shared/discovery.ts'
 import { ApiError } from '../api/client.ts'
+import type { DiscoveryView } from '../api/types.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
 import { bootConsole, renderConsole } from '../test/harness.tsx'
 import { DiscoveredCapabilities } from './DiscoveredCapabilities.tsx'
@@ -252,5 +259,168 @@ describe('discovered capabilities states (ticket 212)', () => {
     expect(screen.getByText('Record contradictions (unresolved)')).toBeVisible()
     expect(screen.getByText('Ghost evidence conflicts')).toBeVisible()
     expect(screen.getByText(/Structural discovery here; AI-assisted grouping/)).toBeVisible()
+  })
+  it('clears a selection preview on refetch, disables stale selection and names extraction gaps honestly', async () => {
+    const evidence = [
+      {
+        kind: 'route' as const,
+        file: 'src/expenses/routes.ts',
+        line: 1,
+        pointer: 'src/expenses/routes.ts:1',
+      },
+    ]
+    const unit = {
+      id: 'unit:src:file:src/expenses/routes.ts',
+      tier: 'tier0' as const,
+      role: 'route' as const,
+      title: 'routes.ts',
+      file: 'src/expenses/routes.ts',
+      line: 1,
+      symbols: [],
+      structuralAnchor: 'expenses',
+      provenance: { methods: ['structural' as const], evidence },
+      confidence: 0.8,
+      uncertainty: [],
+      dependsOn: [],
+      unresolvedDependencies: [],
+      contradictions: [],
+    }
+    const recordFor = (runId: string, sourceCommit: string): DiscoveryRecord =>
+      discoveryRecordSchema.parse({
+        schemaVersion: 1,
+        runId,
+        method: 'structural',
+        sourceRepo: 'src',
+        sourceCommit,
+        inputDigest: 'a'.repeat(64),
+        generatedAt: '2026-12-16T00:00:00.000Z',
+        builderVersion: 1,
+        tierOutcomes: [
+          { tier: 'tier0', outcome: 'discovered', evidence: [] },
+          { tier: 'tier1', outcome: 'discovered', evidence: [] },
+        ],
+        capabilities: [
+          {
+            id: 'cap:src:expenses',
+            sourceRepo: 'src',
+            name: 'Expenses',
+            description: 'Expense capability',
+            structuralKeys: ['expenses'],
+            entryPoints: [],
+            provenance: {
+              methods: ['structural'],
+              structuralKeys: ['expenses'],
+              evidence,
+            },
+            confidence: 0.8,
+            uncertainty: [],
+            unresolvedDependencies: [],
+            contradictions: [],
+            units: [unit],
+            exclusions: [],
+          },
+        ],
+        supportUnits: [],
+        unassignedFiles: [],
+        contradictions: [],
+        extractionGaps: [],
+      })
+    const current = recordFor('r-current', 'pin-a')
+    const staleRecord = recordFor('r-stale', 'pin-old')
+    const capability = current.capabilities[0]
+    if (capability === undefined) throw new Error('fixture capability missing')
+    const gapBlocker =
+      'extraction gap: 1 source file could not be parsed (src/other.scala); unresolved extraction gaps block complete capability conformance and Done'
+    const selection = capabilitySelectionSchema.parse({
+      capabilityId: capability.id,
+      capabilityName: capability.name,
+      description: capability.description,
+      runId: current.runId,
+      method: current.method,
+      sourceRepo: current.sourceRepo,
+      sourceCommit: current.sourceCommit,
+      inputDigest: current.inputDigest,
+      recordGeneratedAt: current.generatedAt,
+      sourceEvidence: capability.provenance.evidence,
+      extractionGaps: [{ ref: 'src/other.scala', reason: 'unsupported source format .scala' }],
+      units: [unit],
+      requiredFiles: ['src/expenses/routes.ts'],
+      dependencyUnits: [],
+      directDependencies: [],
+      transitiveDependencies: [],
+      sharedDependencies: [],
+      exclusions: [],
+      executionOrder: [unit.id],
+      provenance: capability.provenance,
+      confidence: 0.8,
+      uncertainty: [],
+      unresolvedDependencies: [],
+      contradictions: [],
+      blockers: [gapBlocker],
+      conformanceBlockers: [gapBlocker],
+      blocksCompleteScope: true,
+      blocksCompleteConformance: true,
+    }) as CapabilitySelection
+    let view: DiscoveryView = {
+      latest: current,
+      records: [
+        {
+          runId: current.runId,
+          method: current.method,
+          sourceRepo: current.sourceRepo,
+          sourceCommit: current.sourceCommit,
+          inputDigest: current.inputDigest,
+          generatedAt: current.generatedAt,
+          tierOutcomes: current.tierOutcomes,
+          capabilityCount: current.capabilities.length,
+        },
+      ],
+    }
+    const api = {
+      discovery: async () => view,
+      runDiscovery: async () => ({ record: current }),
+      selectCapability: async () => selection,
+    } as unknown as ScreenProps['api']
+    const rendered = render(
+      <DiscoveredCapabilities api={api} graphVersion={0} sourceRepo="src" pinnedCommit="pin-a" />,
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Show discovered capability Expenses' }),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Select capability' }))
+    const preview = await screen.findByRole('region', {
+      name: 'Capability selection for Expenses',
+    })
+    expect(preview.textContent).toContain('blocked by extraction gaps')
+    expect(preview.textContent).not.toContain('extraction-unavailable')
+
+    view = {
+      latest: staleRecord,
+      records: [
+        {
+          runId: staleRecord.runId,
+          method: staleRecord.method,
+          sourceRepo: staleRecord.sourceRepo,
+          sourceCommit: staleRecord.sourceCommit,
+          inputDigest: staleRecord.inputDigest,
+          generatedAt: staleRecord.generatedAt,
+          tierOutcomes: staleRecord.tierOutcomes,
+          capabilityCount: staleRecord.capabilities.length,
+        },
+      ],
+    }
+    rendered.rerender(
+      <DiscoveredCapabilities api={api} graphVersion={1} sourceRepo="src" pinnedCommit="pin-a" />,
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: /Capability selection/ })).toBeNull(),
+    )
+    const detail = await screen.findByRole('region', {
+      name: 'Discovered capability detail for Expenses',
+    })
+    expect(within(detail).getByRole('button', { name: 'Select capability' })).toBeDisabled()
+    expect(
+      screen.getByText(/Stale: this discovery record was made from pinned commit/),
+    ).toBeVisible()
   })
 })
