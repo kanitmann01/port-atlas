@@ -141,12 +141,15 @@ function draftInputFrom(parsed: ParsedArgs): ScopePlanDraftInput {
   const estimateNote = stringFlag(parsed, 'estimate-note')
   const title = stringFlag(parsed, 'title')
   const notes = stringFlag(parsed, 'notes')
+  const unitIds = parsed.repeated.get('unit')
+  const files = parsed.repeated.get('file')
+  const includeUnitIds = parsed.repeated.get('include-unit')
   return {
     ...(planIdFlag === undefined ? {} : { planId: planIdFlag }),
     ...(capabilityId === undefined ? {} : { capabilityId }),
-    unitIds: parsed.repeated.get('unit') ?? [],
-    files: parsed.repeated.get('file') ?? [],
-    includeUnitIds: parsed.repeated.get('include-unit') ?? [],
+    ...(unitIds === undefined ? {} : { unitIds }),
+    ...(files === undefined ? {} : { files }),
+    ...(includeUnitIds === undefined ? {} : { includeUnitIds }),
     exclusions,
     ...(order === undefined ? {} : { order }),
     ...(estimatePoints === undefined ? {} : { estimatePoints }),

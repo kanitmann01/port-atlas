@@ -1176,4 +1176,282 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(createA.code).toBe(1)
     expect(createA.stderr).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
   })
+
+  it('amends an explicit-request plan without repeating base unit or file flags', async () => {
+    const s = seam({ sourceFiles: ADJUST_SOURCE })
+    await initAndBuild(s)
+    await discover(s)
+    const reportsUnit = 'unit:agent-desk:file:src/expenses/reports.ts'
+    const serviceUnit = 'unit:agent-desk:file:src/expenses/service.ts'
+    const moneyUnit = 'unit:agent-desk:file:src/shared/money.ts'
+    const first = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--unit',
+      reportsUnit,
+      '--unit',
+      serviceUnit,
+      '--json',
+    ])
+    expect(first.code, first.stderr).toBe(0)
+    const rev1 = amendRevision(first)
+    expect(rev1.includedUnitIds).toEqual([reportsUnit, serviceUnit].sort())
+    expect(rev1.dependencyUnitIds).toEqual([moneyUnit])
+    const planId = rev1.planId
+
+    const title = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--title',
+      'Renamed explicit plan',
+      '--json',
+    ])
+    expect(title.code, title.stderr).toBe(0)
+    const rev2 = amendRevision(title)
+    expect(rev2.metadata.title).toBe('Renamed explicit plan')
+    expect(rev2.includedUnitIds).toEqual(rev1.includedUnitIds)
+    expect(rev2.dependencyUnitIds).toEqual(rev1.dependencyUnitIds)
+
+    const estimate = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--estimate-points',
+      '4',
+      '--estimate-note',
+      'owner estimate basis',
+      '--json',
+    ])
+    expect(estimate.code, estimate.stderr).toBe(0)
+    const rev3 = amendRevision(estimate)
+    expect(rev3.effort.points).toBe(4)
+    expect(rev3.effort.pointsNote).toBe('owner estimate basis')
+    expect(rev3.includedUnitIds).toEqual(rev1.includedUnitIds)
+
+    const notes = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--notes',
+      'owner amendment note',
+      '--json',
+    ])
+    expect(notes.code, notes.stderr).toBe(0)
+    const rev4 = amendRevision(notes)
+    expect(rev4.metadata.notes).toBe('owner amendment note')
+    expect(rev4.includedUnitIds).toEqual(rev1.includedUnitIds)
+
+    const excluded = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--exclude-unit',
+      reportsUnit,
+      '--exclude-reason',
+      'deferred by owner',
+      '--json',
+    ])
+    expect(excluded.code, excluded.stderr).toBe(0)
+    const rev5 = amendRevision(excluded)
+    expect(rev5.includedUnitIds).toEqual([serviceUnit])
+    expect(rev5.dependencyUnitIds).toEqual([moneyUnit])
+    expect(
+      rev5.exclusions.some(
+        (entry) => entry.ref === 'src/expenses/reports.ts' && entry.reason === 'deferred by owner',
+      ),
+    ).toBe(true)
+
+    const ordered = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--order',
+      `${moneyUnit},${serviceUnit}`,
+      '--json',
+    ])
+    expect(ordered.code, ordered.stderr).toBe(0)
+    const rev6 = amendRevision(ordered)
+    expect(rev6.executionOrder).toEqual([moneyUnit, serviceUnit])
+    expect(rev6.includedUnitIds).toEqual([serviceUnit])
+
+    const differentBase = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--unit',
+      reportsUnit,
+      '--json',
+    ])
+    expect(differentBase.code).toBe(1)
+    expect(differentBase.stderr).toContain('ATLAS_SCOPE_PLAN_REQUEST_INVALID')
+    expect(differentBase.stderr).toContain('explicit requested units')
+    const emptyBase = await runInProcess(s, [
+      'scope',
+      'amend',
+      '--plan',
+      planId,
+      '--unit',
+      '',
+      '--json',
+    ])
+    expect(emptyBase.code).toBe(1)
+    expect(emptyBase.stderr).toContain('ATLAS_SCOPE_PLAN_REQUEST_INVALID')
+    expect(loadScopePlanStore(registryDir(s)).revisions).toHaveLength(6)
+  })
+
+  it('quarantines schema-invalid stored records per plan without poisoning valid plans', async () => {
+    const s = seam({ sourceFiles: ADJUST_SOURCE })
+    await initAndBuild(s)
+    await discover(s)
+    const capabilityId = capabilityIdFor(s, 'expenses')
+    const reportsUnit = 'unit:agent-desk:file:src/expenses/reports.ts'
+    const serviceUnit = 'unit:agent-desk:file:src/expenses/service.ts'
+
+    const amendA = await runInProcess(s, ['scope', 'amend', '--capability', capabilityId, '--json'])
+    expect(amendA.code, amendA.stderr).toBe(0)
+    const revA = amendRevision(amendA)
+    const approveA = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revA.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approveA.code, approveA.stderr).toBe(0)
+    const amendB = await runInProcess(s, ['scope', 'amend', '--unit', reportsUnit, '--json'])
+    expect(amendB.code, amendB.stderr).toBe(0)
+    const revB = amendRevision(amendB)
+    const approveB = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revB.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approveB.code, approveB.stderr).toBe(0)
+
+    const storePath = join(registryDir(s), 'scope-plans.json')
+    const baseline = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      schemaVersion: number
+      revisions: Array<Record<string, unknown>>
+      approvals: Array<Record<string, unknown>>
+      creations: Array<Record<string, unknown>>
+    }
+    const variants: Array<{ name: string; mutate: (raw: typeof baseline) => void }> = [
+      {
+        name: 'bad revision type',
+        mutate: (raw) => {
+          const rev = raw.revisions.find((entry) => entry.planId === revA.planId)
+          if (rev !== undefined) rev.revision = 'not-a-number'
+        },
+      },
+      {
+        name: 'missing field',
+        mutate: (raw) => {
+          const rev = raw.revisions.find((entry) => entry.planId === revA.planId)
+          if (rev !== undefined) delete rev.executionOrder
+        },
+      },
+      {
+        name: 'malformed non-object record',
+        mutate: (raw) => {
+          const index = raw.revisions.findIndex((entry) => entry.planId === revA.planId)
+          if (index >= 0) (raw.revisions as unknown[])[index] = 'not-an-object'
+        },
+      },
+    ]
+
+    for (const [variantIndex, variant] of variants.entries()) {
+      const raw = structuredClone(baseline)
+      variant.mutate(raw)
+      writeFileSync(storePath, `${JSON.stringify(raw, null, 2)}\n`)
+
+      const showB = await runInProcess(s, ['scope', 'show', '--plan', revB.planId, '--json'])
+      expect(showB.code, `${variant.name}: ${showB.stderr}`).toBe(0)
+      const list = await runInProcess(s, ['scope', 'list', '--json'])
+      expect(list.code, `${variant.name}: ${list.stderr}`).toBe(0)
+      const plans = parseJson<{
+        plans: Array<{ planId: string; tampered: boolean; error?: { code: string } }>
+      }>(list).plans
+      expect(plans.some((entry) => entry.planId === revB.planId && entry.tampered === false)).toBe(
+        true,
+      )
+      expect(
+        plans.some(
+          (entry) => entry.tampered === true && entry.error?.code === 'ATLAS_SCOPE_PLAN_TAMPERED',
+        ),
+      ).toBe(true)
+      const preview = await runInProcess(s, ['scope', 'preview', '--unit', serviceUnit, '--json'])
+      expect(preview.code, `${variant.name}: ${preview.stderr}`).toBe(0)
+      const showA = await runInProcess(s, ['scope', 'show', '--plan', revA.planId, '--json'])
+      expect(showA.code, variant.name).toBe(1)
+      expect(showA.stderr, variant.name).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
+
+      if (variantIndex === 0) {
+        // Valid B can still be amended, approved and created while A is quarantined.
+        const amendB2 = await runInProcess(s, [
+          'scope',
+          'amend',
+          '--plan',
+          revB.planId,
+          '--title',
+          'Valid plan B renamed',
+          '--json',
+        ])
+        expect(amendB2.code, amendB2.stderr).toBe(0)
+        expect(amendRevision(amendB2).revision).toBe(2)
+        const approveB2 = await runInProcess(s, [
+          'scope',
+          'approve',
+          '--plan',
+          revB.planId,
+          '--revision',
+          '2',
+          '--json',
+        ])
+        expect(approveB2.code, approveB2.stderr).toBe(0)
+        const createB = await runInProcess(s, [
+          'scope',
+          'create',
+          '--plan',
+          revB.planId,
+          '--revision',
+          '2',
+          '--json',
+        ])
+        expect(createB.code, createB.stderr).toBe(0)
+        // Saving B preserved A's quarantined record instead of dropping it.
+        const afterCreate = await runInProcess(s, ['scope', 'list', '--json'])
+        expect(afterCreate.code, afterCreate.stderr).toBe(0)
+        const afterPlans = parseJson<{
+          plans: Array<{ planId: string; tampered: boolean }>
+        }>(afterCreate).plans
+        expect(afterPlans.some((entry) => entry.tampered === true)).toBe(true)
+        expect(afterPlans.some((entry) => entry.planId === revB.planId && !entry.tampered)).toBe(
+          true,
+        )
+        // Reset baseline for remaining variants (remove created items/store changes).
+        writeFileSync(storePath, `${JSON.stringify(baseline, null, 2)}\n`)
+      }
+    }
+
+    // An old envelope version is refused explicitly rather than as schema failure.
+    const legacy = structuredClone(baseline)
+    legacy.schemaVersion = 1
+    writeFileSync(storePath, `${JSON.stringify(legacy, null, 2)}\n`)
+    const unsupported = await runInProcess(s, ['scope', 'show', '--plan', revB.planId, '--json'])
+    expect(unsupported.code).toBe(1)
+    expect(unsupported.stderr).toContain('ATLAS_SCOPE_PLAN_UNSUPPORTED_VERSION')
+  })
 })

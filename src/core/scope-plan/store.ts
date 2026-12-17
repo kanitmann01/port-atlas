@@ -9,13 +9,17 @@ import {
   writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { asJson, canonicalJson } from '../../shared/json.ts'
+import { asJson, canonicalJson, type Json } from '../../shared/json.ts'
 import {
   SCOPE_PLANS_FILE,
   type ScopePlanApproval,
   type ScopePlanCreation,
   type ScopePlanRevision,
   type ScopePlanStore,
+  scopePlanApprovalSchema,
+  scopePlanCreationSchema,
+  scopePlanIdSchema,
+  scopePlanRevisionSchema,
   scopePlanStoreSchema,
 } from '../../shared/scope-plan.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
@@ -26,7 +30,35 @@ import { writeJsonAtomic } from '../registry/write.ts'
  * revisions, append-only owner approvals and append-only creation records.
  * Historical revisions stay readable forever; a later revision is appended
  * and never rewrites an earlier one.
+ *
+ * Loading is tolerant per record: the JSON envelope is parsed minimally and
+ * each revision, approval and creation is validated on its own. A
+ * schema-invalid record is quarantined under its plan id (or a synthetic
+ * invalid-record id when its plan id is missing, unknown or malformed) so
+ * unrelated valid plans keep loading, listing and writing normally. Only
+ * unparseable JSON or an unsupported envelope version refuses globally.
  */
+
+export type ScopePlanRecordKind = 'revision' | 'approval' | 'creation'
+
+/** One schema-invalid stored record, quarantined to its own plan. */
+export interface QuarantinedScopePlanRecord {
+  kind: ScopePlanRecordKind
+  /** Known plan id, or a synthetic invalid-record id when none can be read. */
+  planId: string
+  index: number
+  reason: string
+  raw: unknown
+}
+
+/** The loaded store with quarantined raw records preserved for later writes. */
+export interface LoadedScopePlanStore extends ScopePlanStore {
+  quarantine: QuarantinedScopePlanRecord[]
+}
+
+export type ScopePlanStoreInput =
+  | LoadedScopePlanStore
+  | (ScopePlanStore & { quarantine?: readonly QuarantinedScopePlanRecord[] | undefined })
 
 export function scopePlansPath(registryDir: string): string {
   return join(registryDir, SCOPE_PLANS_FILE)
@@ -37,16 +69,79 @@ function storeInvalid(message: string, why: string): AtlasError {
     code: ATLAS_CODES.scopePlanInvalid,
     message,
     why,
-    fix: 'Fix registry/scope-plans.json so it matches the scope plan schema, or remove it to start with no scope plans',
+    fix: 'Fix registry/scope-plans.json so it is valid JSON with revisions, approvals and creations arrays, or remove it to start with no scope plans',
     preserved: 'nothing was changed',
   })
 }
 
-export function emptyScopePlanStore(): ScopePlanStore {
-  return { schemaVersion: 1, revisions: [], approvals: [], creations: [] }
+function unsupportedVersion(version: unknown): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.scopePlanUnsupportedVersion,
+    message: `Scope plan store schemaVersion ${String(version ?? '(missing)')} is not supported`,
+    why: 'registry/scope-plans.json uses an older or unknown envelope or digest shape; this build reads schemaVersion 2 with revision-identity content digests',
+    fix: 'Migrate the workspace scope plan store to the current schema (recreate or remove the legacy store after reviewing it), then retry',
+    preserved: 'nothing was changed: the unsupported scope plan store was refused before any write',
+  })
 }
 
-export function loadScopePlanStore(registryDir: string): ScopePlanStore {
+export function emptyScopePlanStore(): LoadedScopePlanStore {
+  return { schemaVersion: 2, revisions: [], approvals: [], creations: [], quarantine: [] }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function quarantineReason(error: {
+  issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>
+}): string {
+  return error.issues
+    .map((issue) => `${issue.path.map(String).join('.') || '(root)'}: ${issue.message}`)
+    .join('; ')
+}
+
+function recordPlanId(raw: unknown, kind: ScopePlanRecordKind, index: number): string {
+  if (
+    isRecord(raw) &&
+    typeof raw.planId === 'string' &&
+    scopePlanIdSchema.safeParse(raw.planId).success
+  ) {
+    return raw.planId
+  }
+  return `invalid-record:${kind}:${index}`
+}
+
+function parseRecordArray<T>(
+  kind: ScopePlanRecordKind,
+  entries: readonly unknown[],
+  schema: {
+    safeParse(
+      value: unknown,
+    ):
+      | { success: true; data: T }
+      | { success: false; error: Parameters<typeof quarantineReason>[0] }
+  },
+): { valid: T[]; quarantine: QuarantinedScopePlanRecord[] } {
+  const valid: T[] = []
+  const quarantine: QuarantinedScopePlanRecord[] = []
+  entries.forEach((raw, index) => {
+    const parsed = schema.safeParse(raw)
+    if (parsed.success) {
+      valid.push(parsed.data)
+      return
+    }
+    quarantine.push({
+      kind,
+      planId: recordPlanId(raw, kind, index),
+      index,
+      reason: quarantineReason(parsed.error),
+      raw,
+    })
+  })
+  return { valid, quarantine }
+}
+
+export function loadScopePlanStore(registryDir: string): LoadedScopePlanStore {
   const path = scopePlansPath(registryDir)
   if (!existsSync(path)) return emptyScopePlanStore()
   let raw: unknown
@@ -58,16 +153,49 @@ export function loadScopePlanStore(registryDir: string): ScopePlanStore {
       `${path} could not be parsed`,
     )
   }
-  const parsed = scopePlanStoreSchema.safeParse(raw)
-  if (!parsed.success) {
+  if (!isRecord(raw)) {
     throw storeInvalid(
-      `Scope plan file ${SCOPE_PLANS_FILE} does not match the scope plan schema`,
-      parsed.error.issues
-        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
-        .join('; '),
+      `Scope plan file ${SCOPE_PLANS_FILE} is not a JSON object`,
+      `${path} parsed to ${Array.isArray(raw) ? 'an array' : typeof raw}`,
     )
   }
-  return parsed.data
+  if (raw.schemaVersion !== 2) throw unsupportedVersion(raw.schemaVersion)
+  if (
+    !Array.isArray(raw.revisions) ||
+    !Array.isArray(raw.approvals) ||
+    !Array.isArray(raw.creations)
+  ) {
+    throw storeInvalid(
+      `Scope plan file ${SCOPE_PLANS_FILE} is missing its record arrays`,
+      'revisions, approvals and creations must each be arrays in the store envelope',
+    )
+  }
+  const revisions = parseRecordArray('revision', raw.revisions, scopePlanRevisionSchema)
+  const approvals = parseRecordArray('approval', raw.approvals, scopePlanApprovalSchema)
+  const creations = parseRecordArray('creation', raw.creations, scopePlanCreationSchema)
+  return {
+    schemaVersion: 2,
+    revisions: revisions.valid,
+    approvals: approvals.valid,
+    creations: creations.valid,
+    quarantine: [...revisions.quarantine, ...approvals.quarantine, ...creations.quarantine],
+  }
+}
+
+/** Build the JSON document written to disk, preserving quarantined raw records. */
+export function scopePlanStoreDocument(store: ScopePlanStoreInput): Json {
+  const revisions = store.revisions.map((revision) => scopePlanRevisionSchema.parse(revision))
+  const approvals = store.approvals.map((approval) => scopePlanApprovalSchema.parse(approval))
+  const creations = store.creations.map((creation) => scopePlanCreationSchema.parse(creation))
+  const quarantine = store.quarantine ?? []
+  const rawByKind = (kind: ScopePlanRecordKind): unknown[] =>
+    quarantine.filter((entry) => entry.kind === kind).map((entry) => entry.raw)
+  return asJson({
+    schemaVersion: 2,
+    revisions: [...revisions, ...rawByKind('revision')],
+    approvals: [...approvals, ...rawByKind('approval')],
+    creations: [...creations, ...rawByKind('creation')],
+  })
 }
 
 /**
@@ -93,11 +221,7 @@ export function acquireScopePlanLock(registryDir: string, subject: string): () =
     throw error
   }
   try {
-    writeSync(
-      fd,
-      `${process.pid}
-`,
-    )
+    writeSync(fd, `${process.pid}\n`)
   } finally {
     closeSync(fd)
   }
@@ -113,10 +237,18 @@ export function acquireScopePlanLock(registryDir: string, subject: string): () =
   }
 }
 
-export function saveScopePlanStore(registryDir: string, store: ScopePlanStore): ScopePlanStore {
-  const validated = scopePlanStoreSchema.parse(store)
-  writeJsonAtomic(scopePlansPath(registryDir), asJson(validated))
-  return validated
+export function saveScopePlanStore(
+  registryDir: string,
+  store: ScopePlanStoreInput,
+): ScopePlanStore {
+  const document = scopePlanStoreDocument(store)
+  writeJsonAtomic(scopePlansPath(registryDir), document)
+  return scopePlanStoreSchema.parse({
+    schemaVersion: 2,
+    revisions: store.revisions,
+    approvals: store.approvals,
+    creations: store.creations,
+  })
 }
 
 export function revisionsForPlan(store: ScopePlanStore, planId: string): ScopePlanRevision[] {
@@ -180,7 +312,14 @@ export function scopePlanIdForExplicit(
   return `plan:${sourceRepo}:scope-${digest.slice(0, 10)}`
 }
 
-/** Every plan id known in the store, sorted. */
-export function knownPlanIds(store: ScopePlanStore): string[] {
-  return [...new Set(store.revisions.map((revision) => revision.planId))].sort()
+/** Every plan id known in the store, including quarantined plans, sorted. */
+export function knownPlanIds(store: ScopePlanStoreInput): string[] {
+  return [
+    ...new Set([
+      ...store.revisions.map((revision) => revision.planId),
+      ...store.approvals.map((approval) => approval.planId),
+      ...store.creations.map((creation) => creation.planId),
+      ...(store.quarantine ?? []).map((entry) => entry.planId),
+    ]),
+  ].sort()
 }

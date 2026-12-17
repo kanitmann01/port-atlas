@@ -275,7 +275,25 @@ function verifyCreation(
  * the same store are not inspected, so a tampered plan quarantines only
  * itself.
  */
-export function verifyScopePlan(store: ScopePlanStore, planId: string): void {
+export function verifyScopePlan(
+  store: ScopePlanStore & {
+    quarantine?:
+      | readonly { planId: string; kind: string; index: number; reason: string }[]
+      | undefined
+  },
+  planId: string,
+): void {
+  const quarantined = (store.quarantine ?? []).filter((entry) => entry.planId === planId)
+  if (quarantined.length > 0) {
+    throw tampered(
+      quarantined
+        .map(
+          (entry) =>
+            `${entry.kind} at index ${entry.index} is not a valid stored record (${entry.reason})`,
+        )
+        .join('; '),
+    )
+  }
   const revisions = new Map<number, ScopePlanRevision>()
   for (const revision of store.revisions) {
     if (revision.planId !== planId) continue
@@ -306,11 +324,18 @@ export function verifyScopePlan(store: ScopePlanStore, planId: string): void {
 }
 
 /** Verify every plan in a store (for explicit whole-store audits). */
-export function verifyScopePlanStore(store: ScopePlanStore): void {
+export function verifyScopePlanStore(
+  store: ScopePlanStore & {
+    quarantine?:
+      | readonly { planId: string; kind: string; index: number; reason: string }[]
+      | undefined
+  },
+): void {
   const planIds = new Set<string>([
     ...store.revisions.map((revision) => revision.planId),
     ...store.approvals.map((approval) => approval.planId),
     ...store.creations.map((creation) => creation.planId),
+    ...(store.quarantine ?? []).map((entry) => entry.planId),
   ])
   for (const planId of [...planIds].sort()) verifyScopePlan(store, planId)
 }

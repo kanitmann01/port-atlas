@@ -98,6 +98,7 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.scopePlanRequestInvalid]: 400,
   [ATLAS_CODES.scopePlanTampered]: 409,
   [ATLAS_CODES.scopePlanBusy]: 409,
+  [ATLAS_CODES.scopePlanUnsupportedVersion]: 409,
   [SERVER_CODES.nodeNotFound]: 404,
   [SERVER_CODES.ticketNotFound]: 404,
   [SERVER_CODES.consoleMissing]: 503,

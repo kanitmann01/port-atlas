@@ -188,4 +188,5 @@ export const ATLAS_CODES = {
   scopePlanRequestInvalid: 'ATLAS_SCOPE_PLAN_REQUEST_INVALID',
   scopePlanTampered: 'ATLAS_SCOPE_PLAN_TAMPERED',
   scopePlanBusy: 'ATLAS_SCOPE_PLAN_BUSY',
+  scopePlanUnsupportedVersion: 'ATLAS_SCOPE_PLAN_UNSUPPORTED_VERSION',
 } as const

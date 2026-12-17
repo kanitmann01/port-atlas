@@ -18,7 +18,6 @@ import {
   scopePlanPreviewSchema,
   scopePlanRequestSchema,
   scopePlanRevisionSchema,
-  scopePlanStoreSchema,
 } from '../../shared/scope-plan.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
@@ -45,12 +44,14 @@ import {
   acquireScopePlanLock,
   approvalsForPlan,
   creationForRevision,
+  knownPlanIds,
   latestRevisionForPlan,
   loadScopePlanStore,
   revisionsForPlan,
   saveScopePlanStore,
   scopePlanIdForCapability,
   scopePlanIdForExplicit,
+  scopePlanStoreDocument,
   scopePlansPath,
 } from './store.ts'
 
@@ -1081,12 +1082,10 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
       })),
       storeWrite: {
         path: scopePlansPath(input.registryDir),
-        value: asJson(
-          scopePlanStoreSchema.parse({
-            ...store,
-            creations: [...store.creations, creation],
-          }),
-        ),
+        value: scopePlanStoreDocument({
+          ...store,
+          creations: [...store.creations, creation],
+        }),
       },
       itemsDir,
       itemsDirExisted,
@@ -1250,9 +1249,7 @@ export function currentScopePlanDrift(
 }
 
 export function listScopePlans(registryDir: string): string[] {
-  return [
-    ...new Set(loadScopePlanStore(registryDir).revisions.map((revision) => revision.planId)),
-  ].sort()
+  return knownPlanIds(loadScopePlanStore(registryDir))
 }
 
 export { gateRecordRefusalReason }

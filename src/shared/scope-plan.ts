@@ -254,7 +254,7 @@ export const scopePlanCreationSchema = z.strictObject({
 export type ScopePlanCreation = z.infer<typeof scopePlanCreationSchema>
 
 export const scopePlanStoreSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(2),
   revisions: z.array(scopePlanRevisionSchema),
   approvals: z.array(scopePlanApprovalSchema),
   creations: z.array(scopePlanCreationSchema),
