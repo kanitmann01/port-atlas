@@ -1113,7 +1113,10 @@ function proposedMappingEdges(workspace: Workspace): ProposedMappingEdge[] {
   const dir = join(workspace.cacheDir, 'proposals', 'ports_to')
   const files = proposalFilesUnder(dir).slice(0, PROPOSED_PROPOSAL_FILE_CAP)
   if (files.length === 0) return []
-  const decisions = recordedDecisions(new EventLog(join(workspace.registryDir, 'events.jsonl')))
+  const validationWorkspace = isValidationWorkspace(workspace.registryDir)
+  const decisions = recordedDecisions(new EventLog(join(workspace.registryDir, 'events.jsonl')), {
+    includeValidationOnly: validationWorkspace,
+  })
   const edges: ProposedMappingEdge[] = []
   for (const path of files) {
     if (edges.length >= PROPOSED_EDGE_CAP) break
@@ -1125,6 +1128,7 @@ function proposedMappingEdges(workspace: Workspace): ProposedMappingEdge[] {
     }
     const parsed = genericProposalSchema.safeParse(raw)
     if (!parsed.success || parsed.data.kind !== 'ports_to') continue
+    if ((parsed.data.validationOnly === true) !== validationWorkspace) continue
     if (effectiveDecision(parsed.data, decisions) !== 'pending') continue
     const content = mappingContentSchema.safeParse(parsed.data.content)
     if (!content.success) continue

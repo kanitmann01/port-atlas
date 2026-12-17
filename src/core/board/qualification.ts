@@ -28,7 +28,12 @@ import { itemIdSchema } from '../../shared/ids.ts'
 import { asJson, canonicalJson } from '../../shared/json.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { EventLog } from '../events/log.ts'
-import { type Authorization, authorizeAction, type ResolvedIdentity } from '../identity/store.ts'
+import {
+  type Authorization,
+  authorizeAction,
+  isValidationWorkspace,
+  type ResolvedIdentity,
+} from '../identity/store.ts'
 import { proofDigest } from '../proof/digest.ts'
 import { itemPath, requirePortItem, savePortItem } from '../registry/items.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
@@ -297,6 +302,16 @@ export function qualifyProductProofWrite(input: {
   actor: string
   now?: (() => Date) | undefined
 }): ProofRecord {
+  if (isValidationWorkspace(input.registryDir)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.proofQualificationInvalid,
+      message:
+        'A production qualification entry cannot be written in a validation-classified workspace',
+      why: 'validation workspace actions are simulation and never seal the production qualification journal',
+      fix: 'Classify the workspace production and run the proof with a production identity',
+      preserved: 'nothing was changed: no qualification entry was written',
+    })
+  }
   if (input.proof.validationOnly === true) {
     throw new AtlasError({
       code: ATLAS_CODES.proofQualificationInvalid,

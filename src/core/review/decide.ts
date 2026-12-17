@@ -111,6 +111,21 @@ function reviewDecisions(options: ReviewReadOptions) {
   })
 }
 
+function assertProposalWorkspace(
+  options: ReviewDecisionOptions,
+  proposal: ProposalRecord,
+  key: string,
+): void {
+  if ((proposal.validationOnly === true) === isValidationWorkspace(options.registryDir)) return
+  throw new AtlasError({
+    code: ATLAS_CODES.proposalUnknown,
+    message: `Unknown proposal: ${key}`,
+    why: 'the proposal belongs to the other workspace classification, so it is hidden here and cannot be decided, edited or completed',
+    fix: 'Act in the workspace classification that owns this proposal',
+    preserved: 'nothing was changed: the review queue, proposal files and event log are unchanged',
+  })
+}
+
 /** The one actor part 1 records: the owner. */
 export const REVIEW_ACTOR = 'owner'
 
@@ -225,6 +240,7 @@ function pendingProposal(
 ): { stored: ReturnType<typeof findProposal>; before: ProposalRecord } {
   const stored = findProposal(options.cacheDir, key)
   const before = stored.proposal
+  assertProposalWorkspace(options, before, key)
   const decisions = reviewDecisions(options)
   const current = effectiveDecision(before, decisions)
   if (isDecided(current)) {
@@ -750,6 +766,7 @@ function completeRecorded(
 export function completeProposal(options: ReviewDecisionOptions, key: string): CompletionResult {
   authorizeReview(options)
   const stored = findProposal(options.cacheDir, key)
+  assertProposalWorkspace(options, stored.proposal, key)
   const recorded = reviewDecisions(options).get(key)
   if (recorded === undefined) {
     throw new AtlasError({
@@ -976,6 +993,7 @@ export function decideProposal(
 ): DecisionResult {
   authorizeReview(options, request.by)
   const stored = findProposal(options.cacheDir, key)
+  assertProposalWorkspace(options, stored.proposal, key)
   const recorded = reviewDecisions(options).get(key)
   return (
     existingDecision(options, key, stored, recorded, request) ??

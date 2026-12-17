@@ -70,6 +70,8 @@ export interface ReviewItem {
   decidedBy: string | null
   duplicateOf: string | null
   createdAt: string
+  /** True when this proposal or its recorded decision belongs to validation simulation. */
+  validationOnly?: boolean | undefined
   /** Attribution of the recorded decision when the event encodes it (D38). */
   gateRecord?: GateRecord | undefined
 }
@@ -197,7 +199,7 @@ export function effectiveDecision(
   decisions: Map<string, RecordedDecision>,
 ): ProposalDecision {
   const recorded = decisions.get(proposalKey(proposal.runId, proposal.id))
-  if (recorded === undefined || recorded.validationOnly === true) return 'pending'
+  if (recorded === undefined) return 'pending'
   return recorded.decision
 }
 
@@ -265,6 +267,9 @@ export function reviewItem(
     decidedBy: recorded?.decidedBy ?? null,
     duplicateOf: recorded?.duplicateOf ?? null,
     createdAt: proposal.createdAt,
+    ...(proposal.validationOnly === true || recorded?.validationOnly === true
+      ? { validationOnly: true }
+      : {}),
     ...(recorded?.gateRecord === undefined ? {} : { gateRecord: recorded.gateRecord }),
   }
 }

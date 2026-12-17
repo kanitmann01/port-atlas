@@ -734,9 +734,10 @@ export interface ChecklistView {
 export function loadChecklistView(registryDir: string): ChecklistView {
   const value = loadChecklistRecord(registryDir)
   const items = new Map(loadPortItems(registryDir).map((item) => [item.id, item]))
-  const assignments = new Map(
-    loadQueueRecord(registryDir).entries.map((entry) => [entry.itemId, entry]),
-  )
+  const queueRecord = isValidationWorkspace(registryDir)
+    ? loadQueueRecordForActor(registryDir, { validationOnly: true })
+    : loadQueueRecord(registryDir)
+  const assignments = new Map(queueRecord.entries.map((entry) => [entry.itemId, entry]))
   const depths = checklistDepthMap(value.entries)
   const entries = checklistTreeOrder(value.entries).map((entry) => {
     const item = entry.itemId === undefined ? undefined : items.get(entry.itemId)

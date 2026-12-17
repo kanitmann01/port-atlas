@@ -612,7 +612,7 @@ function proveHolderAuthorization(registryDir: string, holder: string, now?: Dat
       identityKind: 'agent',
       delegatedAuthority: null,
       evidenceRevision: null,
-      validationOnly: false,
+      validationOnly: store.workspaceClassification === 'validation',
       workspaceClassification: store.workspaceClassification,
       ...(store.classificationUpdatedAt === undefined
         ? {}
@@ -2397,7 +2397,7 @@ export async function provePortedItem(input: ProvePortedItemInput): Promise<Prov
     jobs.close()
   }
 
-  const validation = item.validationOnly === true && plan.validationOnly === true
+  const validation = plan.validationOnly === true
   const savedAssessment = registryProofAssessment(registryDir, saved, { validation })
   const allItems = loadPortItems(registryDir)
   const card = deriveBoardState(saved, undefined, [], savedAssessment.blockers, {

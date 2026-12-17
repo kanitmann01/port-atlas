@@ -857,7 +857,7 @@ export function authorizeAction(input: {
         identityKind: identity.kind,
         delegatedAuthority: null,
         evidenceRevision: null,
-        validationOnly: false,
+        validationOnly: validationWorkspace,
         workspaceClassification: store.workspaceClassification,
         ...classificationFields(store),
       }

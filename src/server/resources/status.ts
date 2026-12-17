@@ -1,4 +1,5 @@
 import type { Hono } from 'hono'
+import { isValidationWorkspace } from '../../core/identity/store.ts'
 import type { ResourceContext } from '../context.ts'
 import { requestIdentity } from '../identity.ts'
 
@@ -16,9 +17,10 @@ export function statusResource(app: Hono, context: ResourceContext): void {
   app.get('/api/status', async (c) => {
     const report = await context.status()
     const identity = requestIdentity(c, context)
+    const validationWorkspace = isValidationWorkspace(context.workspace.registryDir)
     return c.json({
       ...report,
-      job: identity.kind === 'validation' ? null : context.jobs.active(),
+      job: identity.kind === 'validation' && !validationWorkspace ? null : context.jobs.active(),
       runner: context.workspace.config.runner,
     })
   })

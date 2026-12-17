@@ -32,6 +32,7 @@ import {
   authorizeAction,
   eventIdentityFields,
   gateRecordFor,
+  isValidationWorkspace,
   loadIdentityStore,
   type ResolvedIdentity,
 } from '../identity/store.ts'
@@ -167,7 +168,9 @@ function write(
   qualifyProductWrite = false,
 ): PortItem {
   const nextProof =
-    qualifyProductWrite && proof.validationOnly !== true
+    qualifyProductWrite &&
+    proof.validationOnly !== true &&
+    !isValidationWorkspace(options.registryDir)
       ? qualifyProductProofWrite({
           registryDir: options.registryDir,
           itemId: item.id,
@@ -286,9 +289,11 @@ export interface RecordAgentReturnInput extends BoardWriteOptions {
  */
 export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
   const authorization = input.authorization ?? authorizeBoard(input, 'board.return', input.by)
+  const validationOnly =
+    authorization?.validationOnly === true || isValidationWorkspace(input.registryDir)
   const item = requirePortItem(input.registryDir, input.itemId)
   const entry = loadQueueRecordForActor(input.registryDir, {
-    validationOnly: authorization?.validationOnly === true,
+    validationOnly,
   }).entries.find((candidate) => candidate.itemId === input.itemId)
   if (entry?.state !== 'assigned') {
     throw new AtlasError({
@@ -311,7 +316,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
       'Return proof as the holding agent, or release and reassign the job sheet first',
     )
   }
-  if (authorization?.validationOnly === true && holder !== authorization.identityId) {
+  if (authorization !== null && validationOnly && holder !== authorization.identityId) {
     throw gateBlocked(
       item.id,
       [
@@ -331,7 +336,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
     })
   }
   if (
-    authorization?.validationOnly === true &&
+    validationOnly &&
     item.proof !== undefined &&
     item.proof.validationOnly !== true &&
     item.validationOnly !== true
@@ -358,8 +363,7 @@ export function recordAgentReturn(input: RecordAgentReturnInput): PortItem {
     proofRecordWriteSchema.parse(input.proof),
     input.preserveAuthoritativeValidation === true,
   )
-  const proof =
-    authorization?.validationOnly === true ? { ...stripped, validationOnly: true } : stripped
+  const proof = validationOnly ? { ...stripped, validationOnly: true } : stripped
   const at = clock(input)
   return write(
     input,

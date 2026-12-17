@@ -31,7 +31,7 @@ import {
   type ResolvedIdentity,
 } from '../identity/store.ts'
 import { orderQueuedItems } from '../queue/ordering.ts'
-import { ITEMS_DIR, itemPath } from '../registry/items.ts'
+import { ITEMS_DIR, ITEMS_VALIDATION_DIR, itemPath, validationItemPath } from '../registry/items.ts'
 import { nextItemNumber } from '../registry/seed.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
 import { type AtomicCommitInput, commitAtomicWrites } from './atomic.ts'
@@ -1103,12 +1103,15 @@ function createScopePlanLocked(input: CreateScopePlanInput): {
     exclusions: content.exclusions,
     dependsOn,
   }
-  const itemsDir = join(input.registryDir, ITEMS_DIR)
+  const itemsDir = join(input.registryDir, validation ? ITEMS_VALIDATION_DIR : ITEMS_DIR)
   const itemsDirExisted = existsSync(itemsDir)
   try {
     commitAtomicWrites({
       itemWrites: itemsToWrite.map((item) => ({
-        path: itemPath(input.registryDir, item.id),
+        path:
+          validation === true
+            ? validationItemPath(input.registryDir, item.id)
+            : itemPath(input.registryDir, item.id),
         value: asJson(item),
       })),
       storeWrite: {
