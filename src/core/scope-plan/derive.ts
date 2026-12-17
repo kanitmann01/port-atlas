@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { PortItem } from '../../shared/contracts.ts'
 import {
   type Contradiction,
@@ -9,7 +8,6 @@ import {
   type UnresolvedDependency,
 } from '../../shared/discovery.ts'
 import { fileNodeId } from '../../shared/ids.ts'
-import { asJson, canonicalJson } from '../../shared/json.ts'
 import { moduleArea } from '../../shared/module-area.ts'
 import {
   type ExistingTargetFunctionality,
@@ -24,6 +22,7 @@ import { selectCapability } from '../discovery/select.ts'
 import { loadDiscoveryRecords } from '../discovery/store.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
+import { scopePlanContentDigest, scopePlanMaterialFingerprint } from './integrity.ts'
 import { scopePlanIdForCapability, scopePlanIdForExplicit } from './store.ts'
 
 /**
@@ -303,41 +302,6 @@ function closeDependencies(
     unresolved,
     excludedConflicts,
   }
-}
-
-function materialFingerprintOf(planId: string, content: ScopePlanContent): string {
-  return createHash('sha256')
-    .update(
-      canonicalJson(
-        asJson({
-          planId,
-          includedUnitIds: content.includedUnitIds,
-          dependencyUnitIds: content.dependencyUnitIds,
-          units: content.units.map((unit) => ({
-            id: unit.id,
-            file: unit.file,
-            dependsOn: unit.dependsOn,
-            origin: unit.origin,
-            existingItemId: unit.existingItemId ?? null,
-          })),
-          exclusions: content.exclusions,
-          executionOrder: content.executionOrder,
-          conflicts: content.conflicts,
-          existingTargetFunctionality: content.existingTargetFunctionality,
-          sourceCommit: content.derivedFrom.sourceCommit,
-          targetBaseline: content.derivedFrom.targetBaseline,
-          targetRepo: content.derivedFrom.targetRepo,
-        }),
-      ),
-      'utf8',
-    )
-    .digest('hex')
-}
-
-function contentDigestOf(content: ScopePlanContent): string {
-  return createHash('sha256')
-    .update(canonicalJson(asJson(content)), 'utf8')
-    .digest('hex')
 }
 
 function unitToPlanUnit(
@@ -729,42 +693,47 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
     const fileNode = fileNodeId(sourceRepo, unit.file)
     const exact = nonSkippedItems
       .filter((item) => item.unitKey === unitKey || (nodeKey !== null && item.unitKey === nodeKey))
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((item) => ({
+        item,
+        matchedKey: item.unitKey === unitKey ? unitKey : (nodeKey as string),
+      }))
+      .sort((a, b) => a.item.id.localeCompare(b.item.id))
+    const exactIds = new Set(exact.map((entry) => entry.item.id))
     if (exact.length > 0) {
-      const first = exact[0] as PortItem
-      existingItemForUnit.set(id, first)
-      for (const item of exact) {
-        const entry: ExistingTargetFunctionality = {
+      const first = exact[0] as { item: PortItem; matchedKey: string }
+      existingItemForUnit.set(id, first.item)
+      for (const entry of exact) {
+        const functionality: ExistingTargetFunctionality = {
           unitId: id,
           file: unit.file,
           kind: 'port-item',
-          ref: item.id,
-          summary: `existing item ${item.id} already covers ${unitKey}`,
+          ref: entry.item.id,
+          summary: `existing item ${entry.item.id} already covers ${entry.matchedKey}`,
         }
         if (
           !existingTargetFunctionality.some(
             (candidate) =>
-              candidate.unitId === entry.unitId &&
-              candidate.kind === entry.kind &&
-              candidate.ref === entry.ref,
+              candidate.unitId === functionality.unitId &&
+              candidate.kind === functionality.kind &&
+              candidate.ref === functionality.ref,
           )
         ) {
-          existingTargetFunctionality.push(entry)
+          existingTargetFunctionality.push(functionality)
         }
       }
       if (exact.length > 1) {
         addConflict({
           id: `existing-item:${id}`,
           kind: 'existing-item',
-          summary: `multiple existing items cover unit ${unit.file}: ${exact.map((item) => item.id).join(', ')}`,
-          refs: exact.map((item) => item.id),
+          summary: `multiple existing items cover unit ${unit.file}: ${exact.map((entry) => entry.item.id).join(', ')}`,
+          refs: exact.map((entry) => entry.item.id),
         })
       }
     }
     const overlapping = nonSkippedItems
       .filter(
         (item) =>
-          item.unitKey !== unitKey &&
+          !exactIds.has(item.id) &&
           (item.sourceNodeIds.includes(fileNode) ||
             (unit.nodeId !== undefined && item.sourceNodeIds.includes(unit.nodeId))),
       )
@@ -926,8 +895,8 @@ export function deriveScopePlan(input: DeriveScopePlanInput): DerivedScopePlan {
     metadata: { title, notes: request.notes },
   }
   const content = scopePlanContentSchema.parse(contentRaw)
-  const materialFingerprint = materialFingerprintOf(planId, content)
-  const contentDigest = contentDigestOf(content)
+  const materialFingerprint = scopePlanMaterialFingerprint(content)
+  const contentDigest = scopePlanContentDigest(content)
   return { planId, content, request, materialFingerprint, contentDigest }
 }
 

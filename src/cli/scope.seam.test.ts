@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { addIdentity, grantDelegation, setWorkspaceClassification } from '../core/identity/store.ts'
@@ -10,6 +10,7 @@ import type {
   ScopePlanCreation,
   ScopePlanPreview,
   ScopePlanRevision,
+  ScopePlanStore,
 } from '../shared/scope-plan.ts'
 import {
   type CommandResult,
@@ -916,10 +917,127 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(items.filter((item) => item.id === existingId)).toHaveLength(1)
     const service = items.find((item) => item.unitKey === 'file:agent-desk:src/expenses/service.ts')
     expect(service?.dependsOn).toEqual([existingId])
+    expect(orderQueuedItems(items)).toEqual(
+      creation.executionOrder.map((unitId) => creation.itemIdsByUnit[unitId] as string),
+    )
     const revision1 = loadScopePlanStore(registryDir(s)).revisions[0]
     expect(revision1?.provenance.criteriaRevisions).toContainEqual({
       itemId: existingId,
       revision: 1,
     })
+  })
+
+  it('refuses creation when a reused existing item lacks the approved dependency edges', async () => {
+    const s = seam({ sourceFiles: ADJUST_SOURCE })
+    await initAndBuild(s)
+    await discover(s)
+    const capabilityId = capabilityIdFor(s, 'expenses')
+    const existingId = 'F-005'
+    savePortItem(registryDir(s), {
+      schemaVersion: 1,
+      id: existingId,
+      unitKey: 'file:agent-desk:src/expenses/routes.ts',
+      title: 'Existing routes item',
+      area: 'Expenses',
+      parity: 'none',
+      sourceNodeIds: ['agent-desk:File/src/expenses/routes.ts'],
+      links: [],
+      tickets: [],
+    })
+    const existingPath = join(registryDir(s), 'items', `${existingId}.json`)
+    const existingBefore = readFileSync(existingPath, 'utf8')
+
+    const previewRun = await runInProcess(s, [
+      'scope',
+      'preview',
+      '--capability',
+      capabilityId,
+      '--json',
+    ])
+    expect(previewRun.code, previewRun.stderr).toBe(0)
+    const preview = parsePreview(previewRun)
+    expect(
+      preview.units.find((unit) => unit.file === 'src/expenses/routes.ts')?.existingItemId,
+    ).toBe(existingId)
+    expect(preview.conflicts).toEqual([])
+
+    const amend = await runInProcess(s, ['scope', 'amend', '--capability', capabilityId, '--json'])
+    const revision = amendRevision(amend)
+    const approve = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revision.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approve.code, approve.stderr).toBe(0)
+    const storePath = join(registryDir(s), 'scope-plans.json')
+    const eventsPath = join(registryDir(s), 'events.jsonl')
+    const storeBefore = readFileSync(storePath, 'utf8')
+    const eventsBefore = readFileSync(eventsPath, 'utf8')
+
+    const create = await runInProcess(s, [
+      'scope',
+      'create',
+      '--plan',
+      revision.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(create.code).toBe(1)
+    expect(create.stderr).toContain('ATLAS_SCOPE_PLAN_CONFLICT')
+    expect(create.stderr).toContain('dependency edges')
+    expect(readFileSync(existingPath, 'utf8')).toBe(existingBefore)
+    expect(loadPortItems(registryDir(s)).map((item) => item.id)).toEqual([existingId])
+    expect(readFileSync(storePath, 'utf8')).toBe(storeBefore)
+    expect(readFileSync(eventsPath, 'utf8')).toBe(eventsBefore)
+    expect(loadScopePlanStore(registryDir(s)).creations).toHaveLength(0)
+    expect(existsSync(join(registryDir(s), 'scope-plans.lock'))).toBe(false)
+  })
+
+  it('refuses a tampered stored revision at the creation seam without writing', async () => {
+    const s = seam({ sourceFiles: ADJUST_SOURCE })
+    await initAndBuild(s)
+    await discover(s)
+    const capabilityId = capabilityIdFor(s, 'expenses')
+    const amend = await runInProcess(s, ['scope', 'amend', '--capability', capabilityId, '--json'])
+    const revision = amendRevision(amend)
+    const approve = await runInProcess(s, [
+      'scope',
+      'approve',
+      '--plan',
+      revision.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(approve.code, approve.stderr).toBe(0)
+    const storePath = join(registryDir(s), 'scope-plans.json')
+    const raw = JSON.parse(readFileSync(storePath, 'utf8')) as ScopePlanStore
+    const first = raw.revisions[0]
+    if (first === undefined) throw new Error('missing revision')
+    first.executionOrder.reverse()
+    writeFileSync(
+      storePath,
+      `${JSON.stringify(raw, null, 2)}
+`,
+    )
+    const tampered = readFileSync(storePath, 'utf8')
+    const create = await runInProcess(s, [
+      'scope',
+      'create',
+      '--plan',
+      revision.planId,
+      '--revision',
+      '1',
+      '--json',
+    ])
+    expect(create.code).toBe(1)
+    expect(create.stderr).toContain('ATLAS_SCOPE_PLAN_TAMPERED')
+    expect(loadPortItems(registryDir(s))).toHaveLength(0)
+    expect(readFileSync(storePath, 'utf8')).toBe(tampered)
   })
 })

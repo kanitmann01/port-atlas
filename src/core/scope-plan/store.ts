@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { asJson, canonicalJson } from '../../shared/json.ts'
 import {
@@ -12,6 +20,7 @@ import {
 } from '../../shared/scope-plan.ts'
 import { ATLAS_CODES, AtlasError } from '../errors.ts'
 import { writeJsonAtomic } from '../registry/write.ts'
+import { verifyScopePlanStore } from './integrity.ts'
 
 /**
  * The tracked scope plan store (`registry/scope-plans.json`): immutable plan
@@ -59,7 +68,51 @@ export function loadScopePlanStore(registryDir: string): ScopePlanStore {
         .join('; '),
     )
   }
+  verifyScopePlanStore(parsed.data)
   return parsed.data
+}
+
+/**
+ * Serialize scope plan writes with one exclusive lock file so two processes
+ * cannot allocate the same item ids or overwrite each other's store update.
+ */
+export function acquireScopePlanLock(registryDir: string, subject: string): () => void {
+  const lockPath = join(registryDir, 'scope-plans.lock')
+  mkdirSync(registryDir, { recursive: true })
+  let fd: number
+  try {
+    fd = openSync(lockPath, 'wx')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new AtlasError({
+        code: ATLAS_CODES.scopePlanBusy,
+        message: 'Another scope plan write is in progress',
+        why: `lock registry/scope-plans.lock is held during a concurrent ${subject}`,
+        fix: 'Wait for the other write to finish; if no scope plan write is running, remove the stale registry/scope-plans.lock and retry',
+        preserved: 'nothing was changed: no scope plan write started',
+      })
+    }
+    throw error
+  }
+  try {
+    writeSync(
+      fd,
+      `${process.pid}
+`,
+    )
+  } finally {
+    closeSync(fd)
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    try {
+      rmSync(lockPath, { force: true })
+    } catch {
+      // The write already finished; a leftover lock is reported on the next attempt.
+    }
+  }
 }
 
 export function saveScopePlanStore(registryDir: string, store: ScopePlanStore): ScopePlanStore {

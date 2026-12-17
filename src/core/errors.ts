@@ -185,4 +185,7 @@ export const ATLAS_CODES = {
   scopePlanApprovalStale: 'ATLAS_SCOPE_PLAN_APPROVAL_STALE',
   scopePlanAlreadyCreated: 'ATLAS_SCOPE_PLAN_ALREADY_CREATED',
   scopePlanClassificationInvalid: 'ATLAS_SCOPE_PLAN_CLASSIFICATION_INVALID',
+  scopePlanRequestInvalid: 'ATLAS_SCOPE_PLAN_REQUEST_INVALID',
+  scopePlanTampered: 'ATLAS_SCOPE_PLAN_TAMPERED',
+  scopePlanBusy: 'ATLAS_SCOPE_PLAN_BUSY',
 } as const

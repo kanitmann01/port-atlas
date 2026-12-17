@@ -149,6 +149,14 @@ describe('scope plan routes (ticket #213)', { timeout: 60_000 }, () => {
 
     const bad = await call(booted, '/api/scope-plans/preview', 'POST', { unexpected: true })
     expect(bad.status).toBe(400)
+    const invalidAmendment = await call(booted, '/api/scope-plans/amend', 'POST', {
+      capabilityId: capabilityId(booted),
+      estimatePoints: 5,
+    })
+    expect(invalidAmendment.status).toBe(400)
+    expect((invalidAmendment.json as unknown as { error: { code: string } }).error.code).toBe(
+      'ATLAS_SCOPE_PLAN_REQUEST_INVALID',
+    )
 
     const amend = await call(booted, '/api/scope-plans/amend', 'POST', {
       capabilityId: capabilityId(booted),

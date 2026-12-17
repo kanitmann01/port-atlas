@@ -4,7 +4,7 @@ import type { PortItem } from '../../shared/contracts.ts'
 import { portItemSchema } from '../../shared/contracts.ts'
 import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { fileNodeId } from '../../shared/ids.ts'
-import { asJson } from '../../shared/json.ts'
+import { asJson, canonicalJson } from '../../shared/json.ts'
 import {
   type ScopePlanApproval,
   type ScopePlanContent,
@@ -29,12 +29,15 @@ import {
   gateRecordFor,
   type ResolvedIdentity,
 } from '../identity/store.ts'
+import { orderQueuedItems } from '../queue/ordering.ts'
 import { ITEMS_DIR, itemPath } from '../registry/items.ts'
 import { nextItemNumber } from '../registry/seed.ts'
 import { isSkippedByEngineRules } from '../status/engine.ts'
-import { commitAtomicWrites } from './atomic.ts'
+import { type AtomicCommitInput, commitAtomicWrites } from './atomic.ts'
 import { type DerivedScopePlan, defaultAreaForPlan, deriveScopePlan } from './derive.ts'
+import { materiallyEqual, scopePlanContentOf } from './integrity.ts'
 import {
+  acquireScopePlanLock,
   approvalsForPlan,
   creationForRevision,
   latestRevisionForPlan,
@@ -114,6 +117,8 @@ export interface CreateScopePlanInput extends ScopePlanContext {
   by?: string | undefined
   now?: (() => Date) | undefined
   eventLog?: EventLog | undefined
+  /** Test seam for mid-creation write failure injection; production omits it. */
+  atomicWriteHooks?: Pick<AtomicCommitInput, 'write' | 'remove'> | undefined
 }
 
 export interface ScopePlanStatusView {
@@ -163,6 +168,14 @@ function sortedUnique(values: readonly string[] | undefined): string[] {
   ].sort()
 }
 
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+function canonicalEqual(a: unknown, b: unknown): boolean {
+  return canonicalJson(asJson(a)) === canonicalJson(asJson(b))
+}
+
 function normaliseExclusions(
   exclusions: readonly { unitId: string; reason: string }[] | undefined,
 ): Array<{ unitId: string; reason: string }> {
@@ -172,7 +185,7 @@ function normaliseExclusions(
     const reason = entry.reason.trim()
     if (unitId === '') {
       throw scopeRefusal(
-        ATLAS_CODES.scopePlanInvalid,
+        ATLAS_CODES.scopePlanRequestInvalid,
         'An exclusion needs a unit id',
         'an exclusion entry carried an empty unit id',
         'Name the unit to exclude and give a reason',
@@ -181,7 +194,7 @@ function normaliseExclusions(
     }
     if (reason === '') {
       throw scopeRefusal(
-        ATLAS_CODES.scopePlanInvalid,
+        ATLAS_CODES.scopePlanRequestInvalid,
         `Excluding ${unitId} needs a reason`,
         'a deliberate exclusion is recorded with its reason, never silently',
         'Give the reason for excluding this unit',
@@ -202,7 +215,7 @@ function validateEstimate(
   if (points === null) return { points: null, note: null }
   if (!Number.isInteger(points) || points < 0) {
     throw scopeRefusal(
-      ATLAS_CODES.scopePlanInvalid,
+      ATLAS_CODES.scopePlanRequestInvalid,
       'Estimate points must be a whole number of 0 or more',
       `got ${String(points)}`,
       'Pass a non-negative whole number for the owner estimate, or omit it',
@@ -211,7 +224,7 @@ function validateEstimate(
   }
   if (note === null || note.trim() === '') {
     throw scopeRefusal(
-      ATLAS_CODES.scopePlanInvalid,
+      ATLAS_CODES.scopePlanRequestInvalid,
       'An owner estimate needs a note describing its basis',
       'measured structural counts are shown without points until the owner supplies points and their basis',
       'Pass an estimate note with the estimate points',
@@ -244,28 +257,25 @@ function patchRequest(base: ScopePlanRequest, input: ScopePlanDraftInput): Scope
     input.capabilityId === undefined ? base.capabilityId : trimOrNull(input.capabilityId)
   if (capabilityId !== base.capabilityId) {
     throw scopeRefusal(
-      ATLAS_CODES.scopePlanInvalid,
+      ATLAS_CODES.scopePlanRequestInvalid,
       'An amendment cannot change the scope base',
       `the plan is based on ${base.capabilityId === null ? 'an explicit unit scope' : `capability ${base.capabilityId}`}, but the amendment named ${capabilityId ?? '(none)'}`,
       'Amend inclusions, exclusions, order, estimates or metadata; preview a new plan for a different base',
       'nothing was changed: no scope plan revision was written',
     )
   }
-  if (
-    input.unitIds !== undefined &&
-    sortedUnique(input.unitIds).join('|') !== base.unitIds.join('|')
-  ) {
+  if (input.unitIds !== undefined && !sameStrings(sortedUnique(input.unitIds), base.unitIds)) {
     throw scopeRefusal(
-      ATLAS_CODES.scopePlanInvalid,
+      ATLAS_CODES.scopePlanRequestInvalid,
       'An amendment cannot replace the explicit requested units',
       `the plan requested ${base.unitIds.join(', ') || '(none)'} but the amendment named ${sortedUnique(input.unitIds).join(', ') || '(none)'}`,
       'Amend inclusions, exclusions, order, estimates or metadata; preview a new plan for different units',
       'nothing was changed: no scope plan revision was written',
     )
   }
-  if (input.files !== undefined && sortedUnique(input.files).join('|') !== base.files.join('|')) {
+  if (input.files !== undefined && !sameStrings(sortedUnique(input.files), base.files)) {
     throw scopeRefusal(
-      ATLAS_CODES.scopePlanInvalid,
+      ATLAS_CODES.scopePlanRequestInvalid,
       'An amendment cannot replace the explicit requested files',
       `the plan requested ${base.files.join(', ') || '(none)'} but the amendment named ${sortedUnique(input.files).join(', ') || '(none)'}`,
       'Amend inclusions, exclusions, order, estimates or metadata; preview a new plan for different files',
@@ -397,6 +407,15 @@ export function previewScopePlan(input: PreviewScopePlanInput): ScopePlanPreview
 
 /** Append a new immutable draft revision, creating the plan on first write. */
 export function amendScopePlan(input: AmendScopePlanInput): ScopePlanRevision {
+  const release = acquireScopePlanLock(input.registryDir, 'scope plan amendment')
+  try {
+    return amendScopePlanLocked(input)
+  } finally {
+    release()
+  }
+}
+
+function amendScopePlanLocked(input: AmendScopePlanInput): ScopePlanRevision {
   const store = loadScopePlanStore(input.registryDir)
   const authorization = authorizeScopeWrite(
     input,
@@ -410,7 +429,7 @@ export function amendScopePlan(input: AmendScopePlanInput): ScopePlanRevision {
     const parsedPlanId = scopePlanIdSchema.safeParse(input.planId)
     if (!parsedPlanId.success) {
       throw scopeRefusal(
-        ATLAS_CODES.scopePlanInvalid,
+        ATLAS_CODES.scopePlanRequestInvalid,
         `Scope plan id ${input.planId} is not valid`,
         parsedPlanId.error.issues.map((issue) => issue.message).join('; '),
         'Use a plan id like plan:<source repo>:<scope>',
@@ -534,6 +553,7 @@ export function resolveValidApproval(
 ): ValidApprovalResult {
   const revisions = revisionsForPlan(store, planId)
   const approvals = approvalsForPlan(store, planId)
+  const targetContent = scopePlanContentOf(target)
   let sawApproval = false
   for (let index = approvals.length - 1; index >= 0; index -= 1) {
     const approval = approvals[index] as ScopePlanApproval
@@ -544,6 +564,7 @@ export function resolveValidApproval(
     const approvedRevision = revisions.find((entry) => entry.revision === approval.revision)
     if (approvedRevision === undefined) continue
     if (approval.materialFingerprint !== approvedRevision.materialFingerprint) continue
+    if (!materiallyEqual(scopePlanContentOf(approvedRevision), targetContent)) continue
     if (approvedRevision.materialFingerprint !== target.materialFingerprint) continue
     const intervening = revisions.filter(
       (entry) => entry.revision > approvedRevision.revision && entry.revision <= target.revision,
@@ -551,7 +572,8 @@ export function resolveValidApproval(
     const chainOk = intervening.every(
       (entry) =>
         entry.materialFingerprint === target.materialFingerprint &&
-        entry.amendment.classification !== 'material',
+        entry.amendment.classification !== 'material' &&
+        materiallyEqual(scopePlanContentOf(entry), targetContent),
     )
     if (chainOk) {
       return {
@@ -566,6 +588,18 @@ export function resolveValidApproval(
 
 /** Record owner approval of one immutable plan revision. */
 export function approveScopePlan(input: ApproveScopePlanInput): {
+  approval: ScopePlanApproval
+  revision: ScopePlanRevision
+} {
+  const release = acquireScopePlanLock(input.registryDir, 'scope plan approval')
+  try {
+    return approveScopePlanLocked(input)
+  } finally {
+    release()
+  }
+}
+
+function approveScopePlanLocked(input: ApproveScopePlanInput): {
   approval: ScopePlanApproval
   revision: ScopePlanRevision
 } {
@@ -681,24 +715,46 @@ function materialChangeSummary(
 ): string {
   const differences: string[] = []
   const currentContent = 'content' in current ? current.content : current
-  if (approved.includedUnitIds.join('|') !== currentContent.includedUnitIds.join('|')) {
+  if (!sameStrings(approved.includedUnitIds, currentContent.includedUnitIds)) {
     differences.push('included units')
   }
-  if (approved.dependencyUnitIds.join('|') !== currentContent.dependencyUnitIds.join('|')) {
+  if (!sameStrings(approved.dependencyUnitIds, currentContent.dependencyUnitIds)) {
     differences.push('dependency closure')
   }
-  if (approved.executionOrder.join('|') !== currentContent.executionOrder.join('|')) {
+  if (!sameStrings(approved.executionOrder, currentContent.executionOrder)) {
     differences.push('execution order')
   }
-  if (JSON.stringify(approved.exclusions) !== JSON.stringify(currentContent.exclusions)) {
+  if (
+    !canonicalEqual(
+      approved.units.map((unit) => ({
+        id: unit.id,
+        file: unit.file,
+        dependsOn: unit.dependsOn,
+        origin: unit.origin,
+        existingItemId: unit.existingItemId ?? null,
+      })),
+      currentContent.units.map((unit) => ({
+        id: unit.id,
+        file: unit.file,
+        dependsOn: unit.dependsOn,
+        origin: unit.origin,
+        existingItemId: unit.existingItemId ?? null,
+      })),
+    )
+  ) {
+    differences.push('units or dependency edges')
+  }
+  if (!canonicalEqual(approved.exclusions, currentContent.exclusions)) {
     differences.push('exclusions')
   }
-  if (JSON.stringify(approved.conflicts) !== JSON.stringify(currentContent.conflicts)) {
+  if (!canonicalEqual(approved.conflicts, currentContent.conflicts)) {
     differences.push('conflicts')
   }
   if (
-    JSON.stringify(approved.existingTargetFunctionality) !==
-    JSON.stringify(currentContent.existingTargetFunctionality)
+    !canonicalEqual(
+      approved.existingTargetFunctionality,
+      currentContent.existingTargetFunctionality,
+    )
   ) {
     differences.push('target functionality')
   }
@@ -714,6 +770,18 @@ function materialChangeSummary(
 
 /** Create items atomically from an approved revision, recording dependency order. */
 export function createScopePlan(input: CreateScopePlanInput): {
+  creation: ScopePlanCreation
+  revision: ScopePlanRevision
+} {
+  const release = acquireScopePlanLock(input.registryDir, 'scope plan creation')
+  try {
+    return createScopePlanLocked(input)
+  } finally {
+    release()
+  }
+}
+
+function createScopePlanLocked(input: CreateScopePlanInput): {
   creation: ScopePlanCreation
   revision: ScopePlanRevision
 } {
@@ -803,7 +871,10 @@ export function createScopePlan(input: CreateScopePlanInput): {
     request: target.request,
     planId: input.planId,
   })
-  if (derived.materialFingerprint !== target.materialFingerprint) {
+  if (
+    !materiallyEqual(scopePlanContentOf(target), derived.content) ||
+    derived.materialFingerprint !== target.materialFingerprint
+  ) {
     const changed = materialChangeSummary(target, derived)
     throw scopeRefusal(
       ATLAS_CODES.scopePlanApprovalStale,
@@ -848,6 +919,7 @@ export function createScopePlan(input: CreateScopePlanInput): {
   const area = defaultAreaForPlan(content)
   const itemsToWrite: PortItem[] = []
   const dependsOn: Record<string, string[]> = {}
+  const reusedEdgeViolations: string[] = []
   for (const unitId of content.executionOrder) {
     const itemId = itemIdsByUnit[unitId] as string
     const unit = unitsById.get(unitId)
@@ -861,7 +933,16 @@ export function createScopePlan(input: CreateScopePlanInput): {
     ].sort()
     const existingItemId = existingUnitById.get(unitId)
     if (existingItemId === itemId) {
-      dependsOn[itemId] = [...(existingById.get(itemId)?.dependsOn ?? [])].sort()
+      const existing = existingById.get(itemId)
+      const actual = [
+        ...new Set((existing?.dependsOn ?? []).filter((dependency) => dependency !== itemId)),
+      ].sort()
+      if (!sameStrings(dependencyItemIds, actual)) {
+        reusedEdgeViolations.push(
+          `existing item ${itemId} (${unit.file}): approved dependsOn [${dependencyItemIds.join(', ') || 'none'}] but stored dependsOn [${actual.join(', ') || 'none'}]`,
+        )
+      }
+      dependsOn[itemId] = actual
       continue
     }
     dependsOn[itemId] = dependencyItemIds
@@ -883,6 +964,28 @@ export function createScopePlan(input: CreateScopePlanInput): {
       scopePlan: { planId: input.planId, revision: target.revision, unitId },
     })
     itemsToWrite.push(item)
+  }
+  if (reusedEdgeViolations.length > 0) {
+    throw scopeRefusal(
+      ATLAS_CODES.scopePlanConflict,
+      'Scope creation would drop approved dependency edges on reused existing items',
+      reusedEdgeViolations.join('; '),
+      'Existing items are reused untouched: exclude the unit, or skip the existing item with a decision reference so a fresh item carries the approved dependencies, then amend and approve the plan',
+      preserved,
+    )
+  }
+  const expectedOrderIds = content.executionOrder.map((unitId) => itemIdsByUnit[unitId] as string)
+  const queueOrder = orderQueuedItems([...input.existingItems, ...itemsToWrite])
+  const planItemIds = new Set(expectedOrderIds)
+  const queuePlanOrder = queueOrder.filter((itemId) => planItemIds.has(itemId))
+  if (!sameStrings(queuePlanOrder, expectedOrderIds)) {
+    throw scopeRefusal(
+      ATLAS_CODES.scopePlanConflict,
+      'The approved execution order does not match queue order after creation',
+      `queue order over the resulting items would be ${queuePlanOrder.join(' -> ') || '(none)'}, but the approved execution order is ${expectedOrderIds.join(' -> ') || '(none)'}`,
+      'Existing items are reused untouched: amend the plan execution order to match queue ordering for the reused item area and id, exclude the unit, or skip the existing item with a decision reference, then get owner approval',
+      preserved,
+    )
   }
   const createdItemIds = itemsToWrite.map((item) => item.id)
   const reusedItemIds = Object.entries(itemIdsByUnit)
@@ -938,6 +1041,12 @@ export function createScopePlan(input: CreateScopePlanInput): {
       },
       itemsDir,
       itemsDirExisted,
+      ...(input.atomicWriteHooks?.write === undefined
+        ? {}
+        : { write: input.atomicWriteHooks.write }),
+      ...(input.atomicWriteHooks?.remove === undefined
+        ? {}
+        : { remove: input.atomicWriteHooks.remove }),
     })
   } catch (error) {
     throw new AtlasError({
@@ -1050,7 +1159,10 @@ export function currentScopePlanDrift(
       request: latest.request,
       planId: input.planId,
     })
-    if (derived.materialFingerprint !== latest.materialFingerprint) {
+    if (
+      !materiallyEqual(scopePlanContentOf(latest), derived.content) ||
+      derived.materialFingerprint !== latest.materialFingerprint
+    ) {
       const changed = materialChangeSummary(latest, derived)
       return {
         blocker: `Material change since revision ${latest.revision}: ${changed} differ from the stored plan; owner renewal is required before creation.`,
