@@ -100,7 +100,124 @@ const DOC_CONFIG_EXTENSIONS = new Set([
   '.html',
   '.css',
   '.scss',
+])
+
+/**
+ * Non-source extensions ignored by capability discovery: images, fonts,
+ * media, office documents, email, archives, compiled binaries, data files,
+ * logs, source maps and build/automation metadata. They are not source
+ * files the structural extractor failed to parse, so they never become
+ * extraction gaps or capability units. Unsupported source-language
+ * extensions (for example .scala or .swift) still become extraction gaps.
+ */
+const NON_SOURCE_EXTENSIONS = new Set([
+  // images and icons
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
   '.svg',
+  '.ico',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.avif',
+  '.heic',
+  // fonts
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  // audio and video
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.mp4',
+  '.mov',
+  '.avi',
+  '.webm',
+  '.mkv',
+  // documents, presentations, spreadsheets, email
+  '.pdf',
+  '.ppt',
+  '.pptx',
+  '.xls',
+  '.xlsx',
+  '.doc',
+  '.docx',
+  '.odt',
+  '.ods',
+  '.odp',
+  '.rtf',
+  '.eml',
+  '.msg',
+  // archives and packages
+  '.zip',
+  '.gz',
+  '.tgz',
+  '.tar',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.rar',
+  '.jar',
+  '.war',
+  '.whl',
+  '.egg',
+  // compiled artifacts and binaries
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.o',
+  '.a',
+  '.lib',
+  '.class',
+  '.pyc',
+  '.pyo',
+  '.wasm',
+  // data and database files
+  '.sqlite',
+  '.sqlite3',
+  '.db',
+  '.csv',
+  '.tsv',
+  '.parquet',
+  // logs and source maps
+  '.log',
+  '.map',
+  '.tsbuildinfo',
+  // build and automation metadata
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.fish',
+  '.ps1',
+  '.psm1',
+  '.bat',
+  '.cmd',
+  '.command',
+  '.mk',
+  '.make',
+  '.cmake',
+  '.gradle',
+  '.props',
+  '.targets',
+  '.sln',
+  '.csproj',
+  '.vbproj',
+  '.fsproj',
+  '.pbxproj',
+  '.plist',
+  '.entitlements',
+  '.tf',
+  '.tfvars',
+  '.nix',
+  '.env',
 ])
 
 const MAX_FILE_BYTES = 512 * 1024
@@ -910,14 +1027,21 @@ function unsupportedExtensions(files: readonly string[]): string[] {
   const extensions = new Set<string>()
   for (const file of files) {
     const ext = extensionOf(file)
-    if (ext !== '' && !DOC_CONFIG_EXTENSIONS.has(ext)) extensions.add(ext)
-    if (ext === '') {
-      const base = basename(file)
-      if (!base.startsWith('.') && !base.toLowerCase().startsWith('readme'))
-        extensions.add('(extensionless)')
-    }
+    if (ext !== '') extensions.add(ext)
   }
   return [...extensions].sort()
+}
+
+/**
+ * Extensionless files (LICENSE, NOTICE, README, Makefile, dotfiles and
+ * shebang scripts) and non-source asset/doc/metadata formats are ignored
+ * rather than treated as unparseable source. Only source-language formats
+ * this extractor does not parse remain extraction gaps.
+ */
+function isIgnoredNonSource(file: string): boolean {
+  const ext = extensionOf(file)
+  if (ext === '') return true
+  return DOC_CONFIG_EXTENSIONS.has(ext) || NON_SOURCE_EXTENSIONS.has(ext)
 }
 
 export function extractStructuralCandidates(
@@ -939,8 +1063,7 @@ export function extractStructuralCandidates(
     const ext = extensionOf(file)
     const language = languageOfFile(file)
     if (language === null) {
-      const dotfile = basename(file).startsWith('.')
-      if (DOC_CONFIG_EXTENSIONS.has(ext) || (ext === '' && dotfile)) {
+      if (isIgnoredNonSource(file)) {
         docConfigCount += 1
       } else {
         unsupportedSourceCount += 1
@@ -1061,13 +1184,13 @@ export function extractStructuralCandidates(
   }
   if (parsedFiles.size === 0) {
     if (unsupportedSourceCount > 0) {
-      const extensions = unsupportedExtensions(allFiles)
+      const extensions = unsupportedExtensions(extractionGaps.map((gap) => gap.ref))
       const detail = extensions.length === 0 ? '' : ` (extensions: ${extensions.join(', ')})`
       return emptyResult(
         'extraction-unavailable',
         `Source files use formats this extractor cannot parse${detail}; Tier 0 capability evidence was not extracted.`,
         `Source files use formats this extractor cannot parse${detail}; Tier 1 component evidence was not extracted.`,
-        allFiles.slice(0, 20),
+        extractionGaps.slice(0, 20).map((gap) => gap.ref),
       )
     }
     if (docConfigCount > 0) {
@@ -1593,6 +1716,37 @@ export function extractStructuralCandidates(
           )}${extractionGaps.length > 3 ? ', ...' : ''}); extraction gaps block complete capability conformance`
 
   if (candidates.length === 0) {
+    if (extractionGaps.length > 0) {
+      const named = extractionGaps
+        .slice(0, 5)
+        .map((gap) => gap.ref)
+        .join(', ')
+      const more = extractionGaps.length > 5 ? ` and ${extractionGaps.length - 5} more` : ''
+      const gapNote = `${extractionGaps.length} source file${extractionGaps.length === 1 ? '' : 's'} could not be parsed (${named}${more})`
+      return {
+        sourceRepo: input.sourceRepo,
+        sourceCommit: input.sourceCommit,
+        tierOutcomes: [
+          tierOutcomesFrom(
+            'tier0',
+            'extraction-unavailable',
+            `No Tier 0 capability candidates were found in the supported source files, and ${gapNote}; unparsed source may contain routes, screens or commands, so genuine inapplicability cannot be claimed.`,
+            extractionGaps.slice(0, 20).map((gap) => gap.ref),
+          ),
+          tierOutcomesFrom(
+            'tier1',
+            'extraction-unavailable',
+            `No Tier 1 component units were found in the supported source files, and ${gapNote}; unparsed source may contain components or layers, so genuine inapplicability cannot be claimed.`,
+            extractionGaps.slice(0, 20).map((gap) => gap.ref),
+          ),
+        ],
+        candidates: [],
+        supportUnits,
+        unassignedFiles,
+        extractionGaps,
+        contradictions: allContradictions,
+      }
+    }
     return {
       sourceRepo: input.sourceRepo,
       sourceCommit: input.sourceCommit,
@@ -1626,12 +1780,24 @@ export function extractStructuralCandidates(
           evidence: tier1Evidence,
           ...(gapReason === undefined ? {} : { rationale: gapReason }),
         }
-      : tierOutcomesFrom(
-          'tier1',
-          'genuinely-not-applicable',
-          'The extracted source exposes only user-facing route, screen or command units with no entry, component, service, handler or data modules, so Tier 1 component architecture structurally does not apply to this structural candidate set.',
-          tier1Evidence,
-        )
+      : extractionGaps.length > 0
+        ? tierOutcomesFrom(
+            'tier1',
+            'extraction-unavailable',
+            `No Tier 1 component units were extracted from the supported source files, and ${extractionGaps.length} source file${extractionGaps.length === 1 ? '' : 's'} could not be parsed (${extractionGaps
+              .slice(0, 5)
+              .map((gap) => gap.ref)
+              .join(
+                ', ',
+              )}${extractionGaps.length > 5 ? ', ...' : ''}); unparsed source may contain component layers, so genuine inapplicability cannot be claimed.`,
+            extractionGaps.slice(0, 20).map((gap) => gap.ref),
+          )
+        : tierOutcomesFrom(
+            'tier1',
+            'genuinely-not-applicable',
+            'The extracted source exposes only user-facing route, screen or command units with no entry, component, service, handler or data modules, so Tier 1 component architecture structurally does not apply to this structural candidate set.',
+            tier1Evidence,
+          )
   return {
     sourceRepo: input.sourceRepo,
     sourceCommit: input.sourceCommit,

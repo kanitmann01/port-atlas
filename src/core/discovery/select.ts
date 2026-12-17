@@ -366,6 +366,7 @@ export function selectCapability(input: SelectCapabilityInput): CapabilitySelect
     unresolvedDependencies,
     contradictions,
     blockers,
+    conformanceBlockers,
     blocksCompleteScope,
     blocksCompleteConformance,
   })

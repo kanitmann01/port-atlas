@@ -340,6 +340,7 @@ export const capabilitySelectionSchema = z.object({
   unresolvedDependencies: z.array(unresolvedDependencySchema),
   contradictions: z.array(contradictionSchema),
   blockers: z.array(z.string().min(1)),
+  conformanceBlockers: z.array(z.string().min(1)),
   blocksCompleteScope: z.boolean(),
   blocksCompleteConformance: z.boolean(),
 })
@@ -385,7 +386,8 @@ export function discoveryConformanceBlockers(record: DiscoveryRecord): string[] 
     }
   }
   const gaps = record.extractionGaps ?? []
-  if (gaps.length > 0 && !hasUnavailableTier) {
+  const hasDiscoveredTier = record.tierOutcomes.some((entry) => entry.outcome === 'discovered')
+  if (gaps.length > 0 && (hasDiscoveredTier || !hasUnavailableTier)) {
     const named = gaps.slice(0, 5).map((gap) => gap.ref)
     const more = gaps.length > named.length ? ` and ${gaps.length - named.length} more` : ''
     blockers.push(
