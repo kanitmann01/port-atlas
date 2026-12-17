@@ -37,8 +37,9 @@ import { failWithCode } from '../security.ts'
  *   nothing written when the selection spans several files or overlaps an
  *   existing item. At least one of nodeIds or featureIds is required.
  * - GET /api/items/:id
- *     { itemId, item, proof, proofPresent, proofDigest, criteria,
- *       criteriaRevision, gate, queue, board, lifecycle }
+ *     { itemId, item, proof, proofPresent, proofDigest,
+ *       authoritativeValidation, criteria, criteriaRevision, gate, queue,
+ *       board, lifecycle }
  *
  * One governed answer for one item: the full stored item, its proof record
  * (or an explicit absence, with a null digest), its criteria with revision
@@ -285,6 +286,7 @@ export function itemResource(app: Hono, context: ResourceContext): void {
         proof: item.proof ?? null,
         proofPresent: item.proof !== undefined,
         proofDigest: item.proof === undefined ? null : proofDigest(item.proof),
+        authoritativeValidation: item.proof?.authoritativeValidation ?? null,
         criteria: item.criteria ?? null,
         criteriaRevision: item.criteria?.revision ?? null,
         gate,

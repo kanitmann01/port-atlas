@@ -54,6 +54,44 @@ function returnedProof() {
   }
 }
 
+function validationBinding() {
+  const hash = 'a'.repeat(64)
+  return {
+    contractVersion: 1 as const,
+    implementationRevision: {
+      portingRunId: 'run-port-1',
+      branch: 'port/F-001-run-port-1',
+      baseCommit: 'base1',
+      headCommit: 'head1',
+      treeHash: hash,
+      authoritativeSourceCount: 1,
+      authoritativeSourceDigest: hash,
+    },
+    configDigest: hash,
+    config: {
+      sources: { include: ['src/**/*.ts'], exclude: [] },
+      validationCommands: [{ id: 'check', argv: ['node', 'check.cjs'] }],
+      generatedArtifacts: [],
+      tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+    },
+    validationResults: [
+      {
+        id: 'check',
+        argv: ['node', 'check.cjs'],
+        exitCode: 0,
+        outcome: 'passed' as const,
+        startedAt: ISO,
+        endedAt: ISO,
+        durationMs: 1,
+        logPath: '.atlas/runs/run-prove-1/validation-check.log',
+        logDigest: hash,
+      },
+    ],
+    generatedArtifacts: [],
+    tests: { command: ['node', 'test.cjs'], checkKind: 'unit' as const },
+  }
+}
+
 function itemFile(id: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
     schemaVersion: 1,
@@ -164,6 +202,7 @@ interface ItemReadBody {
   proof: Record<string, unknown> | null
   proofPresent: boolean
   proofDigest: string | null
+  authoritativeValidation: Record<string, unknown> | null
   criteria: Record<string, unknown> | null
   criteriaRevision: number | null
   gate: {
@@ -226,6 +265,7 @@ describe('the item read route (real builder, real handler)', () => {
     expect(body.proof).toEqual(returnedProof())
     expect(body.proofPresent).toBe(true)
     expect(body.proofDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(body.authoritativeValidation).toBeNull()
     expect(body.criteria).toMatchObject({ revision: 1 })
     expect(body.criteriaRevision).toBe(1)
     expect(body.gate).toMatchObject({ present: true, revision: 1, approved: true, passes: true })
@@ -245,6 +285,35 @@ describe('the item read route (real builder, real handler)', () => {
     expect(body.board.column).toBe('blocked')
     expect(body.board.proofBlockers.join(' ')).toMatch(/exception "new wording" is not approved/)
     expect(body.board.gateBlockers).toEqual([])
+  })
+
+  it('exposes the authoritative validation binding on the item read and keeps historical proofs readable', async () => {
+    const { workspace, server, cookie } = await boot()
+    const historical = (await call(server, cookie, '/api/items/F-001'))
+      .json as unknown as ItemReadBody
+    expect(historical.authoritativeValidation).toBeNull()
+    expect(historical.proofDigest).toMatch(/^[0-9a-f]{64}$/)
+
+    const binding = validationBinding()
+    writeItem(workspace.root, 'F-001', {
+      proof: { ...returnedProof(), authoritativeValidation: binding },
+    })
+    const read = (await call(server, cookie, '/api/items/F-001')).json as unknown as ItemReadBody
+    expect(read.authoritativeValidation).toEqual(binding)
+    expect(read.proofDigest).not.toBe(historical.proofDigest)
+    expect(read.proofDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(read.lifecycle.status).toBe('inreview')
+
+    const approved = await call(server, cookie, '/api/board/F-001/approve-exception', {
+      by: 'Dana',
+      targetDifference: 'new wording',
+      expectedProofDigest: read.proofDigest,
+    })
+    expect(approved.status).toBe(200)
+    const afterApproval = (await call(server, cookie, '/api/items/F-001'))
+      .json as unknown as ItemReadBody
+    expect(afterApproval.proofDigest).toBe(read.proofDigest)
+    expect(afterApproval.authoritativeValidation).toEqual(binding)
   })
 
   it('is the sole issuer of the digest: the digest is stable across reads, survives owner approvals, and a client-supplied value is ignored', async () => {

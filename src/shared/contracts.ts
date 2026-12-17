@@ -222,10 +222,107 @@ export const ownerConfirmationSchema = z.object({
 })
 export type OwnerConfirmation = z.infer<typeof ownerConfirmationSchema>
 
+const sha256HexSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, 'A SHA-256 is 64 lowercase hex characters')
+
+/** One resolved file and its SHA-256 content hash. */
+export const fileHashSchema = z.object({
+  path: z.string().min(1),
+  sha256: sha256HexSchema,
+})
+export type FileHash = z.infer<typeof fileHashSchema>
+
+/** One validation command execution as bound into a proof record. */
+export const validationCommandResultSchema = z.object({
+  id: z.string().min(1),
+  argv: z.array(z.string().min(1)).min(1),
+  exitCode: z.number().int(),
+  outcome: z.enum(['passed', 'failed']),
+  startedAt: z.iso.datetime({ offset: true }),
+  endedAt: z.iso.datetime({ offset: true }),
+  durationMs: z.number().int().nonnegative(),
+  logPath: z.string().min(1),
+  logDigest: sha256HexSchema,
+})
+export type ValidationCommandResult = z.infer<typeof validationCommandResultSchema>
+
+/** One generated artifact declaration with its resolved hashes and state. */
+export const generatedArtifactRecordSchema = z.object({
+  id: z.string().min(1),
+  sources: z.array(fileHashSchema).min(1),
+  artifacts: z.array(fileHashSchema).min(1),
+  reproduce: z.array(z.string().min(1)).min(1),
+  state: z.literal('reproduced'),
+})
+export type GeneratedArtifactRecord = z.infer<typeof generatedArtifactRecordSchema>
+
+/** The effective validation contract as bound into a proof record. */
+export const effectiveValidationConfigSchema = z.object({
+  sources: z.object({
+    include: z.array(z.string().min(1)).min(1),
+    exclude: z.array(z.string().min(1)),
+  }),
+  validationCommands: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        argv: z.array(z.string().min(1)).min(1),
+        timeoutMs: z.number().int().positive().optional(),
+      }),
+    )
+    .min(1),
+  generatedArtifacts: z.array(
+    z.object({
+      id: z.string().min(1),
+      sources: z.array(z.string().min(1)).min(1),
+      artifacts: z.array(z.string().min(1)).min(1),
+      reproduce: z.array(z.string().min(1)).min(1),
+    }),
+  ),
+  tests: z.object({
+    command: z.array(z.string().min(1)).min(1),
+    checkKind: behaviourCheckKindSchema,
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+})
+export type EffectiveValidationConfig = z.infer<typeof effectiveValidationConfigSchema>
+
+/**
+ * Authoritative implementation validation binding (issue #196): the exact
+ * revision tested, the effective configuration digest and contents, every
+ * validation command result with its log digest, resolved generated
+ * artifacts with hashes and reproduction state, and the test settings.
+ */
+export const authoritativeValidationSchema = z.object({
+  contractVersion: z.literal(1),
+  implementationRevision: z.object({
+    portingRunId: z.string().min(1),
+    branch: z.string().min(1),
+    baseCommit: z.string().min(1),
+    headCommit: z.string().min(1),
+    treeHash: sha256HexSchema,
+    authoritativeSourceCount: z.number().int().positive(),
+    authoritativeSourceDigest: sha256HexSchema,
+  }),
+  configDigest: sha256HexSchema,
+  config: effectiveValidationConfigSchema,
+  validationResults: z.array(validationCommandResultSchema).min(1),
+  generatedArtifacts: z.array(generatedArtifactRecordSchema),
+  tests: z.object({
+    command: z.array(z.string().min(1)).min(1),
+    checkKind: behaviourCheckKindSchema,
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+})
+export type AuthoritativeValidation = z.infer<typeof authoritativeValidationSchema>
+
 /**
  * The typed proof record for an item. It replaces free-text verification:
  * behaviour checks, per-tier graph conformance, exceptions, leanness, and
  * the owner's confirmation as a separate final gate. One entry per tier.
+ * `authoritativeValidation` is optional so historical proof records parse
+ * and digest unchanged; new machine proof writes include it.
  */
 export const proofRecordSchema = z
   .object({
@@ -233,6 +330,7 @@ export const proofRecordSchema = z
     tiers: z.array(tierConformanceSchema),
     exceptions: z.array(proofExceptionSchema),
     leanness: leannessSchema.optional(),
+    authoritativeValidation: authoritativeValidationSchema.optional(),
     ownerConfirmation: ownerConfirmationSchema.optional(),
   })
   .superRefine((proof, ctx) => {

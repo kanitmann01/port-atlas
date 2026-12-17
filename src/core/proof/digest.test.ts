@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import type {
+  AuthoritativeValidation,
   BehaviourCheck,
   Leanness,
   ProofException,
@@ -29,6 +30,44 @@ const EXCEPTION: ProofException = {
   reason: 'localise',
 }
 const LEANNESS: Leanness = { singleUseHelpers: ['zoom-helper'], productionLoc: 10, testLoc: 5 }
+const HASH = 'a'.repeat(64)
+
+function binding(): AuthoritativeValidation {
+  return {
+    contractVersion: 1,
+    implementationRevision: {
+      portingRunId: 'run-port-1',
+      branch: 'port/F-001-run-port-1',
+      baseCommit: 'base1',
+      headCommit: 'head1',
+      treeHash: HASH,
+      authoritativeSourceCount: 1,
+      authoritativeSourceDigest: HASH,
+    },
+    configDigest: HASH,
+    config: {
+      sources: { include: ['src/**/*.ts'], exclude: [] },
+      validationCommands: [{ id: 'check', argv: ['node', 'check.cjs'] }],
+      generatedArtifacts: [],
+      tests: { command: ['node', 'test.cjs'], checkKind: 'unit' },
+    },
+    validationResults: [
+      {
+        id: 'check',
+        argv: ['node', 'check.cjs'],
+        exitCode: 0,
+        outcome: 'passed',
+        startedAt: ISO,
+        endedAt: ISO,
+        durationMs: 1,
+        logPath: '.atlas/runs/run-prove-1/validation-check.log',
+        logDigest: HASH,
+      },
+    ],
+    generatedArtifacts: [],
+    tests: { command: ['node', 'test.cjs'], checkKind: 'unit' },
+  }
+}
 
 function baseProof(): ProofRecord {
   return {
@@ -120,5 +159,44 @@ describe('the proof digest (canonical JSON, sorted keys, owner approvals exclude
       behaviourChecks: [...twoChecks.behaviourChecks].reverse(),
     }
     expect(proofDigest(twoChecks)).not.toBe(proofDigest(swapped))
+  })
+
+  it('binds authoritative validation evidence through the record and keeps approvals excluded', () => {
+    const historical = baseProof()
+    const bound: ProofRecord = { ...baseProof(), authoritativeValidation: binding() }
+    expect(proofDigest(bound)).not.toBe(proofDigest(historical))
+    const changedConfig: ProofRecord = {
+      ...bound,
+      authoritativeValidation: { ...binding(), configDigest: 'b'.repeat(64) },
+    }
+    expect(proofDigest(changedConfig)).not.toBe(proofDigest(bound))
+    const changedResult: ProofRecord = {
+      ...bound,
+      authoritativeValidation: {
+        ...binding(),
+        validationResults: binding().validationResults.map((result) => ({
+          ...result,
+          logDigest: 'c'.repeat(64),
+        })),
+      },
+    }
+    expect(proofDigest(changedResult)).not.toBe(proofDigest(bound))
+    const approved: ProofRecord = {
+      ...bound,
+      exceptions: [{ ...EXCEPTION, approver: 'Dana' }],
+      leanness: { ...LEANNESS, breachApprover: 'Dana' },
+      ownerConfirmation: { by: 'Dana', at: ISO },
+    }
+    expect(proofDigest(approved)).toBe(proofDigest(bound))
+  })
+
+  it('keeps a historical proof record without the validation binding at its original digest', () => {
+    const historical: ProofRecord = baseProof()
+    expect(historical.authoritativeValidation).toBeUndefined()
+    const canonical = canonicalProofJson(historical)
+    expect(canonical).not.toContain('authoritativeValidation')
+    expect(proofDigest(historical)).toBe(
+      createHash('sha256').update(canonical, 'utf8').digest('hex'),
+    )
   })
 })

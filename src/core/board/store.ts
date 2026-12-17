@@ -115,6 +115,9 @@ function agentProof(proof: ProofRecord): ProofRecord {
             testLoc: proof.leanness.testLoc,
           },
         }),
+    ...(proof.authoritativeValidation === undefined
+      ? {}
+      : { authoritativeValidation: proof.authoritativeValidation }),
   }
 }
 
