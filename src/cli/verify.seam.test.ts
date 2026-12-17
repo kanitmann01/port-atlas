@@ -39,6 +39,17 @@ async function setupVerification(
     extraItem?: boolean
     suiteCases?: 'pass' | 'fail' | 'missing-coverage' | 'mutates-real-tree'
     suiteItems?: string[]
+    referenceMode?: 'inferred' | 'observed' | 'unbound'
+    mutationTargets?: Array<
+      | 'config'
+      | 'item'
+      | 'spec'
+      | 'freeze'
+      | 'suite-file'
+      | 'suite-manifest'
+      | 'live-source'
+      | 'export'
+    >
   } = {},
 ): Promise<VerifySetup> {
   const seam = createSeam()
@@ -270,15 +281,28 @@ async function setupVerification(
             sourceEvidence: ['agent-desk:File/src/app.py'],
           },
         ],
-        referenceFixtures: [
-          {
-            id: 'greet-fixture',
-            criterionIds: ['greets-name'],
-            output: 'ok\n',
-            provenance: 'inferred-from-specification',
-            deterministic: true,
-          },
-        ],
+        referenceFixtures:
+          options.referenceMode === 'observed'
+            ? [
+                {
+                  id: 'greet-fixture',
+                  criterionIds: ['greets-name'],
+                  output: 'ok\n',
+                  provenance: 'observed-from-source',
+                  sourceEvidence: 'agent-desk:File/src/app.py',
+                  equivalenceClaim: 'independently-observed-from-source',
+                  deterministic: true,
+                },
+              ]
+            : [
+                {
+                  id: 'greet-fixture',
+                  criterionIds: ['greets-name'],
+                  output: 'ok\n',
+                  provenance: 'inferred-from-specification',
+                  deterministic: true,
+                },
+              ],
         materialDecisions: [
           {
             id: 'terminal-newline',
@@ -349,6 +373,7 @@ async function setupVerification(
   const suiteDir = join(seam.root, `suite-${itemId}`)
   mkdirSync(suiteDir, { recursive: true })
   const checkScript = `const { readFileSync, writeFileSync } = require('node:fs')
+const { join } = require('node:path')
 const mode = process.argv[2] || 'positive'
 const source = readFileSync('src/ported.ts', 'utf8')
 if (!source.includes('greet')) {
@@ -363,8 +388,27 @@ if (mode === 'mutate-real') {
   writeFileSync(process.argv[3], 'mutated by suite\\n')
   process.exit(0)
 }
+if (mode === 'mutate-paths') {
+  for (const target of process.argv.slice(3)) writeFileSync(target, 'mutated by suite\\n')
+  process.exit(0)
+}
 if (mode === 'write-sandbox') {
   writeFileSync('sandbox-marker.txt', 'sandbox only\\n')
+  process.exit(0)
+}
+if (mode === 'write-suite-snapshot') {
+  writeFileSync(join(process.env.ATLAS_SUITE_PATH, 'snapshot-marker.txt'), 'snapshot only\\n')
+  writeFileSync(join(process.env.ATLAS_SUITE_FILES, 'check.cjs'), '// snapshot edit\\n')
+  writeFileSync(join(process.env.ATLAS_SUITE_PATH, 'manifest.sha256'), 'snapshot hash\\n')
+  process.exit(0)
+}
+if (mode === 'env-check') {
+  for (const key of ['ATLAS_OWNER_CREDENTIAL', 'GH_TOKEN', 'ATLAS_SECRET']) {
+    if (process.env[key] !== undefined) {
+      console.error('leaked ' + key)
+      process.exit(3)
+    }
+  }
   process.exit(0)
 }
 if (mode === 'boundary') {
@@ -382,6 +426,54 @@ process.stdout.write('checked ' + mode + '\\n')
     ...(suiteItems.includes('F-002') ? [{ itemId: 'F-002', criterionId: 'other-behaviour' }] : []),
   ]
   const mode = options.suiteCases ?? 'pass'
+  const targetPathMap: Record<string, string> = {
+    config: join(seam.workspace, 'atlas.config.json'),
+    item: join(registryDir, 'items', `${itemId}.json`),
+    spec: join(registryDir, 'acceptance', 'specs', itemId, 'v1.json'),
+    freeze: join(registryDir, 'acceptance', 'freezes', `${itemId}.json`),
+    'suite-file': join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'files', 'check.cjs'),
+    'suite-manifest': join(registryDir, 'acceptance', 'suites', 'SUITE-1', 'v1', 'suite.json'),
+    'live-source': sourceFile,
+    export: sourceExportFile,
+  }
+  const mutationCase =
+    options.mutationTargets === undefined || options.mutationTargets.length === 0
+      ? []
+      : [
+          {
+            id: 'mutates-protected',
+            kind: 'cross-module',
+            criterionRefs: allRefs,
+            command: [
+              'node',
+              '{suiteFiles}/check.cjs',
+              'mutate-paths',
+              ...options.mutationTargets.map((key) => targetPathMap[key] as string),
+            ],
+          },
+        ]
+  const referenceCase =
+    options.referenceMode === 'observed'
+      ? {
+          output: 'ok\n',
+          provenance: 'observed-from-source',
+          sourceEvidence: 'agent-desk:File/src/app.py',
+          equivalenceClaim: 'independently-observed-from-source',
+          deterministic: true,
+        }
+      : options.referenceMode === 'unbound'
+        ? {
+            output: 'ok\n',
+            provenance: 'observed-from-source',
+            sourceEvidence: 'agent-desk:File/does-not-exist',
+            equivalenceClaim: 'independently-observed-from-source',
+            deterministic: true,
+          }
+        : {
+            output: 'ok\n',
+            provenance: 'inferred-from-specification',
+            deterministic: true,
+          }
   const cases =
     mode === 'missing-coverage'
       ? [
@@ -419,11 +511,7 @@ process.stdout.write('checked ' + mode + '\\n')
               kind: 'boundary',
               criterionRefs: [{ itemId, criterionId: 'greets-name' }],
               command: ['node', '{suiteFiles}/check.cjs', 'boundary'],
-              reference: {
-                output: 'ok\n',
-                provenance: 'inferred-from-specification',
-                deterministic: true,
-              },
+              reference: referenceCase,
             },
             {
               id: 'state-transition',
@@ -449,6 +537,19 @@ process.stdout.write('checked ' + mode + '\\n')
               criterionRefs: allRefs,
               command: ['node', '{suiteFiles}/check.cjs', 'capability'],
             },
+            {
+              id: 'suite-snapshot-write',
+              kind: 'integration',
+              criterionRefs: [{ itemId, criterionId: 'greets-name' }],
+              command: ['node', '{suiteFiles}/check.cjs', 'write-suite-snapshot'],
+            },
+            {
+              id: 'env-isolation',
+              kind: 'integration',
+              criterionRefs: [{ itemId, criterionId: 'handles-empty' }],
+              command: ['node', '{suiteFiles}/check.cjs', 'env-check'],
+            },
+            ...mutationCase,
             ...(mode === 'fail'
               ? [
                   {
@@ -595,14 +696,23 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(confirmBefore.stderr).toContain('ATLAS_BOARD_GATE_BLOCKED')
     expect(confirmBefore.stderr).toContain('independent acceptance evidence is missing')
 
-    const result = await runInProcess(setup.seam, [
-      'run',
-      'verify',
-      '--item',
-      setup.itemId,
-      ...identityArgs(setup, setup.verifierCredential),
-      '--json',
-    ])
+    const result = await runInProcess(
+      setup.seam,
+      [
+        'run',
+        'verify',
+        '--item',
+        setup.itemId,
+        ...identityArgs(setup, setup.verifierCredential),
+        '--json',
+      ],
+      {
+        ...setup.seam.env,
+        ATLAS_OWNER_CREDENTIAL: 'must-not-leak',
+        GH_TOKEN: 'must-not-leak',
+        ATLAS_SECRET: 'must-not-leak',
+      },
+    )
     expect(result.code, result.stderr).toBe(0)
     const verified = parseJson<{
       outcome: string
@@ -649,6 +759,45 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     // files stayed byte-identical and the sandbox marker never reached them.
     expect(readFileSync(setup.portedPath, 'utf8')).toContain('export function greet')
     expect(existsSync(join(setup.worktreePath, 'sandbox-marker.txt'))).toBe(false)
+    expect(
+      readFileSync(
+        join(
+          setup.seam.workspace,
+          'registry',
+          'acceptance',
+          'suites',
+          'SUITE-1',
+          'v1',
+          'files',
+          'check.cjs',
+        ),
+        'utf8',
+      ),
+    ).toContain("if (mode === 'fail')")
+    expect(
+      existsSync(
+        join(
+          setup.seam.workspace,
+          '.atlas',
+          'acceptance',
+          verified.evidence.evidenceId,
+          'suite-snapshots',
+          'suite-snapshot-write',
+          'snapshot-marker.txt',
+        ),
+      ),
+    ).toBe(true)
+    expect(
+      existsSync(
+        join(
+          setup.seam.workspace,
+          '.atlas',
+          'acceptance',
+          verified.evidence.evidenceId,
+          'target-pristine',
+        ),
+      ),
+    ).toBe(true)
     expect(
       existsSync(
         join(
@@ -710,14 +859,23 @@ describe('atlas run verify and independent acceptance (seam)', () => {
 
   it('records failed independent acceptance evidence, reports it distinctly and keeps Done blocked', async () => {
     const setup = await setupVerification({ suiteCases: 'fail' })
-    const result = await runInProcess(setup.seam, [
-      'run',
-      'verify',
-      '--item',
-      setup.itemId,
-      ...identityArgs(setup, setup.verifierCredential),
-      '--json',
-    ])
+    const result = await runInProcess(
+      setup.seam,
+      [
+        'run',
+        'verify',
+        '--item',
+        setup.itemId,
+        ...identityArgs(setup, setup.verifierCredential),
+        '--json',
+      ],
+      {
+        ...setup.seam.env,
+        ATLAS_OWNER_CREDENTIAL: 'must-not-leak',
+        GH_TOKEN: 'must-not-leak',
+        ATLAS_SECRET: 'must-not-leak',
+      },
+    )
     expect(result.code).toBe(1)
     const verified = parseJson<{
       outcome: string
@@ -811,14 +969,23 @@ describe('atlas run verify and independent acceptance (seam)', () => {
       extraItem: true,
       suiteItems: ['F-001', 'F-002'],
     })
-    const result = await runInProcess(setup.seam, [
-      'run',
-      'verify',
-      '--item',
-      setup.itemId,
-      ...identityArgs(setup, setup.verifierCredential),
-      '--json',
-    ])
+    const result = await runInProcess(
+      setup.seam,
+      [
+        'run',
+        'verify',
+        '--item',
+        setup.itemId,
+        ...identityArgs(setup, setup.verifierCredential),
+        '--json',
+      ],
+      {
+        ...setup.seam.env,
+        ATLAS_OWNER_CREDENTIAL: 'must-not-leak',
+        GH_TOKEN: 'must-not-leak',
+        ATLAS_SECRET: 'must-not-leak',
+      },
+    )
     expect(result.code, result.stderr).toBe(0)
     const verified = parseJson<{ evidence: IndependentAcceptance; outcome: string }>(result)
     expect(verified.outcome).toBe('passed')
@@ -854,9 +1021,78 @@ describe('atlas run verify and independent acceptance (seam)', () => {
     expect(result.stderr).toContain('ATLAS_VERIFICATION_TREE_CHANGED')
     const item = requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId)
     expect(item.proof?.independentAcceptance).toBeUndefined()
-    // The command ran without sandboxing knowledge and did write the real
-    // worktree; verification refused the evidence rather than accepting it.
-    expect(readFileSync(setup.portedPath, 'utf8')).not.toBe(before)
+    // The production worktree was restored to its proof-bound content and
+    // the evidence was refused.
+    expect(readFileSync(setup.portedPath, 'utf8')).toBe(before)
+  }, 120000)
+
+  it('refuses mutations to protected workspace, suite, specification, pinned export and live source inputs', async () => {
+    const setup = await setupVerification({
+      mutationTargets: ['config', 'spec', 'freeze', 'suite-file', 'live-source', 'export'],
+    })
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_INPUT_CHANGED')
+    const why = result.stderr
+    expect(why).toContain('workspace configuration')
+    expect(why).toContain('pinned source')
+    expect(why).toContain('live source')
+    expect(why).toContain('acceptance suite')
+    expect(why).toContain('frozen specification')
+    expect(
+      requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
+        ?.independentAcceptance,
+    ).toBeUndefined()
+  }, 120000)
+
+  it('records honest observed source equivalence when a reference is bound to verified pinned source evidence', async () => {
+    const setup = await setupVerification({ referenceMode: 'observed' })
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+      '--json',
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    const verified = parseJson<{ evidence: IndependentAcceptance }>(result)
+    expect(verified.evidence.sourceEquivalence).toBe('observed-from-source')
+    expect(
+      verified.evidence.referenceProvenance.some(
+        (entry) => entry.sourceEvidence === 'agent-desk:File/src/app.py',
+      ),
+    ).toBe(true)
+    expect(
+      verified.evidence.referenceProvenance.some(
+        (entry) =>
+          entry.sourceEvidence === 'agent-desk:File/src/app.py' &&
+          entry.equivalenceClaim === 'independently-observed-from-source',
+      ),
+    ).toBe(true)
+  }, 120000)
+
+  it('refuses an observed reference case that is not bound to the frozen specification pinned source evidence', async () => {
+    const setup = await setupVerification({ referenceMode: 'unbound' })
+    const result = await runInProcess(setup.seam, [
+      'run',
+      'verify',
+      '--item',
+      setup.itemId,
+      ...identityArgs(setup, setup.verifierCredential),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ATLAS_ACCEPTANCE_REFERENCE_UNBOUND')
+    expect(
+      requirePortItem(join(setup.seam.workspace, 'registry'), setup.itemId).proof
+        ?.independentAcceptance,
+    ).toBeUndefined()
   }, 120000)
 
   it('reports verifier identity and acceptance state in list, and reads historical proofs untouched', async () => {

@@ -269,4 +269,69 @@ describe('independent acceptance rule table (D46)', () => {
         ),
     ).toBe(true)
   })
+
+  it('blocks new proofs lacking both the implementation validation binding and independent acceptance', () => {
+    const missing = baseProof({
+      authoritativeValidation: undefined,
+      independentAcceptance: undefined,
+      requiresBothEvidence: true,
+    })
+    const blockers = proofBlockers(missing, item())
+    expect(blockers).toContain('implementation validation binding is missing')
+    expect(blockers).toContain('independent acceptance evidence is missing')
+    expect(deriveBoardState(item({ proof: missing }), undefined).column).toBe('blocked')
+    const historical = baseProof({
+      authoritativeValidation: undefined,
+      independentAcceptance: undefined,
+    })
+    expect(proofBlockers(historical, item())).toEqual([])
+  })
+
+  it('blocks coverage entries whose caseIds do not trace the covered criterion', () => {
+    const evidence = acceptanceEvidenceFixture()
+    const wrongCase = {
+      ...evidence,
+      criterionCoverage: evidence.criterionCoverage.map((entry) => ({
+        ...entry,
+        caseIds: ['unrelated-case'],
+      })),
+    } as unknown as ProofRecord['independentAcceptance']
+    const blockers = proofBlockers(baseProof({ independentAcceptance: wrongCase }), item())
+    expect(blockers.join(' ')).toContain('names unexecuted case unrelated-case')
+  })
+
+  it('blocks observed references that are not bound to a pinned sourceEvidence entry', () => {
+    const evidence = acceptanceEvidenceFixture({ inferredReference: true })
+    const observed = {
+      ...evidence,
+      sourceEquivalence: 'observed-from-source',
+      referenceProvenance: [
+        {
+          origin: 'case',
+          id: 'case-zoom-follows-pointer',
+          provenance: 'observed-from-source',
+          equivalenceClaim: 'independently-observed-from-source',
+          sourceEvidence: 'nonexistent:File/does-not-exist',
+        },
+      ],
+      results: {
+        ...evidence.results,
+        cases: evidence.results.cases.map((entry) => ({
+          ...entry,
+          reference: {
+            output: '42',
+            provenance: 'observed-from-source',
+            deterministic: true,
+            equivalenceClaim: 'independently-observed-from-source',
+            sourceEvidence: 'nonexistent:File/does-not-exist',
+          },
+        })),
+      },
+    } as unknown as ProofRecord['independentAcceptance']
+    const blockers = proofBlockers(baseProof({ independentAcceptance: observed }), item())
+    expect(blockers.join(' ')).toContain('names unbound source evidence')
+    expect(blockers.join(' ')).toContain(
+      'claims observed source evidence without a verified pinned binding',
+    )
+  })
 })

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import {
   type AcceptanceCaseResult,
@@ -36,7 +36,9 @@ import {
   assertTimeoutBound,
   buildEffectiveValidationConfig,
   DEFAULT_COMMAND_TIMEOUT_MS,
+  listWorktreeFiles,
   validationConfigDigest,
+  worktreeFileHashes,
 } from '../porting/validation-contract.ts'
 import { canonicalJson } from '../proof/digest.ts'
 import { isPathInsideOrEqual } from '../queue/job-sheet.ts'
@@ -51,14 +53,20 @@ import {
   type Workspace,
 } from '../workspace/config.ts'
 import {
+  freezesFilePath,
   loadFrozenSpec,
   referenceProvenanceOf,
   sha256Hex,
   sourceEquivalenceOf,
   sourceEvidenceDigestOf,
+  specFilePath,
   verifyPinnedSourceEvidence,
 } from './specification.ts'
-import { findAcceptanceSuiteForItem, type LoadedAcceptanceSuite } from './suites.ts'
+import {
+  findAcceptanceSuiteForItem,
+  type LoadedAcceptanceSuite,
+  loadAcceptanceSuite,
+} from './suites.ts'
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 const EVIDENCE_DIR = 'evidence'
@@ -151,6 +159,7 @@ interface ResolvedVerification {
   sourceEquivalence: 'not-claimed' | 'inferred-from-specification' | 'observed-from-source'
   referenceProvenance: IndependentAcceptance['referenceProvenance']
   worktreePath: string
+  sourceExportDir: string | null
   validationConfig: EffectiveValidationConfig
   validationConfigDigest: string
 }
@@ -284,6 +293,115 @@ function currentValidationConfig(
     })
   }
   return { config: effective, digest }
+}
+
+function assertReferenceBindings(spec: BehaviourSpec, manifest: AcceptanceSuiteManifest): void {
+  const pinnedPointers = new Set(spec.sourceEvidence.map((entry) => entry.pointer))
+  const check = (
+    reference: NonNullable<
+      | BehaviourSpec['referenceFixtures'][number]
+      | AcceptanceSuiteManifest['cases'][number]['reference']
+    >,
+    id: string,
+    origin: 'specification fixture' | 'suite case',
+  ): void => {
+    const observedClaim =
+      reference.provenance === 'observed-from-source' ||
+      reference.equivalenceClaim === 'independently-observed-from-source'
+    if (
+      (observedClaim || reference.sourceEvidence !== undefined) &&
+      (reference.sourceEvidence === undefined || !pinnedPointers.has(reference.sourceEvidence))
+    ) {
+      throw new AtlasError({
+        code: ATLAS_CODES.acceptanceReferenceUnbound,
+        message: `Reference ${id} from ${origin} is not bound to a verified pinned source evidence entry`,
+        why: `${id}: sourceEvidence ${reference.sourceEvidence ?? '(none)'} does not match any pinned sourceEvidence pointer of the frozen specification (${[...pinnedPointers].join(', ') || '(none)'})`,
+        fix: 'Bind the reference to a pointer listed in spec.sourceEvidence, or mark it inferred-from-specification without an observed-source claim',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
+  }
+  for (const fixture of spec.referenceFixtures) check(fixture, fixture.id, 'specification fixture')
+  for (const testCase of manifest.cases) {
+    if (testCase.reference !== undefined) check(testCase.reference, testCase.id, 'suite case')
+  }
+}
+
+interface TreeSnapshot {
+  exists: boolean
+  hashes: Record<string, string>
+}
+
+function snapshotTree(root: string): TreeSnapshot {
+  if (!existsSync(root)) return { exists: false, hashes: {} }
+  const files = listWorktreeFiles(root)
+  const hashes = worktreeFileHashes(root, files)
+  const record: Record<string, string> = {}
+  for (const entry of hashes) record[entry.path] = entry.sha256
+  return { exists: true, hashes: record }
+}
+
+function sameTreeSnapshot(left: TreeSnapshot, right: TreeSnapshot): boolean {
+  if (left.exists !== right.exists) return false
+  const leftKeys = Object.keys(left.hashes).sort()
+  const rightKeys = Object.keys(right.hashes).sort()
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(
+    (key, index) => rightKeys[index] === key && left.hashes[key] === right.hashes[key],
+  )
+}
+
+function fileDigestOrNull(path: string): string | null {
+  return existsSync(path) ? sha256Hex(readFileSync(path)) : null
+}
+
+const ALLOWED_CASE_ENV = new Set([
+  'path',
+  'pathext',
+  'systemroot',
+  'systemdrive',
+  'windir',
+  'comspec',
+  'temp',
+  'tmp',
+  'tmpdir',
+  'home',
+  'userprofile',
+  'username',
+  'lang',
+  'lc_all',
+  'lc_ctype',
+  'os',
+])
+
+function sanitizedCaseEnv(
+  source: NodeJS.ProcessEnv,
+  extra: Record<string, string>,
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue
+    if (ALLOWED_CASE_ENV.has(key.toLowerCase())) sanitized[key] = value
+  }
+  for (const [key, value] of Object.entries(extra)) sanitized[key] = value
+  return sanitized
+}
+
+function restoreWorktreeFromSnapshot(worktreePath: string, snapshotPath: string): boolean {
+  try {
+    const current = listWorktreeFiles(worktreePath)
+    const original = listWorktreeFiles(snapshotPath)
+    const originalSet = new Set(original)
+    for (const file of current) {
+      if (!originalSet.has(file)) {
+        rmSync(join(worktreePath, ...file.split('/')), { force: true })
+      }
+    }
+    cpSync(snapshotPath, worktreePath, { recursive: true, force: true })
+    return true
+  } catch {
+    return false
+  }
 }
 
 function resolveVerification(input: VerifyItemInput): ResolvedVerification {
@@ -466,7 +584,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
-  verifyPinnedSourceEvidence({
+  const verifiedSource = verifyPinnedSourceEvidence({
     workspace,
     entries: spec.sourceEvidence,
   })
@@ -474,6 +592,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
   // Suite resolution, integrity and approved scope/criteria coverage.
   const suite = findAcceptanceSuiteForItem(registryDir, item.id, input.suiteId, input.suiteVersion)
   const manifest: AcceptanceSuiteManifest = suite.manifest
+  assertReferenceBindings(spec, manifest)
   const primaryScope = manifest.scope.items.find((entry) => entry.itemId === item.id)
   if (primaryScope === undefined) {
     throw new AtlasError({
@@ -683,6 +802,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
       ...(fixture.equivalenceClaim === undefined
         ? {}
         : { equivalenceClaim: fixture.equivalenceClaim }),
+      ...(fixture.sourceEvidence === undefined ? {} : { sourceEvidence: fixture.sourceEvidence }),
     })),
     ...manifest.cases.flatMap((entry) =>
       entry.reference === undefined
@@ -695,6 +815,9 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
               ...(entry.reference.equivalenceClaim === undefined
                 ? {}
                 : { equivalenceClaim: entry.reference.equivalenceClaim }),
+              ...(entry.reference.sourceEvidence === undefined
+                ? {}
+                : { sourceEvidence: entry.reference.sourceEvidence }),
             },
           ],
     ),
@@ -753,6 +876,7 @@ function resolveVerification(input: VerifyItemInput): ResolvedVerification {
     sourceEquivalence,
     referenceProvenance,
     worktreePath,
+    sourceExportDir: verifiedSource.exportDir,
     validationConfig: validation.config,
     validationConfigDigest: validation.digest,
   }
@@ -763,9 +887,13 @@ export function planVerification(input: VerifyItemInput): VerificationPlan {
   return resolveVerification(input).plan
 }
 
-function expandCommand(command: readonly string[], suite: LoadedAcceptanceSuite): string[] {
+function expandCommand(
+  command: readonly string[],
+  suiteSnapshotDir: string,
+  suiteSnapshotFilesDir: string,
+): string[] {
   return command.map((part) =>
-    part.replaceAll('{suite}', suite.versionDir).replaceAll('{suiteFiles}', suite.filesDir),
+    part.replaceAll('{suite}', suiteSnapshotDir).replaceAll('{suiteFiles}', suiteSnapshotFilesDir),
   )
 }
 
@@ -797,6 +925,7 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     authorization,
     registryDir,
     cacheDir,
+    workspace,
     workspaceRoot,
     authoritative,
     suite,
@@ -806,39 +935,92 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     sourceEquivalence,
     referenceProvenance,
     worktreePath,
+    sourceExportDir,
     validationConfig,
     validationConfigDigest: configDigest,
   } = resolved
   const now = input.now ?? (() => new Date())
   const env = input.env ?? process.env
   const manifest = suite.manifest
-  const expandedCommands = new Map<string, string[]>()
-  for (const testCase of manifest.cases) {
-    const expanded = expandCommand(testCase.command, suite)
-    if (resolveExecutable(expanded[0] as string, { path: env.PATH }) === null) {
-      throw new AtlasError({
-        code: ATLAS_CODES.acceptanceCommandMissing,
-        message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
-        why: 'acceptance cases run argv directly with no shell, and a missing binary produces no exit code or output to record',
-        fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
-        preserved: 'nothing was changed: no acceptance evidence was recorded',
-      })
-    }
-    expandedCommands.set(testCase.id, expanded)
-  }
   const runFolder = join(cacheDir, 'acceptance', plan.verifyRunId)
   const sandboxPath = join(runFolder, 'target-snapshot')
+  const pristinePath = join(runFolder, 'target-pristine')
+  const suiteSnapshotRoot = join(runFolder, 'suite-snapshots')
+  const specSnapshotPath = join(runFolder, 'spec-snapshot.json')
+  const freezeSnapshotPath = join(runFolder, 'freeze-snapshot.json')
+  const preflightExpanded = expandCommand(
+    manifest.cases[0]?.command ?? [],
+    join(suiteSnapshotRoot, 'preflight'),
+    join(suiteSnapshotRoot, 'preflight', 'files'),
+  )
+  if (
+    preflightExpanded.length > 0 &&
+    resolveExecutable(preflightExpanded[0] as string, { path: env.PATH ?? env.Path }) === null
+  ) {
+    for (const testCase of manifest.cases) {
+      const expanded = expandCommand(
+        testCase.command,
+        join(suiteSnapshotRoot, testCase.id),
+        join(suiteSnapshotRoot, testCase.id, 'files'),
+      )
+      if (resolveExecutable(expanded[0] as string, { path: env.PATH ?? env.Path }) === null) {
+        throw new AtlasError({
+          code: ATLAS_CODES.acceptanceCommandMissing,
+          message: `Acceptance case ${testCase.id} binary ${expanded[0] as string} was not found on PATH`,
+          why: 'acceptance cases run argv directly with no shell, and a missing binary produces no exit code or output to record',
+          fix: 'Install the named tool, or correct the suite case command, then author a new suite version',
+          preserved: 'nothing was changed: no acceptance evidence was recorded',
+        })
+      }
+    }
+  }
+  const itemFile = join(registryDir, 'items', `${plan.itemId}.json`)
+  const liveSourcePath = repositoryPath(workspace, repositoryByRole(workspace.config, 'source'))
+  const protectedBefore = {
+    config: fileDigestOrNull(workspace.configPath),
+    item: fileDigestOrNull(itemFile),
+    spec: fileDigestOrNull(specFilePath(registryDir, plan.itemId, spec.revision)),
+    freeze: fileDigestOrNull(freezesFilePath(registryDir, plan.itemId)),
+    suiteManifestDigest: suite.manifestDigest,
+    exportSnapshot:
+      sourceExportDir === null ? { exists: false, hashes: {} } : snapshotTree(sourceExportDir),
+    liveSourceSnapshot: snapshotTree(liveSourcePath),
+  }
   mkdirSync(runFolder, { recursive: true })
-  rmSync(sandboxPath, { recursive: true, force: true })
-  cpSync(worktreePath, sandboxPath, {
+  rmSync(pristinePath, { recursive: true, force: true })
+  cpSync(worktreePath, pristinePath, {
     recursive: true,
     filter: (source) => basename(source) !== '.git',
   })
+  rmSync(sandboxPath, { recursive: true, force: true })
+  cpSync(pristinePath, sandboxPath, { recursive: true })
+  rmSync(suiteSnapshotRoot, { recursive: true, force: true })
+  mkdirSync(suiteSnapshotRoot, { recursive: true })
+  writeFileSync(
+    specSnapshotPath,
+    `${JSON.stringify(spec, null, 2)}
+`,
+    'utf8',
+  )
+  writeFileSync(
+    freezeSnapshotPath,
+    `${JSON.stringify(freeze, null, 2)}
+`,
+    'utf8',
+  )
   const startedAt = now().toISOString()
   const cases: VerificationCaseResult[] = []
   const failureReasons: string[] = []
   for (const testCase of manifest.cases) {
-    const expanded = expandedCommands.get(testCase.id) as string[]
+    const caseSuiteSnapshotDir = join(suiteSnapshotRoot, testCase.id)
+    const caseSuiteSnapshotFilesDir = join(caseSuiteSnapshotDir, 'files')
+    rmSync(caseSuiteSnapshotDir, { recursive: true, force: true })
+    cpSync(suite.versionDir, caseSuiteSnapshotDir, { recursive: true })
+    const expanded = expandCommand(
+      testCase.command,
+      caseSuiteSnapshotDir,
+      caseSuiteSnapshotFilesDir,
+    )
     if (input.signal?.aborted === true) {
       throw new AtlasError({
         code: ATLAS_CODES.runCancelled,
@@ -851,12 +1033,12 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     const caseStartedAt = now().toISOString()
     const caseStartMs = Date.now()
     const timeoutMs = input.timeoutMs ?? testCase.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
-    const commandEnv: NodeJS.ProcessEnv = {
-      ...env,
+    const commandEnv = sanitizedCaseEnv(env, {
       ATLAS_TARGET_PATH: sandboxPath,
-      ATLAS_SUITE_PATH: suite.versionDir,
-      ATLAS_SUITE_FILES: suite.filesDir,
-    }
+      ATLAS_SUITE_PATH: caseSuiteSnapshotDir,
+      ATLAS_SUITE_FILES: caseSuiteSnapshotFilesDir,
+      ATLAS_SPEC_PATH: specSnapshotPath,
+    })
     let exitCode: number
     let stdout = ''
     let stderr = ''
@@ -966,7 +1148,7 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
   }
 
   // The production worktree must remain byte-identical: verifier commands
-  // run in the sandbox copy, and any concurrent change refuses evidence.
+  // run in the sandbox copy, and any change is restored and refuses evidence.
   const afterHead = git(worktreePath, ['rev-parse', 'HEAD'])
   const afterTree = computeTreeHash(
     worktreePath,
@@ -978,11 +1160,94 @@ export async function verifyItem(input: VerifyItemInput): Promise<VerificationRe
     afterHead.stdout !== authoritative.implementationRevision.headCommit ||
     afterTree !== authoritative.implementationRevision.treeHash
   ) {
+    const beforeRestore = `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} tree ${afterTree}`
+    const restored = restoreWorktreeFromSnapshot(worktreePath, pristinePath)
+    const restoredHead = git(worktreePath, ['rev-parse', 'HEAD'])
+    const restoredTree = computeTreeHash(
+      worktreePath,
+      authoritative.implementationRevision.baseCommit,
+      new Map(),
+    )
+    const restoredClean =
+      restored &&
+      restoredHead.ok &&
+      restoredHead.stdout === authoritative.implementationRevision.headCommit &&
+      restoredTree === authoritative.implementationRevision.treeHash
+    if (!restoredClean) {
+      throw new AtlasError({
+        code: ATLAS_CODES.verificationTreeChanged,
+        message:
+          'The production implementation worktree changed while verification ran and could not be restored',
+        why: beforeRestore,
+        fix: 'Restore the production worktree to the proof-bound revision and re-run verification; no evidence was recorded',
+        preserved:
+          'no acceptance evidence was recorded; the production worktree could not be fully restored',
+      })
+    }
     throw new AtlasError({
       code: ATLAS_CODES.verificationTreeChanged,
-      message: 'The production implementation worktree changed while verification ran',
-      why: `expected head ${authoritative.implementationRevision.headCommit} tree ${authoritative.implementationRevision.treeHash}, found head ${afterHead.stdout || '(unreadable)'} tree ${afterTree}`,
+      message:
+        'The production implementation worktree changed while verification ran and was restored',
+      why: beforeRestore,
       fix: 'Do not edit the production implementation during verification; re-prove and verify again',
+      preserved:
+        'the production worktree was restored to its proof-bound content; no acceptance evidence was recorded',
+    })
+  }
+
+  // Every protected input must remain unchanged after the sandboxed execution.
+  const changedInputs: string[] = []
+  const compareFile = (label: string, path: string, before: string | null): void => {
+    if (fileDigestOrNull(path) !== before) changedInputs.push(label)
+  }
+  compareFile('workspace configuration', workspace.configPath, protectedBefore.config)
+  compareFile('registry item', itemFile, protectedBefore.item)
+  compareFile(
+    'frozen specification',
+    specFilePath(registryDir, plan.itemId, spec.revision),
+    protectedBefore.spec,
+  )
+  compareFile('freeze record', freezesFilePath(registryDir, plan.itemId), protectedBefore.freeze)
+  try {
+    const reloadedSuite = loadAcceptanceSuite(registryDir, manifest.suiteId, manifest.version)
+    if (reloadedSuite.manifestDigest !== protectedBefore.suiteManifestDigest) {
+      changedInputs.push('acceptance suite manifest digest')
+    }
+  } catch {
+    changedInputs.push('acceptance suite files or manifest')
+  }
+  try {
+    verifyPinnedSourceEvidence({ workspace, entries: spec.sourceEvidence })
+  } catch {
+    changedInputs.push('pinned source evidence entries')
+  }
+  if (
+    sourceExportDir !== null &&
+    !sameTreeSnapshot(snapshotTree(sourceExportDir), protectedBefore.exportSnapshot)
+  ) {
+    changedInputs.push('pinned source export tree')
+  }
+  if (!sameTreeSnapshot(snapshotTree(liveSourcePath), protectedBefore.liveSourceSnapshot)) {
+    changedInputs.push('live source repository tree')
+  }
+  try {
+    const currentFrozen = loadFrozenSpec(registryDir, plan.itemId, plan.criteriaRevision)
+    if (
+      currentFrozen === null ||
+      currentFrozen.freeze.specDigest !== freeze.specDigest ||
+      currentFrozen.spec.revision !== spec.revision
+    ) {
+      changedInputs.push('frozen specification record')
+    }
+  } catch {
+    changedInputs.push('frozen specification record')
+  }
+  if (changedInputs.length > 0) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceInputChanged,
+      message: 'Protected workspace, source or acceptance inputs changed while verification ran',
+      why: `changed during the verification execution: ${[...new Set(changedInputs)].join('; ')}`,
+      fix: 'Do not edit the acceptance suite, specification, workspace config, source export, live source or target implementation during verification; restore the inputs and run verification again',
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }

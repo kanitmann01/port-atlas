@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -605,5 +605,152 @@ describe('behavioural specification authorship, approval and freeze', () => {
     const load = refusal(() => loadFrozenSpec(env.registryDir, 'F-001', 2))
     expect(load.code).toBe(ATLAS_CODES.verificationSpecTampered)
     expect(readFileSync(env.sourcePath, 'utf8')).toBe('def greet(name):\n    return name\n')
+  })
+
+  it('refuses traversal, absolute, backslash and conflicting entry commits and escaping export junctions', () => {
+    const env = setup()
+    const liveFile = join(env.root, 'agent-desk', 'src', 'app.py')
+    mkdirSync(join(env.root, 'agent-desk', 'src'), { recursive: true })
+    writeFileSync(liveFile, 'def greet(name):\n    return name\n')
+    const liveHash = sha256Hex(readFileSync(liveFile))
+    for (const commit of ['../../..', 'C:\\outside', 'a/b', '..\\..', 'bad commit']) {
+      const error = refusal(() =>
+        verifyPinnedSourceEvidence({
+          workspace: env.workspace,
+          entries: [
+            {
+              pointer: 'fake',
+              path: 'agent-desk/src/app.py',
+              sha256: liveHash,
+              commit,
+            },
+          ] as never,
+        }),
+      )
+      expect(error.code).toBe(ATLAS_CODES.acceptanceSourceUnresolved)
+    }
+    const conflict = refusal(() =>
+      verifyPinnedSourceEvidence({
+        workspace: env.workspace,
+        entries: [
+          {
+            pointer: 'agent-desk:File/src/app.py',
+            path: 'src/app.py',
+            sha256: env.sourceHash,
+            commit: env.commit,
+          },
+          {
+            pointer: 'agent-desk:File/src/app.py',
+            path: 'src/app.py',
+            sha256: env.sourceHash,
+            commit: 'def5678',
+          },
+        ],
+      }),
+    )
+    expect(conflict.code).toBe(ATLAS_CODES.acceptanceSourceUnresolved)
+    const escapingLink = join(env.root, '.atlas', 'repos', 'agent-desk', 'evil')
+    symlinkSync(
+      join(env.root, 'agent-desk'),
+      escapingLink,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const junctionError = refusal(() =>
+      verifyPinnedSourceEvidence({
+        workspace: env.workspace,
+        entries: [
+          {
+            pointer: 'live',
+            path: 'src/app.py',
+            sha256: liveHash,
+            commit: 'evil',
+          },
+        ],
+      }),
+    )
+    expect(junctionError.code).toBe(ATLAS_CODES.acceptanceSourceUnresolved)
+    const valid = verifyPinnedSourceEvidence({
+      workspace: env.workspace,
+      entries: [
+        {
+          pointer: 'agent-desk:File/src/app.py',
+          path: 'src/app.py',
+          sha256: env.sourceHash,
+          commit: env.commit,
+        },
+        {
+          pointer: 'agent-desk:File/src/app.py',
+          path: 'src/app.py',
+          sha256: env.sourceHash,
+        },
+      ],
+    })
+    expect(valid.commit).toBe(env.commit)
+  })
+
+  it('rejects forged observed source references and accepts bound observed and inferred provenance', () => {
+    const env = setup()
+    const forged = refusal(() =>
+      saveBehaviourSpecDraft({
+        registryDir: env.registryDir,
+        spec: draft(env, {
+          referenceFixtures: [
+            {
+              id: 'f1',
+              criterionIds: ['greets-name'],
+              output: 'made up',
+              provenance: 'observed-from-source',
+              sourceEvidence: 'nonexistent:File/does-not-exist',
+              equivalenceClaim: 'independently-observed-from-source',
+            },
+          ],
+        }),
+        identity: 'verifier-1',
+      }),
+    )
+    expect(forged.code).toBe(ATLAS_CODES.verificationSpecInvalid)
+    const bound = saveBehaviourSpecDraft({
+      registryDir: env.registryDir,
+      spec: draft(env, {
+        referenceFixtures: [
+          {
+            id: 'bound-observed',
+            criterionIds: ['greets-name'],
+            output: 'ada\n',
+            provenance: 'observed-from-source',
+            sourceEvidence: 'agent-desk:File/src/app.py',
+            equivalenceClaim: 'independently-observed-from-source',
+          },
+          {
+            id: 'inferred',
+            criterionIds: ['handles-empty'],
+            output: '\n',
+            provenance: 'inferred-from-specification',
+          },
+        ],
+      }),
+      identity: 'verifier-1',
+    })
+    expect(bound.referenceFixtures[0]?.provenance).toBe('observed-from-source')
+    approveBehaviourSpec({
+      registryDir: env.registryDir,
+      itemId: 'F-001',
+      revision: 1,
+      identity: 'owner',
+      by: 'owner',
+      now: () => new Date(ISO),
+    })
+    const frozen = freezeBehaviourSpec({
+      registryDir: env.registryDir,
+      itemId: 'F-001',
+      revision: 1,
+      identity: 'verifier-1',
+      workspace: env.workspace,
+      now: () => new Date(ISO),
+    })
+    expect(frozen.referenceProvenance).toEqual({
+      inferredFromSpecification: 1,
+      observedFromSource: 1,
+    })
   })
 })

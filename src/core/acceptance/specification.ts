@@ -12,7 +12,9 @@ import {
   behaviourSpecFreezeFileSchema,
   behaviourSpecFreezeRecordSchema,
   behaviourSpecSchema,
+  behaviourSpecSourceEvidenceSchema,
   type GateRecord,
+  pinnedCommitSchema,
 } from '../../shared/contracts.ts'
 import { gateRecordRefusalReason } from '../../shared/gate-authority.ts'
 import { asJson } from '../../shared/json.ts'
@@ -547,13 +549,87 @@ export function approveBehaviourSpec(input: ApproveBehaviourSpecInput): Behaviou
   return updated
 }
 
+function sourceEvidenceInvalid(why: string): AtlasError {
+  return new AtlasError({
+    code: ATLAS_CODES.acceptanceSourceUnresolved,
+    message: 'Pinned source evidence is not valid',
+    why,
+    fix: 'Use a safe pinned commit token and a repository-relative path inside the pinned source export, then retry',
+    preserved: 'nothing was changed: no acceptance evidence was recorded',
+  })
+}
+
+function assertExportContained(input: { cacheDir: string; repoRoot: string; commit: string }): {
+  exportDir: string
+  commit: string
+} {
+  const commitParsed = pinnedCommitSchema.safeParse(input.commit)
+  if (!commitParsed.success) {
+    throw sourceEvidenceInvalid(
+      `pinned commit ${JSON.stringify(input.commit)} is not a safe single path segment`,
+    )
+  }
+  const commit = commitParsed.data
+  const cacheReal = realpathSync.native(input.cacheDir)
+  const repoRootReal = realpathSync.native(input.repoRoot)
+  if (!isPathInsideOrEqual(repoRootReal, cacheReal) || repoRootReal === cacheReal) {
+    throw sourceEvidenceInvalid(
+      `the pinned export root ${input.repoRoot} resolves outside the workspace cache`,
+    )
+  }
+  const candidate = resolve(input.repoRoot, commit)
+  if (
+    !isPathInsideOrEqual(candidate, resolve(input.repoRoot)) ||
+    samePath(candidate, input.repoRoot)
+  ) {
+    throw sourceEvidenceInvalid(`pinned commit ${commit} escapes the repository export folder`)
+  }
+  if (!existsSync(candidate)) {
+    throw new AtlasError({
+      code: ATLAS_CODES.acceptanceSourceUnresolved,
+      message: `Pinned source export ${commit} is missing`,
+      why: `${candidate} does not exist; source evidence is verified only against pinned exports`,
+      fix: 'Run atlas build to pin and export that source commit, or correct the specification pinned source evidence',
+      preserved: 'nothing was changed: no acceptance evidence was recorded',
+    })
+  }
+  const real = realpathSync.native(candidate)
+  if (!isPathInsideOrEqual(real, repoRootReal) || real === repoRootReal) {
+    throw sourceEvidenceInvalid(
+      `pinned commit ${commit} resolves outside the repository export folder`,
+    )
+  }
+  if (!statSync(real).isDirectory()) {
+    throw sourceEvidenceInvalid(`pinned export ${commit} is not a directory`)
+  }
+  return { exportDir: real, commit }
+}
+
 function verifyPinnedExportLocation(input: {
   workspace?: Workspace | undefined
   sourceExportDir?: string | undefined
   sourceCommit?: string | undefined
 }): { exportDir: string; commit: string | undefined } | null {
   if (input.sourceExportDir !== undefined) {
-    return { exportDir: resolve(input.sourceExportDir), commit: input.sourceCommit }
+    if (input.sourceCommit !== undefined) {
+      const parsed = pinnedCommitSchema.safeParse(input.sourceCommit)
+      if (!parsed.success) {
+        throw sourceEvidenceInvalid(
+          `pinned commit ${JSON.stringify(input.sourceCommit)} is not a safe single path segment`,
+        )
+      }
+    }
+    const exportDir = resolve(input.sourceExportDir)
+    if (!existsSync(exportDir) || !statSync(exportDir).isDirectory()) {
+      throw new AtlasError({
+        code: ATLAS_CODES.acceptanceSourceUnresolved,
+        message: 'The pinned source export folder is missing',
+        why: `${exportDir} does not exist or is not a directory`,
+        fix: 'Point at a real pinned source export folder, then retry',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
+    return { exportDir: realpathSync.native(exportDir), commit: input.sourceCommit }
   }
   if (input.workspace === undefined) return null
   const workspace = input.workspace
@@ -568,30 +644,40 @@ function verifyPinnedExportLocation(input: {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
+  if (input.sourceCommit !== undefined) {
+    return assertExportContained({
+      cacheDir: workspace.cacheDir,
+      repoRoot,
+      commit: input.sourceCommit,
+    })
+  }
+  const dbPath = join(workspace.cacheDir, DB_FILE)
+  let pinned: string | undefined
+  if (existsSync(dbPath)) {
+    let store: GraphStore | undefined
+    try {
+      store = new GraphStore(dbPath, { readonly: true })
+      const build = store.currentBuild()
+      pinned = build?.metadata.repos[source.name]?.commit
+    } catch {
+      // Fall back to the pinned export folders on disk.
+    } finally {
+      store?.close()
+    }
+  }
+  if (pinned !== undefined) {
+    return assertExportContained({
+      cacheDir: workspace.cacheDir,
+      repoRoot,
+      commit: pinned,
+    })
+  }
   const candidates = readdirSync(repoRoot, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort((a, b) => b.localeCompare(a))
-  let commit = input.sourceCommit
-  if (commit !== undefined && !existsSync(join(repoRoot, commit))) commit = undefined
-  if (commit === undefined) {
-    const dbPath = join(workspace.cacheDir, DB_FILE)
-    if (existsSync(dbPath)) {
-      let store: GraphStore | undefined
-      try {
-        store = new GraphStore(dbPath, { readonly: true })
-        const build = store.currentBuild()
-        const pinned = build?.metadata.repos[source.name]?.commit
-        if (pinned !== undefined && existsSync(join(repoRoot, pinned))) commit = pinned
-      } catch {
-        // Fall back to the pinned export folders on disk.
-      } finally {
-        store?.close()
-      }
-    }
-  }
-  if (commit === undefined) commit = candidates.find((entry) => existsSync(join(repoRoot, entry)))
-  if (commit === undefined) {
+  const fallback = candidates.find((entry) => pinnedCommitSchema.safeParse(entry).success)
+  if (fallback === undefined) {
     throw new AtlasError({
       code: ATLAS_CODES.acceptanceSourceUnresolved,
       message: `No pinned source export for ${source.name} is available`,
@@ -600,7 +686,7 @@ function verifyPinnedExportLocation(input: {
       preserved: 'nothing was changed: no acceptance evidence was recorded',
     })
   }
-  return { exportDir: join(repoRoot, commit), commit }
+  return assertExportContained({ cacheDir: workspace.cacheDir, repoRoot, commit: fallback })
 }
 
 /** One verified pinned source evidence result, read-only. */
@@ -613,7 +699,9 @@ export interface VerifiedPinnedSource {
 /**
  * Verify every pinned source evidence entry against the pinned export: path
  * containment (realpath inside the export), file existence and exact SHA-256.
- * The live source repository is never touched, executed or written.
+ * Every entry commit is validated and normalized; a symlinked commit folder
+ * or file escaping `.atlas/repos/<repo>` is refused. The live source
+ * repository is never touched, executed or written.
  */
 export function verifyPinnedSourceEvidence(input: {
   workspace?: Workspace | undefined
@@ -622,6 +710,28 @@ export function verifyPinnedSourceEvidence(input: {
   entries: readonly BehaviourSpecSourceEvidence[]
 }): VerifiedPinnedSource {
   if (input.entries.length === 0) return { exportDir: null, commit: null, entries: [] }
+  const parsedEntries = behaviourSpecSourceEvidenceSchema.array().safeParse(input.entries)
+  if (!parsedEntries.success) {
+    throw sourceEvidenceInvalid(
+      parsedEntries.error.issues
+        .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+        .join('; '),
+    )
+  }
+  const entries = parsedEntries.data
+  const commits = [
+    ...new Set(
+      entries
+        .map((entry) => entry.commit)
+        .filter((commit): commit is string => commit !== undefined),
+    ),
+  ]
+  if (commits.length > 1) {
+    throw sourceEvidenceInvalid(
+      `source evidence names conflicting pinned commits: ${commits.join(', ')}`,
+    )
+  }
+  const commitHint = commits[0]
   const workspace =
     input.workspace ??
     (input.registryDir === undefined
@@ -635,7 +745,6 @@ export function verifyPinnedSourceEvidence(input: {
             return undefined
           }
         })())
-  const commitHint = input.entries[0]?.commit
   const location = verifyPinnedExportLocation({
     ...(workspace === undefined ? {} : { workspace }),
     ...(input.sourceExportDir === undefined ? {} : { sourceExportDir: input.sourceExportDir }),
@@ -644,11 +753,29 @@ export function verifyPinnedSourceEvidence(input: {
   if (location === null) {
     // Callers without a workspace/source location still get schema-validated
     // entries; CLI and seam paths always supply one and verify every hash.
-    return { exportDir: null, commit: commitHint ?? null, entries: [...input.entries] }
+    return { exportDir: null, commit: commitHint ?? null, entries }
   }
   const exportReal = realpathSync.native(location.exportDir)
-  for (const entry of input.entries) {
+  for (const entry of entries) {
+    if (
+      entry.commit !== undefined &&
+      location.commit !== undefined &&
+      entry.commit !== location.commit
+    ) {
+      throw sourceEvidenceInvalid(
+        `entry ${entry.pointer} names commit ${entry.commit}, not resolved export commit ${location.commit}`,
+      )
+    }
     const raw = resolve(location.exportDir, ...entry.path.split('/'))
+    if (!isPathInsideOrEqual(raw, resolve(location.exportDir))) {
+      throw new AtlasError({
+        code: ATLAS_CODES.acceptanceSourceUnresolved,
+        message: `Pinned source evidence ${entry.pointer} escapes the pinned export`,
+        why: `${entry.path} resolves outside ${location.exportDir}`,
+        fix: 'Use a repository-relative path inside the pinned export, then retry',
+        preserved: 'nothing was changed: no acceptance evidence was recorded',
+      })
+    }
     if (!existsSync(raw)) {
       throw new AtlasError({
         code: ATLAS_CODES.acceptanceSourceUnresolved,
@@ -691,10 +818,14 @@ export function verifyPinnedSourceEvidence(input: {
     }
   }
   return {
-    exportDir: location.exportDir,
+    exportDir: exportDirForResult(location.exportDir),
     commit: location.commit ?? commitHint ?? null,
-    entries: [...input.entries],
+    entries,
   }
+}
+
+function exportDirForResult(exportDir: string): string {
+  return exportDir
 }
 
 export interface FreezeBehaviourSpecInput {
