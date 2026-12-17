@@ -1,4 +1,25 @@
+import type {
+  CapabilitySelection,
+  Contradiction,
+  DiscoveryCapability,
+  DiscoveryEvidence,
+  DiscoveryRecord,
+  DiscoveryTierStatus,
+  DiscoveryUnit,
+  UnresolvedDependency,
+} from '../../../src/shared/discovery.ts'
 import type { ProofTier, Status, TierConformanceOutcome } from '../../../src/shared/vocab.ts'
+
+export type {
+  CapabilitySelection,
+  Contradiction,
+  DiscoveryCapability,
+  DiscoveryEvidence,
+  DiscoveryRecord,
+  DiscoveryTierStatus,
+  DiscoveryUnit,
+  UnresolvedDependency,
+}
 
 /**
  * The shapes the console server answers with. They mirror the JSON, and the
@@ -1309,4 +1330,22 @@ export interface TicketLinkPreviewView {
 /** A terminal job state: no further change will come. */
 export function isTerminal(state: JobState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'partial' || state === 'cancelled'
+}
+
+/** One stored discovery record summary listed beside the latest (ticket 212). */
+export interface DiscoveryRecordSummary {
+  runId: string
+  method: 'structural' | 'hybrid'
+  sourceRepo: string
+  sourceCommit: string
+  inputDigest: string
+  generatedAt: string
+  tierOutcomes: DiscoveryTierStatus[]
+  capabilityCount: number
+}
+
+/** GET /api/discovery: the latest record plus every stored summary (ticket 212). */
+export interface DiscoveryView {
+  latest: DiscoveryRecord | null
+  records: DiscoveryRecordSummary[]
 }

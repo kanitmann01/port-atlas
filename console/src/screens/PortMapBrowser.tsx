@@ -11,6 +11,7 @@ import { Skeleton } from '../kit/Skeleton.tsx'
 import { StatusTag } from '../kit/StatusTag.tsx'
 import { exactCount } from '../shell/counts.ts'
 import type { ScreenProps } from '../shell/screen-props.ts'
+import { DiscoveredCapabilities } from './DiscoveredCapabilities.tsx'
 import { PortMapFilters } from './PortMapFilters.tsx'
 import { PortMapList } from './PortMapList.tsx'
 import {
@@ -120,6 +121,17 @@ export function PortMapBrowser(props: ScreenProps & { status: StatusReport }) {
         <EntryControls view={view} onChange={change} />
       ) : (
         <TierNotice view={view} onChange={change} />
+      )}
+      {canvas || !entry ? null : (
+        <DiscoveredCapabilities
+          api={api}
+          graphVersion={graphVersion}
+          sourceRepo={sourceRepo}
+          pinnedCommit={
+            status.repositories.find((repository) => repository.role === 'source')?.pinnedCommit ??
+            null
+          }
+        />
       )}
       {page.error === null || canvas ? null : (
         <div className="mb-3">

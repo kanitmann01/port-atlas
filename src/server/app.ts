@@ -14,6 +14,7 @@ import { chartsResource } from './resources/charts.ts'
 import { checklistResource } from './resources/checklist.ts'
 import { countsResource } from './resources/counts.ts'
 import { criteriaResource } from './resources/criteria.ts'
+import { discoveryResource } from './resources/discovery.ts'
 import { eventsResource } from './resources/events.ts'
 import { featuresResource } from './resources/features.ts'
 import { healthResource } from './resources/health.ts'
@@ -95,6 +96,10 @@ export interface ServerApp {
  *             ledger over the sync store; see resources/tickets.ts)
  * - features: GET /api/features (discovered features with coverage;
  *             read-only, ticket #155; see resources/features.ts)
+ * - discovery: GET /api/discovery, POST /api/discovery/run and
+ *             POST /api/discovery/select (hybrid capability discovery
+ *             records, structural run and read-only capability selection;
+ *             ticket #212; see resources/discovery.ts)
  * - events:   GET /api/events (newest event-log records; read-only,
  *             ticket #155; see resources/events.ts)
  */
@@ -170,6 +175,7 @@ export function createServerApp(options: ServerAppOptions): ServerApp {
     ticketsResource,
     chartsResource,
     featuresResource,
+    discoveryResource,
     eventsResource,
   ]
   for (const register of resources) register(app, context)

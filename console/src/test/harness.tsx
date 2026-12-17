@@ -60,6 +60,8 @@ export interface BootOptions {
   withGhStub?: boolean
   /** Extra environment over the seam's, for the stub gh fixtures. */
   env?: Record<string, string | undefined>
+  /** Files the throwaway source repository holds instead of the default fixture. */
+  sourceFiles?: Record<string, string>
 }
 
 /**
@@ -69,7 +71,10 @@ export interface BootOptions {
  */
 export async function bootConsole(options: BootOptions = {}): Promise<ConsoleFixture> {
   installDomStubs()
-  const seam = createSeam({ withGhStub: options.withGhStub === true })
+  const seam = createSeam({
+    withGhStub: options.withGhStub === true,
+    ...(options.sourceFiles === undefined ? {} : { sourceFiles: options.sourceFiles }),
+  })
   const env: NodeJS.ProcessEnv = { ...seam.env, ...(options.env ?? {}) }
   const initialized = await initWorkspace({
     root: seam.workspace,

@@ -8,6 +8,7 @@ import type {
   AttachAdvisorNotesInput,
   BoardCard,
   BoardView,
+  CapabilitySelection,
   ChecklistEntry,
   ChecklistPastePreview,
   ChecklistPastePreviewEntry,
@@ -19,6 +20,8 @@ import type {
   CriteriaView,
   DecideProposalInput,
   DiscoveredFeatureView,
+  DiscoveryRecord,
+  DiscoveryView,
   EditProposalInput,
   EventsPage,
   Health,
@@ -111,6 +114,12 @@ export interface ApiClient {
   selectUnit(nodeIds: readonly string[], featureIds?: readonly string[]): Promise<SelectUnitResult>
   /** Every discovered feature with coverage (ticket 155). */
   features(): Promise<{ features: DiscoveredFeatureView[] }>
+  /** Latest capability discovery record plus stored history summaries (ticket 212). */
+  discovery(): Promise<DiscoveryView>
+  /** Run deterministic structural capability discovery on the pinned export (ticket 212). */
+  runDiscovery(): Promise<{ record: DiscoveryRecord }>
+  /** Read-only selection of one discovered capability (ticket 212). */
+  selectCapability(capabilityId: string): Promise<CapabilitySelection>
   /** The newest event-log records (ticket 155). */
   events(limit?: number): Promise<EventsPage>
   /** Record a skip with its decision reference (ticket #16). */
@@ -305,6 +314,17 @@ export function createApiClient(fetchImpl: typeof fetch = fetch): ApiClient {
         }),
       }),
     features: () => request<{ features: DiscoveredFeatureView[] }>('/api/features'),
+    discovery: () => request<DiscoveryView>('/api/discovery'),
+    runDiscovery: () =>
+      request<{ record: DiscoveryRecord }>('/api/discovery/run', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
+    selectCapability: (capabilityId) =>
+      request<CapabilitySelection>('/api/discovery/select', {
+        method: 'POST',
+        body: JSON.stringify({ capabilityId }),
+      }),
     events: (limit = 25) => request<EventsPage>(`/api/events?limit=${limit}`),
     skipItem: async (itemId, input) =>
       (

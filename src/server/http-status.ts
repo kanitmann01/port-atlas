@@ -25,6 +25,8 @@ const STATUS_BY_CODE: Record<string, ContentfulStatusCode> = {
   [ATLAS_CODES.itemDeriveInvalid]: 400,
   [ATLAS_CODES.itemDeriveConflict]: 409,
   [ATLAS_CODES.featuresInvalid]: 500,
+  [ATLAS_CODES.discoveryInvalid]: 500,
+  [ATLAS_CODES.discoveryUnknown]: 404,
   [ATLAS_CODES.queueSourceOverlap]: 409,
   [ATLAS_CODES.criteriaMissing]: 404,
   [ATLAS_CODES.criteriaNoteUnknown]: 404,
