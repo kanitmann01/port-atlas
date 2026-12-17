@@ -46,6 +46,7 @@ export interface ProposalFixture {
   quotedExcerpts?: string[]
   targetQuotedExcerpts?: string[]
   targetEvidence?: string[]
+  validationOnly?: boolean
   content?: Json
   entries?: Array<{
     id: string
@@ -73,6 +74,7 @@ export function writeProposalFixture(cacheDir: string, fixture: ProposalFixture)
     ...(fixture.title === undefined ? {} : { title: fixture.title }),
     ...(fixture.item === undefined ? {} : { item: fixture.item }),
     ...(fixture.confidence === undefined ? {} : { confidence: fixture.confidence }),
+    ...(fixture.validationOnly === true ? { validationOnly: true } : {}),
     ...(fixture.decisionFields ?? {}),
   }
   const record =

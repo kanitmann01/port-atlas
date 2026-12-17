@@ -876,24 +876,25 @@ describe('live swarm job records over HTTP (ticket #204)', () => {
     })
     expect(switched.status).toBe(200)
 
-    for (const path of ['/api/jobs/active', '/api/jobs', `/api/jobs/${jobId}`]) {
+    for (const path of ['/api/jobs/active', '/api/jobs']) {
       const response = await call(made, path)
-      expect(response.status, path).toBe(403)
+      expect(response.status, path).toBe(200)
       const text = await response.text()
-      expect(text).toContain('ATLAS_IDENTITY_VALIDATION_READ_UNSUPPORTED')
       expect(text).not.toContain(jobId)
       expect(text).not.toContain('ontology:agent-desk:Area/alpha')
     }
+    const detail = await call(made, `/api/jobs/${jobId}`)
+    expect(detail.status).toBe(404)
+    expect(await detail.text()).toContain('CONSOLE_JOB_NOT_FOUND')
     const status = await call(made, '/api/status')
     expect(status.status).toBe(200)
     const statusBody = (await status.json()) as { job: JobRecord | null }
     expect(statusBody.job).toBeNull()
 
     const cancel = await call(made, `/api/jobs/${jobId}/cancel`, { method: 'POST' })
-    expect(cancel.status).toBe(403)
+    expect(cancel.status).toBe(404)
     const cancelText = await cancel.text()
-    expect(cancelText).toContain('ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED')
-    expect(cancelText).not.toContain(jobId)
+    expect(cancelText).not.toContain('ontology:agent-desk:Area/alpha')
     const jobs = new JobStore(join(made.workspace.cacheDir, DB_FILE))
     try {
       expect(jobs.get(jobId)?.state).toBe('running')

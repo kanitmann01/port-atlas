@@ -643,13 +643,12 @@ describe('job retry and result routes (ticket #205)', { timeout: 60_000 }, () =>
       })
       expect(switched.status).toBe(200)
       const readResult = await call(server, cookie, `/api/jobs/${made.original.id}/result`)
-      expect(readResult.status).toBe(403)
-      expect(await readResult.text()).toContain('ATLAS_IDENTITY_VALIDATION_READ_UNSUPPORTED')
+      expect(readResult.status).toBe(404)
+      expect(await readResult.text()).toContain('CONSOLE_JOB_NOT_FOUND')
       const retryResult = await call(server, cookie, `/api/jobs/${made.original.id}/retry`, {
         method: 'POST',
       })
-      expect(retryResult.status).toBe(403)
-      expect(await retryResult.text()).toContain('ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED')
+      expect(retryResult.status).toBe(404)
       expect(store.get(made.original.id)?.state).toBe('partial')
     } finally {
       store.close()

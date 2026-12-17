@@ -887,7 +887,7 @@ describe('the server identity binding (real builder, real handler)', () => {
     })
   })
 
-  it('refuses validation identities on write routes without a validation overlay', async () => {
+  it('runs validation-classified write routes in isolated simulation without touching production files', async () => {
     const { workspace, server, cookie, credentials } = await boot(true)
     seedItem(workspace)
     setWorkspaceClassification(workspace.registryDir, 'validation', credentials.owner)
@@ -895,26 +895,36 @@ describe('the server identity binding (real builder, real handler)', () => {
       `${ORIGIN}/api/checklist`,
       post(cookie, { title: 'Validation checklist item' }, 'validator', credentials.validator),
     )
-    expect(checklist.status).toBe(403)
-    expect(((await checklist.json()) as { error: { code: string } }).error.code).toBe(
-      'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
-    )
+    expect(checklist.status).toBe(200)
+    expect(existsSync(join(workspace.registryDir, 'checklist.validation.json'))).toBe(true)
     expect(existsSync(join(workspace.registryDir, 'checklist.json'))).toBe(false)
+    const ownerChecklist = await server.app.request(`${ORIGIN}/api/checklist`, get(cookie))
+    expect(((await ownerChecklist.json()) as { entries: unknown[] }).entries).toHaveLength(1)
     const seed = await server.app.request(
       `${ORIGIN}/api/items/seed-tier0`,
       post(cookie, {}, 'validator', credentials.validator),
     )
-    expect(seed.status).toBe(403)
+    expect(seed.status).toBe(409)
+    expect(((await seed.json()) as { error: { code: string } }).error.code).toBe('ATLAS_NO_BUILD')
     const select = await server.app.request(
       `${ORIGIN}/api/items/select`,
       post(cookie, { nodeIds: ['agent-desk:File/ask.py'] }, 'validator', credentials.validator),
     )
-    expect(select.status).toBe(403)
+    expect(select.status).toBe(409)
+    expect(((await select.json()) as { error: { code: string } }).error.code).toBe('ATLAS_NO_BUILD')
     const build = await server.app.request(
       `${ORIGIN}/api/jobs/build`,
       post(cookie, {}, 'validator', credentials.validator),
     )
-    expect(build.status).toBe(403)
+    expect(build.status).toBe(200)
+    expect(((await build.json()) as { job: { validationOnly?: boolean } }).job.validationOnly).toBe(
+      true,
+    )
+    setWorkspaceClassification(workspace.registryDir, 'production', credentials.owner)
+    const productionChecklist = await server.app.request(`${ORIGIN}/api/checklist`, get(cookie))
+    expect(((await productionChecklist.json()) as { entries: unknown[] }).entries).toEqual([])
+    const productionJobs = await server.app.request(`${ORIGIN}/api/jobs`, get(cookie))
+    expect(((await productionJobs.json()) as { jobs: unknown[] }).jobs).toEqual([])
   })
 
   it('does not let a validation return overwrite a tiers-only production proof', async () => {

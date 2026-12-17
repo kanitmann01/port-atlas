@@ -699,7 +699,8 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
     expect(validationProduction.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WORKSPACE_REQUIRED')
     expect(loadScopePlanStore(registry).revisions).toHaveLength(1)
 
-    // A validation-classified workspace still refuses tracked scope plan writes.
+    // A validation-classified workspace simulates into the validation-only
+    // overlay; the production tracked scope plan store stays absent.
     const v = seam({ sourceFiles: ADJUST_SOURCE })
     await initAndBuild(v)
     await discover(v)
@@ -721,8 +722,15 @@ describe('scope planning seam (ticket #213)', { timeout: 120_000 }, () => {
       validation.credential,
       '--json',
     ])
-    expect(validationDraft.code).toBe(1)
-    expect(validationDraft.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED')
+    expect(validationDraft.code, validationDraft.stderr).toBe(0)
+    const validationRevision = amendRevision(validationDraft)
+    expect(validationRevision.provenance.author).toMatchObject({
+      identityId: 'validator',
+      identityKind: 'validation',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+    })
+    expect(existsSync(join(registryDir(v), 'scope-plans.validation.json'))).toBe(true)
     expect(existsSync(join(registryDir(v), 'scope-plans.json'))).toBe(false)
   })
 

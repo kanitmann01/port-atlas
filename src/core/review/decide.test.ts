@@ -809,6 +809,7 @@ describe('review decisions', () => {
       createdAt: '2026-12-11T10:00:00.000Z',
       item: 'F-012',
       title: 'Criteria draft for F-012',
+      validationOnly: true,
     })
     const validationOptions = { ...options(workspace), identity: 'validator' }
     const result = decideProposal(validationOptions, KEY, { action: 'accept' })

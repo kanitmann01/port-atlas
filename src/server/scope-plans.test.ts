@@ -362,15 +362,51 @@ describe('scope plan routes (ticket #213)', { timeout: 60_000 }, () => {
       'ATLAS_SCOPE_PLAN_UNKNOWN',
     )
 
-    // Validation workspace refuses tracked scope plan writes.
+    // Validation-classified workspace writes go to the validation-only overlay
+    // and leave the production tracked scope plan store absent.
     const validation = await boot({ validation: true })
     const validationAmend = await call(validation, '/api/scope-plans/amend', 'POST', {
       capabilityId: capabilityId(validation),
     })
-    expect(validationAmend.status).toBe(403)
-    expect((validationAmend.json as unknown as { error: { code: string } }).error.code).toBe(
-      'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
+    expect(validationAmend.status, JSON.stringify(validationAmend.json)).toBe(200)
+    const validationRevision = (validationAmend.json as unknown as { revision: ScopePlanRevision })
+      .revision
+    expect(validationRevision.provenance.author).toMatchObject({
+      identityId: 'validator',
+      identityKind: 'validation',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+    })
+    expect(existsSync(join(validation.workspace.registryDir, 'scope-plans.validation.json'))).toBe(
+      true,
     )
+    expect(existsSync(join(validation.workspace.registryDir, 'scope-plans.json'))).toBe(false)
+    const validationApprove = await call(
+      validation,
+      `/api/scope-plans/${encodeURIComponent(validationRevision.planId)}/approve`,
+      'POST',
+      { revision: 1 },
+    )
+    expect(validationApprove.status, JSON.stringify(validationApprove.json)).toBe(200)
+    expect(
+      (validationApprove.json as unknown as { approval: { validationOnly?: boolean } }).approval
+        .validationOnly,
+    ).toBe(true)
+    const validationCreate = await call(
+      validation,
+      `/api/scope-plans/${encodeURIComponent(validationRevision.planId)}/create`,
+      'POST',
+      { revision: 1 },
+    )
+    expect(validationCreate.status, JSON.stringify(validationCreate.json)).toBe(200)
+    const createdIds = (
+      validationCreate.json as unknown as { creation: { createdItemIds: string[] } }
+    ).creation.createdItemIds
+    expect(createdIds.length).toBeGreaterThan(0)
+    for (const id of createdIds) {
+      const item = loadPortItems(validation.workspace.registryDir).find((entry) => entry.id === id)
+      expect(item?.validationOnly).toBe(true)
+    }
     expect(existsSync(join(validation.workspace.registryDir, 'scope-plans.json'))).toBe(false)
   })
 

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { loadDiscoveryRecords } from '../core/discovery/store.ts'
 import {
   type CapabilitySelection,
   type DiscoveryRecord,
@@ -696,7 +697,7 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
     expect(crossRepo.stderr).toContain('ATLAS_DISCOVERY_SOURCE_MISMATCH')
   }, 240_000)
 
-  it('binds discovery writes to an authenticated non-validation identity', async () => {
+  it('records validation-only discovery for a validation identity in a validation workspace', async () => {
     const s = seam({ sourceFiles: PYTHON_SOURCE })
     const init = await runInProcess(s, [
       'init',
@@ -774,15 +775,41 @@ describe('hybrid capability discovery seam (ticket #212)', { timeout: 120_000 },
       ],
       cleanEnv,
     )
-    expect(validation.code).toBe(1)
-    expect(validation.stderr).toContain('ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED')
-    expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(false)
+    expect(validation.code, validation.stderr).toBe(0)
+    const validationRecord = parseJson<DiscoveryRecord>(validation)
+    expect(validationRecord.validationOnly).toBe(true)
+    expect(validationRecord.gateRecord).toMatchObject({
+      identityId: 'validator',
+      identityKind: 'validation',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+    })
+    expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(true)
+    const validationStore = loadDiscoveryRecords(join(s.workspace, 'registry'), {
+      includeValidationOnly: true,
+    })
+    expect(validationStore.at(-1)?.validationOnly).toBe(true)
+    // Reclassification hides validation discovery records from production readers.
+    await runInProcess(
+      s,
+      [
+        'identity',
+        'classify',
+        '--workspace',
+        'production',
+        '--identity-credential',
+        ownerCredential,
+        '--json',
+      ],
+      cleanEnv,
+    )
+    expect(loadDiscoveryRecords(join(s.workspace, 'registry'))).toEqual([])
     const ownerRun = await runInProcess(s, ['discover', '--no-ai', '--json'], {
       ...cleanEnv,
       ATLAS_IDENTITY_CREDENTIAL: ownerCredential,
     })
     expect(ownerRun.code, ownerRun.stderr).toBe(0)
-    expect(existsSync(join(s.workspace, 'registry', 'discovery.json'))).toBe(true)
+    expect(parseJson<DiscoveryRecord>(ownerRun).validationOnly).toBeUndefined()
   })
   it('ignores non-source assets, docs and build metadata without extraction gaps', async () => {
     const s = seam({ sourceFiles: NON_SOURCE_SOURCE })

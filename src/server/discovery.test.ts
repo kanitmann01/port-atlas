@@ -225,22 +225,32 @@ describe('capability discovery routes (ticket #212)', { timeout: 60_000 }, () =>
       'ATLAS_DISCOVERY_UNKNOWN',
     )
   })
-  it('refuses validation identities on discovery writes and cross-repo selection', async () => {
+  it('records validation-only discovery in a validation workspace and refuses cross-repo selection', async () => {
     const validation = await boot({ validation: true })
-    const refused = await request(
+    const accepted = await request(
       validation.server,
       validation.cookie,
       '/api/discovery/run',
       'POST',
       {},
     )
-    expect(refused.status).toBe(403)
-    expect((refused.json as unknown as { error: { code: string } }).error.code).toBe(
-      'ATLAS_IDENTITY_VALIDATION_WRITE_UNSUPPORTED',
-    )
-    expect(() =>
+    expect(accepted.status).toBe(200)
+    const validationRecord = (accepted.json as unknown as { record: DiscoveryRecord }).record
+    expect(validationRecord.validationOnly).toBe(true)
+    expect(validationRecord.gateRecord).toMatchObject({
+      identityId: 'validator',
+      identityKind: 'validation',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+    })
+    const validationStored = JSON.parse(
       readFileSync(join(validation.workspace.registryDir, 'discovery.json'), 'utf8'),
-    ).toThrow()
+    ) as { records: DiscoveryRecord[] }
+    expect(validationStored.records[0]?.validationOnly).toBe(true)
+    const validationList = await request(validation.server, validation.cookie, '/api/discovery')
+    expect((validationList.json as unknown as { latest: DiscoveryRecord }).latest?.runId).toBe(
+      validationRecord.runId,
+    )
 
     const owner = await boot()
     const run = await request(owner.server, owner.cookie, '/api/discovery/run', 'POST', {})

@@ -581,7 +581,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
     expect(events).toContain('agent-cred')
   })
 
-  it('never launches a validation overlay assignment from the production queue (D4)', async () => {
+  it('launches a validation overlay assignment only inside a validation workspace and never from the production queue (D4)', async () => {
     const seam = createSeam()
     seams.push(seam)
     const { ownerCredential } = await setupAssigned(seam, { json: true })
@@ -609,8 +609,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
     const overlayFile = join(registryDir, 'queue.validation.json')
     expect(existsSync(overlayFile)).toBe(true)
     expect(readFileSync(baseQueueFile, 'utf8')).toBe(baseQueueBefore)
-    const overlayBefore = readFileSync(overlayFile, 'utf8')
-    const eventsBefore = readFileSync(join(registryDir, 'events.jsonl'), 'utf8')
+    const targetBefore = git(seam.target, 'rev-parse', 'HEAD')
     const stub = createRunnerStub({ names: ['codex'] })
     const env = { ...seam.env, PATH: `${stub.dir}${delimiter}${seam.env.PATH ?? ''}` }
 
@@ -628,14 +627,47 @@ console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_messag
       ],
       env,
     )
-    expect(result.code).toBe(1)
-    expect(result.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
-    expect(() => stub.calls()).toThrow()
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('validation-only simulation')
+    expect(stub.calls()).toHaveLength(1)
     expect(readFileSync(baseQueueFile, 'utf8')).toBe(baseQueueBefore)
-    expect(readFileSync(overlayFile, 'utf8')).toBe(overlayBefore)
-    expect(readFileSync(join(registryDir, 'events.jsonl'), 'utf8')).toBe(eventsBefore)
-    expect(existsSync(join(seam.workspace, '.atlas', 'port-worktrees'))).toBe(false)
-    expect(existsSync(join(seam.workspace, '.atlas', 'runs'))).toBe(false)
+    expect(git(seam.target, 'rev-parse', 'HEAD')).toBe(targetBefore)
+    const events = readFileSync(join(registryDir, 'events.jsonl'), 'utf8')
+    expect(events).toContain('"validationOnly":true')
+    const runs = readdirSync(join(seam.workspace, '.atlas', 'runs'))
+    expect(runs).toHaveLength(1)
+    const outcome = JSON.parse(
+      readFileSync(
+        join(seam.workspace, '.atlas', 'runs', runs[0] as string, 'outcome.json'),
+        'utf8',
+      ),
+    ) as { validationOnly?: boolean; outcome: string }
+    expect(outcome.validationOnly).toBe(true)
+    expect(outcome.outcome).toBe('succeeded')
+
+    // Back in production, the same credential cannot launch the validation overlay.
+    setWorkspaceClassification(registryDir, 'production', ownerCredential as string)
+    const stub2 = createRunnerStub({ names: ['codex'] })
+    const env2 = { ...seam.env, PATH: `${stub2.dir}${delimiter}${seam.env.PATH ?? ''}` }
+    const production = await runInProcess(
+      seam,
+      [
+        'run',
+        'port',
+        '--item',
+        'F-001',
+        '--runner',
+        'codex',
+        '--identity-credential',
+        validator.credential,
+      ],
+      env2,
+    )
+    expect(production.code).toBe(1)
+    expect(production.stderr).toContain('ATLAS_QUEUE_NOT_ASSIGNED')
+    expect(() => stub2.calls()).toThrow()
+    expect(readFileSync(baseQueueFile, 'utf8')).toBe(baseQueueBefore)
+    expect(git(seam.target, 'rev-parse', 'HEAD')).toBe(targetBefore)
   })
 
   it('rejects a missing item and a bad timeout as usage errors', async () => {

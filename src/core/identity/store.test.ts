@@ -877,6 +877,7 @@ describe('validation-only state never escapes into production', () => {
       id: 'P-001',
       kind: 'feature',
       createdAt: ISO,
+      validationOnly: true,
       content: { entries: [featureEntry] },
     })
     const rejectEntry = { ...featureEntry, title: 'Rejected validation panel' }
@@ -885,6 +886,7 @@ describe('validation-only state never escapes into production', () => {
       id: 'P-004',
       kind: 'feature',
       createdAt: ISO,
+      validationOnly: true,
       content: { entries: [rejectEntry] },
     })
     const mappingContent = {
@@ -931,6 +933,7 @@ describe('validation-only state never escapes into production', () => {
       kind: 'ports_to',
       createdAt: ISO,
       item: 'F-900',
+      validationOnly: true,
       content: mappingContent,
     })
     const advisorDir = join(workspace.cacheDir, 'proposals', 'advisor', 'run-v')
@@ -945,6 +948,7 @@ describe('validation-only state never escapes into production', () => {
         item: 'F-900',
         module: 'ask',
         slice: 'advisor:F-900',
+        validationOnly: true,
         notes: [{ id: 'note-validation', text: 'validation risk' }],
         sourceEvidence: ['advisor:agent-desk:File/ask.py'],
         rationale: 'risk',
@@ -1000,12 +1004,7 @@ describe('validation-only state never escapes into production', () => {
       registryDir: workspace.registryDir,
       eventLog: workspace.eventLog,
     })
-    expect(queue.items.map((item) => item.key).sort()).toEqual([
-      'run-v/P-001',
-      'run-v/P-002',
-      'run-v/P-003',
-      'run-v/P-004',
-    ])
+    expect(queue.items).toEqual([])
     expect(queue.incomplete).toEqual([])
     expect(criteriaGate(productionItem?.criteria).pendingNotes).not.toContain('note-validation')
     expect(proofBlockers((productionItem?.proof ?? {}) as ProofRecord).join(' ')).not.toContain(

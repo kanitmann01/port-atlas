@@ -103,7 +103,7 @@ describe('verifier identity role rules (D38, D46)', () => {
     ).not.toThrow()
   })
 
-  it('refuses verifier-only scopes in delegation grants and refuses verifier actions in validation workspaces', () => {
+  it('refuses verifier-only scopes in delegation grants and marks verifier actions validation-only in validation workspaces', () => {
     const { registryDir, ownerCredential } = setup()
     for (const scope of ['acceptance.author', 'verification.run'] as const) {
       expect(
@@ -119,10 +119,19 @@ describe('verifier identity role rules (D38, D46)', () => {
       ).toBe(ATLAS_CODES.identityInvalid)
     }
     setWorkspaceClassification(registryDir, 'validation', ownerCredential)
+    const simulated = authorizeAction({
+      registryDir,
+      identity: 'verifier-1',
+      action: 'verification.run',
+    })
+    expect(simulated).toMatchObject({
+      identityId: 'verifier-1',
+      identityKind: 'verifier',
+      validationOnly: true,
+      workspaceClassification: 'validation',
+    })
     expect(
-      refusal(() =>
-        authorizeAction({ registryDir, identity: 'verifier-1', action: 'verification.run' }),
-      ).code,
-    ).toBe(ATLAS_CODES.validationWorkspaceRequired)
+      authorizeAction({ registryDir, identity: 'verifier-1', action: 'acceptance.author' }),
+    ).toMatchObject({ validationOnly: true, workspaceClassification: 'validation' })
   })
 })
