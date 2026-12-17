@@ -142,6 +142,23 @@ async function waitForSwarm(
   )
 }
 
+async function waitForStubCalls(
+  stub: RunnerStub,
+  expected: number,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      if (stub.calls().length >= expected) return
+    } catch {
+      // The stub writes its call log on its first invocation; keep waiting.
+    }
+    await delay(25)
+  }
+  throw new Error(`timed out waiting for ${expected} runner stub call(s)`)
+}
+
 async function call(
   server: ServerApp,
   cookie: string,
@@ -396,6 +413,9 @@ describe('live swarm job records (ticket #204)', { timeout: 60_000 }, () => {
         (job) => job.state === 'running' && job.slices.some((slice) => slice.state === 'running'),
         'live running slice',
       )
+      // Make sure the gated runner process is actually running before the
+      // cancel lands, so the test cancels mid-slice rather than mid-spawn.
+      await waitForStubCalls(stub, 1)
 
       const activeResponse = await call(server, cookie, '/api/jobs/active')
       expect(activeResponse.status).toBe(200)
